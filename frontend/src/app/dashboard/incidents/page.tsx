@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  CheckCheck,
   Loader2,
   Lock,
   Plus,
@@ -131,6 +132,8 @@ export default function IncidentsPage() {
           status: body.status,
           started_at: event.timestamp,
           resolved_at: null,
+          acknowledged_at: null,
+          acknowledged_by: null,
           created_at: event.timestamp,
         };
         return [fresh, ...prev];
@@ -148,6 +151,22 @@ export default function IncidentsPage() {
             : i
         )
       );
+    } else if (event.event === "incident.updated") {
+      // V3.2: acknowledgement (or another field change) — update in place;
+      // the timeline effect refetches because `incidents` changed.
+      const { id } = event.incident;
+      setIncidents((prev) =>
+        prev.map((i) =>
+          i.id === id
+            ? {
+                ...i,
+                status: event.incident.status,
+                acknowledged_at: event.incident.acknowledged_at,
+                acknowledged_by: event.incident.acknowledged_by,
+              }
+            : i
+        )
+      );
     }
   }, []);
 
@@ -155,6 +174,19 @@ export default function IncidentsPage() {
 
   function monitorName(monitorId: number): string {
     return monitors.find((m) => m.id === monitorId)?.name ?? `#${monitorId}`;
+  }
+
+  async function acknowledge() {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      await api.acknowledgeIncident(selected.id);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function setStatus(status: IncidentStatus) {
@@ -296,6 +328,22 @@ export default function IncidentsPage() {
                       ? ` · Resolved ${fmtDateTime(selected.resolved_at)}`
                       : ""}
                   </p>
+                  {/* Acknowledgement (V3.2) — feeds the MTTA dashboard stat. */}
+                  {selected.acknowledged_at ? (
+                    <p className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-400">
+                      <CheckCheck className="h-3 w-3" />
+                      Acknowledged {fmtDateTime(selected.acknowledged_at)}
+                    </p>
+                  ) : selected.status !== "resolved" ? (
+                    <button
+                      onClick={() => void acknowledge()}
+                      disabled={busy}
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-400 transition hover:bg-sky-500/20 disabled:opacity-50"
+                    >
+                      <CheckCheck className="h-3.5 w-3.5" />
+                      Acknowledge incident
+                    </button>
+                  ) : null}
                 </div>
 
                 {/* Status pipeline */}

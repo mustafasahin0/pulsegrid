@@ -11,8 +11,10 @@ import type {
   ApiKey,
   ApiKeyCreated,
   CheckResult,
+  DashboardStats,
   Incident,
   IncidentUpdate,
+  MaintenanceWindow,
   MeResponse,
   Monitor,
   MonitorStats,
@@ -224,6 +226,27 @@ export const api = {
     }),
   listIncidentUpdates: (id: number) =>
     request<IncidentUpdate[]>(`/incidents/${id}/updates`),
+  acknowledgeIncident: (id: number) =>
+    request<Incident>(`/incidents/${id}/acknowledge`, { method: "POST" }),
+
+  // Maintenance windows (V3.2)
+  listMaintenanceWindows: () =>
+    request<MaintenanceWindow[]>("/maintenance-windows"),
+  createMaintenanceWindow: (payload: {
+    title: string;
+    monitor_id?: number | null;
+    starts_at: string;
+    ends_at: string;
+  }) =>
+    request<MaintenanceWindow>("/maintenance-windows", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteMaintenanceWindow: (id: number) =>
+    request<void>(`/maintenance-windows/${id}`, { method: "DELETE" }),
+
+  // Dashboard stats (V3.2)
+  dashboardStats: () => request<DashboardStats>("/dashboard/stats"),
 
   // Webhooks
   listWebhooks: () => request<WebhookEndpoint[]>("/webhooks"),

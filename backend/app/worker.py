@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
@@ -35,6 +35,7 @@ from app.models import (
     CheckResult,
     Incident,
     IncidentUpdate,
+    MaintenanceWindow,
     Monitor,
     WebhookEndpoint,
 )
@@ -328,6 +329,31 @@ def ssl_incident_title(monitor: Monitor) -> str:
     return f"{monitor.name}: SSL certificate expiring soon"
 
 
+async def _maintenance_suppresses(db, monitor: Monitor) -> bool:
+    """True when an active maintenance window covers this monitor (V3.2).
+
+    A window with ``monitor_id`` set covers only that monitor; a NULL
+    ``monitor_id`` is an org-wide window covering every monitor. While a
+    window is active, checks keep running and recording results, but the
+    incident lifecycle — and the alerts derived from it — is suppressed.
+    """
+    now = datetime.now(UTC)
+    window_id = await db.scalar(
+        select(MaintenanceWindow.id)
+        .where(
+            MaintenanceWindow.org_id == monitor.org_id,
+            MaintenanceWindow.starts_at <= now,
+            MaintenanceWindow.ends_at >= now,
+            or_(
+                MaintenanceWindow.monitor_id == monitor.id,
+                MaintenanceWindow.monitor_id.is_(None),
+            ),
+        )
+        .limit(1)
+    )
+    return window_id is not None
+
+
 async def apply_check_result(
     db, monitor: Monitor, result: CheckResult
 ) -> CheckEvents:
@@ -371,7 +397,12 @@ async def apply_check_result(
         )
     )
 
-    if result.status == "down" and previous_status != "down":
+    # V3.2: while an active maintenance window covers this monitor (or the
+    # whole org), checks still run and record, but incidents are not opened
+    # or auto-resolved — and neither are the alerts derived from them.
+    suppressed = await _maintenance_suppresses(db, monitor)
+
+    if not suppressed and result.status == "down" and previous_status != "down":
         incident = Incident(
             org_id=monitor.org_id,
             monitor_id=monitor.id,
@@ -425,7 +456,7 @@ async def apply_check_result(
         events.webhook_events.append(opened)
         events.live_events.append(opened)
 
-    elif result.status == "up" and previous_status == "down":
+    elif not suppressed and result.status == "up" and previous_status == "down":
         # SSL expiry incidents are managed separately below — resolving them
         # here would cause resolve/reopen churn within a single cycle.
         open_incidents = (
@@ -479,7 +510,8 @@ async def apply_check_result(
             )
         )
 
-    await _apply_ssl_warning(db, monitor, result, monitor_payload, events)
+    if not suppressed:
+        await _apply_ssl_warning(db, monitor, result, monitor_payload, events)
     return events
 
 

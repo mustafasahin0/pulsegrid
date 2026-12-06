@@ -177,6 +177,13 @@ class Incident(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # V3.2: incident acknowledgement (feeds the MTTA/MTTR dashboard stats).
+    acknowledged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    acknowledged_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -292,6 +299,36 @@ class AlertChannel(Base):
     config_json: Mapped[str] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class MaintenanceWindow(Base):
+    """Planned-maintenance period during which incident opening is suppressed.
+
+    A window with ``monitor_id`` set covers a single monitor; a window with
+    ``monitor_id`` NULL covers the whole organization. Checks keep running
+    and recording results inside a window — only the incident lifecycle
+    (and the alerts derived from it) is suppressed while the window is
+    active (``starts_at <= now <= ends_at``).
+    """
+
+    __tablename__ = "maintenance_windows"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    monitor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(255))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

@@ -20,7 +20,9 @@ logger = logging.getLogger("pulsegrid.events")
 
 # Events streamed to dashboards in real time. Webhook-only events
 # (e.g. check.status_changed) are deliberately excluded from the live stream.
-LIVE_EVENTS = frozenset({"check.completed", "incident.opened", "incident.resolved"})
+LIVE_EVENTS = frozenset(
+    {"check.completed", "incident.opened", "incident.resolved", "incident.updated"}
+)
 
 
 def org_channel(org_id: int) -> str:

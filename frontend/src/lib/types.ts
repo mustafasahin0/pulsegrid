@@ -98,6 +98,9 @@ export interface Incident {
   status: IncidentStatus;
   started_at: string;
   resolved_at: string | null;
+  /** V3.2: acknowledgement (MTTA input) — set via POST /incidents/{id}/acknowledge. */
+  acknowledged_at: string | null;
+  acknowledged_by: number | null;
   created_at: string;
 }
 
@@ -108,6 +111,32 @@ export interface IncidentUpdate {
   is_public: boolean;
   status: string;
   created_at: string;
+}
+
+// --- Maintenance windows (V3.2) -------------------------------------------------
+export interface MaintenanceWindow {
+  id: number;
+  org_id: number;
+  /** null = org-wide window covering every monitor. */
+  monitor_id: number | null;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  created_by: number | null;
+  created_at: string;
+}
+
+// --- Dashboard stats (V3.2) -------------------------------------------------------
+export interface DashboardStats {
+  total_monitors: number;
+  active_monitors: number;
+  up_monitors: number;
+  down_monitors: number;
+  degraded_monitors: number;
+  open_incidents: number;
+  /** Mean time to acknowledge / resolve, in seconds; null when no data yet. */
+  mtta_seconds: number | null;
+  mttr_seconds: number | null;
 }
 
 // --- Team: invites & members (V2.3) ---------------------------------------------

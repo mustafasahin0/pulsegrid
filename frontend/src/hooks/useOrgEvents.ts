@@ -56,11 +56,22 @@ export interface IncidentResolvedEvent {
   timestamp: string;
 }
 
+/** V3.2: emitted when an incident is acknowledged. */
+export interface IncidentUpdatedEvent {
+  event: "incident.updated";
+  incident: IncidentEventBody & {
+    acknowledged_at: string;
+    acknowledged_by: number;
+  };
+  timestamp: string;
+}
+
 export type OrgEvent =
   | ConnectedEvent
   | CheckCompletedEvent
   | IncidentOpenedEvent
-  | IncidentResolvedEvent;
+  | IncidentResolvedEvent
+  | IncidentUpdatedEvent;
 
 export interface UseOrgEventsOptions {
   /** Invoked for every frame received (including the initial "connected"). */

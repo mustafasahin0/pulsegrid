@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
+  CalendarClock,
   ExternalLink,
   LayoutDashboard,
   Loader2,
@@ -20,6 +21,7 @@ import type { MeResponse } from "@/lib/types";
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/dashboard/incidents", label: "Incidents", icon: AlertTriangle },
+  { href: "/dashboard/maintenance", label: "Maintenance", icon: CalendarClock },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

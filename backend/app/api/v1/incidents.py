@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import WriterRole, get_current_org, get_current_user
 from app.core.database import get_db
-from app.models import Incident, IncidentUpdate, Monitor, Organization
+from app.core.events import publish_org_event
+from app.models import Incident, IncidentUpdate, Monitor, Organization, User
 from app.schemas import (
     IncidentCreateRequest,
     IncidentPatchRequest,
@@ -155,6 +156,69 @@ async def patch_incident(
     await db.commit()
     if incident.status == RESOLVED and not was_resolved:
         await _dispatch_incident_event(db, org, incident, "incident.resolved")
+    return incident
+
+
+@router.post("/{incident_id}/acknowledge", response_model=IncidentRead)
+async def acknowledge_incident(
+    incident_id: int,
+    org: Organization = Depends(get_current_org),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Incident:
+    """Acknowledge an incident (V3.2).
+
+    Stamps acknowledged_at / acknowledged_by (MTTA input for the dashboard
+    stats), appends a timeline note, and publishes ``incident.updated`` on
+    the org's realtime stream. Any org member may acknowledge.
+    """
+    incident = await _get_org_incident(db, org, incident_id)
+    if incident.acknowledged_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Incident already acknowledged",
+        )
+    ack_at = datetime.now(UTC)
+    incident.acknowledged_at = ack_at
+    incident.acknowledged_by = user.id
+    db.add(
+        IncidentUpdate(
+            incident_id=incident.id,
+            message=f"Incident acknowledged by {user.full_name or user.email}.",
+            status=incident.status,
+        )
+    )
+    await db.commit()
+    await db.refresh(incident)
+
+    monitor = await db.get(Monitor, incident.monitor_id)
+    monitor_payload = (
+        {
+            "id": monitor.id,
+            "name": monitor.name,
+            "url": monitor.url,
+            "method": monitor.method,
+        }
+        if monitor
+        else {"id": incident.monitor_id, "name": "?", "url": "?", "method": "?"}
+    )
+    await publish_org_event(
+        org.id,
+        "incident.updated",
+        {
+            "event": "incident.updated",
+            "incident": {
+                "id": incident.id,
+                "title": incident.title,
+                "severity": incident.severity,
+                "status": incident.status,
+                "acknowledged_at": ack_at.isoformat(),
+                "acknowledged_by": user.id,
+                "monitor": monitor_payload,
+            },
+            "timestamp": datetime.now(UTC).isoformat(),
+        },
+    )
     return incident
 
 
