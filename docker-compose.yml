@@ -1,0 +1,135 @@
+name: pulsegrid
+
+x-backend-common: &backend-common
+  build:
+    context: ./backend
+    dockerfile: Dockerfile
+  env_file: .env
+  environment:
+    DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://pulsegrid:change-me-strong-password@db:5432/pulsegrid}
+    REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  # Note: no source bind mount — backend code is baked into the image
+  # (COPY . . in backend/Dockerfile). Rebuild with `make build` after code
+  # changes. (Host bind mounts from ~/Downloads are blocked by macOS TCC
+  # unless OrbStack/Docker is granted "Downloads Folder" access.)
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+  networks:
+    - pulsegrid
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 16
+  # ---------------------------------------------------------------------------
+  db:
+    image: postgres:16-alpine
+    container_name: pulsegrid-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pulsegrid}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-strong-password}
+      POSTGRES_DB: ${POSTGRES_DB:-pulsegrid}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-pulsegrid} -d $${POSTGRES_DB:-pulsegrid}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - pulsegrid
+
+  # ---------------------------------------------------------------------------
+  # Redis 7
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: pulsegrid-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - pulsegrid
+
+  # ---------------------------------------------------------------------------
+  # FastAPI backend
+  # ---------------------------------------------------------------------------
+  backend:
+    <<: *backend-common
+    container_name: pulsegrid-backend
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+
+  # ---------------------------------------------------------------------------
+  # Async synthetic monitor worker
+  # ---------------------------------------------------------------------------
+  worker:
+    <<: *backend-common
+    container_name: pulsegrid-worker
+    command: python -m app.worker
+
+  # ---------------------------------------------------------------------------
+  # Next.js 15 frontend
+  # ---------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # Baked in at build time (Next.js inlines NEXT_PUBLIC_* into the bundle).
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api/v1}
+    container_name: pulsegrid-frontend
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks:
+      - pulsegrid
+
+  # ---------------------------------------------------------------------------
+  # Nginx reverse proxy (single entrypoint)
+  # ---------------------------------------------------------------------------
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: pulsegrid-nginx
+    ports:
+      - "${NGINX_PORT:-80}:80"
+    depends_on:
+      backend:
+        condition: service_started
+      frontend:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost/nginx/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    networks:
+      - pulsegrid
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  pulsegrid:
+    driver: bridge

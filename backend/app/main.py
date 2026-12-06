@@ -1,0 +1,103 @@
+"""PulseGrid FastAPI application entrypoint.
+
+Exposes /api/v1 REST API plus /api/health, /api/ready and /api/metrics.
+"""
+import logging
+from contextlib import asynccontextmanager
+
+import redis.asyncio as aioredis
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from sqlalchemy import text
+
+from app.api.v1 import api_router
+from app.core.config import settings
+from app.core.database import engine
+from app.seed import seed_demo_data
+
+logger = logging.getLogger("pulsegrid.api")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Ensure tables exist and seed the demo tenant when the DB is empty.
+    from app.core.database import init_db
+
+    await init_db()
+    if settings.seed_demo_data:
+        try:
+            await seed_demo_data()
+        except Exception:  # noqa: BLE001 — seeding must not block startup
+            logger.exception("demo seeding failed")
+    yield
+    await engine.dispose()
+
+
+app = FastAPI(
+    title="PulseGrid API",
+    version="0.2.0",
+    description="Multi-tenant uptime, synthetic monitoring & incident management",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # tightened per-tenant in production deployments
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(api_router, prefix="/api/v1")
+
+
+@app.get("/api/health", tags=["ops"])
+async def health() -> dict:
+    """Liveness probe — process is up."""
+    return {"status": "ok", "service": "pulsegrid-backend", "version": "0.2.0"}
+
+
+@app.get("/api/ready", tags=["ops"])
+async def ready() -> Response:
+    """Readiness probe — database and Redis reachable."""
+    import json
+
+    components = {"database": "down", "redis": "down"}
+
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        components["database"] = "up"
+    except Exception:  # noqa: BLE001
+        logger.exception("readiness: database check failed")
+
+    try:
+        client = aioredis.from_url(
+            settings.redis_url, socket_connect_timeout=2, socket_timeout=2
+        )
+        try:
+            await client.ping()
+            components["redis"] = "up"
+        finally:
+            await client.aclose()
+    except Exception:  # noqa: BLE001
+        logger.warning("readiness: redis check failed")
+
+    status_code = 200 if components["database"] == "up" else 503
+    payload = {
+        "status": "ready" if status_code == 200 else "not-ready",
+        "components": components,
+    }
+    return Response(
+        content=json.dumps(payload),
+        status_code=status_code,
+        media_type="application/json",
+    )
+
+
+@app.get("/api/metrics", tags=["ops"])
+async def metrics() -> Response:
+    """Prometheus scrape endpoint."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)

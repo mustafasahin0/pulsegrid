@@ -1,0 +1,151 @@
+"""Incident management: list, create, update status, timeline updates."""
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import WriterRole, get_current_org
+from app.core.database import get_db
+from app.models import Incident, IncidentUpdate, Monitor, Organization
+from app.schemas import (
+    IncidentCreateRequest,
+    IncidentPatchRequest,
+    IncidentRead,
+    IncidentUpdateRead,
+    IncidentUpdateRequest,
+)
+
+router = APIRouter(prefix="/incidents", tags=["incidents"])
+
+RESOLVED = "resolved"
+
+
+async def _get_org_incident(
+    db: AsyncSession, org: Organization, incident_id: int
+) -> Incident:
+    incident = await db.get(Incident, incident_id)
+    if incident is None or incident.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    return incident
+
+
+@router.get("", response_model=list[IncidentRead])
+async def list_incidents(
+    incident_status: str | None = Query(default=None, alias="status"),
+    monitor_id: int | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[Incident]:
+    query = select(Incident).where(Incident.org_id == org.id)
+    if incident_status:
+        query = query.where(Incident.status == incident_status)
+    if monitor_id is not None:
+        query = query.where(Incident.monitor_id == monitor_id)
+    query = query.order_by(Incident.started_at.desc()).limit(limit)
+    return list((await db.scalars(query)).all())
+
+
+@router.post(
+    "", response_model=IncidentRead, status_code=status.HTTP_201_CREATED
+)
+async def create_incident(
+    body: IncidentCreateRequest,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    db: AsyncSession = Depends(get_db),
+) -> Incident:
+    monitor = await db.get(Monitor, body.monitor_id)
+    if monitor is None or monitor.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Monitor not found")
+    incident = Incident(
+        org_id=org.id,
+        monitor_id=body.monitor_id,
+        title=body.title,
+        severity=body.severity,
+        status="investigating",
+    )
+    db.add(incident)
+    await db.flush()
+    db.add(
+        IncidentUpdate(
+            incident_id=incident.id,
+            message="Incident opened manually.",
+            status="investigating",
+        )
+    )
+    await db.commit()
+    return incident
+
+
+@router.get("/{incident_id}", response_model=IncidentRead)
+async def get_incident(
+    incident_id: int,
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> Incident:
+    return await _get_org_incident(db, org, incident_id)
+
+
+@router.patch("/{incident_id}", response_model=IncidentRead)
+async def patch_incident(
+    incident_id: int,
+    body: IncidentPatchRequest,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    db: AsyncSession = Depends(get_db),
+) -> Incident:
+    incident = await _get_org_incident(db, org, incident_id)
+    data = body.model_dump(exclude_unset=True)
+    for field, value in data.items():
+        setattr(incident, field, value)
+    if incident.status == RESOLVED and incident.resolved_at is None:
+        incident.resolved_at = datetime.now(timezone.utc)
+    elif incident.status != RESOLVED:
+        incident.resolved_at = None
+    db.add(
+        IncidentUpdate(
+            incident_id=incident.id,
+            message=f"Incident status changed to {incident.status}.",
+            status=incident.status,
+        )
+    )
+    await db.commit()
+    return incident
+
+
+@router.post(
+    "/{incident_id}/updates",
+    response_model=IncidentUpdateRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_incident_update(
+    incident_id: int,
+    body: IncidentUpdateRequest,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    db: AsyncSession = Depends(get_db),
+) -> IncidentUpdate:
+    incident = await _get_org_incident(db, org, incident_id)
+    update = IncidentUpdate(
+        incident_id=incident.id, message=body.message, status=incident.status
+    )
+    db.add(update)
+    await db.commit()
+    return update
+
+
+@router.get("/{incident_id}/updates", response_model=list[IncidentUpdateRead])
+async def list_incident_updates(
+    incident_id: int,
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[IncidentUpdate]:
+    incident = await _get_org_incident(db, org, incident_id)
+    result = await db.scalars(
+        select(IncidentUpdate)
+        .where(IncidentUpdate.incident_id == incident.id)
+        .order_by(IncidentUpdate.created_at)
+    )
+    return list(result.all())

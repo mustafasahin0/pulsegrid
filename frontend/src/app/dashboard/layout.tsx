@@ -1,0 +1,138 @@
+"use client";
+
+import { useEffect, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  Activity,
+  AlertTriangle,
+  ExternalLink,
+  LayoutDashboard,
+  Loader2,
+  LogOut,
+  Settings,
+} from "lucide-react";
+
+import { api, clearTokens, errorMessage, isAuthenticated } from "@/lib/api";
+import type { MeResponse } from "@/lib/types";
+
+const NAV = [
+  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/dashboard/incidents", label: "Incidents", icon: AlertTriangle },
+  { href: "/dashboard/settings", label: "Settings", icon: Settings },
+];
+
+export default function DashboardLayout({
+  children,
+}: {
+  children: ReactNode;
+}) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (!isAuthenticated()) {
+      router.replace("/login");
+      return;
+    }
+    api
+      .me()
+      .then(setMe)
+      .catch((err) => {
+        // 401s already redirect via the API client; surface other errors.
+        if (!(err instanceof Error) || !("status" in err) || (err as { status?: number }).status !== 401) {
+          console.error(errorMessage(err));
+        }
+        clearTokens();
+        router.replace("/login");
+      })
+      .finally(() => setReady(true));
+  }, [router]);
+
+  if (!ready) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
+      </div>
+    );
+  }
+
+  function logout() {
+    clearTokens();
+    router.replace("/login");
+  }
+
+  return (
+    <div className="flex min-h-screen">
+      {/* Sidebar */}
+      <aside className="fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-zinc-800 bg-zinc-950">
+        <div className="flex h-14 items-center gap-2 border-b border-zinc-800 px-4">
+          <span className="flex h-7 w-7 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-400">
+            <Activity className="h-3.5 w-3.5" />
+          </span>
+          <span className="text-sm font-semibold tracking-tight">PulseGrid</span>
+        </div>
+
+        <nav className="flex-1 space-y-1 px-3 py-4">
+          {NAV.map((item) => {
+            const active =
+              item.href === "/dashboard"
+                ? pathname === "/dashboard"
+                : pathname.startsWith(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${
+                  active
+                    ? "bg-zinc-900 font-medium text-zinc-100"
+                    : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200"
+                }`}
+              >
+                <item.icon className="h-4 w-4" />
+                {item.label}
+              </Link>
+            );
+          })}
+          {me ? (
+            <Link
+              href={`/status/${me.organization.slug}`}
+              target="_blank"
+              className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-zinc-400 transition hover:bg-zinc-900/60 hover:text-zinc-200"
+            >
+              <ExternalLink className="h-4 w-4" />
+              Public status page
+            </Link>
+          ) : null}
+        </nav>
+
+        <div className="border-t border-zinc-800 p-3">
+          {me ? (
+            <div className="mb-2 rounded-lg bg-zinc-900/70 px-3 py-2">
+              <p className="truncate text-xs font-medium text-zinc-200">
+                {me.organization.name}
+              </p>
+              <p className="truncate text-[11px] text-zinc-500">
+                {me.user.email} ·{" "}
+                <span className="capitalize">{me.role}</span> ·{" "}
+                <span className="uppercase">{me.organization.plan}</span>
+              </p>
+            </div>
+          ) : null}
+          <button
+            onClick={logout}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-zinc-400 transition hover:bg-zinc-900/60 hover:text-zinc-200"
+          >
+            <LogOut className="h-4 w-4" />
+            Sign out
+          </button>
+        </div>
+      </aside>
+
+      {/* Main */}
+      <main className="ml-60 flex-1 px-8 py-8">{children}</main>
+    </div>
+  );
+}

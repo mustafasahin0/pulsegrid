@@ -1,0 +1,231 @@
+/**
+ * PulseGrid API client.
+ *
+ * Uses the relative /api/v1 base path (proxied by nginx) with a
+ * NEXT_PUBLIC_API_URL override. JWTs live in localStorage and are attached
+ * automatically as Bearer tokens.
+ */
+import type {
+  CheckResult,
+  Incident,
+  IncidentUpdate,
+  MeResponse,
+  Monitor,
+  MonitorStats,
+  Organization,
+  StatusPage,
+  TokenPair,
+  WebhookEndpoint,
+  WebhookTestResult,
+} from "./types";
+
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
+
+const ACCESS_KEY = "pulsegrid_access";
+const REFRESH_KEY = "pulsegrid_refresh";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+// --- Token storage -------------------------------------------------------------
+export function getAccessToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(ACCESS_KEY);
+}
+
+export function setTokens(tokens: TokenPair): void {
+  window.localStorage.setItem(ACCESS_KEY, tokens.access_token);
+  window.localStorage.setItem(REFRESH_KEY, tokens.refresh_token);
+}
+
+export function clearTokens(): void {
+  window.localStorage.removeItem(ACCESS_KEY);
+  window.localStorage.removeItem(REFRESH_KEY);
+}
+
+export function isAuthenticated(): boolean {
+  return !!getAccessToken();
+}
+
+// --- Core request ----------------------------------------------------------------
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  const token = getAccessToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+
+  if (res.status === 204) return undefined as T;
+
+  let data: unknown = null;
+  const contentType = res.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
+    data = await res.json();
+  }
+
+  if (!res.ok) {
+    const detail =
+      data && typeof data === "object" && "detail" in data
+        ? String((data as { detail: unknown }).detail)
+        : res.statusText;
+    // Expired/invalid session: bounce to login (except from the login page).
+    if (
+      res.status === 401 &&
+      typeof window !== "undefined" &&
+      !window.location.pathname.startsWith("/login")
+    ) {
+      clearTokens();
+      window.location.href = "/login";
+    }
+    throw new ApiError(detail, res.status);
+  }
+
+  return data as T;
+}
+
+export function errorMessage(err: unknown): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error) return err.message;
+  return "Unexpected error";
+}
+
+// --- Endpoints ----------------------------------------------------------------------
+export const api = {
+  // Auth
+  login: (email: string, password: string) =>
+    request<TokenPair>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  register: (payload: {
+    email: string;
+    password: string;
+    full_name?: string;
+    org_name?: string;
+  }) =>
+    request<TokenPair>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  me: () => request<MeResponse>("/auth/me"),
+
+  // Orgs
+  currentOrg: () => request<Organization>("/orgs/current"),
+  updateOrg: (payload: {
+    name?: string;
+    plan?: "free" | "pro" | "enterprise";
+    max_monitors?: number;
+  }) =>
+    request<Organization>("/orgs/current", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  // Monitors
+  listMonitors: () => request<Monitor[]>("/monitors"),
+  createMonitor: (payload: {
+    name: string;
+    url: string;
+    method?: string;
+    interval_seconds?: number;
+    timeout_ms?: number;
+    expected_status?: number;
+    keyword?: string | null;
+    is_active?: boolean;
+  }) =>
+    request<Monitor>("/monitors", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateMonitor: (
+    id: number,
+    payload: Partial<{
+      name: string;
+      url: string;
+      method: string;
+      interval_seconds: number;
+      timeout_ms: number;
+      expected_status: number;
+      keyword: string | null;
+      is_active: boolean;
+    }>
+  ) =>
+    request<Monitor>(`/monitors/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteMonitor: (id: number) =>
+    request<void>(`/monitors/${id}`, { method: "DELETE" }),
+  checkNow: (id: number) =>
+    request<CheckResult>(`/monitors/${id}/check-now`, { method: "POST" }),
+  monitorHistory: (id: number, limit = 100) =>
+    request<CheckResult[]>(`/monitors/${id}/history?limit=${limit}`),
+  monitorStats: (id: number) => request<MonitorStats>(`/monitors/${id}/stats`),
+
+  // Incidents
+  listIncidents: (params?: { status?: string; monitor_id?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.monitor_id !== undefined)
+      qs.set("monitor_id", String(params.monitor_id));
+    const query = qs.toString();
+    return request<Incident[]>(`/incidents${query ? `?${query}` : ""}`);
+  },
+  createIncident: (payload: {
+    monitor_id: number;
+    title: string;
+    severity: "critical" | "major" | "minor";
+  }) =>
+    request<Incident>("/incidents", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchIncident: (
+    id: number,
+    payload: { status?: string; severity?: string; title?: string }
+  ) =>
+    request<Incident>(`/incidents/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  addIncidentUpdate: (id: number, message: string) =>
+    request<IncidentUpdate>(`/incidents/${id}/updates`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    }),
+  listIncidentUpdates: (id: number) =>
+    request<IncidentUpdate[]>(`/incidents/${id}/updates`),
+
+  // Webhooks
+  listWebhooks: () => request<WebhookEndpoint[]>("/webhooks"),
+  createWebhook: (url: string) =>
+    request<WebhookEndpoint>("/webhooks", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+  patchWebhook: (id: number, payload: { is_active?: boolean; url?: string }) =>
+    request<WebhookEndpoint>(`/webhooks/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteWebhook: (id: number) =>
+    request<void>(`/webhooks/${id}`, { method: "DELETE" }),
+  testWebhook: (id: number) =>
+    request<WebhookTestResult>(`/webhooks/${id}/test`, { method: "POST" }),
+
+  // Public status page (no auth)
+  statusPage: (slug: string) => request<StatusPage>(`/status/${slug}`),
+};
