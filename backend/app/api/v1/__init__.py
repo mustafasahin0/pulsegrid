@@ -5,7 +5,9 @@ from app.api.v1 import (
     alert_channels,
     api_keys,
     auth,
+    dashboard,
     incidents,
+    maintenance,
     monitors,
     orgs,
     status,
@@ -17,6 +19,8 @@ api_router.include_router(auth.router)
 api_router.include_router(orgs.router)
 api_router.include_router(monitors.router)
 api_router.include_router(incidents.router)
+api_router.include_router(maintenance.router)
+api_router.include_router(dashboard.router)
 api_router.include_router(webhooks.router)
 api_router.include_router(api_keys.router)
 api_router.include_router(alert_channels.router)

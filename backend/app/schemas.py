@@ -350,6 +350,9 @@ class IncidentRead(BaseModel):
     status: IncidentStatus
     started_at: datetime
     resolved_at: datetime | None
+    # V3.2: acknowledgement (MTTA input) — set via POST /incidents/{id}/acknowledge.
+    acknowledged_at: datetime | None = None
+    acknowledged_by: int | None = None
     created_at: datetime
 
 
@@ -367,6 +370,50 @@ class IncidentUpdateRead(BaseModel):
     is_public: bool
     status: str
     created_at: datetime
+
+
+# --- Maintenance windows (V3.2) ------------------------------------------------------
+class MaintenanceWindowCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    # None = org-wide window covering every monitor in the organization.
+    monitor_id: int | None = None
+    starts_at: datetime
+    ends_at: datetime
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "MaintenanceWindowCreateRequest":
+        if self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be after starts_at")
+        return self
+
+
+class MaintenanceWindowRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    monitor_id: int | None
+    title: str
+    starts_at: datetime
+    ends_at: datetime
+    created_by: int | None
+    created_at: datetime
+
+
+# --- Dashboard stats (V3.2) -------------------------------------------------------------
+class DashboardStats(BaseModel):
+    """Org-wide dashboard aggregates including MTTA/MTTR incident averages."""
+
+    total_monitors: int
+    active_monitors: int
+    up_monitors: int
+    down_monitors: int
+    degraded_monitors: int
+    open_incidents: int
+    # Mean time to acknowledge: acknowledged_at - started_at over incidents
+    # that have been acknowledged. Mean time to resolve: resolved_at -
+    # started_at over resolved incidents. None when there is no data yet.
+    mtta_seconds: float | None = None
+    mttr_seconds: float | None = None
 
 
 # --- Webhooks ---------------------------------------------------------------------

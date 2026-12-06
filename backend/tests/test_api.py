@@ -818,6 +818,254 @@ async def test_monitor_v3_fields_roundtrip_and_validation(auth_client):
     assert history.json() == []
 
 
+# --- Maintenance windows & incident acknowledgement (V3.2) ---------------------------
+async def _closed_port() -> int:
+    """A port nothing listens on (bind then close) for deterministic down checks."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return port
+
+
+async def test_maintenance_window_crud(auth_client):
+    monitor = await _create_monitor(auth_client, name="Window Target")
+    now = datetime.now(UTC)
+
+    # Org-wide window (monitor_id omitted).
+    resp = await auth_client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "title": "Datacenter migration",
+            "starts_at": (now - timedelta(hours=1)).isoformat(),
+            "ends_at": (now + timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    org_wide = resp.json()
+    assert org_wide["monitor_id"] is None
+    assert org_wide["title"] == "Datacenter migration"
+
+    # Monitor-scoped window.
+    resp = await auth_client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "title": "DB failover drill",
+            "monitor_id": monitor["id"],
+            "starts_at": (now + timedelta(hours=2)).isoformat(),
+            "ends_at": (now + timedelta(hours=3)).isoformat(),
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    scoped = resp.json()
+    assert scoped["monitor_id"] == monitor["id"]
+
+    listed = await auth_client.get("/api/v1/maintenance-windows")
+    assert listed.status_code == 200
+    assert len(listed.json()) == 2
+
+    # ends_at must be after starts_at.
+    bad = await auth_client.post(
+        "/api/v1/maintenance-windows",
+        json={"title": "Broken", "starts_at": now.isoformat(), "ends_at": now.isoformat()},
+    )
+    assert bad.status_code == 422
+
+    # A monitor from another org cannot be referenced.
+    other = await _register_extra_client("window-other@test.io", "Window Other Org")
+    try:
+        assert (await other.get("/api/v1/maintenance-windows")).json() == []
+        cross = await other.post(
+            "/api/v1/maintenance-windows",
+            json={
+                "title": "Cross-org",
+                "monitor_id": monitor["id"],
+                "starts_at": now.isoformat(),
+                "ends_at": (now + timedelta(hours=1)).isoformat(),
+            },
+        )
+        assert cross.status_code == 404
+        assert (
+            await other.delete(f"/api/v1/maintenance-windows/{org_wide['id']}")
+        ).status_code == 404
+    finally:
+        await other.aclose()
+
+    # Unauthenticated requests are rejected.
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as anon:
+        assert (await anon.get("/api/v1/maintenance-windows")).status_code == 401
+        denied = await anon.post(
+            "/api/v1/maintenance-windows",
+            json={
+                "title": "Anon",
+                "starts_at": now.isoformat(),
+                "ends_at": (now + timedelta(hours=1)).isoformat(),
+            },
+        )
+        assert denied.status_code == 401
+
+    # Cancel both windows.
+    assert (
+        await auth_client.delete(f"/api/v1/maintenance-windows/{org_wide['id']}")
+    ).status_code == 204
+    assert (
+        await auth_client.delete(f"/api/v1/maintenance-windows/{scoped['id']}")
+    ).status_code == 204
+    assert (await auth_client.get("/api/v1/maintenance-windows")).json() == []
+
+
+async def test_maintenance_window_suppresses_incidents(auth_client):
+    covered = await auth_client.post(
+        "/api/v1/monitors",
+        json={
+            "name": "Covered",
+            "url": f"127.0.0.1:{await _closed_port()}",
+            "monitor_type": "tcp",
+        },
+    )
+    assert covered.status_code == 201
+    exposed = await auth_client.post(
+        "/api/v1/monitors",
+        json={
+            "name": "Exposed",
+            "url": f"127.0.0.1:{await _closed_port()}",
+            "monitor_type": "tcp",
+        },
+    )
+    assert exposed.status_code == 201
+    late = await auth_client.post(
+        "/api/v1/monitors",
+        json={
+            "name": "Late",
+            "url": f"127.0.0.1:{await _closed_port()}",
+            "monitor_type": "tcp",
+        },
+    )
+    assert late.status_code == 201
+
+    now = datetime.now(UTC)
+    # Active window covering only the "Covered" monitor.
+    resp = await auth_client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "title": "Covered maintenance",
+            "monitor_id": covered.json()["id"],
+            "starts_at": (now - timedelta(hours=1)).isoformat(),
+            "ends_at": (now + timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    # Already-finished window covering the "Late" monitor.
+    resp = await auth_client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "title": "Finished maintenance",
+            "monitor_id": late.json()["id"],
+            "starts_at": (now - timedelta(hours=2)).isoformat(),
+            "ends_at": (now - timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert resp.status_code == 201, resp.text
+
+    # Covered monitor goes down: the result is recorded, but no incident.
+    down = await auth_client.post(f"/api/v1/monitors/{covered.json()['id']}/check-now")
+    assert down.status_code == 200, down.text
+    assert down.json()["status"] == "down"
+    history = await auth_client.get(f"/api/v1/monitors/{covered.json()['id']}/history")
+    assert len(history.json()) == 1
+
+    # Uncovered monitors still open incidents (active-window neighbor and
+    # expired-window monitor alike).
+    for target in (exposed, late):
+        resp = await auth_client.post(f"/api/v1/monitors/{target.json()['id']}/check-now")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "down"
+    incidents = await auth_client.get("/api/v1/incidents")
+    assert incidents.status_code == 200
+    bodies = incidents.json()
+    assert len(bodies) == 2
+    assert {i["monitor_id"] for i in bodies} == {
+        exposed.json()["id"],
+        late.json()["id"],
+    }
+
+
+async def test_incident_acknowledge(auth_client):
+    monitor = await _create_monitor(auth_client, name="Ack Target")
+    created = await auth_client.post(
+        "/api/v1/incidents",
+        json={"monitor_id": monitor["id"], "title": "Ack me", "severity": "major"},
+    )
+    assert created.status_code == 201, created.text
+    incident = created.json()
+    assert incident["acknowledged_at"] is None
+    assert incident["acknowledged_by"] is None
+
+    acked = await auth_client.post(f"/api/v1/incidents/{incident['id']}/acknowledge")
+    assert acked.status_code == 200, acked.text
+    body = acked.json()
+    assert body["acknowledged_at"] is not None
+    assert body["acknowledged_by"] is not None
+
+    # The acknowledgement lands on the incident timeline.
+    updates = await auth_client.get(f"/api/v1/incidents/{incident['id']}/updates")
+    assert updates.status_code == 200
+    assert any("acknowledged" in u["message"] for u in updates.json())
+
+    # Second acknowledgement is a conflict.
+    again = await auth_client.post(f"/api/v1/incidents/{incident['id']}/acknowledge")
+    assert again.status_code == 409
+
+    # Cross-org acknowledgement is not found.
+    other = await _register_extra_client("ack-other@test.io", "Ack Other Org")
+    try:
+        denied = await other.post(f"/api/v1/incidents/{incident['id']}/acknowledge")
+        assert denied.status_code == 404
+    finally:
+        await other.aclose()
+
+
+async def test_dashboard_stats(auth_client):
+    stats = await auth_client.get("/api/v1/dashboard/stats")
+    assert stats.status_code == 200
+    body = stats.json()
+    assert body["total_monitors"] == 0
+    assert body["open_incidents"] == 0
+    assert body["mtta_seconds"] is None
+    assert body["mttr_seconds"] is None
+
+    monitor = await _create_monitor(auth_client, name="Stats Target")
+    incident = await auth_client.post(
+        "/api/v1/incidents",
+        json={"monitor_id": monitor["id"], "title": "Stats incident"},
+    )
+    assert incident.status_code == 201
+    incident_id = incident.json()["id"]
+
+    acked = await auth_client.post(f"/api/v1/incidents/{incident_id}/acknowledge")
+    assert acked.status_code == 200
+
+    stats = await auth_client.get("/api/v1/dashboard/stats")
+    body = stats.json()
+    assert body["total_monitors"] == 1
+    assert body["active_monitors"] == 1
+    assert body["open_incidents"] == 1
+    assert body["mtta_seconds"] is not None and body["mtta_seconds"] >= 0
+    assert body["mttr_seconds"] is None  # not resolved yet
+
+    resolved = await auth_client.patch(
+        f"/api/v1/incidents/{incident_id}", json={"status": "resolved"}
+    )
+    assert resolved.status_code == 200
+
+    stats = await auth_client.get("/api/v1/dashboard/stats")
+    body = stats.json()
+    assert body["open_incidents"] == 0
+    assert body["mttr_seconds"] is not None and body["mttr_seconds"] >= 0
+
+
 # --- Team invites, API keys & alert channels (V2.3) ------------------------------
 async def _register_extra_client(email: str, org_name: str) -> AsyncClient:
     """A second authenticated client (different user/org) for RBAC tests."""

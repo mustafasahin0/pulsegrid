@@ -4,12 +4,14 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  CheckCheck,
   ChevronDown,
   Gauge,
   Loader2,
   Plus,
   RefreshCw,
   Timer,
+  TimerReset,
   Trash2,
 } from "lucide-react";
 
@@ -25,7 +27,14 @@ import {
 } from "@/components/modal";
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
-import type { MeResponse, Monitor, MonitorStats } from "@/lib/types";
+import { parseIso } from "@/lib/time";
+import type {
+  DashboardStats,
+  MaintenanceWindow,
+  MeResponse,
+  Monitor,
+  MonitorStats,
+} from "@/lib/types";
 
 function fmtDateTime(iso: string | null): string {
   if (!iso) return "never";
@@ -35,6 +44,18 @@ function fmtDateTime(iso: string | null): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+/** MTTA/MTTR formatting: 45s / 3m 20s / 1.5h / — when no data yet. */
+function fmtSeconds(seconds: number | null): string {
+  if (seconds === null) return "—";
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  if (seconds < 3600) {
+    const m = Math.floor(seconds / 60);
+    const s = Math.round(seconds % 60);
+    return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  }
+  return `${(seconds / 3600).toFixed(1)}h`;
 }
 
 const EMPTY_FORM = {
@@ -66,6 +87,8 @@ export default function DashboardPage() {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [stats, setStats] = useState<Record<number, MonitorStats>>({});
   const [openIncidents, setOpenIncidents] = useState(0);
+  const [orgStats, setOrgStats] = useState<DashboardStats | null>(null);
+  const [windows, setWindows] = useState<MaintenanceWindow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -81,13 +104,18 @@ export default function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [meResp, monitorList, incidents] = await Promise.all([
-        api.me(),
-        api.listMonitors(),
-        api.listIncidents(),
-      ]);
+      const [meResp, monitorList, incidents, statsResp, windowList] =
+        await Promise.all([
+          api.me(),
+          api.listMonitors(),
+          api.listIncidents(),
+          api.dashboardStats(),
+          api.listMaintenanceWindows(),
+        ]);
       setMe(meResp);
       setMonitors(monitorList);
+      setOrgStats(statsResp);
+      setWindows(windowList);
       setOpenIncidents(
         incidents.filter((i) => i.status !== "resolved").length
       );
@@ -255,6 +283,15 @@ export default function DashboardPage() {
       ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
       : null;
 
+  // V3.2: maintenance windows active right now (per-monitor or org-wide).
+  const nowMs = Date.now();
+  const activeWindows = windows.filter(
+    (w) =>
+      parseIso(w.starts_at).getTime() <= nowMs && nowMs <= parseIso(w.ends_at).getTime()
+  );
+  const inMaintenance = (m: Monitor) =>
+    activeWindows.some((w) => w.monitor_id === null || w.monitor_id === m.id);
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -297,7 +334,7 @@ export default function DashboardPage() {
       ) : null}
 
       {/* KPI cards */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           label="Overall Uptime (24h)"
           value={overallUptime !== null ? `${overallUptime}%` : "—"}
@@ -329,6 +366,20 @@ export default function DashboardPage() {
           sub={openIncidents > 0 ? "needs attention" : "all clear"}
           icon={AlertTriangle}
           accent={openIncidents > 0 ? "text-rose-400" : "text-emerald-400"}
+        />
+        <KpiCard
+          label="MTTA"
+          value={fmtSeconds(orgStats?.mtta_seconds ?? null)}
+          sub="mean time to acknowledge"
+          icon={CheckCheck}
+          accent="text-sky-400"
+        />
+        <KpiCard
+          label="MTTR"
+          value={fmtSeconds(orgStats?.mttr_seconds ?? null)}
+          sub="mean time to resolve"
+          icon={TimerReset}
+          accent="text-emerald-400"
         />
         <KpiCard
           label="Degraded"
@@ -389,6 +440,14 @@ export default function DashboardPage() {
                           {!m.is_active ? (
                             <span className="ml-2 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] uppercase text-zinc-500">
                               paused
+                            </span>
+                          ) : null}
+                          {inMaintenance(m) ? (
+                            <span
+                              className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] uppercase text-amber-400"
+                              title="Under an active maintenance window — incidents are suppressed"
+                            >
+                              maint
                             </span>
                           ) : null}
                         </p>
