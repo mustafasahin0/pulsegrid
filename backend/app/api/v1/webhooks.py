@@ -3,7 +3,7 @@ import hashlib
 import hmac
 import json
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -120,7 +120,7 @@ async def test_webhook(
     payload = {
         "event": "webhook.test",
         "org": org.slug,
-        "sent_at": datetime.now(timezone.utc).isoformat(),
+        "sent_at": datetime.now(UTC).isoformat(),
         "message": "PulseGrid test delivery",
     }
     body = json.dumps(payload, separators=(",", ":"), default=str)

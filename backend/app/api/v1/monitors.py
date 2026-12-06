@@ -1,5 +1,5 @@
 """Monitor CRUD, check-now, history and stats."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
 from app.core.database import get_db
+from app.core.events import publish_org_event
 from app.models import CheckResult, Monitor, Organization
 from app.schemas import (
     CheckResultRead,
@@ -16,7 +17,7 @@ from app.schemas import (
     MonitorStats,
     MonitorUpdateRequest,
 )
-from app.worker import apply_check_result, execute_check
+from app.worker import apply_check_result, dispatch_alerts, execute_check
 
 router = APIRouter(prefix="/monitors", tags=["monitors"])
 
@@ -30,6 +31,35 @@ async def _get_org_monitor(
     return monitor
 
 
+async def _attach_latest_ssl_days(
+    db: AsyncSession, monitors: list[Monitor]
+) -> list[Monitor]:
+    """Stamp each monitor with ``ssl_expiry_days`` from its latest check.
+
+    The attribute is response-only (not a mapped column); MonitorRead picks
+    it up via from_attributes. One query covers the whole list.
+    """
+    if not monitors:
+        return monitors
+    ids = [m.id for m in monitors]
+    latest_ids = (
+        select(func.max(CheckResult.id))
+        .where(CheckResult.monitor_id.in_(ids))
+        .group_by(CheckResult.monitor_id)
+    )
+    rows = (
+        await db.execute(
+            select(CheckResult.monitor_id, CheckResult.ssl_expiry_days).where(
+                CheckResult.id.in_(latest_ids)
+            )
+        )
+    ).all()
+    latest = {monitor_id: days for monitor_id, days in rows}
+    for monitor in monitors:
+        monitor.ssl_expiry_days = latest.get(monitor.id)
+    return monitors
+
+
 @router.get("", response_model=list[MonitorRead])
 async def list_monitors(
     org: Organization = Depends(get_current_org),
@@ -38,7 +68,7 @@ async def list_monitors(
     result = await db.scalars(
         select(Monitor).where(Monitor.org_id == org.id).order_by(Monitor.id)
     )
-    return list(result.all())
+    return await _attach_latest_ssl_days(db, list(result.all()))
 
 
 @router.post(
@@ -62,7 +92,7 @@ async def create_monitor(
     monitor = Monitor(org_id=org.id, **body.model_dump())
     db.add(monitor)
     await db.commit()
-    return monitor
+    return (await _attach_latest_ssl_days(db, [monitor]))[0]
 
 
 @router.get("/{monitor_id}", response_model=MonitorRead)
@@ -71,7 +101,8 @@ async def get_monitor(
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
 ) -> Monitor:
-    return await _get_org_monitor(db, org, monitor_id)
+    monitor = await _get_org_monitor(db, org, monitor_id)
+    return (await _attach_latest_ssl_days(db, [monitor]))[0]
 
 
 @router.patch("/{monitor_id}", response_model=MonitorRead)
@@ -86,7 +117,7 @@ async def update_monitor(
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(monitor, field, value)
     await db.commit()
-    return monitor
+    return (await _attach_latest_ssl_days(db, [monitor]))[0]
 
 
 @router.delete("/{monitor_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -112,8 +143,13 @@ async def check_now(
     monitor = await _get_org_monitor(db, org, monitor_id)
     async with httpx.AsyncClient() as client:
         result = await execute_check(client, monitor)
-    await apply_check_result(db, monitor, result)
+    events = await apply_check_result(db, monitor, result)
     await db.commit()
+    # Notify alert channels (Slack/email) on incident open/resolve transitions.
+    await dispatch_alerts(db, org.id, events)
+    # Stream the outcome to connected dashboards (no-op when Redis is down).
+    for event_name, payload in events.live_events:
+        await publish_org_event(org.id, event_name, payload)
     return result
 
 
@@ -141,7 +177,7 @@ async def monitor_stats(
     db: AsyncSession = Depends(get_db),
 ) -> MonitorStats:
     monitor = await _get_org_monitor(db, org, monitor_id)
-    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    since = datetime.now(UTC) - timedelta(hours=24)
     rows = (
         (
             await db.execute(

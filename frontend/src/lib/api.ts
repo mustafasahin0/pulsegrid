@@ -6,13 +6,19 @@
  * automatically as Bearer tokens.
  */
 import type {
+  AlertChannel,
+  AlertChannelType,
+  ApiKey,
+  ApiKeyCreated,
   CheckResult,
   Incident,
   IncidentUpdate,
   MeResponse,
   Monitor,
   MonitorStats,
+  OrgMembersResponse,
   Organization,
+  OrgInvite,
   StatusPage,
   TokenPair,
   WebhookEndpoint,
@@ -144,6 +150,8 @@ export const api = {
     timeout_ms?: number;
     expected_status?: number;
     keyword?: string | null;
+    monitor_type?: "http" | "tcp";
+    ssl_expiry_warn_days?: number | null;
     is_active?: boolean;
   }) =>
     request<Monitor>("/monitors", {
@@ -225,6 +233,51 @@ export const api = {
     request<void>(`/webhooks/${id}`, { method: "DELETE" }),
   testWebhook: (id: number) =>
     request<WebhookTestResult>(`/webhooks/${id}/test`, { method: "POST" }),
+
+  // Team: invites & members (V2.3)
+  listMembers: () => request<OrgMembersResponse>("/orgs/members"),
+  createInvite: (email: string, role: "admin" | "member" = "member") =>
+    request<OrgInvite>("/orgs/invites", {
+      method: "POST",
+      body: JSON.stringify({ email, role }),
+    }),
+  acceptInvite: (payload: {
+    token: string;
+    password?: string;
+    name?: string;
+  }) =>
+    request<TokenPair>("/auth/accept-invite", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // API keys (V2.3)
+  listApiKeys: () => request<ApiKey[]>("/api-keys"),
+  createApiKey: (name: string) =>
+    request<ApiKeyCreated>("/api-keys", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  deleteApiKey: (id: number) =>
+    request<void>(`/api-keys/${id}`, { method: "DELETE" }),
+
+  // Alert channels (V2.3)
+  listAlertChannels: () => request<AlertChannel[]>("/alert-channels"),
+  createAlertChannel: (
+    type: AlertChannelType,
+    config: Record<string, unknown>
+  ) =>
+    request<AlertChannel>("/alert-channels", {
+      method: "POST",
+      body: JSON.stringify({ type, config }),
+    }),
+  patchAlertChannel: (id: number, payload: { is_active?: boolean }) =>
+    request<AlertChannel>(`/alert-channels/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteAlertChannel: (id: number) =>
+    request<void>(`/alert-channels/${id}`, { method: "DELETE" }),
 
   // Public status page (no auth)
   statusPage: (slug: string) => request<StatusPage>(`/status/${slug}`),

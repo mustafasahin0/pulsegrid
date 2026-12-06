@@ -1,19 +1,27 @@
-"""Shared FastAPI dependencies: current user, current org/membership, roles."""
+"""Shared FastAPI dependencies: current user, current org/membership, roles.
+
+Authentication accepts either a JWT Bearer token (``Authorization: Bearer
+...``) or an org-scoped API key (``X-API-Key: pg_live_...``). API keys act
+with the organization's privileges, resolved through the org's first
+membership (the owner, for orgs created via registration).
+"""
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 
 import jwt
 from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import APIKeyHeader, OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import decode_token
-from app.models import Membership, Organization, User
+from app.core.security import decode_token, hash_api_key
+from app.models import ApiKey, Membership, Organization, User
 
 oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl="/api/v1/auth/login", auto_error=False
 )
+api_key_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 CredentialsException = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -22,26 +30,73 @@ CredentialsException = HTTPException(
 )
 
 
-async def get_current_user(
-    token: str | None = Depends(oauth2_scheme),
-    db: AsyncSession = Depends(get_db),
-) -> User:
-    if not token:
-        raise CredentialsException
+async def _user_for_jwt(token: str, db: AsyncSession) -> User:
     try:
         payload = decode_token(token)
     except jwt.PyJWTError:
-        raise CredentialsException
+        raise CredentialsException from None
     if payload.get("type") != "access":
         raise CredentialsException
     try:
         user_id = int(payload["sub"])
     except (KeyError, ValueError):
-        raise CredentialsException
+        raise CredentialsException from None
     user = await db.get(User, user_id)
     if user is None:
         raise CredentialsException
     return user
+
+
+async def _user_for_api_key(raw_key: str, db: AsyncSession) -> User:
+    """Resolve an X-API-Key header to the user acting for its organization."""
+    key = await db.scalar(
+        select(ApiKey).where(ApiKey.hashed_key == hash_api_key(raw_key))
+    )
+    if key is None:
+        raise CredentialsException
+    membership = await db.scalar(
+        select(Membership)
+        .where(Membership.org_id == key.org_id)
+        .order_by(Membership.id)
+    )
+    if membership is None:
+        raise CredentialsException
+    user = await db.get(User, membership.user_id)
+    if user is None:
+        raise CredentialsException
+    # Best-effort usage tracking; never block the request on it.
+    key.last_used_at = datetime.now(UTC)
+    await db.commit()
+    return user
+
+
+async def get_current_user(
+    token: str | None = Depends(oauth2_scheme),
+    api_key: str | None = Depends(api_key_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    if api_key:
+        return await _user_for_api_key(api_key, db)
+    if not token:
+        raise CredentialsException
+    return await _user_for_jwt(token, db)
+
+
+async def get_current_user_optional(
+    token: str | None = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> User | None:
+    """Like get_current_user but returns None instead of raising.
+
+    Used by POST /auth/accept-invite, which serves both new users (no
+    credentials) and existing ones (Bearer token).
+    """
+    if not token:
+        return None
+    try:
+        return await _user_for_jwt(token, db)
+    except HTTPException:
+        return None
 
 
 async def get_current_membership(

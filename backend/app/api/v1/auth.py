@@ -1,12 +1,17 @@
-"""Authentication endpoints: register, login, refresh, me."""
+"""Authentication endpoints: register, login, refresh, me, accept-invite."""
 import re
+from datetime import UTC, datetime
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_current_membership
+from app.api.deps import (
+    get_current_membership,
+    get_current_user,
+    get_current_user_optional,
+)
 from app.core.database import get_db
 from app.core.security import (
     create_access_token,
@@ -15,8 +20,9 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
-from app.models import Membership, Organization, User
+from app.models import Membership, Organization, OrgInvite, User
 from app.schemas import (
+    AcceptInviteRequest,
     LoginRequest,
     MeResponse,
     OrgRead,
@@ -104,7 +110,7 @@ async def refresh(body: RefreshRequest) -> TokenPair:
     except jwt.PyJWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
-        )
+        ) from None
     if payload.get("type") != "refresh":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
@@ -127,4 +133,79 @@ async def me(
         user=UserRead.model_validate(user),
         organization=OrgRead.model_validate(org),
         role=membership.role,
+    )
+
+
+@router.post("/accept-invite", response_model=TokenPair)
+async def accept_invite(
+    body: AcceptInviteRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+) -> TokenPair:
+    """Accept an org invite.
+
+    New users post ``token`` + ``password`` (plus optional ``name``) to create
+    their account and join in one step. Existing users call this endpoint with
+    a Bearer token instead; their email must match the invite.
+    """
+    invite = await db.scalar(select(OrgInvite).where(OrgInvite.token == body.token))
+    if invite is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invite not found")
+    if invite.accepted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE, detail="Invite already accepted"
+        )
+    expires_at = invite.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at < datetime.now(UTC):
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE, detail="Invite has expired"
+        )
+
+    if user is None:
+        # New-user path: require a password to create the account.
+        if not body.password:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Provide a password to create an account, "
+                "or sign in and retry to join an existing account",
+            )
+        existing = await db.scalar(
+            select(User).where(User.email == invite.email)
+        )
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email already registered — sign in, then accept the invite",
+            )
+        user = User(
+            email=invite.email,
+            hashed_password=hash_password(body.password),
+            full_name=body.name or "",
+        )
+        db.add(user)
+        await db.flush()
+    else:
+        # Existing-user path: the signed-in account must match the invite.
+        if user.email.lower() != invite.email.lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This invite was sent to a different email address",
+            )
+
+    already = await db.scalar(
+        select(Membership).where(
+            Membership.user_id == user.id, Membership.org_id == invite.org_id
+        )
+    )
+    if already is None:
+        db.add(Membership(user_id=user.id, org_id=invite.org_id, role=invite.role))
+
+    invite.accepted_at = datetime.now(UTC)
+    await db.commit()
+
+    return TokenPair(
+        access_token=create_access_token(user.id),
+        refresh_token=create_refresh_token(user.id),
     )

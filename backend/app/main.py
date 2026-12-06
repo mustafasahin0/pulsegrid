@@ -1,6 +1,7 @@
 """PulseGrid FastAPI application entrypoint.
 
-Exposes /api/v1 REST API plus /api/health, /api/ready and /api/metrics.
+Exposes the /api/v1 REST API, the /api/ws realtime WebSocket stream and
+/api/health, /api/ready /api/metrics ops endpoints.
 """
 import logging
 from contextlib import asynccontextmanager
@@ -13,8 +14,10 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 
 from app.api.v1 import api_router
+from app.api.ws import router as ws_router
 from app.core.config import settings
 from app.core.database import engine
+from app.core.ratelimit import RateLimitMiddleware
 from app.seed import seed_demo_data
 
 logger = logging.getLogger("pulsegrid.api")
@@ -42,6 +45,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Rate limiting for /api/v1/auth/* (V2.4). Registered BEFORE CORS so CORS
+# stays the outermost middleware and 429 responses still carry CORS headers.
+# Redis-backed fixed-window counters; fails open when Redis is unavailable.
+app.add_middleware(RateLimitMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # tightened per-tenant in production deployments
@@ -51,6 +59,8 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix="/api/v1")
+# Realtime WebSocket stream — absolute path /api/ws, no versioned prefix.
+app.include_router(ws_router)
 
 
 @app.get("/api/health", tags=["ops"])

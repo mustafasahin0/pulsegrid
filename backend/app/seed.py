@@ -6,7 +6,7 @@ incident with timeline updates. Deterministic (fixed RNG seed).
 """
 import logging
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 
@@ -79,7 +79,7 @@ async def seed_demo_data() -> bool:
             return False
 
         rng = random.Random(42)
-        now = datetime.now(timezone.utc).replace(microsecond=0)
+        now = datetime.now(UTC).replace(microsecond=0)
 
         org = Organization(
             name="Acme Cloud",

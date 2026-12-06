@@ -3,12 +3,19 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  Bell,
+  Check,
+  Copy,
   ExternalLink,
   KeyRound,
   Loader2,
+  Mail,
+  MessageSquare,
   Plus,
   Send,
   Trash2,
+  UserPlus,
+  Users,
   Webhook,
 } from "lucide-react";
 
@@ -21,7 +28,12 @@ import {
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
 import type {
+  AlertChannel,
+  AlertChannelType,
+  ApiKeyCreated,
   MeResponse,
+  OrgInvite,
+  OrgMembersResponse,
   WebhookEndpoint,
   WebhookTestResult,
 } from "@/lib/types";
@@ -37,12 +49,37 @@ const PLANS = [
   },
 ] as const;
 
+type Tab = "general" | "team" | "keys" | "alerts";
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: "general", label: "General" },
+  { id: "team", label: "Team" },
+  { id: "keys", label: "API Keys" },
+  { id: "alerts", label: "Alert Channels" },
+];
+
+function fmtDate(value: string | null): string {
+  if (!value) return "—";
+  try {
+    return new Date(value).toLocaleString();
+  } catch {
+    return value;
+  }
+}
+
 export default function SettingsPage() {
+  const [tab, setTab] = useState<Tab>("general");
   const [me, setMe] = useState<MeResponse | null>(null);
   const [webhooks, setWebhooks] = useState<WebhookEndpoint[]>([]);
+  const [members, setMembers] = useState<OrgMembersResponse | null>(null);
+  const [apiKeys, setApiKeys] = useState<
+    { id: number; name: string; key_prefix: string; last_used_at: string | null; created_at: string }[]
+  >([]);
+  const [channels, setChannels] = useState<AlertChannel[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   // Org form
   const [orgName, setOrgName] = useState("");
@@ -57,14 +94,44 @@ export default function SettingsPage() {
   >({});
   const [testingId, setTestingId] = useState<number | null>(null);
 
+  // Team: invite form + copy-once banner
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<"admin" | "member">("member");
+  const [inviting, setInviting] = useState(false);
+  const [newInvite, setNewInvite] = useState<OrgInvite | null>(null);
+
+  // API keys: create form + copy-once banner
+  const [showAddKey, setShowAddKey] = useState(false);
+  const [keyName, setKeyName] = useState("");
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [newKey, setNewKey] = useState<ApiKeyCreated | null>(null);
+
+  // Alert channels: create modal
+  const [showAddChannel, setShowAddChannel] = useState(false);
+  const [channelType, setChannelType] = useState<AlertChannelType>("slack");
+  const [channelWebhookUrl, setChannelWebhookUrl] = useState("");
+  const [channelEmails, setChannelEmails] = useState("");
+  const [creatingChannel, setCreatingChannel] = useState(false);
+
+  const isWriter = me?.role === "owner" || me?.role === "admin";
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [meResp, hooks] = await Promise.all([api.me(), api.listWebhooks()]);
+      const [meResp, hooks, memberResp, keys, channelList] = await Promise.all([
+        api.me(),
+        api.listWebhooks(),
+        api.listMembers(),
+        api.listApiKeys(),
+        api.listAlertChannels(),
+      ]);
       setMe(meResp);
       setOrgName(meResp.organization.name);
       setWebhooks(hooks);
+      setMembers(memberResp);
+      setApiKeys(keys);
+      setChannels(channelList);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -75,6 +142,16 @@ export default function SettingsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard unavailable (e.g. insecure origin) — user can copy manually.
+    }
+  }
 
   async function saveOrg(e: React.FormEvent) {
     e.preventDefault();
@@ -168,6 +245,110 @@ export default function SettingsPage() {
     }
   }
 
+  // --- Team -------------------------------------------------------------------------
+  async function sendInvite(e: React.FormEvent) {
+    e.preventDefault();
+    setInviting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const invite = await api.createInvite(inviteEmail, inviteRole);
+      setNewInvite(invite);
+      setInviteEmail("");
+      setInviteRole("member");
+      setMembers(await api.listMembers());
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  // --- API keys -----------------------------------------------------------------------
+  async function createApiKey(e: React.FormEvent) {
+    e.preventDefault();
+    setCreatingKey(true);
+    setError(null);
+    try {
+      const created = await api.createApiKey(keyName);
+      setNewKey(created);
+      setShowAddKey(false);
+      setKeyName("");
+      setApiKeys(await api.listApiKeys());
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCreatingKey(false);
+    }
+  }
+
+  async function removeApiKey(id: number, name: string) {
+    if (!window.confirm(`Delete API key "${name}"?`)) return;
+    try {
+      await api.deleteApiKey(id);
+      setApiKeys(await api.listApiKeys());
+      setNotice("API key deleted.");
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  // --- Alert channels -------------------------------------------------------------------
+  async function createChannel(e: React.FormEvent) {
+    e.preventDefault();
+    setCreatingChannel(true);
+    setError(null);
+    try {
+      const config =
+        channelType === "slack"
+          ? { webhook_url: channelWebhookUrl }
+          : {
+              emails: channelEmails
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean),
+            };
+      await api.createAlertChannel(channelType, config);
+      setShowAddChannel(false);
+      setChannelWebhookUrl("");
+      setChannelEmails("");
+      setChannels(await api.listAlertChannels());
+      setNotice("Alert channel created.");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCreatingChannel(false);
+    }
+  }
+
+  async function toggleChannel(channel: AlertChannel) {
+    try {
+      await api.patchAlertChannel(channel.id, { is_active: !channel.is_active });
+      setChannels(await api.listAlertChannels());
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  async function removeChannel(channel: AlertChannel) {
+    if (!window.confirm("Delete this alert channel?")) return;
+    try {
+      await api.deleteAlertChannel(channel.id);
+      setChannels(await api.listAlertChannels());
+      setNotice("Alert channel deleted.");
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  function channelSummary(channel: AlertChannel): string {
+    if (channel.type === "slack") {
+      return String(channel.config.webhook_url ?? "");
+    }
+    const emails = channel.config.emails;
+    return Array.isArray(emails) ? emails.join(", ") : "";
+  }
+
   if (loading && !me) {
     return (
       <div className="flex items-center justify-center py-24">
@@ -181,8 +362,25 @@ export default function SettingsPage() {
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
         <p className="mt-0.5 text-sm text-zinc-500">
-          Organization, plan, and integrations.
+          Organization, plan, integrations, team and alerting.
         </p>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-1 rounded-lg border border-zinc-800 bg-zinc-900 p-1">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition ${
+              tab === t.id
+                ? "bg-zinc-800 text-zinc-100"
+                : "text-zinc-500 hover:text-zinc-300"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
 
       {error ? (
@@ -196,172 +394,503 @@ export default function SettingsPage() {
         </p>
       ) : null}
 
-      {/* Organization */}
-      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
-        <h2 className="text-sm font-semibold">Organization</h2>
-        <form onSubmit={saveOrg} className="mt-4 space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className={labelCls} htmlFor="org-name">
-                Name
-              </label>
-              <input
-                id="org-name"
-                value={orgName}
-                onChange={(e) => setOrgName(e.target.value)}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className={labelCls}>Status page</label>
-              {me ? (
-                <Link
-                  href={`/status/${me.organization.slug}`}
-                  target="_blank"
-                  className="mt-2 inline-flex items-center gap-1.5 text-sm text-emerald-400 hover:text-emerald-300"
-                >
-                  /status/{me.organization.slug}
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </Link>
-              ) : null}
-            </div>
-          </div>
-          <div className="flex justify-end">
-            <button type="submit" disabled={savingOrg} className={primaryBtnCls}>
-              {savingOrg ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Save
-            </button>
-          </div>
-        </form>
-      </section>
-
-      {/* Plan */}
-      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
-        <h2 className="text-sm font-semibold">Plan</h2>
-        <p className="mt-1 text-xs text-zinc-500">
-          Changing your plan updates your monitor quota.
-        </p>
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          {PLANS.map((p) => {
-            const active = me?.organization.plan === p.id;
-            return (
-              <button
-                key={p.id}
-                onClick={() => void changePlan(p.id)}
-                className={`rounded-lg border p-4 text-left transition ${
-                  active
-                    ? "border-emerald-500/50 bg-emerald-500/5"
-                    : "border-zinc-800 hover:border-zinc-700"
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <p className="text-sm font-semibold">{p.label}</p>
-                  {active ? (
-                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium uppercase text-emerald-400">
-                      current
-                    </span>
+      {tab === "general" ? (
+        <>
+          {/* Organization */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+            <h2 className="text-sm font-semibold">Organization</h2>
+            <form onSubmit={saveOrg} className="mt-4 space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="org-name">
+                    Name
+                  </label>
+                  <input
+                    id="org-name"
+                    value={orgName}
+                    onChange={(e) => setOrgName(e.target.value)}
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Status page</label>
+                  {me ? (
+                    <Link
+                      href={`/status/${me.organization.slug}`}
+                      target="_blank"
+                      className="mt-2 inline-flex items-center gap-1.5 text-sm text-emerald-400 hover:text-emerald-300"
+                    >
+                      /status/{me.organization.slug}
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </Link>
                   ) : null}
                 </div>
-                <p className="mt-1 text-xs text-zinc-500">{p.blurb}</p>
-                <p className="mt-2 text-xs text-zinc-400">
-                  {p.quota} monitors max
-                </p>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+              </div>
+              <div className="flex justify-end">
+                <button type="submit" disabled={savingOrg} className={primaryBtnCls}>
+                  {savingOrg ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  Save
+                </button>
+              </div>
+            </form>
+          </section>
 
-      {/* Webhooks */}
-      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold">Webhooks</h2>
+          {/* Plan */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+            <h2 className="text-sm font-semibold">Plan</h2>
             <p className="mt-1 text-xs text-zinc-500">
-              Events are signed with HMAC-SHA256 in the{" "}
-              <code className="rounded bg-zinc-800 px-1 py-0.5 text-[11px]">
-                X-PulseGrid-Signature
-              </code>{" "}
-              header.
+              Changing your plan updates your monitor quota.
             </p>
-          </div>
-          <button
-            onClick={() => setShowAddWebhook(true)}
-            className={secondaryBtnCls}
-          >
-            <Plus className="h-4 w-4" />
-            Add webhook
-          </button>
-        </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+              {PLANS.map((p) => {
+                const active = me?.organization.plan === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => void changePlan(p.id)}
+                    className={`rounded-lg border p-4 text-left transition ${
+                      active
+                        ? "border-emerald-500/50 bg-emerald-500/5"
+                        : "border-zinc-800 hover:border-zinc-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <p className="text-sm font-semibold">{p.label}</p>
+                      {active ? (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium uppercase text-emerald-400">
+                          current
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="mt-1 text-xs text-zinc-500">{p.blurb}</p>
+                    <p className="mt-2 text-xs text-zinc-400">
+                      {p.quota} monitors max
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
 
-        <div className="mt-4 space-y-2">
-          {webhooks.length === 0 ? (
-            <p className="py-6 text-center text-sm text-zinc-600">
-              No webhooks configured.
-            </p>
-          ) : (
-            webhooks.map((wh) => (
-              <div
-                key={wh.id}
-                className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4"
+          {/* Webhooks */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-semibold">Webhooks</h2>
+                <p className="mt-1 text-xs text-zinc-500">
+                  Events are signed with HMAC-SHA256 in the{" "}
+                  <code className="rounded bg-zinc-800 px-1 py-0.5 text-[11px]">
+                    X-PulseGrid-Signature
+                  </code>{" "}
+                  header.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowAddWebhook(true)}
+                className={secondaryBtnCls}
               >
-                <div className="flex items-center gap-3">
-                  <Webhook className="h-4 w-4 shrink-0 text-zinc-500" />
+                <Plus className="h-4 w-4" />
+                Add webhook
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2">
+              {webhooks.length === 0 ? (
+                <p className="py-6 text-center text-sm text-zinc-600">
+                  No webhooks configured.
+                </p>
+              ) : (
+                webhooks.map((wh) => (
+                  <div
+                    key={wh.id}
+                    className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4"
+                  >
+                    <div className="flex items-center gap-3">
+                      <Webhook className="h-4 w-4 shrink-0 text-zinc-500" />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm text-zinc-200">{wh.url}</p>
+                        <p className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-600">
+                          <KeyRound className="h-3 w-3" />
+                          secret: {wh.secret_hint}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => void toggleWebhook(wh)}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                          wh.is_active
+                            ? "border-emerald-500/40 text-emerald-400"
+                            : "border-zinc-700 text-zinc-500"
+                        }`}
+                      >
+                        {wh.is_active ? "Active" : "Paused"}
+                      </button>
+                      <button
+                        onClick={() => void sendTest(wh)}
+                        disabled={testingId === wh.id}
+                        className="rounded-lg border border-zinc-700 p-1.5 text-zinc-400 transition hover:border-emerald-500/50 hover:text-emerald-400 disabled:opacity-50"
+                        title="Send test event"
+                      >
+                        {testingId === wh.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <button
+                        onClick={() => void removeWebhook(wh)}
+                        className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
+                        title="Delete webhook"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {testResults[wh.id] ? (
+                      <p
+                        className={`mt-3 rounded-lg px-3 py-2 text-xs ${
+                          testResults[wh.id].delivered
+                            ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                            : "border border-rose-500/30 bg-rose-500/10 text-rose-400"
+                        }`}
+                      >
+                        {testResults[wh.id].delivered
+                          ? `Test delivered (HTTP ${testResults[wh.id].status_code}).`
+                          : `Test failed: ${testResults[wh.id].error ?? "unknown error"}`}
+                      </p>
+                    ) : null}
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </>
+      ) : null}
+
+      {tab === "team" ? (
+        <>
+          {/* Members */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-zinc-500" />
+              <h2 className="text-sm font-semibold">Members</h2>
+            </div>
+            <div className="mt-4 space-y-2">
+              {(members?.members ?? []).map((m) => (
+                <div
+                  key={m.id}
+                  className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3"
+                >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm text-zinc-200">{wh.url}</p>
-                    <p className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-600">
-                      <KeyRound className="h-3 w-3" />
-                      secret: {wh.secret_hint}
+                    <p className="truncate text-sm text-zinc-200">
+                      {m.full_name || m.email}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-zinc-600">
+                      {m.email} · joined {fmtDate(m.joined_at)}
                     </p>
                   </div>
-                  <button
-                    onClick={() => void toggleWebhook(wh)}
-                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                      wh.is_active
-                        ? "border-emerald-500/40 text-emerald-400"
-                        : "border-zinc-700 text-zinc-500"
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
+                      m.role === "owner"
+                        ? "bg-emerald-500/15 text-emerald-400"
+                        : m.role === "admin"
+                          ? "bg-sky-500/15 text-sky-400"
+                          : "bg-zinc-800 text-zinc-400"
                     }`}
                   >
-                    {wh.is_active ? "Active" : "Paused"}
-                  </button>
-                  <button
-                    onClick={() => void sendTest(wh)}
-                    disabled={testingId === wh.id}
-                    className="rounded-lg border border-zinc-700 p-1.5 text-zinc-400 transition hover:border-emerald-500/50 hover:text-emerald-400 disabled:opacity-50"
-                    title="Send test event"
-                  >
-                    {testingId === wh.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Send className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  <button
-                    onClick={() => void removeWebhook(wh)}
-                    className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
-                    title="Delete webhook"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    {m.role}
+                  </span>
                 </div>
-                {testResults[wh.id] ? (
-                  <p
-                    className={`mt-3 rounded-lg px-3 py-2 text-xs ${
-                      testResults[wh.id].delivered
-                        ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                        : "border border-rose-500/30 bg-rose-500/10 text-rose-400"
-                    }`}
+              ))}
+            </div>
+          </section>
+
+          {/* Pending invites */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+            <div className="flex items-center gap-2">
+              <UserPlus className="h-4 w-4 text-zinc-500" />
+              <h2 className="text-sm font-semibold">Pending invites</h2>
+            </div>
+            <div className="mt-4 space-y-2">
+              {(members?.pending_invites ?? []).length === 0 ? (
+                <p className="py-4 text-center text-sm text-zinc-600">
+                  No pending invites.
+                </p>
+              ) : (
+                (members?.pending_invites ?? []).map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3"
                   >
-                    {testResults[wh.id].delivered
-                      ? `Test delivered (HTTP ${testResults[wh.id].status_code}).`
-                      : `Test failed: ${testResults[wh.id].error ?? "unknown error"}`}
-                  </p>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm text-zinc-200">{inv.email}</p>
+                      <p className="mt-0.5 text-[11px] text-zinc-600">
+                        expires {fmtDate(inv.expires_at)}
+                      </p>
+                    </div>
+                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium uppercase text-zinc-400">
+                      {inv.role}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {isWriter ? (
+              <>
+                {/* Copy-once invite banner */}
+                {newInvite ? (
+                  <div className="mt-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
+                    <p className="text-sm font-medium text-emerald-300">
+                      Invite created for {newInvite.email}
+                    </p>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Share this token — it works like a magic link and expires in
+                      7 days.
+                    </p>
+                    <div className="mt-3 flex items-center gap-2">
+                      <code className="min-w-0 flex-1 truncate rounded bg-zinc-950 px-2 py-1.5 text-xs text-zinc-300">
+                        {newInvite.token}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(newInvite.token)}
+                        className="rounded-lg border border-emerald-500/40 p-1.5 text-emerald-400 transition hover:bg-emerald-500/10"
+                        title="Copy invite token"
+                      >
+                        {copied ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewInvite(null)}
+                        className="text-xs text-zinc-500 hover:text-zinc-300"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
                 ) : null}
+
+                <form onSubmit={sendInvite} className="mt-4 flex flex-wrap items-end gap-3">
+                  <div className="min-w-0 flex-1">
+                    <label className={labelCls} htmlFor="invite-email">
+                      Invite by email
+                    </label>
+                    <input
+                      id="invite-email"
+                      required
+                      type="email"
+                      value={inviteEmail}
+                      onChange={(e) => setInviteEmail(e.target.value)}
+                      placeholder="teammate@company.com"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls} htmlFor="invite-role">
+                      Role
+                    </label>
+                    <select
+                      id="invite-role"
+                      value={inviteRole}
+                      onChange={(e) =>
+                        setInviteRole(e.target.value as "admin" | "member")
+                      }
+                      className={inputCls}
+                    >
+                      <option value="member">Member</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  </div>
+                  <button type="submit" disabled={inviting} className={primaryBtnCls}>
+                    {inviting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <UserPlus className="h-4 w-4" />
+                    )}
+                    Invite
+                  </button>
+                </form>
+              </>
+            ) : (
+              <p className="mt-4 text-xs text-zinc-600">
+                Only owners and admins can invite teammates.
+              </p>
+            )}
+          </section>
+        </>
+      ) : null}
+
+      {tab === "keys" ? (
+        <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold">API Keys</h2>
+              <p className="mt-1 text-xs text-zinc-500">
+                Authenticate requests with the{" "}
+                <code className="rounded bg-zinc-800 px-1 py-0.5 text-[11px]">
+                  X-API-Key
+                </code>{" "}
+                header. Keys are scoped to this organization.
+              </p>
+            </div>
+            {isWriter ? (
+              <button
+                onClick={() => setShowAddKey(true)}
+                className={secondaryBtnCls}
+              >
+                <Plus className="h-4 w-4" />
+                New key
+              </button>
+            ) : null}
+          </div>
+
+          {/* Copy-once banner for a newly created key */}
+          {newKey ? (
+            <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4">
+              <p className="text-sm font-medium text-amber-300">
+                Key “{newKey.name}” created — copy it now
+              </p>
+              <p className="mt-1 text-xs text-zinc-400">
+                This is the only time the full key is shown. Store it in your
+                secret manager.
+              </p>
+              <div className="mt-3 flex items-center gap-2">
+                <code className="min-w-0 flex-1 truncate rounded bg-zinc-950 px-2 py-1.5 text-xs text-zinc-300">
+                  {newKey.key}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void copyText(newKey.key)}
+                  className="rounded-lg border border-amber-500/40 p-1.5 text-amber-400 transition hover:bg-amber-500/10"
+                  title="Copy API key"
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewKey(null)}
+                  className="text-xs text-zinc-500 hover:text-zinc-300"
+                >
+                  Dismiss
+                </button>
               </div>
-            ))
-          )}
-        </div>
-      </section>
+            </div>
+          ) : null}
+
+          <div className="mt-4 space-y-2">
+            {apiKeys.length === 0 ? (
+              <p className="py-6 text-center text-sm text-zinc-600">
+                No API keys yet.
+              </p>
+            ) : (
+              apiKeys.map((k) => (
+                <div
+                  key={k.id}
+                  className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4"
+                >
+                  <KeyRound className="h-4 w-4 shrink-0 text-zinc-500" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm text-zinc-200">{k.name}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-zinc-600">
+                      {k.key_prefix}… · created {fmtDate(k.created_at)} · last
+                      used {fmtDate(k.last_used_at)}
+                    </p>
+                  </div>
+                  {isWriter ? (
+                    <button
+                      onClick={() => void removeApiKey(k.id, k.name)}
+                      className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
+                      title="Delete key"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      ) : null}
+
+      {tab === "alerts" ? (
+        <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold">Alert Channels</h2>
+              <p className="mt-1 text-xs text-zinc-500">
+                Incident open/resolve notifications are delivered to Slack
+                webhooks and email recipients.
+              </p>
+            </div>
+            {isWriter ? (
+              <button
+                onClick={() => setShowAddChannel(true)}
+                className={secondaryBtnCls}
+              >
+                <Plus className="h-4 w-4" />
+                Add channel
+              </button>
+            ) : null}
+          </div>
+
+          <div className="mt-4 space-y-2">
+            {channels.length === 0 ? (
+              <p className="py-6 text-center text-sm text-zinc-600">
+                No alert channels configured.
+              </p>
+            ) : (
+              channels.map((ch) => (
+                <div
+                  key={ch.id}
+                  className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4"
+                >
+                  {ch.type === "slack" ? (
+                    <MessageSquare className="h-4 w-4 shrink-0 text-zinc-500" />
+                  ) : (
+                    <Mail className="h-4 w-4 shrink-0 text-zinc-500" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm text-zinc-200">
+                      {channelSummary(ch) || (ch.type === "slack" ? "Slack" : "Email")}
+                    </p>
+                    <p className="mt-0.5 text-[11px] uppercase text-zinc-600">
+                      {ch.type}
+                    </p>
+                  </div>
+                  {isWriter ? (
+                    <>
+                      <button
+                        onClick={() => void toggleChannel(ch)}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                          ch.is_active
+                            ? "border-emerald-500/40 text-emerald-400"
+                            : "border-zinc-700 text-zinc-500"
+                        }`}
+                      >
+                        {ch.is_active ? "Active" : "Paused"}
+                      </button>
+                      <button
+                        onClick={() => void removeChannel(ch)}
+                        className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
+                        title="Delete channel"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      ) : null}
 
       {/* Add webhook modal */}
       {showAddWebhook ? (
@@ -396,6 +925,141 @@ export default function SettingsPage() {
               <button type="submit" disabled={webhookBusy} className={primaryBtnCls}>
                 {webhookBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                 Create webhook
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+
+      {/* New API key modal */}
+      {showAddKey ? (
+        <Modal title="New API Key" onClose={() => setShowAddKey(false)}>
+          <form onSubmit={createApiKey} className="space-y-4">
+            <div>
+              <label className={labelCls} htmlFor="key-name">
+                Key name
+              </label>
+              <input
+                id="key-name"
+                required
+                value={keyName}
+                onChange={(e) => setKeyName(e.target.value)}
+                placeholder="CI pipeline"
+                className={inputCls}
+              />
+            </div>
+            <p className="text-xs text-zinc-500">
+              The raw key is shown exactly once. Only its SHA-256 hash is stored.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddKey(false)}
+                className={secondaryBtnCls}
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={creatingKey} className={primaryBtnCls}>
+                {creatingKey ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : null}
+                Generate key
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+
+      {/* New alert channel modal */}
+      {showAddChannel ? (
+        <Modal
+          title="Add Alert Channel"
+          onClose={() => setShowAddChannel(false)}
+        >
+          <form onSubmit={createChannel} className="space-y-4">
+            <div>
+              <label className={labelCls}>Type</label>
+              <div className="mt-1 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setChannelType("slack")}
+                  className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition ${
+                    channelType === "slack"
+                      ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
+                      : "border-zinc-800 text-zinc-400 hover:border-zinc-700"
+                  }`}
+                >
+                  <MessageSquare className="h-4 w-4" />
+                  Slack
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChannelType("email")}
+                  className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition ${
+                    channelType === "email"
+                      ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
+                      : "border-zinc-800 text-zinc-400 hover:border-zinc-700"
+                  }`}
+                >
+                  <Mail className="h-4 w-4" />
+                  Email
+                </button>
+              </div>
+            </div>
+
+            {channelType === "slack" ? (
+              <div>
+                <label className={labelCls} htmlFor="ch-webhook">
+                  Incoming webhook URL
+                </label>
+                <input
+                  id="ch-webhook"
+                  required
+                  type="url"
+                  value={channelWebhookUrl}
+                  onChange={(e) => setChannelWebhookUrl(e.target.value)}
+                  placeholder="https://hooks.slack.com/services/…"
+                  className={inputCls}
+                />
+              </div>
+            ) : (
+              <div>
+                <label className={labelCls} htmlFor="ch-emails">
+                  Recipient emails (comma-separated)
+                </label>
+                <input
+                  id="ch-emails"
+                  required
+                  value={channelEmails}
+                  onChange={(e) => setChannelEmails(e.target.value)}
+                  placeholder="oncall@company.com, sahs@company.com"
+                  className={inputCls}
+                />
+              </div>
+            )}
+
+            <p className="text-xs text-zinc-500">
+              <Bell className="mr-1 inline h-3 w-3" />
+              Sent when an incident is opened or resolved. Email delivery falls
+              back to server logs until SMTP is configured.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddChannel(false)}
+                className={secondaryBtnCls}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingChannel}
+                className={primaryBtnCls}
+              >
+                {creatingChannel ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : null}
+                Create channel
               </button>
             </div>
           </form>

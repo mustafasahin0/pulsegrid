@@ -5,6 +5,9 @@ import os
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 os.environ["SECRET_KEY"] = "test-secret-key-0123456789abcdef0123456789abcdef"
 os.environ["SEED_DEMO_DATA"] = "false"
+# Point Redis at a dead port: realtime paths must fail fast and degrade
+# gracefully (tests run without Redis; WS streaming tests fake the pubsub).
+os.environ["REDIS_URL"] = "redis://127.0.0.1:1/0"
 
 import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402

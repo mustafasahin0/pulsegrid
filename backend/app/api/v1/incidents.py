@@ -1,5 +1,6 @@
 """Incident management: list, create, update status, timeline updates."""
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -15,10 +16,48 @@ from app.schemas import (
     IncidentUpdateRead,
     IncidentUpdateRequest,
 )
+from app.worker import CheckEvents, dispatch_alerts
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
 RESOLVED = "resolved"
+
+
+async def _dispatch_incident_event(
+    db: AsyncSession,
+    org: Organization,
+    incident: Incident,
+    event_name: str,
+) -> None:
+    """Send an incident open/resolve event to the org's alert channels.
+
+    Builds the same event shape the worker emits so Slack/email alerts read
+    identically whether the incident came from a check or a manual action.
+    """
+    monitor = await db.get(Monitor, incident.monitor_id)
+    monitor_payload = (
+        {
+            "id": monitor.id,
+            "name": monitor.name,
+            "url": monitor.url,
+            "method": monitor.method,
+        }
+        if monitor
+        else {"id": incident.monitor_id, "name": "?", "url": "?", "method": "?"}
+    )
+    payload: dict[str, Any] = {
+        "event": event_name,
+        "incident": {
+            "id": incident.id,
+            "title": incident.title,
+            "severity": incident.severity,
+            "status": incident.status,
+            "monitor": monitor_payload,
+        },
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
+    events = CheckEvents(webhook_events=[(event_name, payload)])
+    await dispatch_alerts(db, org.id, events)
 
 
 async def _get_org_incident(
@@ -76,6 +115,7 @@ async def create_incident(
         )
     )
     await db.commit()
+    await _dispatch_incident_event(db, org, incident, "incident.opened")
     return incident
 
 
@@ -97,11 +137,12 @@ async def patch_incident(
     db: AsyncSession = Depends(get_db),
 ) -> Incident:
     incident = await _get_org_incident(db, org, incident_id)
+    was_resolved = incident.status == RESOLVED
     data = body.model_dump(exclude_unset=True)
     for field, value in data.items():
         setattr(incident, field, value)
     if incident.status == RESOLVED and incident.resolved_at is None:
-        incident.resolved_at = datetime.now(timezone.utc)
+        incident.resolved_at = datetime.now(UTC)
     elif incident.status != RESOLVED:
         incident.resolved_at = None
     db.add(
@@ -112,6 +153,8 @@ async def patch_incident(
         )
     )
     await db.commit()
+    if incident.status == RESOLVED and not was_resolved:
+        await _dispatch_incident_event(db, org, incident, "incident.resolved")
     return incident
 
 

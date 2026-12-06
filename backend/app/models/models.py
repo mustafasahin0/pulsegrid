@@ -100,6 +100,12 @@ class Monitor(Base):
         Integer, default=200, server_default="200"
     )
     keyword: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    monitor_type: Mapped[str] = mapped_column(
+        String(8), default="http", server_default="http"
+    )  # http | tcp
+    ssl_expiry_warn_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=14, server_default="14"
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
@@ -133,6 +139,7 @@ class CheckResult(Base):
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ssl_expiry_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     checked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
@@ -202,6 +209,80 @@ class WebhookEndpoint(Base):
     )
     url: Mapped[str] = mapped_column(String(2048))
     secret: Mapped[str] = mapped_column(String(128))
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class OrgInvite(Base):
+    """Email invite for a user to join an organization with a given role.
+
+    The token is the shareable secret (returned once, in the invite payload);
+    acceptance is single-use and time-boxed via ``expires_at``.
+    """
+
+    __tablename__ = "org_invites"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    role: Mapped[str] = mapped_column(
+        String(20), default="member", server_default="member"
+    )  # admin | member (owners cannot be invited)
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class ApiKey(Base):
+    """Org-scoped API key (X-API-Key header auth).
+
+    Only the SHA-256 hash is stored; the raw ``pg_live_...`` key is shown
+    exactly once at creation. ``key_prefix`` is a non-secret display hint.
+    """
+
+    __tablename__ = "api_keys"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    key_prefix: Mapped[str] = mapped_column(String(32), index=True)
+    hashed_key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class AlertChannel(Base):
+    """Outbound alert destination (Slack incoming webhook or email).
+
+    ``config_json`` holds the type-specific config as a JSON object:
+    slack -> {"webhook_url": ...}; email -> {"emails": [...]}.
+    """
+
+    __tablename__ = "alert_channels"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    type: Mapped[str] = mapped_column(String(10))  # slack | email
+    config_json: Mapped[str] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )

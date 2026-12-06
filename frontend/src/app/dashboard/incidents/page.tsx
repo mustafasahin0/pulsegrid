@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Loader2,
@@ -20,6 +20,7 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
 import type {
   Incident,
@@ -107,6 +108,50 @@ export default function IncidentsPage() {
       cancelled = true;
     };
   }, [selectedId, incidents]);
+
+  // Realtime updates: incidents opened/resolved by monitors appear and
+  // resolve in place; the timeline effect above refetches on incidents
+  // change, so auto-resolution notes show up without a reload.
+  const orgIdRef = useRef(0);
+  const handleEvent = useCallback((event: OrgEvent) => {
+    if (event.event === "connected") {
+      orgIdRef.current = event.org_id;
+      return;
+    }
+    if (event.event === "incident.opened") {
+      const body = event.incident;
+      setIncidents((prev) => {
+        if (prev.some((i) => i.id === body.id)) return prev;
+        const fresh: Incident = {
+          id: body.id,
+          org_id: orgIdRef.current,
+          monitor_id: body.monitor.id,
+          title: body.title,
+          severity: body.severity,
+          status: body.status,
+          started_at: event.timestamp,
+          resolved_at: null,
+          created_at: event.timestamp,
+        };
+        return [fresh, ...prev];
+      });
+    } else if (event.event === "incident.resolved") {
+      const { id } = event.incident;
+      setIncidents((prev) =>
+        prev.map((i) =>
+          i.id === id
+            ? {
+                ...i,
+                status: "resolved" as IncidentStatus,
+                resolved_at: event.timestamp,
+              }
+            : i
+        )
+      );
+    }
+  }, []);
+
+  useOrgEvents({ onEvent: handleEvent });
 
   function monitorName(monitorId: number): string {
     return monitors.find((m) => m.id === monitorId)?.name ?? `#${monitorId}`;

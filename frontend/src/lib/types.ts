@@ -27,6 +27,8 @@ export interface TokenPair {
   token_type: string;
 }
 
+export type MonitorType = "http" | "tcp";
+
 export interface Monitor {
   id: number;
   org_id: number;
@@ -37,11 +39,15 @@ export interface Monitor {
   timeout_ms: number;
   expected_status: number;
   keyword: string | null;
+  monitor_type: MonitorType;
+  ssl_expiry_warn_days: number | null;
   is_active: boolean;
   last_status: string | null;
   last_latency_ms: number | null;
   last_checked_at: string | null;
   created_at: string;
+  /** Days until the TLS certificate expires, from the latest check. */
+  ssl_expiry_days: number | null;
 }
 
 export interface CheckResult {
@@ -51,6 +57,7 @@ export interface CheckResult {
   latency_ms: number | null;
   status_code: number | null;
   error_message: string | null;
+  ssl_expiry_days: number | null;
   checked_at: string;
 }
 
@@ -90,6 +97,59 @@ export interface IncidentUpdate {
   message: string;
   is_public: boolean;
   status: string;
+  created_at: string;
+}
+
+// --- Team: invites & members (V2.3) ---------------------------------------------
+export interface OrgInvite {
+  id: number;
+  org_id: number;
+  email: string;
+  role: "admin" | "member";
+  token: string;
+  expires_at: string;
+  accepted_at: string | null;
+  created_at: string;
+}
+
+export interface OrgMember {
+  id: number;
+  email: string;
+  full_name: string;
+  role: string;
+  joined_at: string | null;
+}
+
+export interface OrgMembersResponse {
+  members: OrgMember[];
+  pending_invites: OrgInvite[];
+}
+
+// --- API keys (V2.3) ----------------------------------------------------------------
+export interface ApiKey {
+  id: number;
+  org_id: number;
+  name: string;
+  key_prefix: string;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+/** Creation response — carries the raw key exactly once. */
+export interface ApiKeyCreated extends ApiKey {
+  key: string;
+}
+
+// --- Alert channels (V2.3) -------------------------------------------------------------
+export type AlertChannelType = "slack" | "email";
+
+export interface AlertChannel {
+  id: number;
+  org_id: number;
+  type: AlertChannelType;
+  /** Slack: { webhook_url }; Email: { emails: string[] }. */
+  config: Record<string, unknown>;
+  is_active: boolean;
   created_at: string;
 }
 

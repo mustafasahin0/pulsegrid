@@ -1,7 +1,7 @@
 """Password hashing (bcrypt), JWT access/refresh tokens, API key helpers."""
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import bcrypt
@@ -28,7 +28,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 # --- JWT ----------------------------------------------------------------------
 def _create_token(user_id: int, token_type: str, expires_delta: timedelta) -> str:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload: dict[str, Any] = {
         "sub": str(user_id),
         "type": token_type,
@@ -56,9 +56,12 @@ def decode_token(token: str) -> dict[str, Any]:
 
 
 # --- API keys -----------------------------------------------------------------
+API_KEY_PREFIX = "pg_live_"
+
+
 def generate_api_key() -> str:
     """Generate an org-scoped API key (display once; store the hash)."""
-    return f"pg_{secrets.token_urlsafe(32)}"
+    return f"{API_KEY_PREFIX}{secrets.token_urlsafe(32)}"
 
 
 def hash_api_key(api_key: str) -> str:

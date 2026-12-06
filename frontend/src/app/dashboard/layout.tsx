@@ -13,6 +13,7 @@ import {
   Settings,
 } from "lucide-react";
 
+import { useOrgEvents } from "@/hooks/useOrgEvents";
 import { api, clearTokens, errorMessage, isAuthenticated } from "@/lib/api";
 import type { MeResponse } from "@/lib/types";
 
@@ -31,6 +32,7 @@ export default function DashboardLayout({
   const pathname = usePathname();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [ready, setReady] = useState(false);
+  const { connected } = useOrgEvents();
 
   useEffect(() => {
     if (!isAuthenticated()) {
@@ -107,6 +109,19 @@ export default function DashboardLayout({
             </Link>
           ) : null}
         </nav>
+
+        {connected ? (
+          <div
+            className="mx-3 mb-2 flex items-center gap-1.5 px-3 text-[11px] font-medium text-emerald-400"
+            title="Realtime event stream connected"
+          >
+            <span className="relative flex h-1.5 w-1.5">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            </span>
+            Live
+          </div>
+        ) : null}
 
         <div className="border-t border-zinc-800 p-3">
           {me ? (

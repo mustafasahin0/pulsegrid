@@ -1,5 +1,5 @@
 """Public (no-auth) status page payload for a tenant slug."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, or_, select
@@ -32,7 +32,7 @@ async def public_status_page(
         )
     ).all()
 
-    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    since = datetime.now(UTC) - timedelta(hours=24)
     uptime_rows = (
         await db.execute(
             select(CheckResult.monitor_id, CheckResult.status, func.count())
@@ -56,7 +56,7 @@ async def public_status_page(
     ).unique().all()
 
     # Open incidents plus anything resolved in the last 7 days.
-    resolved_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    resolved_cutoff = datetime.now(UTC) - timedelta(days=7)
     incident_rows = (
         await db.execute(
             select(Incident, Monitor.name)
@@ -110,7 +110,7 @@ async def public_status_page(
     return StatusPageResponse(
         org_name=org.name,
         org_slug=org.slug,
-        generated_at=datetime.now(timezone.utc),
+        generated_at=datetime.now(UTC),
         monitors=[
             StatusMonitor(
                 id=m.id,

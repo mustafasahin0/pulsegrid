@@ -1,5 +1,19 @@
 """API tests against in-memory SQLite: health, auth, monitors, incidents,
-webhooks, orgs and the public status page."""
+webhooks, orgs, the public status page, the realtime WebSocket stream, TCP
+monitor checks, SSL certificate expiry warnings, team invites, API keys and
+alert channel dispatch."""
+import asyncio
+import json
+import socket
+import threading
+from datetime import UTC, datetime, timedelta
+
+from httpx import ASGITransport, AsyncClient
+from starlette.testclient import TestClient
+
+from app import worker
+from app.core import events as events_mod
+from app.main import app
 from tests.conftest import REGISTER_PAYLOAD
 
 
@@ -319,7 +333,7 @@ async def test_webhook_crud_and_test(auth_client):
 # --- Public status page ----------------------------------------------------------------
 async def test_public_status_page(auth_client):
     await _create_monitor(auth_client)
-    await auth_client.post(f"/api/v1/monitors/1/check-now")
+    await auth_client.post("/api/v1/monitors/1/check-now")
 
     resp = await auth_client.get("/api/v1/status/test-org")
     assert resp.status_code == 200
@@ -336,3 +350,663 @@ async def test_public_status_page(auth_client):
 async def test_public_status_page_unknown_slug(client):
     resp = await client.get("/api/v1/status/does-not-exist")
     assert resp.status_code == 404
+
+
+# --- Realtime WebSocket (/api/ws) ---------------------------------------------------
+class FakePubSub:
+    """Minimal stand-in for redis.asyncio PubSub (tests run without Redis)."""
+
+    def __init__(self, messages: list[dict]):
+        self._messages = list(messages)
+        self.subscribed: list[str] = []
+
+    async def subscribe(self, *channels: str) -> None:
+        self.subscribed.extend(channels)
+
+    async def get_message(self, ignore_subscribe_messages: bool = False, timeout=None):
+        if self._messages:
+            return self._messages.pop(0)
+        await asyncio.sleep(3600)  # block like a real pubsub until cancelled
+        return None
+
+    async def unsubscribe(self, *channels: str) -> None:
+        pass
+
+    async def aclose(self) -> None:
+        pass
+
+
+def _receive_close(ws) -> dict:
+    msg = ws.receive()
+    assert msg["type"] == "websocket.close"
+    return msg
+
+
+async def test_ws_missing_token_rejected_1008(client):
+    with TestClient(app).websocket_connect("/api/ws") as ws:
+        assert _receive_close(ws)["code"] == 1008
+
+
+async def test_ws_invalid_token_rejected_1008(client):
+    with TestClient(app).websocket_connect("/api/ws?token=not-a-jwt") as ws:
+        assert _receive_close(ws)["code"] == 1008
+
+
+async def test_ws_refresh_token_rejected_1008(client):
+    resp = await client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
+    assert resp.status_code == 201
+    refresh = resp.json()["refresh_token"]
+    with TestClient(app).websocket_connect(f"/api/ws?token={refresh}") as ws:
+        assert _receive_close(ws)["code"] == 1008
+
+
+async def test_ws_streams_org_events(client, monkeypatch):
+    resp = await client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
+    assert resp.status_code == 201
+    token = resp.json()["access_token"]
+
+    payload = {
+        "event": "check.completed",
+        "monitor": {
+            "id": 1,
+            "name": "Website",
+            "url": "https://example.com",
+            "method": "GET",
+        },
+        "status": "up",
+        "latency_ms": 42,
+        "status_code": 200,
+        "error": None,
+        "timestamp": "2026-12-06T00:00:00+00:00",
+    }
+    fake = FakePubSub(
+        [{"type": "message", "channel": "org:1:events", "data": json.dumps(payload)}]
+    )
+    monkeypatch.setattr(events_mod, "create_pubsub", lambda: fake)
+
+    with TestClient(app).websocket_connect(f"/api/ws?token={token}") as ws:
+        assert ws.receive_json() == {"event": "connected", "org_id": 1}
+        assert ws.receive_json() == payload
+
+    assert fake.subscribed == ["org:1:events"]
+
+
+async def test_publish_event_degrades_without_redis():
+    # conftest points REDIS_URL at a dead port: publishing must not raise.
+    assert (
+        await events_mod.publish_org_event(
+            1, "check.completed", {"event": "check.completed"}
+        )
+        is False
+    )
+    # Non-live events are filtered out before Redis is touched.
+    assert await events_mod.publish_org_event(1, "check.status_changed", {}) is False
+
+
+# --- TCP monitors & SSL certificate expiry (V2.2) -----------------------------------
+def _start_tcp_listener():
+    """Bind a throwaway TCP listener on 127.0.0.1; returns (port, stop).
+
+    Accepted connections are closed immediately — the check only needs a
+    successful connect, not a protocol.
+    """
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(64)
+    stopping = threading.Event()
+
+    def _accept_loop():
+        while not stopping.is_set():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return  # server socket closed by stop()
+            conn.close()
+
+    thread = threading.Thread(target=_accept_loop, daemon=True)
+    thread.start()
+
+    def stop():
+        stopping.set()
+        srv.close()
+        thread.join(timeout=2)
+
+    return srv.getsockname()[1], stop
+
+
+def test_ssl_days_remaining_calculation():
+    now = datetime.now(UTC)
+    # Truncates toward zero: 5d1h -> 5, 12h -> 0, expired 2 days -> -2.
+    assert worker.ssl_days_remaining(now + timedelta(days=5, hours=1)) == 5
+    assert worker.ssl_days_remaining(now + timedelta(hours=12)) == 0
+    assert worker.ssl_days_remaining(now - timedelta(days=2)) == -2
+    # Naive datetimes are assumed UTC (margin absorbs the elapsed microseconds).
+    naive_now = datetime.now(UTC).replace(tzinfo=None)
+    assert worker.ssl_days_remaining(naive_now + timedelta(days=3, minutes=5)) == 3
+
+
+async def test_tcp_monitor_check_up(auth_client):
+    port, stop = _start_tcp_listener()
+    try:
+        created = await auth_client.post(
+            "/api/v1/monitors",
+            json={
+                "name": "Postgres",
+                "url": f"127.0.0.1:{port}",
+                "monitor_type": "tcp",
+            },
+        )
+        assert created.status_code == 201, created.text
+        monitor = created.json()
+        assert monitor["monitor_type"] == "tcp"
+        assert monitor["ssl_expiry_warn_days"] == 14  # default threshold
+
+        resp = await auth_client.post(f"/api/v1/monitors/{monitor['id']}/check-now")
+        assert resp.status_code == 200, resp.text
+        result = resp.json()
+        assert result["status"] == "up"
+        assert result["latency_ms"] is not None and result["latency_ms"] >= 0
+        assert result["status_code"] is None  # TCP checks have no HTTP status
+        assert result["ssl_expiry_days"] is None  # no TLS probe for tcp
+
+        listed = await auth_client.get("/api/v1/monitors")
+        match = [m for m in listed.json() if m["id"] == monitor["id"]][0]
+        assert match["monitor_type"] == "tcp"
+        assert match["ssl_expiry_days"] is None
+    finally:
+        stop()
+
+
+async def test_tcp_monitor_check_down_closed_port(auth_client):
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()  # nothing listens on that port anymore
+
+    created = await auth_client.post(
+        "/api/v1/monitors",
+        json={"name": "Closed", "url": f"127.0.0.1:{port}", "monitor_type": "tcp"},
+    )
+    assert created.status_code == 201
+    resp = await auth_client.post(f"/api/v1/monitors/{created.json()['id']}/check-now")
+    assert resp.status_code == 200
+    result = resp.json()
+    assert result["status"] == "down"
+    assert result["error_message"]
+
+
+async def test_tcp_monitor_invalid_target_rejected(auth_client):
+    # The create/update schema validates host:port up front.
+    resp = await auth_client.post(
+        "/api/v1/monitors",
+        json={"name": "Bad", "url": "not-a-target", "monitor_type": "tcp"},
+    )
+    assert resp.status_code == 422
+    assert "host:port" in resp.text
+
+
+async def test_tcp_monitor_invalid_target_at_check_time(auth_client):
+    # Flipping an existing https monitor to tcp bypasses the create-time
+    # validation; the check itself must degrade gracefully instead.
+    created = await _create_monitor(
+        auth_client, name="BadTcp", url="https://example.com"
+    )
+    patched = await auth_client.patch(
+        f"/api/v1/monitors/{created['id']}", json={"monitor_type": "tcp"}
+    )
+    assert patched.status_code == 200
+    assert patched.json()["monitor_type"] == "tcp"
+
+    resp = await auth_client.post(f"/api/v1/monitors/{created['id']}/check-now")
+    assert resp.status_code == 200
+    result = resp.json()
+    assert result["status"] == "down"
+    assert "Invalid TCP target" in result["error_message"]
+
+
+async def test_ssl_expiry_warning_lifecycle(auth_client, monkeypatch):
+    state = {"days": 5}
+    monkeypatch.setattr(
+        worker, "tls_cert_expiry_days", lambda host, port, timeout: state["days"]
+    )
+
+    created = await _create_monitor(
+        auth_client, name="Secure Site", url="https://example.com"
+    )
+    monitor_id = created["id"]
+    assert created["monitor_type"] == "http"
+    assert created["ssl_expiry_warn_days"] == 14
+
+    async def _check():
+        resp = await auth_client.post(f"/api/v1/monitors/{monitor_id}/check-now")
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    async def _open_ssl_incidents():
+        resp = await auth_client.get("/api/v1/incidents")
+        assert resp.status_code == 200
+        return [
+            i
+            for i in resp.json()
+            if "SSL" in i["title"] and i["status"] != "resolved"
+        ]
+
+    result = await _check()
+    # The real GET to example.com may fail in the sandbox; the TLS probe is
+    # independent of the request outcome, so expiry is recorded either way.
+    assert result["status"] in ("up", "down")
+    assert result["ssl_expiry_days"] == 5
+
+    history = await auth_client.get(f"/api/v1/monitors/{monitor_id}/history")
+    assert history.status_code == 200
+    assert history.json()[0]["ssl_expiry_days"] == 5
+
+    # 5 days < 14-day threshold: a minor warning incident is opened...
+    opened = await _open_ssl_incidents()
+    assert len(opened) == 1
+    assert opened[0]["severity"] == "minor"
+    assert opened[0]["title"] == "Secure Site: SSL certificate expiring soon"
+
+    # ...and repeated checks below the threshold never duplicate it.
+    await _check()
+    assert len(await _open_ssl_incidents()) == 1
+
+    # Certificate renewed (30 days >= threshold): the warning auto-resolves.
+    state["days"] = 30
+    result = await _check()
+    assert result["ssl_expiry_days"] == 30
+    assert await _open_ssl_incidents() == []
+
+    resp = await auth_client.get("/api/v1/incidents")
+    ssl_incidents = [i for i in resp.json() if "SSL" in i["title"]]
+    assert len(ssl_incidents) == 1
+    assert ssl_incidents[0]["status"] == "resolved"
+    assert ssl_incidents[0]["resolved_at"] is not None
+
+
+# --- Team invites, API keys & alert channels (V2.3) ------------------------------
+async def _register_extra_client(email: str, org_name: str) -> AsyncClient:
+    """A second authenticated client (different user/org) for RBAC tests."""
+    ac = AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+    resp = await ac.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "supersecret1",
+            "full_name": "Other Owner",
+            "org_name": org_name,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    ac.headers["Authorization"] = f"Bearer {resp.json()['access_token']}"
+    return ac
+
+
+async def test_invite_rbac_and_accept_flow(auth_client):
+    # Owner invites a teammate.
+    resp = await auth_client.post(
+        "/api/v1/orgs/invites",
+        json={"email": "teammate@test.io", "role": "member"},
+    )
+    assert resp.status_code == 201, resp.text
+    invite = resp.json()
+    assert invite["token"]
+    assert invite["accepted_at"] is None
+    token = invite["token"]
+
+    # Existing user with a *different* email cannot accept the invite.
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as wrong_user:
+        reg = await wrong_user.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "wrong@test.io",
+                "password": "supersecret1",
+                "full_name": "Wrong User",
+            },
+        )
+        assert reg.status_code == 201
+        wrong_user.headers["Authorization"] = f"Bearer {reg.json()['access_token']}"
+        denied = await wrong_user.post(
+            "/api/v1/auth/accept-invite",
+            json={"token": token},
+        )
+        assert denied.status_code == 403
+
+    # New user accepts with token + password (no auth) -> joins org, gets tokens.
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as teammate:
+        accept = await teammate.post(
+            "/api/v1/auth/accept-invite",
+            json={
+                "token": token,
+                "password": "teammatepass1",
+                "name": "Teammate T",
+            },
+        )
+        assert accept.status_code == 200, accept.text
+        pair = accept.json()
+        assert pair["access_token"] and pair["refresh_token"]
+        teammate.headers["Authorization"] = f"Bearer {pair['access_token']}"
+
+        # The teammate now sees the org members (owner + themselves).
+        members = await teammate.get("/api/v1/orgs/members")
+        assert members.status_code == 200
+        body = members.json()
+        emails = {m["email"] for m in body["members"]}
+        assert "owner@test.io" in emails
+        assert "teammate@test.io" in emails
+        assert body["pending_invites"] == []  # invite was consumed
+
+        # A member cannot invite others.
+        forbidden = await teammate.post(
+            "/api/v1/orgs/invites", json={"email": "another@test.io"}
+        )
+        assert forbidden.status_code == 403
+
+    # Re-accepting the same token is gone.
+    replay = await auth_client.post(
+        "/api/v1/auth/accept-invite",
+        json={"token": token, "password": "teammatepass1"},
+    )
+    assert replay.status_code == 410
+
+    # Unknown token -> 404.
+    missing = await auth_client.post(
+        "/api/v1/auth/accept-invite",
+        json={"token": "nope", "password": "supersecret1"},
+    )
+    assert missing.status_code == 404
+
+    # Duplicate pending invite -> 409.
+    dup = await auth_client.post(
+        "/api/v1/orgs/invites", json={"email": "pending@test.io"}
+    )
+    assert dup.status_code == 201
+    dup2 = await auth_client.post(
+        "/api/v1/orgs/invites", json={"email": "pending@test.io"}
+    )
+    assert dup2.status_code == 409
+
+    # Inviting an email that's already a member -> 400.
+    already = await auth_client.post(
+        "/api/v1/orgs/invites", json={"email": "owner@test.io"}
+    )
+    assert already.status_code == 400
+
+    # "owner" is not an invitable role.
+    bad_role = await auth_client.post(
+        "/api/v1/orgs/invites", json={"email": "boss@test.io", "role": "owner"}
+    )
+    assert bad_role.status_code == 422
+
+    # Owner sees the pending invite in the members listing.
+    listing = await auth_client.get("/api/v1/orgs/members")
+    assert listing.status_code == 200
+    body = listing.json()
+    pending_emails = {i["email"] for i in body["pending_invites"]}
+    assert "pending@test.io" in pending_emails
+    assert len(body["members"]) == 2  # owner + teammate
+
+
+async def test_accept_invite_existing_user(auth_client):
+    """An existing user accepts an invite for their own email with Bearer auth."""
+    invite_resp = await auth_client.post(
+        "/api/v1/orgs/invites", json={"email": "owner@test.io", "role": "admin"}
+    )
+    # owner@test.io is already a member -> 400; use a fresh email instead.
+    assert invite_resp.status_code == 400
+
+    invite_resp = await auth_client.post(
+        "/api/v1/orgs/invites", json={"email": "veteran@test.io", "role": "admin"}
+    )
+    assert invite_resp.status_code == 201
+    token = invite_resp.json()["token"]
+
+    veteran = await _register_extra_client("veteran@test.io", "Veteran Org")
+    try:
+        accept = await veteran.post(
+            "/api/v1/auth/accept-invite", json={"token": token}
+        )
+        assert accept.status_code == 200, accept.text
+        # Veteran now has two memberships; /auth/me still resolves their first.
+        me = await veteran.get("/api/v1/auth/me")
+        assert me.status_code == 200
+
+        # The owner's member list now includes the veteran as admin.
+        listing = await auth_client.get("/api/v1/orgs/members")
+        emails = {m["email"]: m["role"] for m in listing.json()["members"]}
+        assert emails.get("veteran@test.io") == "admin"
+    finally:
+        await veteran.aclose()
+
+
+async def test_api_key_crud_and_x_api_key_auth(auth_client):
+    # Create: raw key returned exactly once, with the pg_live_ prefix.
+    created = await auth_client.post("/api/v1/api-keys", json={"name": "CI key"})
+    assert created.status_code == 201, created.text
+    body = created.json()
+    raw_key = body["key"]
+    assert raw_key.startswith("pg_live_")
+    assert body["name"] == "CI key"
+    assert "hashed_key" not in body
+
+    # List: only the prefix hint, never the hash or the raw key.
+    listed = await auth_client.get("/api/v1/api-keys")
+    assert listed.status_code == 200
+    entries = listed.json()
+    assert len(entries) == 1
+    assert entries[0]["key_prefix"] and raw_key.startswith(entries[0]["key_prefix"])
+    assert entries[0]["last_used_at"] is None
+    assert "hashed_key" not in entries[0] and "key" not in entries[0]
+
+    # Authenticated request with X-API-Key only (no Bearer) works.
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as keyed:
+        keyed.headers["X-API-Key"] = raw_key
+        monitors = await keyed.get("/api/v1/monitors")
+        assert monitors.status_code == 200
+
+        # last_used_at is stamped after use.
+        after = await auth_client.get("/api/v1/api-keys")
+        assert after.json()[0]["last_used_at"] is not None
+
+        # Invalid key -> 401.
+        keyed.headers["X-API-Key"] = "pg_live_totally-invalid"
+        bad = await keyed.get("/api/v1/monitors")
+        assert bad.status_code == 401
+
+    # Delete -> 204, and the key stops working.
+    deleted = await auth_client.delete(f"/api/v1/api-keys/{body['id']}")
+    assert deleted.status_code == 204
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as keyed:
+        keyed.headers["X-API-Key"] = raw_key
+        gone = await keyed.get("/api/v1/monitors")
+        assert gone.status_code == 401
+
+    # Deleting a missing key -> 404.
+    missing = await auth_client.delete("/api/v1/api-keys/99999")
+    assert missing.status_code == 404
+
+
+async def test_slack_alert_payload_format():
+    payload = {
+        "event": "incident.opened",
+        "incident": {
+            "id": 7,
+            "title": "API is down",
+            "severity": "critical",
+            "status": "investigating",
+            "monitor": {"id": 3, "name": "API Prod"},
+        },
+    }
+    msg = worker.build_slack_payload("incident.opened", payload)
+    assert msg["text"] == (
+        "[PulseGrid] Incident OPENED: API is down "
+        "(severity: critical, monitor: API Prod)"
+    )
+    resolved = worker.build_slack_payload("incident.resolved", payload)
+    assert resolved["text"].startswith("[PulseGrid] Incident RESOLVED:")
+    assert "API Prod" in resolved["text"]
+
+
+async def test_alert_dispatch_on_incident_lifecycle(auth_client, monkeypatch):
+    # Capture Slack deliveries instead of hitting the network.
+    sent: list[tuple[str, dict]] = []
+
+    async def fake_send(url, payload):
+        sent.append((url, payload))
+        return True
+
+    monkeypatch.setattr(worker, "send_slack_alert", fake_send)
+
+    # Configure a Slack channel (and an email channel for the log-only path).
+    slack = await auth_client.post(
+        "/api/v1/alert-channels",
+        json={
+            "type": "slack",
+            "config": {"webhook_url": "https://hooks.slack.com/services/TEST"},
+        },
+    )
+    assert slack.status_code == 201, slack.text
+    email = await auth_client.post(
+        "/api/v1/alert-channels",
+        json={"type": "email", "config": {"emails": ["oncall@test.io"]}},
+    )
+    assert email.status_code == 201
+
+    # Invalid channel configs are rejected.
+    bad = await auth_client.post(
+        "/api/v1/alert-channels",
+        json={"type": "slack", "config": {"webhook_url": "http://insecure"}},
+    )
+    assert bad.status_code == 422
+
+    # A monitor going down opens an incident -> Slack alert dispatched.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()  # nothing listens -> deterministic DOWN
+    monitor = await auth_client.post(
+        "/api/v1/monitors",
+        json={"name": "Alerted DB", "url": f"127.0.0.1:{port}", "monitor_type": "tcp"},
+    )
+    assert monitor.status_code == 201
+    checked = await auth_client.post(
+        f"/api/v1/monitors/{monitor.json()['id']}/check-now"
+    )
+    assert checked.status_code == 200
+    assert checked.json()["status"] == "down"
+
+    assert len(sent) == 1
+    url, msg = sent[0]
+    assert url == "https://hooks.slack.com/services/TEST"
+    assert "OPENED" in msg["text"]
+    assert "Alerted DB" in msg["text"]
+
+    # Manually resolving the incident dispatches a RESOLVED alert too.
+    incidents = await auth_client.get("/api/v1/incidents")
+    incident_id = incidents.json()[0]["id"]
+    resolved = await auth_client.patch(
+        f"/api/v1/incidents/{incident_id}", json={"status": "resolved"}
+    )
+    assert resolved.status_code == 200
+    assert len(sent) == 2
+    assert "RESOLVED" in sent[1][1]["text"]
+
+    # Deactivating the channel silences further alerts.
+    patched = await auth_client.patch(
+        f"/api/v1/alert-channels/{slack.json()['id']}", json={"is_active": False}
+    )
+    assert patched.status_code == 200
+    reopened = await auth_client.post(
+        "/api/v1/incidents",
+        json={"monitor_id": monitor.json()["id"], "title": "Quiet incident"},
+    )
+    assert reopened.status_code == 201
+    assert len(sent) == 2  # no new dispatch
+
+    # Delete the channel; listing reflects it.
+    deleted = await auth_client.delete(
+        f"/api/v1/alert-channels/{slack.json()['id']}"
+    )
+    assert deleted.status_code == 204
+    remaining = await auth_client.get("/api/v1/alert-channels")
+    assert len(remaining.json()) == 1
+    assert remaining.json()[0]["type"] == "email"
+
+
+# --- V2.4: rate limiting on /api/v1/auth/* ----------------------------------
+async def test_auth_rate_limit_enforced_with_in_memory_counter(monkeypatch, client):
+    from app.core import ratelimit
+
+    # Swap the Redis-backed limiter for an in-memory counter with a small
+    # limit, so enforcement is verified deterministically without Redis.
+    monkeypatch.setattr(
+        ratelimit,
+        "_limiter",
+        ratelimit.InMemoryRateLimiter(limit=3, window_seconds=60),
+    )
+
+    payload = {"email": "nobody@test.io", "password": "wrongpass"}
+
+    async def probe(headers=None):
+        return await client.post(
+            "/api/v1/auth/login", json=payload, headers=headers
+        )
+
+    # The first `limit` requests pass through to the route (unknown user → 401).
+    for _ in range(3):
+        resp = await probe()
+        assert resp.status_code == 401
+
+    # Beyond the limit: 429 with a Retry-After header, rejected at the
+    # middleware before the route runs.
+    blocked = await probe()
+    assert blocked.status_code == 429
+    retry_after = int(blocked.headers["retry-after"])
+    assert 1 <= retry_after <= 60
+
+    # A different client IP (via X-Forwarded-For) gets its own window.
+    other_ip = await probe(headers={"X-Forwarded-For": "203.0.113.9"})
+    assert other_ip.status_code == 401
+
+    # The original IP is still blocked within the same window.
+    still_blocked = await probe()
+    assert still_blocked.status_code == 429
+
+
+async def test_rate_limit_fails_open_when_counter_backend_errors(monkeypatch, client):
+    from app.core import ratelimit
+
+    class BrokenLimiter:
+        async def hit(self, key: str) -> tuple[bool, int]:
+            raise RuntimeError("counter backend unavailable")
+
+    monkeypatch.setattr(ratelimit, "_limiter", BrokenLimiter())
+
+    resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "nobody@test.io", "password": "wrongpass"},
+    )
+    # The middleware fails open: the request is processed, not rejected.
+    assert resp.status_code == 401
+
+
+async def test_redis_rate_limiter_fails_open_without_redis():
+    from app.core.ratelimit import RedisRateLimiter
+
+    limiter = RedisRateLimiter(
+        limit=1, window_seconds=60, redis_url="redis://127.0.0.1:1/0"
+    )
+    # Dead port: every hit must degrade to "allow" instead of raising, and
+    # the circuit breaker must keep subsequent requests cheap.
+    for _ in range(3):
+        allowed, retry_after = await limiter.hit("auth:203.0.113.1")
+        assert allowed is True
+        assert retry_after == 0

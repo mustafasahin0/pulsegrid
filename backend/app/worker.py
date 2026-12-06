@@ -1,24 +1,37 @@
 """Async synthetic monitoring worker.
 
 Run via `python -m app.worker`. Polls due monitors with httpx.AsyncClient,
-persists CheckResults, auto-opens/resolves Incidents on failure/recovery and
-fires HMAC-SHA256 signed webhooks on status transitions.
+persists CheckResults, auto-opens/resolves Incidents on failure/recovery,
+fires HMAC-SHA256 signed webhooks on status transitions and publishes live
+events to Redis for connected dashboards.
+
+Monitor types: ``http`` monitors run an HTTP(S) request (https targets also
+get a best-effort TLS certificate expiry probe); ``tcp`` monitors just
+attempt a socket connection to their host:port target.
 """
 import asyncio
 import hashlib
 import hmac
 import json
 import logging
+import smtplib
+import socket
+import ssl
 import time
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from app.core.events import publish_org_event
 from app.models import (
+    AlertChannel,
     CheckResult,
     Incident,
     IncidentUpdate,
@@ -32,8 +45,119 @@ logger = logging.getLogger("pulsegrid.worker")
 WorkerEvent = tuple[str, dict[str, Any]]
 
 
-async def execute_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResult:
-    """Perform one HTTP check against a monitor; never raises."""
+@dataclass
+class CheckEvents:
+    """Events produced while processing a single check result.
+
+    ``webhook_events`` are delivered to org webhooks; ``live_events`` are
+    published to the org's realtime Redis channel (``org:{org_id}:events``)
+    for connected dashboard clients.
+    """
+
+    webhook_events: list[WorkerEvent] = field(default_factory=list)
+    live_events: list[WorkerEvent] = field(default_factory=list)
+
+
+def ssl_days_remaining(not_after: datetime) -> int:
+    """Whole days until *not_after*; negative (truncated toward zero) once
+    the certificate has expired."""
+    if not_after.tzinfo is None:
+        not_after = not_after.replace(tzinfo=UTC)
+    delta_seconds = (not_after - datetime.now(UTC)).total_seconds()
+    return int(delta_seconds / 86400)
+
+
+def tls_cert_expiry_days(host: str, port: int, timeout: float) -> int | None:
+    """Return days until the peer TLS certificate expires, or None.
+
+    Blocking (DNS + TCP + TLS handshake) — run via ``asyncio.to_thread``.
+    Certificate *validation* is deliberately disabled: we only need the
+    notAfter date, not trust, so self-signed and expired certs still yield
+    a reading instead of failing the probe.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as raw:
+            with context.wrap_socket(raw, server_hostname=host) as tls:
+                cert = tls.getpeercert(binary_form=False)
+    except Exception:  # noqa: BLE001 — best-effort probe; never fails a check
+        return None
+    if not cert or "notAfter" not in cert:
+        return None
+    for fmt in ("%b %d %H:%M:%S %Y %Z", "%b %d %H:%M:%S %Y"):
+        try:
+            not_after = datetime.strptime(cert["notAfter"], fmt)
+        except ValueError:
+            continue
+        return ssl_days_remaining(not_after)
+    return None
+
+
+def _https_target(url: str) -> tuple[str, int] | None:
+    """Extract (host, port) from an https URL; None for anything else."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or not parsed.hostname:
+        return None
+    try:
+        port = parsed.port or 443
+    except ValueError:  # malformed port in the URL
+        return None
+    return parsed.hostname, port
+
+
+async def _tcp_check(monitor: Monitor) -> CheckResult:
+    """TCP connect check against a host:port target; never raises."""
+    started = time.perf_counter()
+    timeout = max(monitor.timeout_ms, 100) / 1000.0
+    host, _, port_str = monitor.url.rpartition(":")
+    try:
+        port = int(port_str)
+        if not host or not 0 < port <= 65535:
+            raise ValueError("port out of range")
+    except ValueError:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=None,
+            status_code=None,
+            error_message=(
+                f"Invalid TCP target '{monitor.url}' (expected host:port)"
+            ),
+            checked_at=datetime.now(UTC),
+        )
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port), timeout=timeout
+        )
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        writer.close()
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="up",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=None,
+            checked_at=datetime.now(UTC),
+        )
+    except Exception as exc:  # noqa: BLE001 — worker must survive any target error
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"{type(exc).__name__}: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+
+
+async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResult:
+    """HTTP(S) check: perform the request, then probe TLS expiry for https."""
     started = time.perf_counter()
     timeout = max(monitor.timeout_ms, 100) / 1000.0
     try:
@@ -48,36 +172,65 @@ async def execute_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckRes
         elif monitor.keyword and monitor.keyword not in resp.text:
             status_ok = False
             error = f"Keyword '{monitor.keyword}' not found in response body"
-        return CheckResult(
+        result = CheckResult(
             monitor_id=monitor.id,
             status="up" if status_ok else "down",
             latency_ms=latency_ms,
             status_code=resp.status_code,
             error_message=error,
-            checked_at=datetime.now(timezone.utc),
+            checked_at=datetime.now(UTC),
         )
     except Exception as exc:  # noqa: BLE001 — worker must survive any target error
         latency_ms = int((time.perf_counter() - started) * 1000)
-        return CheckResult(
+        result = CheckResult(
             monitor_id=monitor.id,
             status="down",
             latency_ms=latency_ms,
             status_code=None,
             error_message=f"{type(exc).__name__}: {exc}",
-            checked_at=datetime.now(timezone.utc),
+            checked_at=datetime.now(UTC),
         )
+
+    # TLS certificate expiry probe (https only): best-effort and independent
+    # of the request outcome; offloaded to a thread so the handshake never
+    # blocks the event loop.
+    target = _https_target(monitor.url)
+    if target is not None:
+        host, port = target
+        result.ssl_expiry_days = await asyncio.to_thread(
+            tls_cert_expiry_days, host, port, timeout
+        )
+    return result
+
+
+async def execute_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResult:
+    """Perform one check against a monitor; never raises.
+
+    Dispatches on ``monitor.monitor_type``: ``tcp`` monitors get a raw
+    socket connect probe; everything else runs the HTTP(S) check (which
+    also records TLS certificate expiry for https targets).
+    """
+    if (monitor.monitor_type or "http") == "tcp":
+        return await _tcp_check(monitor)
+    return await _http_check(client, monitor)
+
+
+def ssl_incident_title(monitor: Monitor) -> str:
+    """Stable title so repeated checks dedupe against the same incident."""
+    return f"{monitor.name}: SSL certificate expiring soon"
 
 
 async def apply_check_result(
     db, monitor: Monitor, result: CheckResult
-) -> list[WorkerEvent]:
+) -> CheckEvents:
     """Persist a check result, update monitor state, open/resolve incidents.
 
-    Returns webhook events triggered by this check (status transitions and
-    incident lifecycle changes).
+    Returns the events triggered by this check: webhook events (status
+    transitions and incident lifecycle changes) plus live events streamed
+    to connected dashboards over the org's realtime channel.
     """
     previous_status = monitor.last_status
-    events: list[WorkerEvent] = []
+    events = CheckEvents()
 
     monitor.last_status = result.status
     monitor.last_latency_ms = result.latency_ms
@@ -90,6 +243,22 @@ async def apply_check_result(
         "url": monitor.url,
         "method": monitor.method,
     }
+
+    # Every check emits a live event so dashboards update in place.
+    events.live_events.append(
+        (
+            "check.completed",
+            {
+                "event": "check.completed",
+                "monitor": monitor_payload,
+                "status": result.status,
+                "latency_ms": result.latency_ms,
+                "status_code": result.status_code,
+                "error": result.error_message,
+                "timestamp": result.checked_at.isoformat(),
+            },
+        )
+    )
 
     if result.status == "down" and previous_status != "down":
         incident = Incident(
@@ -112,7 +281,7 @@ async def apply_check_result(
                 status="investigating",
             )
         )
-        events.append(
+        events.webhook_events.append(
             (
                 "check.status_changed",
                 {
@@ -128,29 +297,32 @@ async def apply_check_result(
                 },
             )
         )
-        events.append(
-            (
-                "incident.opened",
-                {
-                    "event": "incident.opened",
-                    "incident": {
-                        "id": incident.id,
-                        "title": incident.title,
-                        "severity": incident.severity,
-                        "status": incident.status,
-                        "monitor": monitor_payload,
-                    },
-                    "timestamp": result.checked_at.isoformat(),
+        opened: WorkerEvent = (
+            "incident.opened",
+            {
+                "event": "incident.opened",
+                "incident": {
+                    "id": incident.id,
+                    "title": incident.title,
+                    "severity": incident.severity,
+                    "status": incident.status,
+                    "monitor": monitor_payload,
                 },
-            )
+                "timestamp": result.checked_at.isoformat(),
+            },
         )
+        events.webhook_events.append(opened)
+        events.live_events.append(opened)
 
     elif result.status == "up" and previous_status == "down":
+        # SSL expiry incidents are managed separately below — resolving them
+        # here would cause resolve/reopen churn within a single cycle.
         open_incidents = (
             await db.scalars(
                 select(Incident).where(
                     Incident.monitor_id == monitor.id,
                     Incident.status != "resolved",
+                    Incident.title != ssl_incident_title(monitor),
                 )
             )
         ).all()
@@ -164,23 +336,23 @@ async def apply_check_result(
                     status="resolved",
                 )
             )
-            events.append(
-                (
-                    "incident.resolved",
-                    {
-                        "event": "incident.resolved",
-                        "incident": {
-                            "id": incident.id,
-                            "title": incident.title,
-                            "severity": incident.severity,
-                            "status": "resolved",
-                            "monitor": monitor_payload,
-                        },
-                        "timestamp": result.checked_at.isoformat(),
+            resolved: WorkerEvent = (
+                "incident.resolved",
+                {
+                    "event": "incident.resolved",
+                    "incident": {
+                        "id": incident.id,
+                        "title": incident.title,
+                        "severity": incident.severity,
+                        "status": "resolved",
+                        "monitor": monitor_payload,
                     },
-                )
+                    "timestamp": result.checked_at.isoformat(),
+                },
             )
-        events.append(
+            events.webhook_events.append(resolved)
+            events.live_events.append(resolved)
+        events.webhook_events.append(
             (
                 "check.status_changed",
                 {
@@ -196,7 +368,115 @@ async def apply_check_result(
             )
         )
 
+    await _apply_ssl_warning(db, monitor, result, monitor_payload, events)
     return events
+
+
+async def _apply_ssl_warning(
+    db,
+    monitor: Monitor,
+    result: CheckResult,
+    monitor_payload: dict[str, Any],
+    events: CheckEvents,
+) -> None:
+    """Open/track (or auto-resolve) the minor SSL expiry warning incident.
+
+    Runs on every check that recorded a TLS expiry reading, independent of
+    up/down status. Dedupes on the stable incident title so repeated checks
+    never stack up open warnings; resolves once the certificate is renewed
+    or the remaining validity climbs back to the warning threshold.
+    """
+    if result.ssl_expiry_days is None or not monitor.ssl_expiry_warn_days:
+        return
+    title = ssl_incident_title(monitor)
+    warn = monitor.ssl_expiry_warn_days
+
+    if result.ssl_expiry_days < warn:
+        existing_id = await db.scalar(
+            select(Incident.id).where(
+                Incident.monitor_id == monitor.id,
+                Incident.title == title,
+                Incident.status != "resolved",
+            )
+        )
+        if existing_id is not None:
+            return  # warning already open — don't duplicate
+        incident = Incident(
+            org_id=monitor.org_id,
+            monitor_id=monitor.id,
+            title=title,
+            severity="minor",
+            status="investigating",
+            started_at=result.checked_at,
+        )
+        db.add(incident)
+        await db.flush()
+        db.add(
+            IncidentUpdate(
+                incident_id=incident.id,
+                message=(
+                    "Automated TLS inspection: certificate expires in "
+                    f"{result.ssl_expiry_days} day(s) "
+                    f"(warning threshold: {warn} days)."
+                ),
+                status="investigating",
+            )
+        )
+        opened: WorkerEvent = (
+            "incident.opened",
+            {
+                "event": "incident.opened",
+                "incident": {
+                    "id": incident.id,
+                    "title": incident.title,
+                    "severity": incident.severity,
+                    "status": incident.status,
+                    "monitor": monitor_payload,
+                },
+                "timestamp": result.checked_at.isoformat(),
+            },
+        )
+        events.webhook_events.append(opened)
+        events.live_events.append(opened)
+    else:
+        open_ssl = (
+            await db.scalars(
+                select(Incident).where(
+                    Incident.monitor_id == monitor.id,
+                    Incident.title == title,
+                    Incident.status != "resolved",
+                )
+            )
+        ).all()
+        for incident in open_ssl:
+            incident.status = "resolved"
+            incident.resolved_at = result.checked_at
+            db.add(
+                IncidentUpdate(
+                    incident_id=incident.id,
+                    message=(
+                        "Certificate renewed or validity restored to "
+                        f"{result.ssl_expiry_days} day(s); warning auto-resolved."
+                    ),
+                    status="resolved",
+                )
+            )
+            resolved: WorkerEvent = (
+                "incident.resolved",
+                {
+                    "event": "incident.resolved",
+                    "incident": {
+                        "id": incident.id,
+                        "title": incident.title,
+                        "severity": incident.severity,
+                        "status": "resolved",
+                        "monitor": monitor_payload,
+                    },
+                    "timestamp": result.checked_at.isoformat(),
+                },
+            )
+            events.webhook_events.append(resolved)
+            events.live_events.append(resolved)
 
 
 async def fire_webhook(
@@ -237,6 +517,137 @@ async def fire_webhook(
                 logger.warning("webhook %s failed (%s): %s", hook.url, event, exc)
 
 
+# --- Alert channel dispatch (Slack / email) -----------------------------------
+# Only incident lifecycle events are alerted on; check.status_changed and
+# other noise goes to webhooks/live events only.
+ALERT_EVENTS = frozenset({"incident.opened", "incident.resolved"})
+
+
+def build_slack_payload(event_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Format an incident event as a Slack incoming-webhook message."""
+    incident = payload.get("incident", {})
+    monitor = incident.get("monitor", {})
+    verb = "OPENED" if event_name == "incident.opened" else "RESOLVED"
+    text = (
+        f"[PulseGrid] Incident {verb}: {incident.get('title', '?')} "
+        f"(severity: {incident.get('severity', '?')}, "
+        f"monitor: {monitor.get('name', '?')})"
+    )
+    return {"text": text}
+
+
+async def send_slack_alert(webhook_url: str, payload: dict[str, Any]) -> bool:
+    """Post a message to a Slack incoming webhook; True on 2xx."""
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(webhook_url, json=payload)
+        return 200 <= resp.status_code < 300
+    except httpx.HTTPError as exc:
+        logger.warning("slack alert failed (%s): %s", webhook_url, exc)
+        return False
+
+
+def _send_smtp_email(to_addrs: list[str], subject: str, body: str) -> bool:
+    """Blocking SMTP delivery via smtplib; run through asyncio.to_thread."""
+    message = EmailMessage()
+    message["From"] = settings.smtp_from
+    message["To"] = ", ".join(to_addrs)
+    message["Subject"] = subject
+    message.set_content(body)
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as smtp:
+        smtp.starttls()
+        if settings.smtp_user:
+            smtp.login(settings.smtp_user, settings.smtp_password or "")
+        smtp.send_message(message)
+    return True
+
+
+async def send_email_alert(to_addrs: list[str], subject: str, body: str) -> bool:
+    """Email alert with a log-only dev fallback when SMTP is unconfigured."""
+    if not settings.smtp_host:
+        logger.info(
+            "[alert/email dev fallback — SMTP not configured] to=%s subject=%r body=%r",
+            to_addrs,
+            subject,
+            body,
+        )
+        return True
+    try:
+        return await asyncio.to_thread(_send_smtp_email, to_addrs, subject, body)
+    except Exception as exc:  # noqa: BLE001 — never fail the check on alerts
+        logger.warning("email alert failed (%s): %s", to_addrs, exc)
+        return False
+
+
+def _alert_subject_and_body(
+    event_name: str, payload: dict[str, Any]
+) -> tuple[str, str]:
+    incident = payload.get("incident", {})
+    verb = "OPENED" if event_name == "incident.opened" else "RESOLVED"
+    subject = (
+        f"[PulseGrid] Incident {verb}: {incident.get('title', '?')} "
+        f"({incident.get('severity', '?')})"
+    )
+    body = build_slack_payload(event_name, payload)["text"]
+    return subject, body
+
+
+async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
+    """Deliver incident open/resolve events to the org's active alert channels.
+
+    Best-effort: any channel failure is logged and skipped, never raised.
+    """
+    try:
+        relevant = [
+            (name, payload)
+            for name, payload in events.webhook_events
+            if name in ALERT_EVENTS
+        ]
+        if not relevant:
+            return
+        channels = (
+            await db.scalars(
+                select(AlertChannel).where(
+                    AlertChannel.org_id == org_id,
+                    AlertChannel.is_active.is_(True),
+                )
+            )
+        ).all()
+        if not channels:
+            return
+        for event_name, payload in relevant:
+            subject, body = _alert_subject_and_body(event_name, payload)
+            for channel in channels:
+                try:
+                    config = json.loads(channel.config_json)
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "alert channel %s has invalid config_json — skipped",
+                        channel.id,
+                    )
+                    continue
+                try:
+                    if channel.type == "slack":
+                        url = config.get("webhook_url")
+                        if url:
+                            await send_slack_alert(
+                                url, build_slack_payload(event_name, payload)
+                            )
+                    elif channel.type == "email":
+                        emails = config.get("emails") or []
+                        if emails:
+                            await send_email_alert(emails, subject, body)
+                except Exception as exc:  # noqa: BLE001 — one bad channel
+                    logger.warning(
+                        "alert dispatch failed (channel %s, %s): %s",
+                        channel.id,
+                        event_name,
+                        exc,
+                    )
+    except Exception as exc:  # noqa: BLE001 — dispatch must never break checks
+        logger.warning("alert dispatch error (org %s): %s", org_id, exc)
+
+
 async def _process_monitor(
     client: httpx.AsyncClient, monitor_id: int, semaphore: asyncio.Semaphore
 ) -> None:
@@ -248,14 +659,18 @@ async def _process_monitor(
             result = await execute_check(client, monitor)
             events = await apply_check_result(db, monitor, result)
             await db.commit()
-        for event_name, payload in events:
+        for event_name, payload in events.webhook_events:
             async with AsyncSessionLocal() as db:
                 await fire_webhook(db, monitor.org_id, event_name, payload)
+        async with AsyncSessionLocal() as db:
+            await dispatch_alerts(db, monitor.org_id, events)
+        for event_name, payload in events.live_events:
+            await publish_org_event(monitor.org_id, event_name, payload)
 
 
 async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> int:
     """One polling cycle: find due monitors and check them concurrently."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with AsyncSessionLocal() as db:
         monitors = (
             await db.scalars(select(Monitor).where(Monitor.is_active.is_(True)))

@@ -1,16 +1,26 @@
 """Pydantic v2 request/response schemas."""
+import re
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 ORM = ConfigDict(from_attributes=True)
 
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+MonitorType = Literal["http", "tcp"]
 Plan = Literal["free", "pro", "enterprise"]
 Role = Literal["owner", "admin", "member"]
 Severity = Literal["critical", "major", "minor"]
 IncidentStatus = Literal["investigating", "identified", "monitoring", "resolved"]
+
+# TCP targets are "host:port" (no scheme). Port must be 1-65535.
+_TCP_TARGET_RE = re.compile(r"^(?P<host>[^:/\s]+):(?P<port>\d{1,5})$")
+
+
+def _valid_tcp_target(target: str) -> bool:
+    match = _TCP_TARGET_RE.match(target)
+    return bool(match) and 0 < int(match.group("port")) <= 65535
 
 
 # --- Auth ---------------------------------------------------------------------
@@ -66,16 +76,141 @@ class OrgUpdateRequest(BaseModel):
     max_monitors: int | None = Field(default=None, ge=1, le=1000)
 
 
+# --- Team: invites & members ------------------------------------------------------
+# Owners cannot be invited — ownership transfers are out of scope.
+InviteRole = Literal["admin", "member"]
+
+
+class InviteCreateRequest(BaseModel):
+    email: EmailStr
+    role: InviteRole = "member"
+
+
+class InviteRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    email: EmailStr
+    role: str
+    token: str
+    expires_at: datetime
+    accepted_at: datetime | None
+    created_at: datetime
+
+
+class MemberRead(BaseModel):
+    model_config = ORM
+    id: int
+    email: EmailStr
+    full_name: str
+    role: str
+    joined_at: datetime | None
+
+
+class OrgMembersResponse(BaseModel):
+    members: list[MemberRead]
+    pending_invites: list[InviteRead]
+
+
+class AcceptInviteRequest(BaseModel):
+    """Accept an org invite.
+
+    Two modes: new users post ``password`` (plus optional ``name``) to create
+    their account and join in one step; existing users call the endpoint with
+    a Bearer token instead (their email must match the invite).
+    """
+
+    token: str
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+    name: str | None = Field(default=None, max_length=120)
+
+
+# --- API keys ---------------------------------------------------------------------
+class ApiKeyCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class ApiKeyRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    key_prefix: str
+    last_used_at: datetime | None
+    created_at: datetime
+
+
+class ApiKeyCreated(ApiKeyRead):
+    """Creation response — carries the raw key exactly once."""
+
+    key: str
+
+
+# --- Alert channels -----------------------------------------------------------------
+AlertChannelType = Literal["slack", "email"]
+
+
+class AlertChannelCreateRequest(BaseModel):
+    type: AlertChannelType
+    config: dict[str, Any]
+
+    @model_validator(mode="after")
+    def _check_config(self) -> "AlertChannelCreateRequest":
+        if self.type == "slack":
+            url = self.config.get("webhook_url")
+            if not isinstance(url, str) or not url.startswith("https://"):
+                raise ValueError(
+                    "Slack channels require config.webhook_url "
+                    "(an https:// incoming-webhook URL)"
+                )
+        else:
+            emails = self.config.get("emails")
+            if (
+                not isinstance(emails, list)
+                or not emails
+                or not all(isinstance(e, str) and "@" in e for e in emails)
+            ):
+                raise ValueError(
+                    "Email channels require config.emails "
+                    "(a non-empty list of recipient addresses)"
+                )
+        return self
+
+
+class AlertChannelPatchRequest(BaseModel):
+    is_active: bool | None = None
+
+
+class AlertChannelRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    type: str
+    config: dict[str, Any]
+    is_active: bool
+    created_at: datetime
+
+
 # --- Monitors -------------------------------------------------------------------
 class MonitorCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    url: str = Field(min_length=8, max_length=2048)
+    url: str = Field(min_length=8, max_length=2048)  # URL (http) or host:port (tcp)
     method: Method = "GET"
     interval_seconds: int = Field(default=60, ge=30, le=86400)
     timeout_ms: int = Field(default=10000, ge=100, le=60000)
     expected_status: int = Field(default=200, ge=100, le=599)
     keyword: str | None = Field(default=None, max_length=255)
+    monitor_type: MonitorType = "http"
+    ssl_expiry_warn_days: int | None = Field(default=14, ge=0, le=365)
     is_active: bool = True
+
+    @model_validator(mode="after")
+    def _check_tcp_target(self) -> "MonitorCreateRequest":
+        if self.monitor_type == "tcp" and not _valid_tcp_target(self.url):
+            raise ValueError(
+                "TCP monitors require a host:port target (e.g. db.example.com:5432)"
+            )
+        return self
 
 
 class MonitorUpdateRequest(BaseModel):
@@ -86,7 +221,24 @@ class MonitorUpdateRequest(BaseModel):
     timeout_ms: int | None = Field(default=None, ge=100, le=60000)
     expected_status: int | None = Field(default=None, ge=100, le=599)
     keyword: str | None = Field(default=None, max_length=255)
+    monitor_type: MonitorType | None = None
+    ssl_expiry_warn_days: int | None = Field(default=None, ge=0, le=365)
     is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _check_tcp_target(self) -> "MonitorUpdateRequest":
+        # Only when the patch itself switches the monitor to TCP and also
+        # carries a target; otherwise the worker reports an invalid target
+        # at check time.
+        if (
+            self.monitor_type == "tcp"
+            and self.url is not None
+            and not _valid_tcp_target(self.url)
+        ):
+            raise ValueError(
+                "TCP monitors require a host:port target (e.g. db.example.com:5432)"
+            )
+        return self
 
 
 class MonitorRead(BaseModel):
@@ -100,11 +252,15 @@ class MonitorRead(BaseModel):
     timeout_ms: int
     expected_status: int
     keyword: str | None
+    monitor_type: str
+    ssl_expiry_warn_days: int | None
     is_active: bool
     last_status: str | None
     last_latency_ms: int | None
     last_checked_at: datetime | None
     created_at: datetime
+    # Response-only: stamped from the monitor's latest check result.
+    ssl_expiry_days: int | None = None
 
 
 class CheckResultRead(BaseModel):
@@ -115,6 +271,7 @@ class CheckResultRead(BaseModel):
     latency_ms: int | None
     status_code: int | None
     error_message: str | None
+    ssl_expiry_days: int | None
     checked_at: datetime
 
 

@@ -23,6 +23,7 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
 import type { MeResponse, Monitor, MonitorStats } from "@/lib/types";
 
@@ -44,7 +45,16 @@ const EMPTY_FORM = {
   timeout_ms: "10000",
   expected_status: "200",
   keyword: "",
+  monitor_type: "http" as "http" | "tcp",
+  ssl_warn_days: "14",
 };
+
+/** SSL days-remaining pill colors: emerald >14d, amber <=14d, rose <=3d. */
+function sslPillCls(days: number): string {
+  if (days <= 3) return "border-rose-500/40 bg-rose-500/10 text-rose-400";
+  if (days <= 14) return "border-amber-500/40 bg-amber-500/10 text-amber-400";
+  return "border-emerald-500/40 bg-emerald-500/10 text-emerald-400";
+}
 
 export default function DashboardPage() {
   const [me, setMe] = useState<MeResponse | null>(null);
@@ -104,6 +114,39 @@ export default function DashboardPage() {
     }
   }
 
+  // Realtime updates: patch monitor rows in place as checks complete and
+  // track the open-incident counter as incidents open/resolve.
+  const handleEvent = useCallback((event: OrgEvent) => {
+    if (event.event === "check.completed") {
+      const { monitor, status, latency_ms, timestamp } = event;
+      setMonitors((prev) =>
+        prev.map((m) =>
+          m.id === monitor.id
+            ? {
+                ...m,
+                last_status: status,
+                last_latency_ms: latency_ms,
+                last_checked_at: timestamp,
+              }
+            : m
+        )
+      );
+      // Keep 24h stats fresh without a full reload.
+      void api
+        .monitorStats(monitor.id)
+        .then((s) => setStats((prev) => ({ ...prev, [monitor.id]: s })))
+        .catch(() => {
+          // non-fatal: stats refresh on next load
+        });
+    } else if (event.event === "incident.opened") {
+      setOpenIncidents((n) => n + 1);
+    } else if (event.event === "incident.resolved") {
+      setOpenIncidents((n) => Math.max(0, n - 1));
+    }
+  }, []);
+
+  useOrgEvents({ onEvent: handleEvent });
+
   async function checkNow(monitor: Monitor) {
     setCheckingId(monitor.id);
     try {
@@ -131,14 +174,25 @@ export default function DashboardPage() {
     setFormBusy(true);
     setFormError(null);
     try {
+      const isTcp = form.monitor_type === "tcp";
       await api.createMonitor({
         name: form.name,
         url: form.url,
-        method: form.method,
+        monitor_type: form.monitor_type,
         interval_seconds: Number(form.interval_seconds),
         timeout_ms: Number(form.timeout_ms),
-        expected_status: Number(form.expected_status),
-        keyword: form.keyword || null,
+        // HTTP-only knobs — omitted for TCP targets.
+        ...(isTcp
+          ? {}
+          : {
+              method: form.method,
+              expected_status: Number(form.expected_status),
+              keyword: form.keyword || null,
+              ssl_expiry_warn_days:
+                form.ssl_warn_days.trim() === ""
+                  ? null
+                  : Number(form.ssl_warn_days),
+            }),
       });
       setShowAdd(false);
       setForm(EMPTY_FORM);
@@ -314,6 +368,21 @@ export default function DashboardPage() {
                     <div className="hidden w-32 text-right text-[11px] text-zinc-500 lg:block">
                       {fmtDateTime(m.last_checked_at)}
                     </div>
+                    {m.ssl_expiry_days !== null &&
+                    m.url.toLowerCase().startsWith("https://") ? (
+                      <span
+                        className={`hidden rounded-full border px-2 py-0.5 text-[10px] font-semibold sm:inline-block ${sslPillCls(
+                          m.ssl_expiry_days
+                        )}`}
+                        title={
+                          m.ssl_expiry_days < 0
+                            ? "SSL certificate expired"
+                            : `SSL certificate expires in ${m.ssl_expiry_days} day(s)`
+                        }
+                      >
+                        {m.ssl_expiry_days < 0 ? "expired" : `${m.ssl_expiry_days}d`}
+                      </span>
+                    ) : null}
                     <StatusBadge status={m.last_status} />
 
                     <button
@@ -363,34 +432,40 @@ export default function DashboardPage() {
                 />
               </div>
               <div>
-                <label className={labelCls} htmlFor="m-method">
-                  Method
-                </label>
-                <select
-                  id="m-method"
-                  value={form.method}
-                  onChange={(e) => setForm({ ...form, method: e.target.value })}
-                  className={inputCls}
-                >
-                  {["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
+                <span className={labelCls}>Monitor type</span>
+                <div className="flex gap-2">
+                  {(["http", "tcp"] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setForm({ ...form, monitor_type: t })}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium uppercase transition ${
+                        form.monitor_type === t
+                          ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
+                          : "border-zinc-700 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200"
+                      }`}
+                    >
+                      {t}
+                    </button>
                   ))}
-                </select>
+                </div>
               </div>
             </div>
             <div>
               <label className={labelCls} htmlFor="m-url">
-                URL
+                {form.monitor_type === "tcp" ? "Target (host:port)" : "URL"}
               </label>
               <input
                 id="m-url"
                 required
-                type="url"
+                type={form.monitor_type === "tcp" ? "text" : "url"}
                 value={form.url}
                 onChange={(e) => setForm({ ...form, url: e.target.value })}
-                placeholder="https://example.com/health"
+                placeholder={
+                  form.monitor_type === "tcp"
+                    ? "db.example.com:5432"
+                    : "https://example.com/health"
+                }
                 className={inputCls}
               />
             </div>
@@ -427,35 +502,77 @@ export default function DashboardPage() {
                   className={inputCls}
                 />
               </div>
+              {form.monitor_type === "http" ? (
+                <div>
+                  <label className={labelCls} htmlFor="m-status">
+                    Expected HTTP
+                  </label>
+                  <input
+                    id="m-status"
+                    type="number"
+                    min={100}
+                    max={599}
+                    value={form.expected_status}
+                    onChange={(e) =>
+                      setForm({ ...form, expected_status: e.target.value })
+                    }
+                    className={inputCls}
+                  />
+                </div>
+              ) : null}
+            </div>
+            {form.monitor_type === "http" ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="m-method">
+                    Method
+                  </label>
+                  <select
+                    id="m-method"
+                    value={form.method}
+                    onChange={(e) => setForm({ ...form, method: e.target.value })}
+                    className={inputCls}
+                  >
+                    {["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="m-ssl-days">
+                    SSL warning threshold (days)
+                  </label>
+                  <input
+                    id="m-ssl-days"
+                    type="number"
+                    min={0}
+                    max={365}
+                    value={form.ssl_warn_days}
+                    onChange={(e) =>
+                      setForm({ ...form, ssl_warn_days: e.target.value })
+                    }
+                    className={inputCls}
+                    title="Open a minor incident when the TLS certificate has fewer days left than this. Empty disables the warning."
+                  />
+                </div>
+              </div>
+            ) : null}
+            {form.monitor_type === "http" ? (
               <div>
-                <label className={labelCls} htmlFor="m-status">
-                  Expected HTTP
+                <label className={labelCls} htmlFor="m-keyword">
+                  Keyword in body (optional)
                 </label>
                 <input
-                  id="m-status"
-                  type="number"
-                  min={100}
-                  max={599}
-                  value={form.expected_status}
-                  onChange={(e) =>
-                    setForm({ ...form, expected_status: e.target.value })
-                  }
+                  id="m-keyword"
+                  value={form.keyword}
+                  onChange={(e) => setForm({ ...form, keyword: e.target.value })}
+                  placeholder="ok"
                   className={inputCls}
                 />
               </div>
-            </div>
-            <div>
-              <label className={labelCls} htmlFor="m-keyword">
-                Keyword in body (optional)
-              </label>
-              <input
-                id="m-keyword"
-                value={form.keyword}
-                onChange={(e) => setForm({ ...form, keyword: e.target.value })}
-                placeholder="ok"
-                className={inputCls}
-              />
-            </div>
+            ) : null}
             {formError ? (
               <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
                 {formError}

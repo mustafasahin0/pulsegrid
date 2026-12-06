@@ -22,10 +22,22 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
 
+    # Rate limiting (auth endpoints — /api/v1/auth/*)
+    rate_limit_auth_per_minute: int = 20
+    rate_limit_window_seconds: int = 60
+
     # Worker
     worker_concurrency: int = 10
     check_interval_seconds: int = 30
     check_timeout_seconds: int = 10
+
+    # Alerting (SMTP). When smtp_host is unset (the default), email alerts
+    # fall back to log-only delivery for local development.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str = "alerts@pulsegrid.dev"
 
     # Startup behaviour
     seed_demo_data: bool = True
