@@ -80,6 +80,12 @@ export function MonitorDetail({ monitor }: { monitor: Monitor }) {
           <span className="text-zinc-300">
             HTTP {monitor.expected_status}
             {monitor.keyword ? ` + "${monitor.keyword}"` : ""}
+            {monitor.json_path_assertion
+              ? ` + ${monitor.json_path_assertion}`
+              : ""}
+            {monitor.degraded_threshold_ms !== null
+              ? ` · degraded > ${monitor.degraded_threshold_ms}ms`
+              : ""}
           </span>
         </div>
         <div>

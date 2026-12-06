@@ -8,12 +8,14 @@ import socket
 import threading
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from httpx import ASGITransport, AsyncClient
 from starlette.testclient import TestClient
 
 from app import worker
 from app.core import events as events_mod
 from app.main import app
+from app.models import Monitor
 from tests.conftest import REGISTER_PAYLOAD
 
 
@@ -622,6 +624,198 @@ async def test_ssl_expiry_warning_lifecycle(auth_client, monkeypatch):
     assert len(ssl_incidents) == 1
     assert ssl_incidents[0]["status"] == "resolved"
     assert ssl_incidents[0]["resolved_at"] is not None
+
+
+# --- V3.1: rich HTTP assertions & degraded thresholds ----------------------------
+def _v3_monitor(**overrides) -> Monitor:
+    """An unattached Monitor row for direct worker-level tests."""
+    base = dict(
+        id=1,
+        org_id=1,
+        name="V3 Test",
+        url="http://example.com/api",  # http: skips the TLS expiry probe
+        method="GET",
+        expected_status=200,
+        keyword=None,
+        monitor_type="http",
+        timeout_ms=10000,
+    )
+    base.update(overrides)
+    return Monitor(**base)
+
+
+async def _check_with_response(
+    monitor: Monitor, response: httpx.Response, captured: dict | None = None
+):
+    """Run worker._http_check against a canned response via MockTransport."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if captured is not None:
+            captured["headers"] = dict(request.headers)
+            captured["content"] = request.content
+        return response
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        return await worker._http_check(client, monitor)
+
+
+async def test_http_check_sends_custom_headers_and_body():
+    captured: dict = {}
+    monitor = _v3_monitor(
+        method="POST",
+        request_headers_json=json.dumps(
+            {"X-API-Key": "secret123", "Accept": "application/json"}
+        ),
+        request_body='{"query": "ping"}',
+    )
+    result = await _check_with_response(
+        monitor, httpx.Response(200, json={"status": "ok"}), captured
+    )
+    assert result.status == "up"
+    assert result.assertion_error is None
+    # Custom headers and body reached the wire (httpx lowercases header names).
+    assert captured["headers"]["x-api-key"] == "secret123"
+    assert captured["headers"]["accept"] == "application/json"
+    assert captured["content"] == b'{"query": "ping"}'
+
+
+def test_redact_headers_masks_sensitive_values():
+    redacted = worker._redact_headers(
+        {"Authorization": "Bearer abc", "X-API-Key": "k", "Accept": "text/html"}
+    )
+    assert redacted["Authorization"] == "***"
+    assert redacted["X-API-Key"] == "***"
+    assert redacted["Accept"] == "text/html"
+
+
+def test_evaluate_json_assertion_units():
+    # Passes: simple, nested, boolean, list index.
+    assert worker.evaluate_json_assertion('{"status": "ok"}', "status=ok") is None
+    assert (
+        worker.evaluate_json_assertion('{"data": {"healthy": true}}', "data.healthy=true")
+        is None
+    )
+    assert (
+        worker.evaluate_json_assertion('{"items": [{"id": 7}]}', "items.0.id=7") is None
+    )
+    # Mismatch reports expected vs actual.
+    err = worker.evaluate_json_assertion('{"status": "error"}', "status=ok")
+    assert err is not None and "status=ok" in err and "error" in err
+    # Missing path.
+    err = worker.evaluate_json_assertion('{"a": 1}', "b.c=1")
+    assert err is not None and "not found" in err
+    # Invalid assertion syntax / invalid JSON body.
+    assert worker.evaluate_json_assertion("{}", "status") is not None
+    assert "not valid JSON" in worker.evaluate_json_assertion("nope", "status=ok")
+
+
+async def test_json_assertion_pass_and_fail_via_worker():
+    ok = _v3_monitor(json_path_assertion="data.healthy=true")
+    result = await _check_with_response(
+        ok, httpx.Response(200, json={"data": {"healthy": True}})
+    )
+    assert result.status == "up"
+    assert result.assertion_error is None
+    assert result.error_message is None
+
+    bad = _v3_monitor(json_path_assertion="data.healthy=true")
+    result = await _check_with_response(
+        bad, httpx.Response(200, json={"data": {"healthy": False}})
+    )
+    assert result.status == "down"
+    assert result.assertion_error is not None
+    assert "data.healthy=true" in result.assertion_error
+    assert "false" in result.assertion_error
+    assert result.error_message == result.assertion_error
+
+    invalid_json = _v3_monitor(json_path_assertion="status=ok")
+    result = await _check_with_response(
+        invalid_json, httpx.Response(200, text="<html>not json</html>")
+    )
+    assert result.status == "down"
+    assert result.assertion_error is not None
+    assert "not valid JSON" in result.assertion_error
+
+
+async def test_degraded_threshold_classification(monkeypatch):
+    class FakeTime:
+        """Deterministic perf_counter values: latency = (end - start) * 1000."""
+
+        def __init__(self, start: float, end: float):
+            self._values = iter([start, end])
+
+        def perf_counter(self) -> float:
+            return next(self._values)
+
+    slow = _v3_monitor(degraded_threshold_ms=50)
+    monkeypatch.setattr(worker, "time", FakeTime(1000.0, 1000.12))  # 120 ms
+    result = await _check_with_response(slow, httpx.Response(200, json={}))
+    assert result.status == "degraded"
+    assert result.latency_ms == 120
+    assert result.error_message is None
+
+    fast = _v3_monitor(degraded_threshold_ms=500)
+    monkeypatch.setattr(worker, "time", FakeTime(1000.0, 1000.12))
+    result = await _check_with_response(fast, httpx.Response(200, json={}))
+    assert result.status == "up"
+
+    # No threshold configured: slow responses stay "up".
+    unchecked = _v3_monitor(degraded_threshold_ms=None)
+    monkeypatch.setattr(worker, "time", FakeTime(1000.0, 1000.5))
+    result = await _check_with_response(unchecked, httpx.Response(200, json={}))
+    assert result.status == "up"
+
+    # Assertion failure beats degradation: still down even when slow.
+    failing = _v3_monitor(json_path_assertion="status=ok", degraded_threshold_ms=50)
+    monkeypatch.setattr(worker, "time", FakeTime(1000.0, 1000.12))
+    result = await _check_with_response(
+        failing, httpx.Response(200, json={"status": "error"})
+    )
+    assert result.status == "down"
+    assert result.assertion_error is not None
+
+
+async def test_monitor_v3_fields_roundtrip_and_validation(auth_client):
+    created = await auth_client.post(
+        "/api/v1/monitors",
+        json={
+            "name": "Assertions API",
+            "url": "https://example.com/health",
+            "request_headers_json": '{"X-API-Key": "s3cret"}',
+            "request_body": '{"a": 1}',
+            "json_path_assertion": "data.healthy=true",
+            "degraded_threshold_ms": 1500,
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["request_headers_json"] == '{"X-API-Key": "s3cret"}'
+    assert body["request_body"] == '{"a": 1}'
+    assert body["json_path_assertion"] == "data.healthy=true"
+    assert body["degraded_threshold_ms"] == 1500
+
+    # Patch: clear the assertion, tighten the threshold.
+    patched = await auth_client.patch(
+        f"/api/v1/monitors/{body['id']}",
+        json={"json_path_assertion": None, "degraded_threshold_ms": 800},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["json_path_assertion"] is None
+    assert patched.json()["degraded_threshold_ms"] == 800
+
+    # Non-JSON / non-object headers are rejected up front.
+    bad = await auth_client.post(
+        "/api/v1/monitors",
+        json={"name": "Bad", "url": "https://example.com", "request_headers_json": "nope"},
+    )
+    assert bad.status_code == 422
+    assert "request_headers_json" in bad.text
+
+    # Check results expose assertion_error.
+    history = await auth_client.get(f"/api/v1/monitors/{body['id']}/history")
+    assert history.status_code == 200
+    assert history.json() == []
 
 
 # --- Team invites, API keys & alert channels (V2.3) ------------------------------

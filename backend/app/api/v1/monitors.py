@@ -194,7 +194,8 @@ async def monitor_stats(
     )
     up = sum(count for status_, count, _ in rows if status_ == "up")
     down = sum(count for status_, count, _ in rows if status_ == "down")
-    total = up + down
+    degraded = sum(count for status_, count, _ in rows if status_ == "degraded")
+    total = up + down + degraded
     latencies = [avg for status_, _, avg in rows if avg is not None]
     avg_latency = (
         round(sum(latencies) / len(latencies), 2) if latencies else None
@@ -204,7 +205,9 @@ async def monitor_stats(
         total_checks=total,
         up_checks=up,
         down_checks=down,
-        uptime_percent=round(100.0 * up / total, 2) if total else 100.0,
+        degraded_checks=degraded,
+        # Degraded checks still count as available for uptime purposes.
+        uptime_percent=round(100.0 * (up + degraded) / total, 2) if total else 100.0,
         avg_latency_ms=avg_latency,
         last_status=monitor.last_status,
     )

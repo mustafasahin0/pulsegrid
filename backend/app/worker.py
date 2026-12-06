@@ -156,28 +156,136 @@ async def _tcp_check(monitor: Monitor) -> CheckResult:
         )
 
 
+# --- V3.1: custom request headers, JSON assertions, degraded thresholds -------
+
+# Header names whose values must never reach the logs.
+_SENSITIVE_HEADERS = frozenset({"authorization", "x-api-key", "cookie", "proxy-authorization"})
+
+
+def _parse_custom_headers(raw: str | None) -> dict[str, str]:
+    """Parse ``request_headers_json`` into a header dict; {} when unusable.
+
+    The schema validates this at write time; the worker stays defensive so a
+    hand-edited DB row can never crash a check.
+    """
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {str(k): str(v) for k, v in parsed.items()}
+
+
+def _redact_headers(headers: dict[str, str]) -> dict[str, str]:
+    """Mask sensitive header values (Authorization, X-API-Key, …) for logs."""
+    return {
+        name: ("***" if name.lower() in _SENSITIVE_HEADERS else value)
+        for name, value in headers.items()
+    }
+
+
+def evaluate_json_assertion(body: str, assertion: str) -> str | None:
+    """Evaluate a dot-notation assertion (``a.b.c=expected``) against a JSON body.
+
+    Returns None when the assertion passes, otherwise a human-readable error
+    suitable for ``CheckResult.assertion_error``. Supports dict keys and
+    list indices; booleans compare as "true"/"false", containers as JSON.
+    """
+    if "=" not in assertion:
+        return (
+            f"Invalid assertion '{assertion}' "
+            "(expected path=value, e.g. status=ok or data.healthy=true)"
+        )
+    path, _, expected = assertion.partition("=")
+    path = path.strip()
+    expected = expected.strip()
+    if not path:
+        return f"Invalid assertion '{assertion}' (empty path)"
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return f"Assertion '{assertion}' failed: response body is not valid JSON"
+    current: Any = data
+    for segment in path.split("."):
+        if isinstance(current, dict) and segment in current:
+            current = current[segment]
+        elif (
+            isinstance(current, list)
+            and segment.isdigit()
+            and int(segment) < len(current)
+        ):
+            current = current[int(segment)]
+        else:
+            return f"Assertion '{assertion}' failed: path '{path}' not found in response"
+    if isinstance(current, bool):
+        actual_str = "true" if current else "false"
+    elif isinstance(current, (dict, list)):
+        actual_str = json.dumps(current)
+    else:
+        actual_str = str(current)
+    if actual_str != expected:
+        return f"Assertion '{assertion}' failed: got '{actual_str}'"
+    return None
+
+
 async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResult:
-    """HTTP(S) check: perform the request, then probe TLS expiry for https."""
+    """HTTP(S) check: perform the request, then probe TLS expiry for https.
+
+    V3.1: sends custom headers/body when configured, evaluates the JSON-path
+    assertion (failure ⇒ down with ``assertion_error``), and marks the check
+    ``degraded`` when status + assertions pass but latency exceeds
+    ``degraded_threshold_ms``.
+    """
     started = time.perf_counter()
     timeout = max(monitor.timeout_ms, 100) / 1000.0
+    headers = _parse_custom_headers(monitor.request_headers_json)
+    if headers:
+        # Never log secret header values (Authorization, X-API-Key, …).
+        logger.debug(
+            "monitor %s: request headers %s", monitor.id, _redact_headers(headers)
+        )
     try:
         resp = await client.request(
-            monitor.method, monitor.url, timeout=timeout, follow_redirects=True
+            monitor.method,
+            monitor.url,
+            timeout=timeout,
+            follow_redirects=True,
+            headers=headers or None,
+            content=monitor.request_body,
         )
         latency_ms = int((time.perf_counter() - started) * 1000)
         status_ok = resp.status_code == monitor.expected_status
         error: str | None = None
+        assertion_error: str | None = None
         if not status_ok:
             error = f"Expected status {monitor.expected_status}, got {resp.status_code}"
         elif monitor.keyword and monitor.keyword not in resp.text:
             status_ok = False
             error = f"Keyword '{monitor.keyword}' not found in response body"
+        elif monitor.json_path_assertion:
+            assertion_error = evaluate_json_assertion(
+                resp.text, monitor.json_path_assertion
+            )
+            if assertion_error:
+                status_ok = False
+                error = assertion_error
+        if status_ok and (
+            monitor.degraded_threshold_ms is not None
+            and latency_ms > monitor.degraded_threshold_ms
+        ):
+            status = "degraded"
+        else:
+            status = "up" if status_ok else "down"
         result = CheckResult(
             monitor_id=monitor.id,
-            status="up" if status_ok else "down",
+            status=status,
             latency_ms=latency_ms,
             status_code=resp.status_code,
             error_message=error,
+            assertion_error=assertion_error,
             checked_at=datetime.now(UTC),
         )
     except Exception as exc:  # noqa: BLE001 — worker must survive any target error
@@ -231,6 +339,8 @@ async def apply_check_result(
     """
     previous_status = monitor.last_status
     events = CheckEvents()
+    # Incident lifecycle only reacts to up/down transitions: "degraded"
+    # (V3.1) neither opens an incident nor resolves an open one.
 
     monitor.last_status = result.status
     monitor.last_latency_ms = result.latency_ms
@@ -255,6 +365,7 @@ async def apply_check_result(
                 "latency_ms": result.latency_ms,
                 "status_code": result.status_code,
                 "error": result.error_message,
+                "assertion_error": result.assertion_error,
                 "timestamp": result.checked_at.isoformat(),
             },
         )
