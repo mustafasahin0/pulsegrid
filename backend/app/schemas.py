@@ -1,4 +1,5 @@
 """Pydantic v2 request/response schemas."""
+import json
 import re
 from datetime import datetime
 from typing import Any, Literal
@@ -21,6 +22,19 @@ _TCP_TARGET_RE = re.compile(r"^(?P<host>[^:/\s]+):(?P<port>\d{1,5})$")
 def _valid_tcp_target(target: str) -> bool:
     match = _TCP_TARGET_RE.match(target)
     return bool(match) and 0 < int(match.group("port")) <= 65535
+
+
+def _valid_headers_json(raw: str | None) -> bool:
+    """Custom headers must be a JSON object with string keys/values."""
+    if raw is None or raw == "":
+        return True
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in parsed.items()
+    )
 
 
 # --- Auth ---------------------------------------------------------------------
@@ -202,6 +216,11 @@ class MonitorCreateRequest(BaseModel):
     keyword: str | None = Field(default=None, max_length=255)
     monitor_type: MonitorType = "http"
     ssl_expiry_warn_days: int | None = Field(default=14, ge=0, le=365)
+    # V3.1: rich HTTP assertions & degraded latency thresholds.
+    request_headers_json: str | None = None
+    request_body: str | None = None
+    json_path_assertion: str | None = Field(default=None, max_length=255)
+    degraded_threshold_ms: int | None = Field(default=None, ge=1, le=300000)
     is_active: bool = True
 
     @model_validator(mode="after")
@@ -209,6 +228,11 @@ class MonitorCreateRequest(BaseModel):
         if self.monitor_type == "tcp" and not _valid_tcp_target(self.url):
             raise ValueError(
                 "TCP monitors require a host:port target (e.g. db.example.com:5432)"
+            )
+        if not _valid_headers_json(self.request_headers_json):
+            raise ValueError(
+                "request_headers_json must be a JSON object of string "
+                'headers (e.g. {"X-API-Key": "secret"})'
             )
         return self
 
@@ -223,6 +247,11 @@ class MonitorUpdateRequest(BaseModel):
     keyword: str | None = Field(default=None, max_length=255)
     monitor_type: MonitorType | None = None
     ssl_expiry_warn_days: int | None = Field(default=None, ge=0, le=365)
+    # V3.1: rich HTTP assertions & degraded latency thresholds.
+    request_headers_json: str | None = None
+    request_body: str | None = None
+    json_path_assertion: str | None = Field(default=None, max_length=255)
+    degraded_threshold_ms: int | None = Field(default=None, ge=1, le=300000)
     is_active: bool | None = None
 
     @model_validator(mode="after")
@@ -237,6 +266,13 @@ class MonitorUpdateRequest(BaseModel):
         ):
             raise ValueError(
                 "TCP monitors require a host:port target (e.g. db.example.com:5432)"
+            )
+        if "request_headers_json" in self.model_fields_set and not _valid_headers_json(
+            self.request_headers_json
+        ):
+            raise ValueError(
+                "request_headers_json must be a JSON object of string "
+                'headers (e.g. {"X-API-Key": "secret"})'
             )
         return self
 
@@ -254,6 +290,10 @@ class MonitorRead(BaseModel):
     keyword: str | None
     monitor_type: str
     ssl_expiry_warn_days: int | None
+    request_headers_json: str | None
+    request_body: str | None
+    json_path_assertion: str | None
+    degraded_threshold_ms: int | None
     is_active: bool
     last_status: str | None
     last_latency_ms: int | None
@@ -271,6 +311,7 @@ class CheckResultRead(BaseModel):
     latency_ms: int | None
     status_code: int | None
     error_message: str | None
+    assertion_error: str | None
     ssl_expiry_days: int | None
     checked_at: datetime
 
@@ -281,6 +322,7 @@ class MonitorStats(BaseModel):
     total_checks: int
     up_checks: int
     down_checks: int
+    degraded_checks: int = 0
     uptime_percent: float
     avg_latency_ms: float | None
     last_status: str | None

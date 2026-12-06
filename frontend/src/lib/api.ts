@@ -152,6 +152,10 @@ export const api = {
     keyword?: string | null;
     monitor_type?: "http" | "tcp";
     ssl_expiry_warn_days?: number | null;
+    request_headers_json?: string | null;
+    request_body?: string | null;
+    json_path_assertion?: string | null;
+    degraded_threshold_ms?: number | null;
     is_active?: boolean;
   }) =>
     request<Monitor>("/monitors", {
@@ -168,6 +172,10 @@ export const api = {
       timeout_ms: number;
       expected_status: number;
       keyword: string | null;
+      request_headers_json: string | null;
+      request_body: string | null;
+      json_path_assertion: string | null;
+      degraded_threshold_ms: number | null;
       is_active: boolean;
     }>
   ) =>

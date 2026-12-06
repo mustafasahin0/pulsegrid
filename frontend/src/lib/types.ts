@@ -41,6 +41,13 @@ export interface Monitor {
   keyword: string | null;
   monitor_type: MonitorType;
   ssl_expiry_warn_days: number | null;
+  /** Custom request headers as a JSON object string (V3.1). */
+  request_headers_json: string | null;
+  request_body: string | null;
+  /** Dot-notation JSON assertion, e.g. "status=ok" or "data.healthy=true". */
+  json_path_assertion: string | null;
+  /** Latency above this (ms) marks an otherwise-passing check "degraded". */
+  degraded_threshold_ms: number | null;
   is_active: boolean;
   last_status: string | null;
   last_latency_ms: number | null;
@@ -57,6 +64,8 @@ export interface CheckResult {
   latency_ms: number | null;
   status_code: number | null;
   error_message: string | null;
+  /** Why a JSON-path assertion failed (mismatch or invalid JSON), if any. */
+  assertion_error: string | null;
   ssl_expiry_days: number | null;
   checked_at: string;
 }
@@ -67,6 +76,7 @@ export interface MonitorStats {
   total_checks: number;
   up_checks: number;
   down_checks: number;
+  degraded_checks: number;
   uptime_percent: number;
   avg_latency_ms: number | null;
   last_status: string | null;

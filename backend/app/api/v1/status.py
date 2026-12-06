@@ -120,7 +120,8 @@ async def public_status_page(
                 last_checked_at=m.last_checked_at,
                 uptime_percent_24h=(
                     round(
-                        100.0 * totals[m.id].get("up", 0)
+                        100.0
+                        * (totals[m.id].get("up", 0) + totals[m.id].get("degraded", 0))
                         / sum(totals[m.id].values()),
                         2,
                     )

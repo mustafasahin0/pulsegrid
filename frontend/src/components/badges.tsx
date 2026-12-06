@@ -12,6 +12,11 @@ export function StatusBadge({ status }: { status: string | null }) {
       cls: "border-rose-500/30 bg-rose-500/10 text-rose-400",
       dot: "bg-rose-400",
     },
+    degraded: {
+      label: "DEGRADED",
+      cls: "border-amber-500/30 bg-amber-500/10 text-amber-400",
+      dot: "bg-amber-400",
+    },
   };
   const s = map[status ?? ""] ?? {
     label: "PENDING",

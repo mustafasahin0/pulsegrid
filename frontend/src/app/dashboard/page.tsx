@@ -47,6 +47,11 @@ const EMPTY_FORM = {
   keyword: "",
   monitor_type: "http" as "http" | "tcp",
   ssl_warn_days: "14",
+  // Advanced request & assertions (V3.1)
+  request_headers_json: "",
+  request_body: "",
+  json_path_assertion: "",
+  degraded_threshold_ms: "",
 };
 
 /** SSL days-remaining pill colors: emerald >14d, amber <=14d, rose <=3d. */
@@ -67,6 +72,7 @@ export default function DashboardPage() {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [checkingId, setCheckingId] = useState<number | null>(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -175,6 +181,23 @@ export default function DashboardPage() {
     setFormError(null);
     try {
       const isTcp = form.monitor_type === "tcp";
+      const headersRaw = form.request_headers_json.trim();
+      if (headersRaw) {
+        try {
+          const parsed = JSON.parse(headersRaw);
+          if (
+            typeof parsed !== "object" ||
+            parsed === null ||
+            Array.isArray(parsed)
+          ) {
+            throw new Error();
+          }
+        } catch {
+          throw new Error(
+            "Custom headers must be a JSON object, e.g. {\"X-API-Key\": \"secret\"}"
+          );
+        }
+      }
       await api.createMonitor({
         name: form.name,
         url: form.url,
@@ -192,9 +215,17 @@ export default function DashboardPage() {
                 form.ssl_warn_days.trim() === ""
                   ? null
                   : Number(form.ssl_warn_days),
+              request_headers_json: headersRaw || null,
+              request_body: form.request_body || null,
+              json_path_assertion: form.json_path_assertion.trim() || null,
+              degraded_threshold_ms:
+                form.degraded_threshold_ms.trim() === ""
+                  ? null
+                  : Number(form.degraded_threshold_ms),
             }),
       });
       setShowAdd(false);
+      setShowAdvanced(false);
       setForm(EMPTY_FORM);
       await load();
     } catch (err) {
@@ -213,6 +244,9 @@ export default function DashboardPage() {
         ).toFixed(2)
       : null;
   const activeMonitors = monitors.filter((m) => m.is_active).length;
+  const degradedCount = monitors.filter(
+    (m) => m.last_status === "degraded"
+  ).length;
   const latencies = monitors
     .map((m) => m.last_latency_ms)
     .filter((v): v is number => v !== null);
@@ -263,7 +297,7 @@ export default function DashboardPage() {
       ) : null}
 
       {/* KPI cards */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <KpiCard
           label="Overall Uptime (24h)"
           value={overallUptime !== null ? `${overallUptime}%` : "—"}
@@ -295,6 +329,17 @@ export default function DashboardPage() {
           sub={openIncidents > 0 ? "needs attention" : "all clear"}
           icon={AlertTriangle}
           accent={openIncidents > 0 ? "text-rose-400" : "text-emerald-400"}
+        />
+        <KpiCard
+          label="Degraded"
+          value={String(degradedCount)}
+          sub={
+            degradedCount > 0
+              ? "slow responses over threshold"
+              : "latency within thresholds"
+          }
+          icon={AlertTriangle}
+          accent={degradedCount > 0 ? "text-amber-400" : "text-emerald-400"}
         />
       </div>
 
@@ -573,6 +618,110 @@ export default function DashboardPage() {
                 />
               </div>
             ) : null}
+            {form.monitor_type === "http" ? (
+              <div className="rounded-lg border border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium text-zinc-400 transition hover:text-zinc-200"
+                >
+                  Advanced request &amp; assertions
+                  <ChevronDown
+                    className={`h-4 w-4 transition-transform ${
+                      showAdvanced ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+                {showAdvanced ? (
+                  <div className="space-y-4 border-t border-zinc-800 px-4 py-4">
+                    <div>
+                      <label
+                        className={labelCls}
+                        htmlFor="m-headers"
+                        title="Custom request headers as a JSON object. Authorization and X-API-Key values are never logged."
+                      >
+                        Custom headers (JSON)
+                      </label>
+                      <textarea
+                        id="m-headers"
+                        rows={3}
+                        value={form.request_headers_json}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            request_headers_json: e.target.value,
+                          })
+                        }
+                        placeholder={'{"X-API-Key": "secret", "Accept": "application/json"}'}
+                        className={`${inputCls} font-mono text-xs`}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls} htmlFor="m-body">
+                        Request body (optional)
+                      </label>
+                      <textarea
+                        id="m-body"
+                        rows={3}
+                        value={form.request_body}
+                        onChange={(e) =>
+                          setForm({ ...form, request_body: e.target.value })
+                        }
+                        placeholder='{"query": "health"}'
+                        className={`${inputCls} font-mono text-xs`}
+                      />
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div>
+                        <label
+                          className={labelCls}
+                          htmlFor="m-assertion"
+                          title="Dot-notation assertion evaluated on JSON responses, e.g. status=ok or data.healthy=true"
+                        >
+                          JSON assertion (optional)
+                        </label>
+                        <input
+                          id="m-assertion"
+                          value={form.json_path_assertion}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              json_path_assertion: e.target.value,
+                            })
+                          }
+                          placeholder="data.healthy=true"
+                          className={`${inputCls} font-mono text-xs`}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          className={labelCls}
+                          htmlFor="m-degraded"
+                          title="Checks slower than this are marked degraded (amber) instead of up. Empty disables the threshold."
+                        >
+                          Degraded latency threshold (ms)
+                        </label>
+                        <input
+                          id="m-degraded"
+                          type="number"
+                          min={1}
+                          max={300000}
+                          value={form.degraded_threshold_ms}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              degraded_threshold_ms: e.target.value,
+                            })
+                          }
+                          placeholder="1500"
+                          className={inputCls}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {formError ? (
               <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
                 {formError}
@@ -581,7 +730,10 @@ export default function DashboardPage() {
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setShowAdd(false)}
+                onClick={() => {
+                  setShowAdd(false);
+                  setShowAdvanced(false);
+                }}
                 className={secondaryBtnCls}
               >
                 Cancel
