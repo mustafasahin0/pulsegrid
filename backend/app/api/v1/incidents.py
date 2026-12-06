@@ -129,7 +129,10 @@ async def add_incident_update(
 ) -> IncidentUpdate:
     incident = await _get_org_incident(db, org, incident_id)
     update = IncidentUpdate(
-        incident_id=incident.id, message=body.message, status=incident.status
+        incident_id=incident.id,
+        message=body.message,
+        status=incident.status,
+        is_public=body.is_public,
     )
     db.add(update)
     await db.commit()

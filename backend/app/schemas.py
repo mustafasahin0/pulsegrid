@@ -138,6 +138,7 @@ class IncidentCreateRequest(BaseModel):
 
 class IncidentUpdateRequest(BaseModel):
     message: str = Field(min_length=1)
+    is_public: bool = True
 
 
 class IncidentRead(BaseModel):
@@ -164,6 +165,7 @@ class IncidentUpdateRead(BaseModel):
     id: int
     incident_id: int
     message: str
+    is_public: bool
     status: str
     created_at: datetime
 
@@ -215,6 +217,13 @@ class StatusCheck(BaseModel):
     checked_at: datetime
 
 
+class StatusIncidentUpdate(BaseModel):
+    id: int
+    message: str
+    status: str
+    created_at: datetime
+
+
 class StatusIncident(BaseModel):
     id: int
     monitor_id: int
@@ -223,6 +232,8 @@ class StatusIncident(BaseModel):
     severity: str
     status: str
     started_at: datetime
+    resolved_at: datetime | None = None
+    updates: list[StatusIncidentUpdate] = []
 
 
 class StatusPageResponse(BaseModel):
@@ -232,3 +243,4 @@ class StatusPageResponse(BaseModel):
     monitors: list[StatusMonitor]
     recent_checks: list[StatusCheck]
     open_incidents: list[StatusIncident]
+    recently_resolved_incidents: list[StatusIncident] = []

@@ -182,6 +182,9 @@ class IncidentUpdate(Base):
         ForeignKey("incidents.id", ondelete="CASCADE"), index=True
     )
     message: Mapped[str] = mapped_column(Text)
+    is_public: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
     status: Mapped[str] = mapped_column(String(20))  # incident status at time of update
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

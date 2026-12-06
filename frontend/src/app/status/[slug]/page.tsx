@@ -234,12 +234,68 @@ export default function StatusPage() {
                           Incident started — {inc.monitor_name} —{" "}
                           {fmtDateTime(inc.started_at)}
                         </li>
+                        {(inc.updates ?? []).map((u) => (
+                          <li
+                            key={u.id}
+                            className="relative text-xs text-zinc-400"
+                          >
+                            <span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-zinc-600" />
+                            {u.message} — {fmtDateTime(u.created_at)}
+                          </li>
+                        ))}
                       </ol>
                     </div>
                   ))
                 )}
               </div>
             </section>
+
+            {/* Recently resolved incidents */}
+            {(data.recently_resolved_incidents ?? []).length > 0 ? (
+              <section>
+                <h2 className="mb-3 text-sm font-semibold">
+                  Recent resolved incidents
+                </h2>
+                <div className="space-y-2">
+                  {(data.recently_resolved_incidents ?? []).map((inc) => (
+                    <div
+                      key={inc.id}
+                      className="rounded-xl border border-zinc-800 bg-zinc-900 p-4"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-sm font-medium text-zinc-100">
+                          {inc.title}
+                        </p>
+                        <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium uppercase text-emerald-400">
+                          resolved
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        {inc.monitor_name}
+                        {inc.resolved_at
+                          ? ` · resolved ${fmtDateTime(inc.resolved_at)}`
+                          : ""}
+                      </p>
+                      <ol className="mt-3 space-y-2 border-l border-zinc-800 pl-4">
+                        <li className="relative text-xs text-zinc-400">
+                          <span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-emerald-500" />
+                          Incident started — {fmtDateTime(inc.started_at)}
+                        </li>
+                        {(inc.updates ?? []).map((u) => (
+                          <li
+                            key={u.id}
+                            className="relative text-xs text-zinc-400"
+                          >
+                            <span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-zinc-600" />
+                            {u.message} — {fmtDateTime(u.created_at)}
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ) : null}
           </>
         ) : null}
       </main>

@@ -2,14 +2,15 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.models import CheckResult, Incident, Monitor, Organization
+from app.models import CheckResult, Incident, IncidentUpdate, Monitor, Organization
 from app.schemas import (
     StatusCheck,
     StatusIncident,
+    StatusIncidentUpdate,
     StatusMonitor,
     StatusPageResponse,
 )
@@ -54,14 +55,57 @@ async def public_status_page(
         )
     ).unique().all()
 
-    open_incidents = (
+    # Open incidents plus anything resolved in the last 7 days.
+    resolved_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    incident_rows = (
         await db.execute(
             select(Incident, Monitor.name)
             .join(Monitor, Monitor.id == Incident.monitor_id)
-            .where(Incident.org_id == org.id, Incident.status != "resolved")
+            .where(
+                Incident.org_id == org.id,
+                or_(
+                    Incident.status != "resolved",
+                    Incident.resolved_at >= resolved_cutoff,
+                ),
+            )
             .order_by(Incident.started_at.desc())
         )
     ).unique().all()
+
+    # Public timeline updates for those incidents, in one query.
+    incidents = [inc for inc, _ in incident_rows]
+    updates_by_incident: dict[int, list[IncidentUpdate]] = {}
+    if incidents:
+        update_rows = (
+            await db.scalars(
+                select(IncidentUpdate)
+                .where(
+                    IncidentUpdate.incident_id.in_([i.id for i in incidents]),
+                    IncidentUpdate.is_public.is_(True),
+                )
+                .order_by(IncidentUpdate.created_at)
+            )
+        ).all()
+        for u in update_rows:
+            updates_by_incident.setdefault(u.incident_id, []).append(u)
+
+    def _to_status_incident(inc: Incident, monitor_name: str) -> StatusIncident:
+        return StatusIncident(
+            id=inc.id,
+            monitor_id=inc.monitor_id,
+            monitor_name=monitor_name,
+            title=inc.title,
+            severity=inc.severity,
+            status=inc.status,
+            started_at=inc.started_at,
+            resolved_at=inc.resolved_at,
+            updates=[
+                StatusIncidentUpdate(
+                    id=u.id, message=u.message, status=u.status, created_at=u.created_at
+                )
+                for u in updates_by_incident.get(inc.id, [])
+            ],
+        )
 
     return StatusPageResponse(
         org_name=org.name,
@@ -98,15 +142,13 @@ async def public_status_page(
             for check, name in recent
         ],
         open_incidents=[
-            StatusIncident(
-                id=inc.id,
-                monitor_id=inc.monitor_id,
-                monitor_name=name,
-                title=inc.title,
-                severity=inc.severity,
-                status=inc.status,
-                started_at=inc.started_at,
-            )
-            for inc, name in open_incidents
+            _to_status_incident(inc, name)
+            for inc, name in incident_rows
+            if inc.status != "resolved"
+        ],
+        recently_resolved_incidents=[
+            _to_status_incident(inc, name)
+            for inc, name in incident_rows
+            if inc.status == "resolved"
         ],
     )

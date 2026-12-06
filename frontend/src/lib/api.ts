@@ -201,10 +201,10 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  addIncidentUpdate: (id: number, message: string) =>
+  addIncidentUpdate: (id: number, message: string, isPublic = true) =>
     request<IncidentUpdate>(`/incidents/${id}/updates`, {
       method: "POST",
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, is_public: isPublic }),
     }),
   listIncidentUpdates: (id: number) =>
     request<IncidentUpdate[]>(`/incidents/${id}/updates`),

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   Loader2,
+  Lock,
   Plus,
   Send,
 } from "lucide-react";
@@ -60,6 +61,7 @@ export default function IncidentsPage() {
   });
 
   const [newUpdate, setNewUpdate] = useState("");
+  const [newUpdatePublic, setNewUpdatePublic] = useState(true);
 
   const selected = incidents.find((i) => i.id === selectedId) ?? null;
 
@@ -128,8 +130,9 @@ export default function IncidentsPage() {
     if (!selected || !newUpdate.trim()) return;
     setBusy(true);
     try {
-      await api.addIncidentUpdate(selected.id, newUpdate.trim());
+      await api.addIncidentUpdate(selected.id, newUpdate.trim(), newUpdatePublic);
       setNewUpdate("");
+      setNewUpdatePublic(true);
       const u = await api.listIncidentUpdates(selected.id);
       setUpdates(u);
     } catch (err) {
@@ -281,8 +284,20 @@ export default function IncidentsPage() {
                   <ol className="space-y-3 border-l border-zinc-800 pl-4">
                     {updates.map((u) => (
                       <li key={u.id} className="relative">
-                        <span className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-emerald-500/70" />
-                        <p className="text-sm text-zinc-200">{u.message}</p>
+                        <span
+                          className={`absolute -left-[21px] top-1.5 h-2 w-2 rounded-full ${
+                            u.is_public ? "bg-emerald-500/70" : "bg-amber-500/70"
+                          }`}
+                        />
+                        <p className="text-sm text-zinc-200">
+                          {u.message}
+                          {u.is_public ? null : (
+                            <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase tracking-wide text-amber-400">
+                              <Lock className="h-2.5 w-2.5" />
+                              Internal
+                            </span>
+                          )}
+                        </p>
                         <p className="mt-0.5 text-[11px] text-zinc-600">
                           {fmtDateTime(u.created_at)} ·{" "}
                           <span className="capitalize">{u.status}</span>
@@ -298,21 +313,39 @@ export default function IncidentsPage() {
                 </div>
 
                 {/* Add update */}
-                <form onSubmit={addUpdate} className="flex gap-2">
+                <form onSubmit={addUpdate} className="space-y-2">
                   <input
                     value={newUpdate}
                     onChange={(e) => setNewUpdate(e.target.value)}
                     placeholder="Post a timeline update…"
                     className={inputCls}
                   />
-                  <button
-                    type="submit"
-                    disabled={busy || !newUpdate.trim()}
-                    className={primaryBtnCls}
-                  >
-                    <Send className="h-4 w-4" />
-                    Post
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNewUpdatePublic((p) => !p)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                        newUpdatePublic
+                          ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
+                          : "border-amber-500/40 bg-amber-500/10 text-amber-400"
+                      }`}
+                      title={
+                        newUpdatePublic
+                          ? "Visible on the public status page — click to mark as internal note"
+                          : "Internal note — hidden from the public status page"
+                      }
+                    >
+                      {newUpdatePublic ? "Public" : "Internal"}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy || !newUpdate.trim()}
+                      className={primaryBtnCls}
+                    >
+                      <Send className="h-4 w-4" />
+                      Post
+                    </button>
+                  </div>
                 </form>
               </div>
             ) : (

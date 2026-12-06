@@ -88,6 +88,7 @@ export interface IncidentUpdate {
   id: number;
   incident_id: number;
   message: string;
+  is_public: boolean;
   status: string;
   created_at: string;
 }
@@ -125,6 +126,13 @@ export interface StatusCheck {
   checked_at: string;
 }
 
+export interface StatusIncidentUpdate {
+  id: number;
+  message: string;
+  status: string;
+  created_at: string;
+}
+
 export interface StatusIncident {
   id: number;
   monitor_id: number;
@@ -133,6 +141,8 @@ export interface StatusIncident {
   severity: string;
   status: string;
   started_at: string;
+  resolved_at: string | null;
+  updates: StatusIncidentUpdate[];
 }
 
 export interface StatusPage {
@@ -142,4 +152,5 @@ export interface StatusPage {
   monitors: StatusMonitor[];
   recent_checks: StatusCheck[];
   open_incidents: StatusIncident[];
+  recently_resolved_incidents: StatusIncident[];
 }

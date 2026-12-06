@@ -206,6 +206,7 @@ async def test_incident_lifecycle(auth_client):
         json={"message": "Upstream provider degradation suspected."},
     )
     assert note.status_code == 201
+    assert note.json()["is_public"] is True  # defaults to public
 
     resolved = await auth_client.patch(
         f"/api/v1/incidents/{incident['id']}", json={"status": "resolved"}
@@ -220,10 +221,70 @@ async def test_incident_lifecycle(auth_client):
     assert len(updates) == 4
     assert updates[0]["message"] == "Incident opened manually."
     assert updates[-1]["status"] == "resolved"
+    assert all(u["is_public"] for u in updates)  # auto notes are public too
 
     listed = await auth_client.get("/api/v1/incidents", params={"status": "resolved"})
     assert listed.status_code == 200
     assert len(listed.json()) == 1
+
+
+async def test_incident_update_visibility(auth_client, client):
+    monitor = await _create_monitor(auth_client)
+    created = await auth_client.post(
+        "/api/v1/incidents",
+        json={"monitor_id": monitor["id"], "title": "API errors spiking", "severity": "major"},
+    )
+    assert created.status_code == 201
+    incident = created.json()
+
+    internal = await auth_client.post(
+        f"/api/v1/incidents/{incident['id']}/updates",
+        json={"message": "db-7.internal:5432 replica lag, ticket INFRA-421", "is_public": False},
+    )
+    assert internal.status_code == 201
+    assert internal.json()["is_public"] is False
+
+    # The public status endpoint must filter internal notes server-side.
+    status_resp = await client.get("/api/v1/status/test-org")
+    assert status_resp.status_code == 200
+    body = status_resp.json()
+    assert len(body["open_incidents"]) == 1
+    public_messages = [u["message"] for u in body["open_incidents"][0]["updates"]]
+    assert "Incident opened manually." in public_messages
+    assert not any("INFRA-421" in m for m in public_messages)
+    assert "is_public" not in body["open_incidents"][0]["updates"][0]
+
+    # The dashboard endpoint still lists everything for the org.
+    timeline = await auth_client.get(f"/api/v1/incidents/{incident['id']}/updates")
+    assert timeline.status_code == 200
+    assert any(u["message"].find("INFRA-421") != -1 for u in timeline.json())
+
+
+async def test_public_status_page_recently_resolved(auth_client, client):
+    monitor = await _create_monitor(auth_client)
+    created = await auth_client.post(
+        "/api/v1/incidents",
+        json={"monitor_id": monitor["id"], "title": "Brief outage", "severity": "minor"},
+    )
+    assert created.status_code == 201
+    incident = created.json()
+
+    resolved = await auth_client.patch(
+        f"/api/v1/incidents/{incident['id']}", json={"status": "resolved"}
+    )
+    assert resolved.status_code == 200
+
+    resp = await client.get("/api/v1/status/test-org")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["open_incidents"] == []
+    assert len(body["recently_resolved_incidents"]) == 1
+    inc = body["recently_resolved_incidents"][0]
+    assert inc["status"] == "resolved"
+    assert inc["resolved_at"] is not None
+    # manual open + resolved status-change note (went straight to resolved)
+    assert len(inc["updates"]) == 2
+    assert inc["updates"][-1]["status"] == "resolved"
 
 
 # --- Webhooks ------------------------------------------------------------------------
@@ -269,6 +330,7 @@ async def test_public_status_page(auth_client):
     assert body["monitors"][0]["name"] == "Website"
     assert body["recent_checks"]  # at least the check-now result
     assert body["open_incidents"] == []
+    assert body["recently_resolved_incidents"] == []
 
 
 async def test_public_status_page_unknown_slug(client):
