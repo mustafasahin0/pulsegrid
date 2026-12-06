@@ -1,0 +1,38 @@
+# CLAUDE.md
+
+Guidance for Claude Code sessions working in this repo (PulseGrid — multi-tenant uptime monitoring SaaS).
+
+## Git & PR workflow
+
+- **Never commit or push directly to `main`.** It is protected by a GitHub ruleset: every change lands via a pull request with passing CI checks.
+- Always work on a branch named `feature/...`, `fix/...`, or `docs/...`:
+  1. `git checkout -b <type>/<short-name>` from an up-to-date `main`
+  2. Commit on the branch
+  3. `git push -u origin <branch>`
+  4. Open a PR against `main` (GitHub MCP or web UI); merge only after CI is green.
+
+## Quality gates (run before pushing)
+
+The three GitHub Actions checks in `.github/workflows/ci.yml` mirror these local commands — run them and get zero errors before pushing:
+
+```bash
+cd backend && pytest        # full suite (in-memory SQLite via tests/conftest.py)
+cd backend && ruff check .  # lint config: backend/ruff.toml
+cd frontend && npm run build
+```
+
+The CI `docker` job runs `docker compose config --quiet` and `docker compose build` — run those too whenever compose files or Dockerfiles change.
+
+## Repo & deploy notes
+
+- **Never commit `.env`** (gitignored; only `.env.example` is tracked). For local setup, copy `.env.example` to `.env`.
+- **Run Alembic migrations before recreating containers.** The backend runs `Base.metadata.create_all` at startup, so if new-image containers start before migrations run, they create the new tables first and `alembic upgrade head` then fails with `DuplicateTableError` (and rolls back earlier migrations in the same transaction). Safe deploy order:
+  1. `docker compose build`
+  2. `docker compose run --rm backend alembic upgrade head`
+  3. `docker compose up -d`
+  4. `docker compose restart nginx` — nginx caches the old container IPs and will 502 otherwise.
+- If a migration already collided: verify the extra tables are empty, `DROP TABLE` them, and re-run `alembic upgrade head`. Never `alembic stamp head` over unapplied column migrations.
+
+## Stack
+
+Monorepo: `backend/` (FastAPI, SQLAlchemy async, Alembic, check worker), `frontend/` (Next.js + Tailwind), `nginx/` (reverse proxy), `docker-compose.yml` (db, redis, backend, worker, frontend, nginx).
