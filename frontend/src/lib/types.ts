@@ -201,6 +201,25 @@ export interface MaintenanceWindow {
   created_at: string;
 }
 
+// --- Alert silences (V6.1) ---------------------------------------------------------
+export interface AlertSilence {
+  id: number;
+  org_id: number;
+  name: string;
+  /** null = org-wide scope (every monitor). */
+  monitor_id: number | null;
+  /** null = any severity; otherwise the only severity this silence covers. */
+  match_severity: IncidentSeverity | null;
+  reason: string | null;
+  starts_at: string;
+  ends_at: string;
+  is_active: boolean;
+  /** Alerts dropped by this silence since creation. */
+  suppressed_count: number;
+  created_by_id: number | null;
+  created_at: string;
+}
+
 // --- Dashboard stats (V3.2) -------------------------------------------------------
 export interface DashboardStats {
   total_monitors: number;

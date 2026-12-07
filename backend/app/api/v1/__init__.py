@@ -15,6 +15,7 @@ from app.api.v1 import (
     oncall,
     orgs,
     reports,
+    silences,
     slos,
     status,
     webhooks,
@@ -37,6 +38,7 @@ api_router.include_router(escalation_policies.router)
 api_router.include_router(workflows.router)
 api_router.include_router(slos.router)
 api_router.include_router(oncall.router)
+api_router.include_router(silences.router)
 api_router.include_router(status.router)
 api_router.include_router(audit.router)
 api_router.include_router(reports.router)

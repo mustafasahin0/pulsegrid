@@ -51,6 +51,10 @@ AUDIT_ACTIONS = (
     "webhook.delete",
     "oncall.create",
     "oncall.delete",
+    "silence.create",
+    "silence.update",
+    "silence.expire",
+    "silence.delete",
 )
 
 

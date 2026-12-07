@@ -8,6 +8,7 @@
 import type {
   AlertChannel,
   AlertChannelType,
+  AlertSilence,
   ApiKey,
   ApiKeyCreated,
   AuditLogListResponse,
@@ -16,6 +17,7 @@ import type {
   EscalationPolicy,
   Heartbeat,
   Incident,
+  IncidentSeverity,
   IncidentUpdate,
   MaintenanceWindow,
   MeResponse,
@@ -466,6 +468,42 @@ export const api = {
     }),
   deleteMaintenanceWindow: (id: number) =>
     request<void>(`/maintenance-windows/${id}`, { method: "DELETE" }),
+
+  // Alert silences (V6.1)
+  listSilences: () => request<AlertSilence[]>("/silences"),
+  listActiveSilences: () => request<AlertSilence[]>("/silences/active"),
+  createSilence: (payload: {
+    name: string;
+    monitor_id?: number | null;
+    match_severity?: IncidentSeverity | null;
+    reason?: string | null;
+    starts_at: string;
+    ends_at: string;
+  }) =>
+    request<AlertSilence>("/silences", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchSilence: (
+    id: number,
+    payload: {
+      name?: string;
+      monitor_id?: number | null;
+      match_severity?: IncidentSeverity | null;
+      reason?: string | null;
+      starts_at?: string;
+      ends_at?: string;
+      is_active?: boolean;
+    }
+  ) =>
+    request<AlertSilence>(`/silences/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  expireSilence: (id: number) =>
+    request<AlertSilence>(`/silences/${id}/expire`, { method: "POST" }),
+  deleteSilence: (id: number) =>
+    request<void>(`/silences/${id}`, { method: "DELETE" }),
 
   // Dashboard stats (V3.2)
   dashboardStats: () => request<DashboardStats>("/dashboard/stats"),
