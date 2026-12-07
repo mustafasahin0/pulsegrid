@@ -88,6 +88,15 @@ export interface HeartbeatUpEvent {
   timestamp: string;
 }
 
+/** V4.2: an escalation policy advanced to its next step on an incident. */
+export interface IncidentEscalatedEvent {
+  event: "incident.escalated";
+  incident: IncidentEventBody;
+  /** 1-based step order that just fired. */
+  escalation_step: number;
+  timestamp: string;
+}
+
 export type OrgEvent =
   | ConnectedEvent
   | CheckCompletedEvent
@@ -95,7 +104,8 @@ export type OrgEvent =
   | IncidentResolvedEvent
   | IncidentUpdatedEvent
   | HeartbeatDownEvent
-  | HeartbeatUpEvent;
+  | HeartbeatUpEvent
+  | IncidentEscalatedEvent;
 
 export interface UseOrgEventsOptions {
   /** Invoked for every frame received (including the initial "connected"). */

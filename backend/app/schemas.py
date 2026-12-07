@@ -232,6 +232,8 @@ class MonitorCreateRequest(BaseModel):
     request_body: str | None = None
     json_path_assertion: str | None = Field(default=None, max_length=255)
     degraded_threshold_ms: int | None = Field(default=None, ge=1, le=300000)
+    # V4.2: on-call escalation policy applied to this monitor's incidents.
+    escalation_policy_id: int | None = None
     is_active: bool = True
 
     @model_validator(mode="after")
@@ -263,6 +265,8 @@ class MonitorUpdateRequest(BaseModel):
     request_body: str | None = None
     json_path_assertion: str | None = Field(default=None, max_length=255)
     degraded_threshold_ms: int | None = Field(default=None, ge=1, le=300000)
+    # V4.2: on-call escalation policy applied to this monitor's incidents.
+    escalation_policy_id: int | None = None
     is_active: bool | None = None
 
     @model_validator(mode="after")
@@ -305,6 +309,7 @@ class MonitorRead(BaseModel):
     request_body: str | None
     json_path_assertion: str | None
     degraded_threshold_ms: int | None
+    escalation_policy_id: int | None
     is_active: bool
     last_status: str | None
     last_latency_ms: int | None
@@ -625,3 +630,46 @@ class HeartbeatPingResponse(BaseModel):
 
     status: Literal["ok"] = "ok"
     name: str
+
+
+# --- Escalation policies (V4.2) ----------------------------------------------------
+class EscalationStepCreate(BaseModel):
+    """One rung of a policy: notify *alert_channel_id* after *delay_minutes*."""
+
+    alert_channel_id: int
+    # 0 fires as soon as the incident is open; the cap keeps typos from
+    # silently parking an escalation for weeks.
+    delay_minutes: int = Field(default=0, ge=0, le=10_080)
+
+
+class EscalationStepRead(BaseModel):
+    model_config = ORM
+    id: int
+    policy_id: int
+    step_order: int
+    delay_minutes: int
+    alert_channel_id: int
+
+
+class EscalationPolicyCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    # Steps are ordered by list position; step_order is assigned server-side.
+    steps: list[EscalationStepCreate] = Field(min_length=1)
+
+
+class EscalationPolicyUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    # When provided, replaces the policy's steps wholesale (re-numbered from 1).
+    steps: list[EscalationStepCreate] | None = Field(default=None, min_length=1)
+
+
+class EscalationPolicyRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    description: str | None
+    created_at: datetime
+    steps: list[EscalationStepRead] = []

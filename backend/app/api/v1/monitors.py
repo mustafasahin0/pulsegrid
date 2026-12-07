@@ -10,7 +10,7 @@ from app.api.deps import WriterRole, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.events import publish_org_event
-from app.models import CheckResult, Monitor, Organization
+from app.models import CheckResult, EscalationPolicy, Monitor, Organization
 from app.schemas import (
     CheckResultRead,
     MonitorCreateRequest,
@@ -30,6 +30,23 @@ async def _get_org_monitor(
     if monitor is None or monitor.org_id != org.id:
         raise HTTPException(status_code=404, detail="Monitor not found")
     return monitor
+
+
+async def _check_escalation_policy(
+    db: AsyncSession, org: Organization, policy_id: int
+) -> None:
+    """400 when the referenced escalation policy doesn't exist in this org."""
+    exists = await db.scalar(
+        select(EscalationPolicy.id).where(
+            EscalationPolicy.id == policy_id,
+            EscalationPolicy.org_id == org.id,
+        )
+    )
+    if exists is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Escalation policy not found",
+        )
 
 
 async def _attach_latest_ssl_days(
@@ -92,6 +109,8 @@ async def create_monitor(
             detail=f"Monitor limit reached for plan (max {org.max_monitors}). "
             "Upgrade your plan to add more.",
         )
+    if body.escalation_policy_id is not None:
+        await _check_escalation_policy(db, org, body.escalation_policy_id)
     monitor = Monitor(org_id=org.id, **body.model_dump())
     db.add(monitor)
     await db.flush()  # assign PK so the audit row can reference it
@@ -128,7 +147,10 @@ async def update_monitor(
     db: AsyncSession = Depends(get_db),
 ) -> Monitor:
     monitor = await _get_org_monitor(db, org, monitor_id)
-    for field, value in body.model_dump(exclude_unset=True).items():
+    updates = body.model_dump(exclude_unset=True)
+    if updates.get("escalation_policy_id") is not None:
+        await _check_escalation_policy(db, org, updates["escalation_policy_id"])
+    for field, value in updates.items():
         setattr(monitor, field, value)
     await db.commit()
     return (await _attach_latest_ssl_days(db, [monitor]))[0]

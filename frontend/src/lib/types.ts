@@ -52,6 +52,8 @@ export interface Monitor {
   json_path_assertion: string | null;
   /** Latency above this (ms) marks an otherwise-passing check "degraded". */
   degraded_threshold_ms: number | null;
+  /** V4.2: on-call escalation policy applied to this monitor's incidents. */
+  escalation_policy_id: number | null;
   is_active: boolean;
   last_status: string | null;
   last_latency_ms: number | null;
@@ -213,6 +215,26 @@ export interface AlertChannel {
   /** Slack: { webhook_url }; Email: { emails: string[] }. */
   config: Record<string, unknown>;
   is_active: boolean;
+  created_at: string;
+}
+
+// --- Escalation policies (V4.2) ----------------------------------------------------
+export interface EscalationStep {
+  id: number;
+  policy_id: number;
+  /** 1-based position within the policy. */
+  step_order: number;
+  /** Minutes to wait after the previous step fired (0 = immediately). */
+  delay_minutes: number;
+  alert_channel_id: number;
+}
+
+export interface EscalationPolicy {
+  id: number;
+  org_id: number;
+  name: string;
+  description: string | null;
+  steps: EscalationStep[];
   created_at: string;
 }
 
