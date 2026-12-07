@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -62,6 +63,9 @@ class Organization(Base):
         back_populates="organization", cascade="all, delete-orphan"
     )
     synthetic_workflows: Mapped[list["SyntheticWorkflow"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan"
+    )
+    slo_targets: Mapped[list["SloTarget"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"
     )
 
@@ -167,6 +171,9 @@ class Monitor(Base):
         back_populates="monitor", cascade="all, delete-orphan"
     )
     incidents: Mapped[list["Incident"]] = relationship(
+        back_populates="monitor", cascade="all, delete-orphan"
+    )
+    slo_targets: Mapped[list["SloTarget"]] = relationship(
         back_populates="monitor", cascade="all, delete-orphan"
     )
 
@@ -734,3 +741,41 @@ class SyntheticRun(Base):
         if not isinstance(parsed, list):
             return []
         return [step for step in parsed if isinstance(step, dict)]
+
+
+class SloTarget(Base):
+    """Service-level objective for a monitor (V5.2).
+
+    Defines an availability ``target_pct`` over a rolling ``window_days``
+    window. The error budget is the downtime this target allows
+    (``window_days * 1440 * (100 - target_pct)`` percent of minutes); live
+    uptime, remaining budget minutes and burn rate are computed from
+    CheckResult rows at request time (see ``app/api/v1/slos.py``). Deleted
+    together with its monitor.
+    """
+
+    __tablename__ = "slo_targets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    monitor_id: Mapped[int] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    # Availability target in percent (e.g. 99.9); bounded 90–99.999 in the API.
+    target_pct: Mapped[float] = mapped_column(Float)
+    window_days: Mapped[int] = mapped_column(
+        Integer, default=30, server_default="30"
+    )
+    # Burn rate at or above which the SLO flips to "warning".
+    burn_rate_threshold: Mapped[float] = mapped_column(
+        Float, default=2.0, server_default="2.0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    organization: Mapped["Organization"] = relationship(back_populates="slo_targets")
+    monitor: Mapped["Monitor"] = relationship(back_populates="slo_targets")

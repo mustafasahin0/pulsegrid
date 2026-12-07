@@ -14,6 +14,7 @@ import {
   LogOut,
   Settings,
   Siren,
+  Target,
   Workflow,
 } from "lucide-react";
 
@@ -26,6 +27,7 @@ const NAV = [
   { href: "/dashboard/incidents", label: "Incidents", icon: AlertTriangle },
   { href: "/dashboard/heartbeats", label: "Heartbeats", icon: HeartPulse },
   { href: "/dashboard/workflows", label: "Workflows", icon: Workflow },
+  { href: "/dashboard/slos", label: "SLOs", icon: Target },
   { href: "/dashboard/escalations", label: "Escalations", icon: Siren },
   { href: "/dashboard/maintenance", label: "Maintenance", icon: CalendarClock },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },

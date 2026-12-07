@@ -45,6 +45,8 @@ AUDIT_ACTIONS = (
     "postmortem.update",
     "workflow.create",
     "workflow.delete",
+    "slo.create",
+    "slo.delete",
 )
 
 
