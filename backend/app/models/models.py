@@ -325,6 +325,13 @@ class Incident(Base):
     status: Mapped[str] = mapped_column(
         String(20), default="investigating", server_default="investigating"
     )  # investigating | identified | monitoring | resolved
+    # V11.2: recurrence fingerprint — normalized (source, title tokens);
+    # incidents that fingerprint identically share one incident_clusters
+    # row (computed in app/core/recurrence.py at creation time). Null on
+    # rows created before V11.2.
+    fingerprint: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -2088,3 +2095,42 @@ class MonitorRevision(Base):
         if not isinstance(parsed, dict):
             return {}
         return parsed
+
+
+class IncidentCluster(Base):
+    """Recurring-incident pattern (V11.2).
+
+    One row per (org, fingerprint): every incident whose fingerprint
+    matches — same monitor/heartbeat target plus the same normalized
+    title tokens (computed in ``app/core/recurrence.py`` at creation
+    time) — increments ``occurrence_count`` and advances ``last_seen``;
+    ``first_seen`` keeps the first sighting. ``title`` is the label of
+    the first occurrence. The unique constraint on
+    ``(org_id, fingerprint)`` is the upsert guard; rows die with their
+    org (CASCADE). Incidents themselves keep a nullable ``fingerprint``
+    column pointing back at the pattern.
+    """
+
+    __tablename__ = "incident_clusters"
+    __table_args__ = (
+        UniqueConstraint(
+            "org_id", "fingerprint", name="uq_incident_clusters_org_fingerprint"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    # Title of the first occurrence — display label for the cluster.
+    title: Mapped[str] = mapped_column(String(255))
+    occurrence_count: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1"
+    )
+    first_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

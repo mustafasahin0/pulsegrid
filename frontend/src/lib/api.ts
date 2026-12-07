@@ -49,6 +49,7 @@ import type {
   InboundIntegration,
   InboundSeverity,
   Incident,
+  IncidentCluster,
   IncidentMetrics,
   IncidentRole,
   IncidentRoleName,
@@ -93,6 +94,7 @@ import type {
   ServiceMonitorInfo,
   ServiceTier,
   ScheduledReport,
+  SimilarIncident,
   SlaPolicy,
   SloTarget,
   StatusPage,
@@ -533,6 +535,14 @@ export const api = {
     request<IncidentUpdate[]>(`/incidents/${id}/updates`),
   acknowledgeIncident: (id: number) =>
     request<Incident>(`/incidents/${id}/acknowledge`, { method: "POST" }),
+
+  // Recurring incidents (V11.2)
+  similarIncidents: (id: number) =>
+    request<SimilarIncident[]>(`/incidents/${id}/similar`),
+  listIncidentClusters: (days = 90) =>
+    request<IncidentCluster[]>(`/incident-clusters?days=${days}`),
+  getIncidentCluster: (id: number) =>
+    request<IncidentCluster>(`/incident-clusters/${id}`),
 
   // Postmortems (V4.4)
   getPostmortem: (incidentId: number) =>

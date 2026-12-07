@@ -19,6 +19,7 @@ from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.api.v1.runbooks import auto_attach_runbooks
 from app.core.database import get_db
 from app.core.events import publish_org_event
+from app.core.recurrence import record_incident_recurrence
 from app.models import (
     Heartbeat,
     Incident,
@@ -172,6 +173,8 @@ async def create_incident(
     )
     db.add(incident)
     await db.flush()
+    # V11.2: fingerprint + cluster upsert — commits with the incident.
+    await record_incident_recurrence(db, org.id, incident)
     db.add(
         IncidentUpdate(
             incident_id=incident.id,
