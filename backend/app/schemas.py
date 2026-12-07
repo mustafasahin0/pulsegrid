@@ -2400,3 +2400,102 @@ class UsageSummary(BaseModel):
     plan_tier: str
     updated_at: datetime
     resources: list[UsageResource]
+
+
+# --- V10.1: chaos / GameDay drills & fault injection exercises ----------------------
+
+#: The fault classes a drill can inject. Free-form drill names live in
+#: ``name``; the type is a closed set so the summary and UI can label
+#: every drill.
+DrillType = Literal[
+    "failover",
+    "latency",
+    "error_injection",
+    "resource_exhaustion",
+    "network_partition",
+    "dependency_failure",
+]
+
+DrillStatus = Literal["planned", "running", "completed"]
+
+
+class ChaosDrillCreateRequest(BaseModel):
+    """Plan a drill.
+
+    Only the planning parameters live here — the lifecycle fields
+    (``status`` / ``started_at`` / ``ended_at`` / ``passed`` /
+    ``outcome_notes``) are written exclusively by ``/start`` and
+    ``/complete``, never from client input.
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    drill_type: DrillType = "failover"
+    # Optional catalog service (V7.2) the drill targets; must exist in
+    # the org (404 otherwise).
+    service_id: int | None = None
+    # The resilience hypothesis under test ("if X fails, Y absorbs it").
+    hypothesis: str | None = Field(default=None, max_length=4000)
+
+
+class ChaosDrillPatchRequest(BaseModel):
+    """Partial update — planning fields only.
+
+    Status transitions go through ``/start`` and ``/complete`` so
+    ``started_at`` / ``ended_at`` / ``passed`` stay consistent with the
+    lifecycle. ``service_id`` and ``hypothesis`` are nullable columns,
+    so an explicit ``null`` clears them; ``name`` and ``drill_type``
+    are NOT NULL, so an explicit ``null`` is rejected.
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    drill_type: DrillType | None = None
+    service_id: int | None = None
+    hypothesis: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "ChaosDrillPatchRequest":
+        for field_name in ("name", "drill_type"):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class ChaosDrillRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    service_id: int | None
+    drill_type: str
+    hypothesis: str | None
+    status: str
+    started_at: datetime | None
+    ended_at: datetime | None
+    outcome_notes: str | None
+    passed: bool | None
+    created_by_id: int | None
+    created_at: datetime
+
+
+class ChaosDrillCompleteRequest(BaseModel):
+    """Verdict recorded when a running drill is completed."""
+
+    passed: bool
+    outcome_notes: str | None = Field(default=None, max_length=4000)
+
+
+class ChaosDrillSummary(BaseModel):
+    """Org-wide drill statistics.
+
+    ``pass_rate`` is the percent of *completed* drills that passed
+    (rounded to one decimal), or ``None`` when nothing has completed
+    yet — no data, not a zero percent pass rate.
+    """
+
+    total: int
+    planned: int
+    running: int
+    completed: int
+    passed: int
+    failed: int
+    pass_rate: float | None

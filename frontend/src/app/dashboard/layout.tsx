@@ -34,6 +34,7 @@ import {
   Users,
   Webhook,
   Workflow,
+  Zap,
 } from "lucide-react";
 
 import { useOrgEvents } from "@/hooks/useOrgEvents";
@@ -66,6 +67,7 @@ const NAV = [
   { href: "/dashboard/certificates", label: "Certificates", icon: ShieldCheck },
   { href: "/dashboard/routing", label: "Routing", icon: Route },
   { href: "/dashboard/usage", label: "Usage", icon: BarChart3 },
+  { href: "/dashboard/chaos", label: "Chaos Drills", icon: Zap },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

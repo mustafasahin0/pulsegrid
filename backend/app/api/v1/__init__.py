@@ -8,6 +8,7 @@ from app.api.v1 import (
     audit,
     auth,
     certificates,
+    chaos_drills,
     dashboard,
     dashboards,
     deployments,
@@ -78,3 +79,4 @@ api_router.include_router(deployments.router)
 api_router.include_router(certificates.router)
 api_router.include_router(routing_rules.router)
 api_router.include_router(usage.router)
+api_router.include_router(chaos_drills.router)

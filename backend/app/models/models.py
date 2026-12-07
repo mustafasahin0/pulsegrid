@@ -1844,3 +1844,57 @@ class OrgQuota(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+
+class ChaosDrill(Base):
+    """A chaos / GameDay drill — fault injection exercise (V10.1).
+
+    One row per planned (or run) resilience exercise. ``drill_type`` is
+    the injected fault class (failover / latency / error_injection /
+    resource_exhaustion / network_partition / dependency_failure —
+    validated in the schemas), ``hypothesis`` records what the drill is
+    meant to prove, and ``service_id`` — when set — links the drill to a
+    catalog service (V7.2); deleting the service keeps the history and
+    just clears the link (ON DELETE SET NULL). The lifecycle is
+    ``planned`` → ``running`` (``POST /{id}/start`` stamps
+    ``started_at``) → ``completed`` (``POST /{id}/complete`` stamps
+    ``ended_at`` and records the ``passed`` verdict and
+    ``outcome_notes``); ``passed`` stays NULL until the drill completes.
+    """
+
+    __tablename__ = "chaos_drills"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    # SET NULL — deleting a service keeps the drill history, it just
+    # clears the link. Mirrors Deployment.service_id.
+    service_id: Mapped[int | None] = mapped_column(
+        ForeignKey("services.id", ondelete="SET NULL"), nullable=True
+    )
+    drill_type: Mapped[str] = mapped_column(
+        String(20), default="failover", server_default="failover"
+    )
+    # failover | latency | error_injection | resource_exhaustion |
+    # network_partition | dependency_failure
+    hypothesis: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), default="planned", server_default="planned"
+    )  # planned | running | completed
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    outcome_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Verdict recorded at completion — null until the drill completes.
+    passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
