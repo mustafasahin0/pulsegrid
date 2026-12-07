@@ -74,6 +74,10 @@ class OrgRead(BaseModel):
     slug: str
     plan: Plan
     max_monitors: int
+    # V3.3: public status page branding.
+    brand_color: str | None = None
+    logo_url: str | None = None
+    announcement_banner: str | None = None
     created_at: datetime
 
 
@@ -88,6 +92,13 @@ class OrgUpdateRequest(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     plan: Plan | None = None
     max_monitors: int | None = Field(default=None, ge=1, le=1000)
+    # V3.3: public status page branding. brand_color is a 6-digit hex color
+    # ("#rrggbb"); empty string clears a branding field back to NULL.
+    brand_color: str | None = Field(
+        default=None, pattern=r"^#?[0-9a-fA-F]{6}$", max_length=7
+    )
+    logo_url: str | None = Field(default=None, max_length=2048)
+    announcement_banner: str | None = Field(default=None, max_length=280)
 
 
 # --- Team: invites & members ------------------------------------------------------
@@ -445,6 +456,19 @@ class WebhookTestResult(BaseModel):
 
 
 # --- Public status page -------------------------------------------------------------
+class StatusDailyBucket(BaseModel):
+    """One day of check history for a monitor (V3.3 90-day bar strip).
+
+    ``status`` is the worst-of-day aggregate (down > degraded > up);
+    ``"none"`` means no checks were recorded that day.
+    """
+
+    date: str  # YYYY-MM-DD
+    status: str  # up | degraded | down | none
+    checks: int
+    downs: int
+
+
 class StatusMonitor(BaseModel):
     id: int
     name: str
@@ -452,6 +476,8 @@ class StatusMonitor(BaseModel):
     last_status: str | None
     last_checked_at: datetime | None
     uptime_percent_24h: float | None
+    # V3.3: 90 daily buckets, oldest first, always 90 entries ending today.
+    daily_buckets: list[StatusDailyBucket] = []
 
 
 class StatusCheck(BaseModel):
@@ -490,3 +516,21 @@ class StatusPageResponse(BaseModel):
     recent_checks: list[StatusCheck]
     open_incidents: list[StatusIncident]
     recently_resolved_incidents: list[StatusIncident] = []
+    # V3.3: org branding for the status page chrome.
+    brand_color: str | None = None
+    logo_url: str | None = None
+    announcement_banner: str | None = None
+
+
+class SubscribeRequest(BaseModel):
+    email: EmailStr
+
+
+class SubscribeResponse(BaseModel):
+    status: str  # "subscribed" | "already_subscribed"
+    message: str
+
+
+class UnsubscribeResponse(BaseModel):
+    status: str
+    message: str

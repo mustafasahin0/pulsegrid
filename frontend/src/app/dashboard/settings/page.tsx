@@ -26,7 +26,7 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
-import { api, errorMessage } from "@/lib/api";
+import { API_BASE, api, errorMessage } from "@/lib/api";
 import type {
   AlertChannel,
   AlertChannelType,
@@ -85,6 +85,12 @@ export default function SettingsPage() {
   const [orgName, setOrgName] = useState("");
   const [savingOrg, setSavingOrg] = useState(false);
 
+  // Status page branding (V3.3)
+  const [brandColor, setBrandColor] = useState("#10b981");
+  const [logoUrl, setLogoUrl] = useState("");
+  const [announcementBanner, setAnnouncementBanner] = useState("");
+  const [savingBranding, setSavingBranding] = useState(false);
+
   // Webhook form
   const [showAddWebhook, setShowAddWebhook] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState("");
@@ -115,6 +121,15 @@ export default function SettingsPage() {
 
   const isWriter = me?.role === "owner" || me?.role === "admin";
 
+  // Absolute badge URL (V3.3). API_BASE may be relative ("/api/v1", proxied
+  // by nginx) — in that case resolve against the current origin.
+  const badgeUrl = me
+    ? API_BASE.startsWith("http")
+      ? `${API_BASE}/status/${me.organization.slug}/badge.svg`
+      : `${typeof window !== "undefined" ? window.location.origin : ""}${API_BASE}/status/${me.organization.slug}/badge.svg`
+    : "";
+  const badgeMarkdown = badgeUrl ? `![Status](${badgeUrl})` : "";
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -128,6 +143,9 @@ export default function SettingsPage() {
       ]);
       setMe(meResp);
       setOrgName(meResp.organization.name);
+      setBrandColor(meResp.organization.brand_color || "#10b981");
+      setLogoUrl(meResp.organization.logo_url || "");
+      setAnnouncementBanner(meResp.organization.announcement_banner || "");
       setWebhooks(hooks);
       setMembers(memberResp);
       setApiKeys(keys);
@@ -169,6 +187,29 @@ export default function SettingsPage() {
       setError(errorMessage(err));
     } finally {
       setSavingOrg(false);
+    }
+  }
+
+  async function saveBranding(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingBranding(true);
+    setError(null);
+    try {
+      const updated = await api.updateOrg({
+        brand_color: brandColor || null,
+        logo_url: logoUrl.trim() || null,
+        announcement_banner: announcementBanner.trim() || null,
+      });
+      setMe((prev) =>
+        prev
+          ? { ...prev, organization: { ...prev.organization, ...updated } }
+          : prev
+      );
+      setNotice("Status page branding updated.");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSavingBranding(false);
     }
   }
 
@@ -470,6 +511,112 @@ export default function SettingsPage() {
                 );
               })}
             </div>
+          </section>
+
+          {/* Branding & badge embed (V3.3) */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+            <h2 className="text-sm font-semibold">Status Page Branding</h2>
+            <p className="mt-1 text-xs text-zinc-500">
+              Customizes your public status page and the embeddable uptime
+              badge.
+            </p>
+            <form onSubmit={saveBranding} className="mt-4 space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="brand-color">
+                    Brand color
+                  </label>
+                  <div className="mt-1 flex items-center gap-2">
+                    <input
+                      id="brand-color"
+                      type="color"
+                      value={brandColor}
+                      onChange={(e) => setBrandColor(e.target.value)}
+                      className="h-9 w-10 cursor-pointer rounded border border-zinc-700 bg-zinc-950"
+                    />
+                    <input
+                      value={brandColor}
+                      onChange={(e) => setBrandColor(e.target.value)}
+                      pattern="#?[0-9a-fA-F]{6}"
+                      placeholder="#10b981"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="logo-url">
+                    Logo URL
+                  </label>
+                  <input
+                    id="logo-url"
+                    value={logoUrl}
+                    onChange={(e) => setLogoUrl(e.target.value)}
+                    placeholder="https://example.com/logo.png"
+                    className={`${inputCls} mt-1`}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className={labelCls} htmlFor="announcement-banner">
+                  Announcement banner
+                </label>
+                <input
+                  id="announcement-banner"
+                  value={announcementBanner}
+                  onChange={(e) => setAnnouncementBanner(e.target.value)}
+                  maxLength={280}
+                  placeholder="e.g. Scheduled maintenance Sunday 02:00 UTC"
+                  className={`${inputCls} mt-1`}
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingBranding}
+                  className={primaryBtnCls}
+                >
+                  {savingBranding ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : null}
+                  Save branding
+                </button>
+              </div>
+            </form>
+
+            {/* Badge embed */}
+            {me ? (
+              <div className="mt-2 border-t border-zinc-800 pt-4">
+                <p className="text-xs font-medium text-zinc-400">
+                  Uptime badge
+                </p>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={`${badgeUrl}`}
+                  alt="PulseGrid uptime badge"
+                  className="mt-2"
+                />
+                <p className="mt-3 text-xs font-medium text-zinc-400">
+                  Markdown embed
+                </p>
+                <div className="mt-1 flex items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-300">
+                    {badgeMarkdown}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(badgeMarkdown)}
+                    className={secondaryBtnCls}
+                  >
+                    {copied ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copied ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </section>
 
           {/* Webhooks */}

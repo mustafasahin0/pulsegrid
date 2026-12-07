@@ -1452,3 +1452,271 @@ async def test_redis_rate_limiter_fails_open_without_redis():
         allowed, retry_after = await limiter.hit("auth:203.0.113.1")
         assert allowed is True
         assert retry_after == 0
+
+
+# --- V3.3: status page v2 — subscribers, badge, daily buckets, branding ----------
+async def _seed_check(monitor_id: int, status: str, when: datetime) -> None:
+    """Insert a check result directly (naive UTC — SQLite strips tz on bind)."""
+    from app.core.database import AsyncSessionLocal
+    from app.models import CheckResult
+
+    async with AsyncSessionLocal() as db:
+        db.add(
+            CheckResult(
+                monitor_id=monitor_id,
+                status=status,
+                latency_ms=10,
+                status_code=200 if status == "up" else None,
+                checked_at=when.replace(tzinfo=None),
+            )
+        )
+        await db.commit()
+
+
+async def _get_subscriber(email: str):
+    from sqlalchemy import select
+
+    from app.core.database import AsyncSessionLocal
+    from app.models import StatusSubscriber
+
+    async with AsyncSessionLocal() as db:
+        return await db.scalar(
+            select(StatusSubscriber).where(StatusSubscriber.email == email)
+        )
+
+
+async def test_status_subscribe_unsubscribe_flow(auth_client):
+    # Unknown slug -> 404.
+    resp = await auth_client.post(
+        "/api/v1/status/nope/subscribe", json={"email": "sub@test.io"}
+    )
+    assert resp.status_code == 404
+
+    # Invalid email -> 422.
+    resp = await auth_client.post(
+        "/api/v1/status/test-org/subscribe", json={"email": "not-an-email"}
+    )
+    assert resp.status_code == 422
+
+    # First subscribe -> 201 (email is lowercased).
+    resp = await auth_client.post(
+        "/api/v1/status/test-org/subscribe", json={"email": "Sub@Test.io"}
+    )
+    assert resp.status_code == 201
+    assert resp.json()["status"] == "subscribed"
+
+    # Duplicate subscribe -> 200 already_subscribed.
+    resp = await auth_client.post(
+        "/api/v1/status/test-org/subscribe", json={"email": "sub@test.io"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "already_subscribed"
+
+    # The unsubscribe token lives in the DB only — grab it directly.
+    sub = await _get_subscriber("sub@test.io")
+    assert sub is not None
+    assert sub.is_active is True
+    token = sub.unsubscribe_token
+    assert token
+
+    # Unknown token -> 404.
+    resp = await auth_client.get(
+        "/api/v1/status/test-org/unsubscribe", params={"token": "bogus"}
+    )
+    assert resp.status_code == 404
+
+    # Unsubscribe -> 200, row deactivated.
+    resp = await auth_client.get(
+        "/api/v1/status/test-org/unsubscribe", params={"token": token}
+    )
+    assert resp.status_code == 200
+    sub = await _get_subscriber("sub@test.io")
+    assert sub.is_active is False
+
+    # Unsubscribe again with the same token is idempotent.
+    resp = await auth_client.get(
+        "/api/v1/status/test-org/unsubscribe", params={"token": token}
+    )
+    assert resp.status_code == 200
+
+    # Re-subscribe reactivates the same row (same token), status 201.
+    resp = await auth_client.post(
+        "/api/v1/status/test-org/subscribe", json={"email": "sub@test.io"}
+    )
+    assert resp.status_code == 201
+    sub = await _get_subscriber("sub@test.io")
+    assert sub.is_active is True
+    assert sub.unsubscribe_token == token
+
+
+async def test_status_subscribe_endpoint_is_rate_limited(monkeypatch, client):
+    from app.core import ratelimit
+
+    monkeypatch.setattr(
+        ratelimit, "_limiter", ratelimit.InMemoryRateLimiter(limit=2, window_seconds=60)
+    )
+    # The page itself and the badge stay unlimited.
+    for _ in range(4):
+        assert (await client.get("/api/v1/status/test-org")).status_code == 404
+    for _ in range(4):
+        assert (
+            await client.get("/api/v1/status/test-org/badge.svg")
+        ).status_code == 404
+    # Subscribe/unsubscribe ARE limited: third hit in the window -> 429.
+    codes = [
+        (
+            await client.post(
+                "/api/v1/status/test-org/subscribe", json={"email": "x@y.io"}
+            )
+        ).status_code
+        for _ in range(3)
+    ]
+    assert codes == [404, 404, 429]
+
+
+async def test_status_badge_svg(auth_client):
+    # No monitors -> gray "No Data" badge.
+    resp = await auth_client.get("/api/v1/status/test-org/badge.svg")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("image/svg+xml")
+    assert resp.headers["cache-control"] == "max-age=60"
+    assert resp.text.startswith("<svg")
+    assert "PulseGrid" in resp.text
+    assert "No Data" in resp.text
+
+    # Healthy monitor with 24h up-checks -> uptime percentage badge.
+    mon = await _create_monitor(auth_client)
+    now = datetime.now(UTC)
+    await _seed_check(mon["id"], "up", now - timedelta(minutes=5))
+    await _seed_check(mon["id"], "up", now - timedelta(minutes=10))
+    from app.core.database import AsyncSessionLocal
+    from app.models import Monitor
+
+    async with AsyncSessionLocal() as db:
+        m = await db.get(Monitor, mon["id"])
+        m.last_status = "up"
+        await db.commit()
+
+    resp = await auth_client.get("/api/v1/status/test-org/badge.svg")
+    assert resp.status_code == 200
+    assert "100.0% uptime" in resp.text
+
+    # Open critical incident -> "Major Outage" badge.
+    inc = await auth_client.post(
+        "/api/v1/incidents",
+        json={"monitor_id": mon["id"], "title": "Outage", "severity": "critical"},
+    )
+    assert inc.status_code == 201
+    resp = await auth_client.get("/api/v1/status/test-org/badge.svg")
+    assert "Major Outage" in resp.text
+
+
+async def test_status_daily_buckets(auth_client):
+    mon = await _create_monitor(auth_client, name="API")
+    today = datetime.now(UTC).date()
+    noon = timedelta(hours=12)
+    # Today: 3 up. Yesterday: 2 up + 1 down. Five days ago: 1 degraded.
+    await _seed_check(mon["id"], "up", datetime.combine(today, datetime.min.time()) + noon)
+    await _seed_check(mon["id"], "up", datetime.combine(today, datetime.min.time()) + noon + timedelta(minutes=1))
+    await _seed_check(mon["id"], "up", datetime.combine(today, datetime.min.time()) + noon + timedelta(minutes=2))
+    yesterday = today - timedelta(days=1)
+    await _seed_check(mon["id"], "up", datetime.combine(yesterday, datetime.min.time()) + noon)
+    await _seed_check(mon["id"], "up", datetime.combine(yesterday, datetime.min.time()) + noon + timedelta(minutes=1))
+    await _seed_check(mon["id"], "down", datetime.combine(yesterday, datetime.min.time()) + noon + timedelta(minutes=2))
+    old = today - timedelta(days=5)
+    await _seed_check(mon["id"], "degraded", datetime.combine(old, datetime.min.time()) + noon)
+
+    resp = await auth_client.get("/api/v1/status/test-org")
+    assert resp.status_code == 200
+    monitors = [m for m in resp.json()["monitors"] if m["name"] == "API"]
+    assert len(monitors) == 1
+    buckets = monitors[0]["daily_buckets"]
+    assert len(buckets) == 90
+    assert buckets[-1]["date"] == str(today)
+    assert buckets[0]["date"] == str(today - timedelta(days=89))
+
+    by_day = {b["date"]: b for b in buckets}
+    # Worst-of-day aggregation: down beats up.
+    assert by_day[str(today)] == {"date": str(today), "status": "up", "checks": 3, "downs": 0}
+    assert by_day[str(yesterday)] == {"date": str(yesterday), "status": "down", "checks": 3, "downs": 1}
+    assert by_day[str(old)] == {"date": str(old), "status": "degraded", "checks": 1, "downs": 0}
+    # Untouched day -> "none" placeholder.
+    assert by_day[str(today - timedelta(days=2))] == {
+        "date": str(today - timedelta(days=2)),
+        "status": "none",
+        "checks": 0,
+        "downs": 0,
+    }
+
+
+async def test_status_page_branding_and_org_update(auth_client):
+    # Default branding on the public page.
+    resp = await auth_client.get("/api/v1/status/test-org")
+    body = resp.json()
+    assert body["brand_color"] == "#10b981"
+    assert body["logo_url"] is None
+    assert body["announcement_banner"] is None
+
+    # Update via org settings; read back through both endpoints.
+    resp = await auth_client.patch(
+        "/api/v1/orgs/current",
+        json={
+            "brand_color": "#ff0000",
+            "logo_url": "https://example.com/logo.png",
+            "announcement_banner": "Maintenance Sunday 02:00 UTC",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["brand_color"] == "#ff0000"
+
+    resp = await auth_client.get("/api/v1/status/test-org")
+    body = resp.json()
+    assert body["brand_color"] == "#ff0000"
+    assert body["logo_url"] == "https://example.com/logo.png"
+    assert body["announcement_banner"] == "Maintenance Sunday 02:00 UTC"
+
+    # Invalid brand color -> 422.
+    resp = await auth_client.patch(
+        "/api/v1/orgs/current", json={"brand_color": "#zzz"}
+    )
+    assert resp.status_code == 422
+
+    # Empty string clears a branding field.
+    resp = await auth_client.patch(
+        "/api/v1/orgs/current", json={"announcement_banner": ""}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["announcement_banner"] is None
+
+
+async def test_incident_open_resolve_notifies_status_subscribers(
+    auth_client, monkeypatch
+):
+    sent: list[tuple[list[str], str, str]] = []
+
+    async def fake_send(to_addrs, subject, body):
+        sent.append((list(to_addrs), subject, body))
+        return True
+
+    monkeypatch.setattr(worker, "send_email_alert", fake_send)
+
+    await auth_client.post(
+        "/api/v1/status/test-org/subscribe", json={"email": "ops@test.io"}
+    )
+    mon = await _create_monitor(auth_client)
+    inc = await auth_client.post(
+        "/api/v1/incidents",
+        json={"monitor_id": mon["id"], "title": "DB down", "severity": "major"},
+    )
+    assert inc.status_code == 201
+    resolved = await auth_client.patch(
+        f"/api/v1/incidents/{inc.json()['id']}", json={"status": "resolved"}
+    )
+    assert resolved.status_code == 200
+
+    subjects = [s for _, s, _ in sent]
+    assert any("OPENED" in s and "DB down" in s for s in subjects)
+    assert any("RESOLVED" in s and "DB down" in s for s in subjects)
+    for to_addrs, _, body in sent:
+        assert "ops@test.io" in to_addrs
+        assert "/status/test-org" in body
