@@ -24,6 +24,7 @@ import {
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
 import type {
+  Heartbeat,
   Incident,
   IncidentStatus,
   IncidentUpdate,
@@ -49,6 +50,7 @@ function fmtDateTime(iso: string): string {
 export default function IncidentsPage() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
+  const [heartbeats, setHeartbeats] = useState<Heartbeat[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [updates, setUpdates] = useState<IncidentUpdate[]>([]);
   const [loading, setLoading] = useState(true);
@@ -71,12 +73,14 @@ export default function IncidentsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [inc, mons] = await Promise.all([
+      const [inc, mons, hbs] = await Promise.all([
         api.listIncidents(),
         api.listMonitors(),
+        api.listHeartbeats(),
       ]);
       setIncidents(inc);
       setMonitors(mons);
+      setHeartbeats(hbs);
       setSelectedId((prev) =>
         prev !== null && inc.some((i) => i.id === prev) ? prev : inc[0]?.id ?? null
       );
@@ -126,7 +130,9 @@ export default function IncidentsPage() {
         const fresh: Incident = {
           id: body.id,
           org_id: orgIdRef.current,
-          monitor_id: body.monitor.id,
+          // V4.1: heartbeat incidents arrive with monitor: null.
+          monitor_id: body.monitor?.id ?? null,
+          heartbeat_id: body.heartbeat?.id ?? null,
           title: body.title,
           severity: body.severity,
           status: body.status,
@@ -172,8 +178,18 @@ export default function IncidentsPage() {
 
   useOrgEvents({ onEvent: handleEvent });
 
-  function monitorName(monitorId: number): string {
-    return monitors.find((m) => m.id === monitorId)?.name ?? `#${monitorId}`;
+  /** "Monitor: X" / "Heartbeat: Y" label for an incident's source (V4.1). */
+  function targetLabel(inc: Incident): string {
+    if (inc.heartbeat_id !== null) {
+      const hb = heartbeats.find((h) => h.id === inc.heartbeat_id);
+      return `Heartbeat: ${hb?.name ?? `#${inc.heartbeat_id}`}`;
+    }
+    const name =
+      inc.monitor_id !== null
+        ? monitors.find((m) => m.id === inc.monitor_id)?.name ??
+          `#${inc.monitor_id}`
+        : "?";
+    return `Monitor: ${name}`;
   }
 
   async function acknowledge() {
@@ -274,7 +290,8 @@ export default function IncidentsPage() {
           <AlertTriangle className="mx-auto h-6 w-6 text-emerald-400" />
           <p className="mt-3 text-sm text-zinc-300">No incidents.</p>
           <p className="mt-1 text-xs text-zinc-500">
-            Incidents open automatically when a monitor goes down.
+            Incidents open automatically when a monitor goes down or a
+            heartbeat misses its check-in.
           </p>
         </div>
       ) : (
@@ -298,7 +315,7 @@ export default function IncidentsPage() {
                   <SeverityBadge severity={inc.severity} />
                 </div>
                 <p className="mt-1 text-xs text-zinc-500">
-                  {monitorName(inc.monitor_id)}
+                  {targetLabel(inc)}
                 </p>
                 <div className="mt-2.5 flex items-center justify-between">
                   <IncidentStatusBadge status={inc.status} />
@@ -322,7 +339,7 @@ export default function IncidentsPage() {
                     <SeverityBadge severity={selected.severity} />
                   </div>
                   <p className="mt-1 text-xs text-zinc-500">
-                    Monitor: {monitorName(selected.monitor_id)} · Started{" "}
+                    {targetLabel(selected)} · Started{" "}
                     {fmtDateTime(selected.started_at)}
                     {selected.resolved_at
                       ? ` · Resolved ${fmtDateTime(selected.resolved_at)}`

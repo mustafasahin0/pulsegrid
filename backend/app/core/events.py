@@ -21,7 +21,15 @@ logger = logging.getLogger("pulsegrid.events")
 # Events streamed to dashboards in real time. Webhook-only events
 # (e.g. check.status_changed) are deliberately excluded from the live stream.
 LIVE_EVENTS = frozenset(
-    {"check.completed", "incident.opened", "incident.resolved", "incident.updated"}
+    {
+        "check.completed",
+        "incident.opened",
+        "incident.resolved",
+        "incident.updated",
+        # V4.1: heartbeat check-in state transitions.
+        "heartbeat.down",
+        "heartbeat.up",
+    }
 )
 
 

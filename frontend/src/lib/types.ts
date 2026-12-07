@@ -96,7 +96,9 @@ export type IncidentStatus =
 export interface Incident {
   id: number;
   org_id: number;
-  monitor_id: number;
+  /** Null for V4.1 heartbeat incidents — those carry heartbeat_id. */
+  monitor_id: number | null;
+  heartbeat_id: number | null;
   title: string;
   severity: IncidentSeverity;
   status: IncidentStatus;
@@ -105,6 +107,24 @@ export interface Incident {
   /** V3.2: acknowledgement (MTTA input) — set via POST /incidents/{id}/acknowledge. */
   acknowledged_at: string | null;
   acknowledged_by: number | null;
+  created_at: string;
+}
+
+// --- Heartbeats / cron-job monitoring (V4.1) -----------------------------------
+export interface Heartbeat {
+  id: number;
+  org_id: number;
+  name: string;
+  /** Ping URL secret — the job curls GET|POST /api/v1/ping/{token}. */
+  token: string;
+  expected_interval_seconds: number;
+  grace_seconds: number;
+  status: "pending" | "up" | "down";
+  last_ping_at: string | null;
+  last_ping_ip: string | null;
+  /** Truncated body of the last POST ping, for debugging. */
+  last_payload: string | null;
+  is_active: boolean;
   created_at: string;
 }
 

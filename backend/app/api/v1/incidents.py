@@ -9,7 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import WriterRole, get_current_org, get_current_user
 from app.core.database import get_db
 from app.core.events import publish_org_event
-from app.models import Incident, IncidentUpdate, Monitor, Organization, User
+from app.models import (
+    Heartbeat,
+    Incident,
+    IncidentUpdate,
+    Monitor,
+    Organization,
+    User,
+)
 from app.schemas import (
     IncidentCreateRequest,
     IncidentPatchRequest,
@@ -24,6 +31,46 @@ router = APIRouter(prefix="/incidents", tags=["incidents"])
 RESOLVED = "resolved"
 
 
+async def _incident_target_payloads(
+    db: AsyncSession, incident: Incident
+) -> dict[str, Any]:
+    """Build the ``monitor`` / ``heartbeat`` fields for an incident event.
+
+    Monitor incidents carry a ``monitor`` payload and ``heartbeat: None``;
+    V4.1 heartbeat incidents (``monitor_id`` NULL) carry a ``heartbeat``
+    payload and ``monitor: None``. Mirrors the worker's event shape so
+    Slack/email alerts and dashboards read identically.
+    """
+    if incident.heartbeat_id is not None:
+        heartbeat = await db.get(Heartbeat, incident.heartbeat_id)
+        return {
+            "monitor": None,
+            "heartbeat": (
+                {"id": heartbeat.id, "name": heartbeat.name}
+                if heartbeat
+                else {"id": incident.heartbeat_id, "name": "?"}
+            ),
+        }
+    monitor = (
+        await db.get(Monitor, incident.monitor_id)
+        if incident.monitor_id is not None
+        else None
+    )
+    return {
+        "monitor": (
+            {
+                "id": monitor.id,
+                "name": monitor.name,
+                "url": monitor.url,
+                "method": monitor.method,
+            }
+            if monitor
+            else {"id": incident.monitor_id, "name": "?", "url": "?", "method": "?"}
+        ),
+        "heartbeat": None,
+    }
+
+
 async def _dispatch_incident_event(
     db: AsyncSession,
     org: Organization,
@@ -35,17 +82,6 @@ async def _dispatch_incident_event(
     Builds the same event shape the worker emits so Slack/email alerts read
     identically whether the incident came from a check or a manual action.
     """
-    monitor = await db.get(Monitor, incident.monitor_id)
-    monitor_payload = (
-        {
-            "id": monitor.id,
-            "name": monitor.name,
-            "url": monitor.url,
-            "method": monitor.method,
-        }
-        if monitor
-        else {"id": incident.monitor_id, "name": "?", "url": "?", "method": "?"}
-    )
     payload: dict[str, Any] = {
         "event": event_name,
         "incident": {
@@ -53,7 +89,7 @@ async def _dispatch_incident_event(
             "title": incident.title,
             "severity": incident.severity,
             "status": incident.status,
-            "monitor": monitor_payload,
+            **await _incident_target_payloads(db, incident),
         },
         "timestamp": datetime.now(UTC).isoformat(),
     }
@@ -191,17 +227,6 @@ async def acknowledge_incident(
     await db.commit()
     await db.refresh(incident)
 
-    monitor = await db.get(Monitor, incident.monitor_id)
-    monitor_payload = (
-        {
-            "id": monitor.id,
-            "name": monitor.name,
-            "url": monitor.url,
-            "method": monitor.method,
-        }
-        if monitor
-        else {"id": incident.monitor_id, "name": "?", "url": "?", "method": "?"}
-    )
     await publish_org_event(
         org.id,
         "incident.updated",
@@ -214,7 +239,7 @@ async def acknowledge_incident(
                 "status": incident.status,
                 "acknowledged_at": ack_at.isoformat(),
                 "acknowledged_by": user.id,
-                "monitor": monitor_payload,
+                **await _incident_target_payloads(db, incident),
             },
             "timestamp": datetime.now(UTC).isoformat(),
         },

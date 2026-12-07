@@ -13,6 +13,7 @@ import type {
   AuditLogListResponse,
   CheckResult,
   DashboardStats,
+  Heartbeat,
   Incident,
   IncidentUpdate,
   MaintenanceWindow,
@@ -197,6 +198,33 @@ export const api = {
   monitorHistory: (id: number, limit = 100) =>
     request<CheckResult[]>(`/monitors/${id}/history?limit=${limit}`),
   monitorStats: (id: number) => request<MonitorStats>(`/monitors/${id}/stats`),
+
+  // Heartbeats / cron jobs (V4.1)
+  listHeartbeats: () => request<Heartbeat[]>("/heartbeats"),
+  createHeartbeat: (payload: {
+    name: string;
+    expected_interval_seconds?: number;
+    grace_seconds?: number;
+  }) =>
+    request<Heartbeat>("/heartbeats", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchHeartbeat: (
+    id: number,
+    payload: Partial<{
+      name: string;
+      expected_interval_seconds: number;
+      grace_seconds: number;
+      is_active: boolean;
+    }>
+  ) =>
+    request<Heartbeat>(`/heartbeats/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteHeartbeat: (id: number) =>
+    request<void>(`/heartbeats/${id}`, { method: "DELETE" }),
 
   // Incidents
   listIncidents: (params?: { status?: string; monitor_id?: number }) => {
