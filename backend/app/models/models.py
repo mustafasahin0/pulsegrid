@@ -1701,3 +1701,41 @@ class Deployment(Base):
         default=lambda: datetime.now(UTC),
         server_default=func.now(),
     )
+
+
+class TrackedCertificate(Base):
+    """SSL/TLS certificate expiry inventory entry (V9.2).
+
+    One row per hostname an org watches for TLS expiry. ``expires_at`` /
+    ``issuer`` / ``subject`` hold the last observed snapshot (written by
+    ``POST /certificates/{id}/record-check``), and ``status`` is derived
+    there — ``expired`` when ``expires_at`` is past, ``expiring_soon``
+    within ``warn_days_before`` days, else ``valid``. Never trusted from
+    client input.
+    """
+
+    __tablename__ = "tracked_certificates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    hostname: Mapped[str] = mapped_column(String(255))
+    port: Mapped[int] = mapped_column(Integer, default=443, server_default="443")
+    issuer: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    subject: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    warn_days_before: Mapped[int] = mapped_column(
+        Integer, default=30, server_default="30"
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), default="valid", server_default="valid"
+    )  # valid | expiring_soon | expired
+    last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

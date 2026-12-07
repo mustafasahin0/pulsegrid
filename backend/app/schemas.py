@@ -2181,3 +2181,70 @@ class DeploymentCorrelateResponse(BaseModel):
     window_minutes: int
     window_start: datetime
     deployments: list[DeploymentRead]
+
+
+# --- V9.2: SSL/TLS certificate expiry inventory ----------------------------------
+
+CertificateStatus = Literal["valid", "expiring_soon", "expired"]
+
+
+class CertificateCreateRequest(BaseModel):
+    """Register a hostname to track.
+
+    Only the tracking parameters live here — the observed certificate
+    snapshot (``issuer`` / ``subject`` / ``expires_at``) and the derived
+    ``status`` are written exclusively by ``record-check``.
+    """
+
+    hostname: str = Field(min_length=1, max_length=255)
+    port: int = Field(default=443, ge=1, le=65535)
+    # How many days ahead of expiry to flip the status to
+    # ``expiring_soon`` on the next check.
+    warn_days_before: int = Field(default=30, ge=0, le=365)
+
+
+class CertificatePatchRequest(BaseModel):
+    """Partial update — only the provided fields change.
+
+    All patchable columns are NOT NULL (the snapshot/status columns are
+    owned by ``record-check``), so an explicit ``null`` is rejected.
+    """
+
+    hostname: str | None = Field(default=None, min_length=1, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    warn_days_before: int | None = Field(default=None, ge=0, le=365)
+
+    @model_validator(mode="after")
+    def _no_null_fields(self) -> "CertificatePatchRequest":
+        for field_name in ("hostname", "port", "warn_days_before"):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class CertificateCheckRequest(BaseModel):
+    """Observed snapshot for ``record-check`` — every field optional.
+
+    A bare ``{}`` just stamps ``last_checked_at`` and recomputes
+    ``status`` from the stored ``expires_at``; provided fields overwrite
+    the stored snapshot (an explicit ``null`` clears that column).
+    """
+
+    issuer: str | None = Field(default=None, max_length=255)
+    subject: str | None = Field(default=None, max_length=255)
+    expires_at: datetime | None = None
+
+
+class CertificateRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    hostname: str
+    port: int
+    issuer: str | None
+    subject: str | None
+    expires_at: datetime | None
+    warn_days_before: int
+    status: CertificateStatus
+    last_checked_at: datetime | None
+    created_at: datetime

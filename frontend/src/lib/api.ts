@@ -17,6 +17,7 @@ import type {
   ApiKey,
   ApiKeyCreated,
   AuditLogListResponse,
+  CertificateStatus,
   CheckResult,
   CustomDashboard,
   DashboardDataResponse,
@@ -82,6 +83,7 @@ import type {
   SyntheticRun,
   SyntheticWorkflow,
   TokenPair,
+  TrackedCertificate,
   WebhookDelivery,
   WebhookEndpoint,
   WebhookTestResult,
@@ -1159,6 +1161,55 @@ export const api = {
     request<DeploymentCorrelation>(
       `/deployments/correlate/${incidentId}?window_minutes=${windowMinutes}`
     ),
+
+  // SSL/TLS certificate expiry inventory (V9.2)
+  listCertificates: (params?: { status?: CertificateStatus }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<TrackedCertificate[]>(`/certificates${suffix}`);
+  },
+  createCertificate: (payload: {
+    hostname: string;
+    port?: number;
+    warn_days_before?: number;
+  }) =>
+    request<TrackedCertificate>("/certificates", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getCertificate: (id: number) =>
+    request<TrackedCertificate>(`/certificates/${id}`),
+  patchCertificate: (
+    id: number,
+    payload: {
+      hostname?: string;
+      port?: number;
+      warn_days_before?: number;
+    }
+  ) =>
+    request<TrackedCertificate>(`/certificates/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteCertificate: (id: number) =>
+    request<void>(`/certificates/${id}`, { method: "DELETE" }),
+  /** Record an observed snapshot — the backend recomputes the status. */
+  recordCertificateCheck: (
+    id: number,
+    payload?: {
+      issuer?: string | null;
+      subject?: string | null;
+      expires_at?: string | null;
+    }
+  ) =>
+    request<TrackedCertificate>(`/certificates/${id}/record-check`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
+  /** Expired or expiring-soon certificates, soonest expiry first. */
+  listExpiringCertificates: () =>
+    request<TrackedCertificate[]>("/certificates/expiring"),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

@@ -1190,3 +1190,31 @@ export interface DeploymentCorrelation {
   window_start: string;
   deployments: Deployment[];
 }
+
+// --- SSL/TLS certificate expiry inventory (V9.2) -----------------------------------
+
+export type CertificateStatus = "valid" | "expiring_soon" | "expired";
+
+export const CERTIFICATE_STATUSES: CertificateStatus[] = [
+  "valid",
+  "expiring_soon",
+  "expired",
+];
+
+/** A tracked hostname and its last observed certificate snapshot. */
+export interface TrackedCertificate {
+  id: number;
+  org_id: number;
+  hostname: string;
+  port: number;
+  issuer?: string | null;
+  subject?: string | null;
+  /** Last observed expiry; null until the first check lands a snapshot. */
+  expires_at?: string | null;
+  /** Days ahead of expiry that flip the status to expiring_soon. */
+  warn_days_before: number;
+  /** Computed by record-check — never set from client input. */
+  status: CertificateStatus;
+  last_checked_at?: string | null;
+  created_at: string;
+}
