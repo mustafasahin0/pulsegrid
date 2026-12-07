@@ -33,6 +33,8 @@ from app.core.events import publish_org_event
 from app.models import (
     AlertChannel,
     CheckResult,
+    EscalationPolicy,
+    EscalationStep,
     Heartbeat,
     Incident,
     IncidentUpdate,
@@ -966,6 +968,177 @@ async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
     return results
 
 
+# --- V4.2: on-call escalation policies -----------------------------------------
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Treat naive timestamps as UTC (SQLite returns naive UTC)."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def next_escalation_step(
+    steps: list[EscalationStep], current_step: int
+) -> EscalationStep | None:
+    """Lowest-ordered step above *current_step*, or None when exhausted."""
+    candidates = [s for s in steps if s.step_order > current_step]
+    return min(candidates, key=lambda s: s.step_order) if candidates else None
+
+
+def escalation_step_due(
+    incident: Incident, step: EscalationStep, now: datetime
+) -> bool:
+    """True when *step* may fire for *incident* at *now*.
+
+    The first step is measured from ``started_at``; later steps from
+    ``last_escalated_at`` (when the previous step fired).
+    """
+    if step.step_order <= incident.current_escalation_step:
+        return False
+    baseline = (
+        incident.started_at
+        if incident.current_escalation_step == 0
+        else incident.last_escalated_at
+    )
+    if baseline is None:
+        return False
+    return _as_utc(baseline) + timedelta(minutes=step.delay_minutes) <= now
+
+
+async def _send_channel_message(
+    channel: AlertChannel, subject: str, body: str
+) -> None:
+    """Deliver one message through a single alert channel; best-effort."""
+    try:
+        config = json.loads(channel.config_json)
+    except (TypeError, ValueError):
+        logger.warning(
+            "escalation channel %s has invalid config_json — skipped", channel.id
+        )
+        return
+    try:
+        if channel.type == "slack":
+            url = config.get("webhook_url")
+            if url:
+                await send_slack_alert(url, {"text": body})
+        elif channel.type == "email":
+            emails = config.get("emails") or []
+            if emails:
+                await send_email_alert(emails, subject, body)
+    except Exception as exc:  # noqa: BLE001 — one bad channel never blocks
+        logger.warning(
+            "escalation alert delivery failed (channel %s): %s", channel.id, exc
+        )
+
+
+async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
+    """Advance escalation policies for open, unacknowledged incidents (V4.2).
+
+    For every incident whose monitor is bound to an :class:`EscalationPolicy`
+    and that is still open and unacknowledged, fire the next policy step
+    whose ``delay_minutes`` have elapsed (first step measured from
+    ``started_at``, later steps from ``last_escalated_at``), notify that
+    step's alert channel, bump ``current_escalation_step`` /
+    ``last_escalated_at`` and log an internal IncidentUpdate. Acknowledging
+    an incident halts its escalation. One step per incident per sweep;
+    returns ``(org_id, events)`` per escalation for live-event dispatch.
+    """
+    now = datetime.now(UTC)
+    incidents = (
+        await db.scalars(
+            select(Incident)
+            .join(Monitor, Incident.monitor_id == Monitor.id)
+            .where(
+                Incident.status != "resolved",
+                Incident.acknowledged_at.is_(None),
+                Monitor.escalation_policy_id.isnot(None),
+            )
+            .order_by(Incident.id)
+        )
+    ).all()
+    results: list[tuple[int, CheckEvents]] = []
+    dispatches: list[tuple[AlertChannel, str, str]] = []
+    for incident in incidents:
+        # Never touch incident.monitor (lazy load) — fetch explicitly.
+        monitor = await db.get(Monitor, incident.monitor_id)
+        if monitor is None or monitor.escalation_policy_id is None:
+            continue
+        policy = await db.get(EscalationPolicy, monitor.escalation_policy_id)
+        if policy is None:
+            continue
+        steps = (
+            await db.scalars(
+                select(EscalationStep)
+                .where(EscalationStep.policy_id == policy.id)
+                .order_by(EscalationStep.step_order)
+            )
+        ).all()
+        step = next_escalation_step(steps, incident.current_escalation_step)
+        if step is None or not escalation_step_due(incident, step, now):
+            continue
+        channel = await db.get(AlertChannel, step.alert_channel_id)
+        if channel is None or not channel.is_active:
+            # Nothing to notify: hold the incident at its current step and
+            # retry on a later cycle (e.g. once the channel is re-enabled).
+            logger.info(
+                "escalation step %s of policy %s has no active channel — held",
+                step.step_order,
+                policy.id,
+            )
+            continue
+        incident.current_escalation_step = step.step_order
+        incident.last_escalated_at = now
+        db.add(
+            IncidentUpdate(
+                incident_id=incident.id,
+                message=(
+                    f"Escalation step {step.step_order}/{len(steps)} "
+                    f"({policy.name}): notified the {channel.type} alert "
+                    "channel."
+                ),
+                status=incident.status,
+                is_public=False,
+            )
+        )
+        subject = (
+            f"[PulseGrid] Escalation step {step.step_order}/{len(steps)}: "
+            f"{incident.title}"
+        )
+        body = (
+            f"[PulseGrid] Escalation step {step.step_order}/{len(steps)} "
+            f"({policy.name}): incident \"{incident.title}\" is still open "
+            f"and unacknowledged (monitor: {monitor.name}, "
+            f"severity: {incident.severity})."
+        )
+        dispatches.append((channel, subject, body))
+        events = CheckEvents()
+        events.live_events.append(
+            (
+                "incident.escalated",
+                {
+                    "event": "incident.escalated",
+                    "incident": {
+                        "id": incident.id,
+                        "title": incident.title,
+                        "severity": incident.severity,
+                        "status": incident.status,
+                        "monitor": {"id": monitor.id, "name": monitor.name},
+                        "heartbeat": None,
+                    },
+                    "escalation_step": step.step_order,
+                    "timestamp": now.isoformat(),
+                },
+            )
+        )
+        results.append((incident.org_id, events))
+    if results:
+        await db.commit()
+    # Deliver after commit so a slow or failing channel can never leave the
+    # escalation state half-written.
+    for channel, subject, body in dispatches:
+        await _send_channel_message(channel, subject, body)
+    return results
+
+
 async def _process_monitor(
     client: httpx.AsyncClient, monitor_id: int, semaphore: asyncio.Semaphore
 ) -> None:
@@ -987,7 +1160,7 @@ async def _process_monitor(
 
 
 async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> int:
-    """One polling cycle: check due monitors, then scan overdue heartbeats."""
+    """One polling cycle: check due monitors, scan heartbeats, escalate."""
     now = datetime.now(UTC)
     async with AsyncSessionLocal() as db:
         monitors = (
@@ -1017,6 +1190,15 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
                 await fire_webhook(db, org_id, event_name, payload)
         async with AsyncSessionLocal() as db:
             await dispatch_alerts(db, org_id, events)
+        for event_name, payload in events.live_events:
+            await publish_org_event(org_id, event_name, payload)
+
+    # V4.2: escalation sweep — advance policies on open, unacknowledged
+    # incidents. The step's alert channel is notified inside the sweep, so
+    # only live events need dispatching here.
+    async with AsyncSessionLocal() as db:
+        escalation_results = await escalate_incidents(db)
+    for org_id, events in escalation_results:
         for event_name, payload in events.live_events:
             await publish_org_event(org_id, event_name, payload)
     return len(due_ids)

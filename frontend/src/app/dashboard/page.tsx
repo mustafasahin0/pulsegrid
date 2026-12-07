@@ -31,6 +31,7 @@ import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type {
   DashboardStats,
+  EscalationPolicy,
   MaintenanceWindow,
   MeResponse,
   Monitor,
@@ -74,6 +75,8 @@ const EMPTY_FORM = {
   request_body: "",
   json_path_assertion: "",
   degraded_threshold_ms: "",
+  // V4.2: on-call escalation policy ("" = none).
+  escalation_policy: "",
 };
 
 /** SSL days-remaining pill colors: emerald >14d, amber <=14d, rose <=3d. */
@@ -90,6 +93,7 @@ export default function DashboardPage() {
   const [openIncidents, setOpenIncidents] = useState(0);
   const [orgStats, setOrgStats] = useState<DashboardStats | null>(null);
   const [windows, setWindows] = useState<MaintenanceWindow[]>([]);
+  const [policies, setPolicies] = useState<EscalationPolicy[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -109,18 +113,20 @@ export default function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [meResp, monitorList, incidents, statsResp, windowList] =
+      const [meResp, monitorList, incidents, statsResp, windowList, policyList] =
         await Promise.all([
           api.me(),
           api.listMonitors(),
           api.listIncidents(),
           api.dashboardStats(),
           api.listMaintenanceWindows(),
+          api.listEscalationPolicies(),
         ]);
       setMe(meResp);
       setMonitors(monitorList);
       setOrgStats(statsResp);
       setWindows(windowList);
+      setPolicies(policyList);
       setOpenIncidents(
         incidents.filter((i) => i.status !== "resolved").length
       );
@@ -256,6 +262,8 @@ export default function DashboardPage() {
                   ? null
                   : Number(form.degraded_threshold_ms),
             }),
+        escalation_policy_id:
+          form.escalation_policy === "" ? null : Number(form.escalation_policy),
       });
       setShowAdd(false);
       setShowAdvanced(false);
@@ -741,6 +749,27 @@ export default function DashboardPage() {
                 />
               </div>
             ) : null}
+            <div>
+              <label className={labelCls} htmlFor="m-escalation">
+                Escalation policy (optional)
+              </label>
+              <select
+                id="m-escalation"
+                value={form.escalation_policy}
+                onChange={(e) =>
+                  setForm({ ...form, escalation_policy: e.target.value })
+                }
+                className={inputCls}
+                title="While incidents on this monitor stay open and unacknowledged, the worker notifies the policy's alert channels step by step."
+              >
+                <option value="">None</option>
+                {policies.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
             {form.monitor_type === "http" ? (
               <div className="rounded-lg border border-zinc-800">
                 <button

@@ -56,6 +56,9 @@ class Organization(Base):
     heartbeats: Mapped[list["Heartbeat"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"
     )
+    escalation_policies: Mapped[list["EscalationPolicy"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan"
+    )
 
 
 class User(Base):
@@ -125,6 +128,12 @@ class Monitor(Base):
     ssl_expiry_warn_days: Mapped[int | None] = mapped_column(
         Integer, nullable=True, default=14, server_default="14"
     )
+    # V4.2: on-call escalation policy applied to this monitor's incidents.
+    escalation_policy_id: Mapped[int | None] = mapped_column(
+        ForeignKey("escalation_policies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
@@ -139,6 +148,9 @@ class Monitor(Base):
     )
 
     organization: Mapped["Organization"] = relationship(back_populates="monitors")
+    escalation_policy: Mapped["EscalationPolicy | None"] = relationship(
+        back_populates="monitors"
+    )
     check_results: Mapped[list["CheckResult"]] = relationship(
         back_populates="monitor", cascade="all, delete-orphan"
     )
@@ -249,6 +261,15 @@ class Incident(Base):
     )
     acknowledged_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # V4.2: escalation state — the highest policy step that has fired and
+    # when it fired (None until the first step). Acknowledging halts
+    # further escalation.
+    current_escalation_step: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    last_escalated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -370,6 +391,65 @@ class AlertChannel(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class EscalationPolicy(Base):
+    """On-call escalation policy (V4.2).
+
+    An ordered list of :class:`EscalationStep` rows. While an incident on a
+    bound monitor stays open and unacknowledged, the worker notifies each
+    step's alert channel once the step's ``delay_minutes`` have elapsed
+    (first step measured from the incident start, later steps from the
+    previous one). Acknowledging an incident halts its escalation.
+    """
+
+    __tablename__ = "escalation_policies"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    organization: Mapped["Organization"] = relationship(
+        back_populates="escalation_policies"
+    )
+    steps: Mapped[list["EscalationStep"]] = relationship(
+        back_populates="policy",
+        cascade="all, delete-orphan",
+        order_by="EscalationStep.step_order",
+    )
+    monitors: Mapped[list["Monitor"]] = relationship(back_populates="escalation_policy")
+
+
+class EscalationStep(Base):
+    """One rung of an :class:`EscalationPolicy`.
+
+    ``step_order`` is 1-based and assigned by the API (list position). The
+    step fires once ``delay_minutes`` have elapsed since the incident
+    started (first step) or since the previous step fired
+    (``Incident.last_escalated_at``).
+    """
+
+    __tablename__ = "escalation_steps"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    policy_id: Mapped[int] = mapped_column(
+        ForeignKey("escalation_policies.id", ondelete="CASCADE"), index=True
+    )
+    step_order: Mapped[int] = mapped_column(Integer)
+    delay_minutes: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    alert_channel_id: Mapped[int] = mapped_column(
+        ForeignKey("alert_channels.id", ondelete="CASCADE"), index=True
+    )
+
+    policy: Mapped["EscalationPolicy"] = relationship(back_populates="steps")
 
 
 class MaintenanceWindow(Base):

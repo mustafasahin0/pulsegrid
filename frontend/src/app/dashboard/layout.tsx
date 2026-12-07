@@ -13,6 +13,7 @@ import {
   Loader2,
   LogOut,
   Settings,
+  Siren,
 } from "lucide-react";
 
 import { useOrgEvents } from "@/hooks/useOrgEvents";
@@ -23,6 +24,7 @@ const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/dashboard/incidents", label: "Incidents", icon: AlertTriangle },
   { href: "/dashboard/heartbeats", label: "Heartbeats", icon: HeartPulse },
+  { href: "/dashboard/escalations", label: "Escalations", icon: Siren },
   { href: "/dashboard/maintenance", label: "Maintenance", icon: CalendarClock },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];

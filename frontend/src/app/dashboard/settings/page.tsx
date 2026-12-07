@@ -76,6 +76,9 @@ const AUDIT_ACTIONS = [
   "org.update",
   "heartbeat.create",
   "heartbeat.delete",
+  "escalation_policy.create",
+  "escalation_policy.update",
+  "escalation_policy.delete",
 ] as const;
 
 const AUDIT_PAGE_SIZE = 25;

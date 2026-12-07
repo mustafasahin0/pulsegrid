@@ -13,6 +13,7 @@ import type {
   AuditLogListResponse,
   CheckResult,
   DashboardStats,
+  EscalationPolicy,
   Heartbeat,
   Incident,
   IncidentUpdate,
@@ -164,6 +165,7 @@ export const api = {
     request_body?: string | null;
     json_path_assertion?: string | null;
     degraded_threshold_ms?: number | null;
+    escalation_policy_id?: number | null;
     is_active?: boolean;
   }) =>
     request<Monitor>("/monitors", {
@@ -184,6 +186,7 @@ export const api = {
       request_body: string | null;
       json_path_assertion: string | null;
       degraded_threshold_ms: number | null;
+      escalation_policy_id: number | null;
       is_active: boolean;
     }>
   ) =>
@@ -342,6 +345,33 @@ export const api = {
     }),
   deleteAlertChannel: (id: number) =>
     request<void>(`/alert-channels/${id}`, { method: "DELETE" }),
+
+  // Escalation policies (V4.2)
+  listEscalationPolicies: () =>
+    request<EscalationPolicy[]>("/escalation-policies"),
+  createEscalationPolicy: (payload: {
+    name: string;
+    description?: string | null;
+    steps: { alert_channel_id: number; delay_minutes?: number }[];
+  }) =>
+    request<EscalationPolicy>("/escalation-policies", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchEscalationPolicy: (
+    id: number,
+    payload: {
+      name?: string;
+      description?: string | null;
+      steps?: { alert_channel_id: number; delay_minutes?: number }[];
+    }
+  ) =>
+    request<EscalationPolicy>(`/escalation-policies/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteEscalationPolicy: (id: number) =>
+    request<void>(`/escalation-policies/${id}`, { method: "DELETE" }),
 
   // Public status page (no auth)
   statusPage: (slug: string) => request<StatusPage>(`/status/${slug}`),
