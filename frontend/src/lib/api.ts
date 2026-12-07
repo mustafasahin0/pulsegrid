@@ -8,6 +8,7 @@
 import type {
   AlertChannel,
   AlertChannelType,
+  AlertFatigueReport,
   AlertSilence,
   AnomalyEvaluateResponse,
   AnomalyEvent,
@@ -1487,6 +1488,45 @@ export const api = {
     const disposition = res.headers.get("content-disposition") || "";
     const match = disposition.match(/filename="?([^";]+)"?/);
     const fallback = `sla-report-${days}d.${format}`;
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = match ? match[1] : fallback;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  // Alert fatigue analytics (V11.3)
+  getAlertFatigue: (days = 30) =>
+    request<AlertFatigueReport>(`/analytics/alert-fatigue?days=${days}`),
+
+  // Alert fatigue CSV export (V11.3) — blob download, same as the SLA report.
+  downloadAlertFatigueCsv: async (days: number) => {
+    const token = getAccessToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/analytics/alert-fatigue/export.csv?days=${days}`, {
+      headers,
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const data = await res.json();
+        if (data && typeof data === "object" && "detail" in data) {
+          detail = String((data as { detail: unknown }).detail);
+        }
+      } catch {
+        // non-JSON error body — keep the status text
+      }
+      throw new ApiError(detail, res.status);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get("content-disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const fallback = `alert-fatigue-${days}d.csv`;
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;

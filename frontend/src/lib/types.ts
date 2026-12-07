@@ -166,6 +166,55 @@ export interface SimilarIncident {
   same_fingerprint: boolean;
 }
 
+// --- Alert fatigue analytics (V11.3) -------------------------------------------
+
+/** V11.3: one team member's page load inside the analysis window. */
+export interface AlertFatigueUser {
+  user_id: number;
+  full_name: string;
+  email: string;
+  /** Incidents whose on-call responder was this user when they started. */
+  pages_received: number;
+  /** Of those, the ones that started between 22:00 and 07:00 org-local. */
+  off_hours_pages: number;
+}
+
+/** V11.3: nearest-rank percentiles of acknowledgement latency (minutes). */
+export interface AckLatencyStats {
+  acknowledged_count: number;
+  p50_minutes: number | null;
+  p90_minutes: number | null;
+}
+
+/** V11.3: one monitor's incident-noise profile plus tuning suggestions. */
+export interface NoisiestMonitorStats {
+  monitor_id: number;
+  name: string;
+  incident_count: number;
+  /** Check-result down/up flips inside the window (0 when no checks). */
+  flap_count: number;
+  /** Incidents this monitor auto-resolved within five minutes. */
+  fast_auto_resolved_count: number;
+  suggestions: string[];
+}
+
+/** V11.3: org-wide alert-fatigue report for the trailing window. */
+export interface AlertFatigueReport {
+  days: number;
+  window_start: string;
+  /** IANA timezone for the off-hours window (org on-call tz, else UTC). */
+  timezone: string;
+  total_incidents: number;
+  off_hours_incidents: number;
+  resolved_count: number;
+  auto_resolved_fast_count: number;
+  /** fast-auto / resolved; null when nothing resolved in the window. */
+  auto_resolved_fast_ratio: number | null;
+  ack_latency: AckLatencyStats;
+  users: AlertFatigueUser[];
+  noisiest_monitors: NoisiestMonitorStats[];
+}
+
 // --- Heartbeats / cron-job monitoring (V4.1) -----------------------------------
 export interface Heartbeat {
   id: number;
