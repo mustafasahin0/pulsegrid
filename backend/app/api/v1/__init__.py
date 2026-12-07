@@ -18,6 +18,7 @@ from app.api.v1 import (
     orgs,
     reports,
     runbooks,
+    services,
     silences,
     slos,
     status,
@@ -36,6 +37,7 @@ api_router.include_router(heartbeats.ping_router)
 api_router.include_router(incidents.router)
 api_router.include_router(runbooks.router)
 api_router.include_router(runbooks.incident_router)
+api_router.include_router(services.router)
 api_router.include_router(maintenance.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(dashboards.router)

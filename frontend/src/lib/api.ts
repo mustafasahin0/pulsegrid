@@ -17,6 +17,7 @@ import type {
   DashboardDataResponse,
   DashboardStats,
   DashboardWidget,
+  DependencyRelationship,
   EscalationPolicy,
   Heartbeat,
   Incident,
@@ -43,6 +44,11 @@ import type {
   Runbook,
   RunbookRunStatus,
   RunbookStep,
+  Service,
+  ServiceDependency,
+  ServiceGraph,
+  ServiceMonitorInfo,
+  ServiceTier,
   SloTarget,
   StatusPage,
   StatusSubscriber,
@@ -776,6 +782,62 @@ export const api = {
     request<IncidentRunbookRun>(`/incidents/${incidentId}/runbooks/${runId}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
+    }),
+
+  // Service catalog & dependency graph (V7.2)
+  listServices: () => request<Service[]>("/services"),
+  createService: (payload: {
+    name: string;
+    slug?: string | null;
+    tier?: ServiceTier;
+    owner_email?: string | null;
+    repo_url?: string | null;
+    description?: string | null;
+  }) =>
+    request<Service>("/services", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchService: (
+    id: number,
+    payload: {
+      name?: string;
+      slug?: string;
+      tier?: ServiceTier;
+      owner_email?: string | null;
+      repo_url?: string | null;
+      description?: string | null;
+    }
+  ) =>
+    request<Service>(`/services/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteService: (id: number) => request<void>(`/services/${id}`, { method: "DELETE" }),
+  getServiceGraph: () => request<ServiceGraph>("/services/graph"),
+  linkServiceMonitor: (serviceId: number, monitorId: number) =>
+    request<ServiceMonitorInfo>(
+      `/services/${serviceId}/monitors/${monitorId}`,
+      { method: "POST" }
+    ),
+  unlinkServiceMonitor: (serviceId: number, monitorId: number) =>
+    request<void>(`/services/${serviceId}/monitors/${monitorId}`, {
+      method: "DELETE",
+    }),
+  createServiceDependency: (
+    serviceId: number,
+    payload: {
+      depends_on_service_id: number;
+      relationship_type?: DependencyRelationship;
+    }
+  ) =>
+    request<ServiceDependency>(`/services/${serviceId}/dependencies`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteServiceDependency: (serviceId: number, depId: number) =>
+    request<void>(`/services/${serviceId}/dependencies/${depId}`, {
+      method: "DELETE",
     }),
 
   // Audit logs (V3.4 — owner/admin only)

@@ -1212,3 +1212,75 @@ class IncidentRunbookRun(Base):
     @completed_steps.setter
     def completed_steps(self, value: list[int]) -> None:
         self.completed_steps_json = json.dumps(sorted({int(i) for i in value}))
+
+
+class Service(Base):
+    """Catalog entry for a logical service (V7.2).
+
+    ``tier`` is ``tier1``/``tier2``/``tier3`` (default ``tier2``) — a plain
+    string column so it needs no DDL to evolve. ``slug`` is unique within
+    the org (enforced at the API layer, same convention as monitor groups
+    V6.2 and runbooks V7.1).
+    """
+
+    __tablename__ = "services"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    slug: Mapped[str] = mapped_column(String(120))
+    tier: Mapped[str] = mapped_column(
+        String(20), default="tier2", server_default="tier2"
+    )  # tier1 | tier2 | tier3
+    owner_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    repo_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class ServiceMonitor(Base):
+    """Link between a service and one of its monitors (V7.2).
+
+    A service's computed health is the worst ``last_status`` among its
+    *active* linked monitors (``down`` > ``degraded`` > ``up``; no signal
+    at all reads as ``unknown``).
+    """
+
+    __tablename__ = "service_monitors"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    service_id: Mapped[int] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), index=True
+    )
+    monitor_id: Mapped[int] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), index=True
+    )
+
+
+class ServiceDependency(Base):
+    """Directed dependency edge (V7.2): ``service_id`` depends on
+    ``depends_on_service_id``.
+
+    ``relationship_type`` is ``hard`` or ``soft``. Cycles are prevented at
+    the API layer (the graph endpoint walks these edges for impact).
+    """
+
+    __tablename__ = "service_dependencies"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    service_id: Mapped[int] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), index=True
+    )
+    depends_on_service_id: Mapped[int] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), index=True
+    )
+    relationship_type: Mapped[str] = mapped_column(
+        String(20), default="hard", server_default="hard"
+    )  # hard | soft

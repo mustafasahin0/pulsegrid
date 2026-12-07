@@ -79,6 +79,13 @@ const AUDIT_ACTIONS = [
   "escalation_policy.create",
   "escalation_policy.update",
   "escalation_policy.delete",
+  "service.create",
+  "service.update",
+  "service.delete",
+  "service.monitor.link",
+  "service.monitor.unlink",
+  "service.dependency.create",
+  "service.dependency.delete",
 ] as const;
 
 const AUDIT_PAGE_SIZE = 25;

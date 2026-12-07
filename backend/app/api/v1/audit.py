@@ -68,6 +68,13 @@ AUDIT_ACTIONS = (
     "runbook.delete",
     "runbook.attach",
     "runbook_run.update",
+    "service.create",
+    "service.update",
+    "service.delete",
+    "service.monitor.link",
+    "service.monitor.unlink",
+    "service.dependency.create",
+    "service.dependency.delete",
 )
 
 

@@ -755,3 +755,72 @@ export interface IncidentRunbookRun {
   started_at: string;
   completed_at: string | null;
 }
+// --- Service catalog & dependency graph (V7.2) --------------------------------
+export type ServiceTier = "tier1" | "tier2" | "tier3";
+export type DependencyRelationship = "hard" | "soft";
+export type ServiceHealthStatus = "up" | "degraded" | "down" | "unknown";
+
+export interface Service {
+  id: number;
+  org_id: number;
+  name: string;
+  /** Unique within the org; derived from the name when omitted. */
+  slug: string;
+  tier: ServiceTier;
+  owner_email?: string | null;
+  repo_url?: string | null;
+  description?: string | null;
+  created_at: string;
+}
+
+/** A monitor linked to a service, with its latest check outcome. */
+export interface ServiceMonitorInfo {
+  id: number;
+  name: string;
+  url: string;
+  is_active: boolean;
+  last_status: string | null;
+  last_checked_at: string | null;
+}
+
+/** Computed from the service's *active* linked monitors. */
+export interface ServiceHealth {
+  status: ServiceHealthStatus;
+  monitors: ServiceMonitorInfo[];
+}
+
+/** Directed edge: `service_id` depends on `depends_on_service_id`. */
+export interface ServiceDependency {
+  id: number;
+  service_id: number;
+  service_name: string;
+  depends_on_service_id: number;
+  depends_on_name: string;
+  relationship_type: DependencyRelationship;
+}
+
+export interface ServiceGraphNode {
+  id: number;
+  name: string;
+  slug: string;
+  tier: ServiceTier;
+  health: ServiceHealth;
+  /** Ids of services this one depends on. */
+  dependencies: number[];
+  /** Ids of services that directly depend on this one. */
+  dependents: number[];
+  /** Transitive dependents affected right now (only while unhealthy). */
+  impacted_services: number[];
+}
+
+export interface ServiceGraphEdge {
+  id: number;
+  service_id: number;
+  depends_on_service_id: number;
+  relationship_type: DependencyRelationship;
+}
+
+export interface ServiceGraph {
+  nodes: ServiceGraphNode[];
+  edges: ServiceGraphEdge[];
+}

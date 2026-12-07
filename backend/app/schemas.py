@@ -1480,3 +1480,131 @@ class IncidentRunbookRunPatchRequest(BaseModel):
 
     completed_steps: list[int] | None = None
     status: RunbookRunStatus | None = None
+
+
+# --- V7.2: service catalog & dependency graph ----------------------------------
+
+ServiceTier = Literal["tier1", "tier2", "tier3"]
+DependencyRelationship = Literal["hard", "soft"]
+# Computed per service from its linked monitors (not stored).
+ServiceHealthStatus = Literal["up", "degraded", "down", "unknown"]
+
+
+class ServiceCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    # URL-safe handle; when omitted the router derives one from ``name``.
+    # Unique within the org — the router 409s on collision.
+    slug: str | None = Field(default=None, max_length=120, pattern=_SLUG_PATTERN)
+    tier: ServiceTier = "tier2"
+    owner_email: str | None = Field(default=None, max_length=255)
+    repo_url: str | None = Field(default=None, max_length=2048)
+    description: str | None = Field(default=None, max_length=500)
+
+
+class ServicePatchRequest(BaseModel):
+    """Partial update — only the fields present in the payload change.
+
+    ``owner_email`` / ``repo_url`` / ``description`` can be cleared with
+    null; ``name`` / ``slug`` / ``tier`` cannot (NOT NULL).
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    slug: str | None = Field(default=None, max_length=120, pattern=_SLUG_PATTERN)
+    tier: ServiceTier | None = None
+    owner_email: str | None = Field(default=None, max_length=255)
+    repo_url: str | None = Field(default=None, max_length=2048)
+    description: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _no_null_required(self) -> "ServicePatchRequest":
+        for field in ("name", "slug", "tier"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class ServiceRead(BaseModel):
+    """Service as returned by the API."""
+
+    model_config = ORM
+
+    id: int
+    org_id: int
+    name: str
+    slug: str
+    tier: str
+    owner_email: str | None
+    repo_url: str | None
+    description: str | None
+    created_at: datetime
+
+
+class ServiceMonitorRead(BaseModel):
+    """A monitor linked to a service, with its live check signal."""
+
+    id: int
+    name: str
+    url: str
+    is_active: bool
+    last_status: str | None  # up | down | degraded | None (never checked)
+    last_checked_at: datetime | None
+
+
+class ServiceHealth(BaseModel):
+    """Health computed from a service's *active* linked monitors.
+
+    ``down`` wins over ``degraded`` wins over ``up``; a service with no
+    linked monitors (or none ever checked) reads as ``unknown``.
+    """
+
+    status: ServiceHealthStatus
+    monitors: list[ServiceMonitorRead]
+
+
+class ServiceDependencyCreateRequest(BaseModel):
+    depends_on_service_id: int
+    relationship_type: DependencyRelationship = "hard"
+
+
+class ServiceDependencyRead(BaseModel):
+    """One dependency edge, with both endpoint service names for display."""
+
+    id: int
+    service_id: int
+    service_name: str
+    depends_on_service_id: int
+    depends_on_name: str
+    relationship_type: str
+
+
+class ServiceGraphNode(BaseModel):
+    """One node of the service graph.
+
+    ``dependencies`` / ``dependents`` are the outgoing / incoming edge
+    endpoint ids; ``impacted_services`` lists the transitive dependents
+    affected *right now* (non-empty only while the node is down or
+    degraded).
+    """
+
+    id: int
+    name: str
+    slug: str
+    tier: str
+    health: ServiceHealth
+    dependencies: list[int]
+    dependents: list[int]
+    impacted_services: list[int]
+
+
+class ServiceGraphEdge(BaseModel):
+    id: int
+    service_id: int
+    depends_on_service_id: int
+    relationship_type: str
+
+
+class ServiceGraphResponse(BaseModel):
+    """Nodes with computed health + edges + per-node downstream impact."""
+
+    nodes: list[ServiceGraphNode]
+    edges: list[ServiceGraphEdge]
