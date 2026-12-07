@@ -28,6 +28,7 @@ import {
   Radar,
   Rocket,
   Route,
+  Search,
   Settings,
   ShieldCheck,
   Siren,
@@ -72,6 +73,7 @@ const NAV = [
   { href: "/dashboard/chaos", label: "Chaos Drills", icon: Zap },
   { href: "/dashboard/config", label: "Config as Code", icon: FileJson },
   { href: "/dashboard/impact", label: "Downtime Impact", icon: CircleDollarSign },
+  { href: "/dashboard/search", label: "Search", icon: Search },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

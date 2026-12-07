@@ -42,6 +42,7 @@ import type {
   EscalationPolicy,
   ExternalDependency,
   ExternalDependencyEvent,
+  GlobalSearchResponse,
   Heartbeat,
   ImpactSeverityBreakdown,
   InboundEvent,
@@ -81,6 +82,8 @@ import type {
   Runbook,
   RunbookRunStatus,
   RunbookStep,
+  SavedSearch,
+  SearchEntityType,
   Service,
   ServiceCostProfile,
   ServiceDependency,
@@ -1397,6 +1400,25 @@ export const api = {
    *  incidents started in the window, broken down by severity. */
   getDowntimeImpact: (days = 30) =>
     request<DowntimeImpactReport>(`/cost-profiles/impact?days=${days}`),
+
+  // Global search & saved queries (V10.4)
+  globalSearch: (q: string, types?: SearchEntityType[]) => {
+    const params = new URLSearchParams({ q });
+    if (types && types.length) params.set("types", types.join(","));
+    return request<GlobalSearchResponse>(`/search?${params.toString()}`);
+  },
+  listSavedSearches: () => request<SavedSearch[]>("/search/saved"),
+  createSavedSearch: (payload: {
+    name: string;
+    query: string;
+    entity_types?: SearchEntityType[];
+  }) =>
+    request<SavedSearch>("/search/saved", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteSavedSearch: (id: number) =>
+    request<void>(`/search/saved/${id}`, { method: "DELETE" }),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

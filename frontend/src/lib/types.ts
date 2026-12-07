@@ -1456,3 +1456,51 @@ export interface DowntimeImpactReport {
   total_impact_usd: number;
   by_severity: ImpactSeverityBreakdown[];
 }
+
+// --- Unified global search & saved queries (V10.4) ------------------------------
+
+/** Entity types the global search queries. */
+export type SearchEntityType =
+  | "monitors"
+  | "incidents"
+  | "services"
+  | "runbooks"
+  | "deployments";
+
+/** One hit in the grouped search response. */
+export interface SearchResultItem {
+  id: number;
+  title: string;
+  /** Type-specific display hint (URL, tier, slug, summary, …). */
+  subtitle: string | null;
+  status: string | null;
+  severity: string | null;
+  /** Display time (created / started / deployed / updated). */
+  timestamp: string | null;
+}
+
+/** Matches for one entity type (capped at 50 hits per type). */
+export interface SearchTypeResults {
+  count: number;
+  items: SearchResultItem[];
+}
+
+/** GET /search — grouped, org-scoped hits across entity types. */
+export interface GlobalSearchResponse {
+  query: string;
+  /** Sum of the per-type counts (each capped at 50). */
+  total: number;
+  /** Only the requested types are present. */
+  results: Partial<Record<SearchEntityType, SearchTypeResults>>;
+}
+
+/** A named query saved for later — personal to the saving user. */
+export interface SavedSearch {
+  id: number;
+  org_id: number;
+  user_id: number;
+  name: string;
+  query: string;
+  entity_types: SearchEntityType[];
+  created_at: string;
+}
