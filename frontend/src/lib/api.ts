@@ -13,7 +13,10 @@ import type {
   ApiKeyCreated,
   AuditLogListResponse,
   CheckResult,
+  CustomDashboard,
+  DashboardDataResponse,
   DashboardStats,
+  DashboardWidget,
   EscalationPolicy,
   Heartbeat,
   Incident,
@@ -35,6 +38,7 @@ import type {
   Organization,
   OrgInvite,
   Postmortem,
+  PublicDashboard,
   SloTarget,
   StatusPage,
   StatusSubscriber,
@@ -690,6 +694,37 @@ export const api = {
     request<SubscriberNotification[]>(
       `/status-subscribers/notifications?limit=${limit}`
     ),
+
+  // Custom dashboards & shareable views (V6.4)
+  listDashboards: () => request<CustomDashboard[]>("/dashboards"),
+  createDashboard: (payload: {
+    name: string;
+    description?: string | null;
+    widgets?: DashboardWidget[];
+  }) =>
+    request<CustomDashboard>("/dashboards", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchDashboard: (
+    id: number,
+    payload: {
+      name?: string;
+      description?: string | null;
+      widgets?: DashboardWidget[] | null;
+      is_public?: boolean;
+    }
+  ) =>
+    request<CustomDashboard>(`/dashboards/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteDashboard: (id: number) =>
+    request<void>(`/dashboards/${id}`, { method: "DELETE" }),
+  getDashboardData: (id: number) =>
+    request<DashboardDataResponse>(`/dashboards/${id}/data`),
+  getPublicDashboard: (shareToken: string) =>
+    request<PublicDashboard>(`/public/dashboards/${shareToken}`),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

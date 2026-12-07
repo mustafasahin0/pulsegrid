@@ -277,6 +277,62 @@ export interface SubscriberNotification {
   incident_title: string;
 }
 
+// --- Custom dashboards & shareable views (V6.4) -----------------------------------
+/** Widget types a custom dashboard can contain. */
+export type DashboardWidgetType =
+  | "uptime_summary"
+  | "open_incidents"
+  | "slo_summary"
+  | "monitor_group_status";
+
+/** One widget spec inside a custom dashboard. */
+export interface DashboardWidget {
+  type: DashboardWidgetType;
+  /** Overrides the type's default heading; null/absent = use the default. */
+  title?: string | null;
+  /** Narrow the widget to one monitor (null/absent = org-wide). */
+  monitor_id?: number | null;
+  /** Narrow the widget to one group (null/absent = org-wide). */
+  group_id?: number | null;
+}
+
+export interface CustomDashboard {
+  id: number;
+  org_id: number;
+  name: string;
+  description?: string | null;
+  widgets: DashboardWidget[];
+  is_public: boolean;
+  /** Unguessable handle for the read-only public view. */
+  share_token: string;
+  created_by_id?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Live computed data for one widget. */
+export interface WidgetData {
+  type: string;
+  title: string;
+  data: Record<string, unknown>;
+}
+
+export interface DashboardDataResponse {
+  dashboard_id: number;
+  generated_at: string;
+  widgets: WidgetData[];
+}
+
+/** Read-only public view — never carries the share token or org id. */
+export interface PublicDashboard {
+  id: number;
+  name: string;
+  description?: string | null;
+  org_name: string;
+  generated_at: string;
+  widgets: WidgetData[];
+}
+
 // --- Dashboard stats (V3.2) -------------------------------------------------------
 export interface DashboardStats {
   total_monitors: number;

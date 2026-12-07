@@ -7,6 +7,7 @@ from app.api.v1 import (
     audit,
     auth,
     dashboard,
+    dashboards,
     escalation_policies,
     heartbeats,
     incidents,
@@ -34,6 +35,8 @@ api_router.include_router(heartbeats.ping_router)
 api_router.include_router(incidents.router)
 api_router.include_router(maintenance.router)
 api_router.include_router(dashboard.router)
+api_router.include_router(dashboards.router)
+api_router.include_router(dashboards.public_router)
 api_router.include_router(webhooks.router)
 api_router.include_router(api_keys.router)
 api_router.include_router(alert_channels.router)
