@@ -10,9 +10,10 @@ import {
   Check,
   Loader2,
   Megaphone,
+  Rss,
 } from "lucide-react";
 
-import { api, errorMessage } from "@/lib/api";
+import { API_BASE, api, errorMessage } from "@/lib/api";
 import type {
   StatusDailyBucket,
   StatusPage as StatusPageData,
@@ -118,7 +119,18 @@ export default function StatusPage() {
             )}
             {data?.org_name ?? "PulseGrid"}
           </Link>
-          <span className="text-xs text-zinc-500">Public status page</span>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-zinc-500">Public status page</span>
+            {/* V4.4: RSS 2.0 feed of incidents & published postmortems. */}
+            <a
+              href={`${API_BASE}/status/${slug}/feed.xml`}
+              className="flex items-center gap-1 text-xs text-zinc-500 transition hover:text-zinc-300"
+              title="RSS feed — subscribe with your feed reader"
+            >
+              <Rss className="h-3.5 w-3.5" />
+              RSS
+            </a>
+          </div>
         </div>
       </header>
 
@@ -376,6 +388,65 @@ export default function StatusPage() {
                           </li>
                         ))}
                       </ol>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            {/* Published postmortems (V4.4) */}
+            {(data.postmortems ?? []).length > 0 ? (
+              <section>
+                <h2 className="mb-3 text-sm font-semibold">Postmortems</h2>
+                <div className="space-y-2">
+                  {(data.postmortems ?? []).map((pm) => (
+                    <div
+                      key={pm.id}
+                      className="rounded-xl border border-zinc-800 bg-zinc-900 p-4"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-sm font-medium text-zinc-100">
+                          {pm.incident_title}
+                        </p>
+                        <span className="shrink-0 rounded bg-zinc-800 px-2 py-0.5 text-[11px] font-medium uppercase text-zinc-400">
+                          {pm.severity}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        Published
+                        {pm.published_at ? ` ${fmtDateTime(pm.published_at)}` : ""}
+                      </p>
+                      {pm.summary ? (
+                        <p className="mt-3 whitespace-pre-line text-xs leading-relaxed text-zinc-400">
+                          {pm.summary}
+                        </p>
+                      ) : null}
+                      {pm.root_cause ? (
+                        <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+                          <span className="font-medium text-zinc-400">
+                            Root cause:
+                          </span>{" "}
+                          {pm.root_cause}
+                        </p>
+                      ) : null}
+                      {pm.action_items.length > 0 ? (
+                        <ul className="mt-3 space-y-1">
+                          {pm.action_items.map((item, idx) => (
+                            <li
+                              key={idx}
+                              className="flex items-start gap-2 text-xs text-zinc-400"
+                            >
+                              <span className="shrink-0">
+                                {item.done ? "☑" : "☐"}
+                              </span>
+                              <span>
+                                {item.title}
+                                {item.owner ? ` — ${item.owner}` : ""}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
                     </div>
                   ))}
                 </div>

@@ -41,6 +41,8 @@ AUDIT_ACTIONS = (
     "escalation_policy.create",
     "escalation_policy.update",
     "escalation_policy.delete",
+    "postmortem.create",
+    "postmortem.update",
 )
 
 

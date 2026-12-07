@@ -461,6 +461,37 @@ class IncidentUpdateRead(BaseModel):
     created_at: datetime
 
 
+# --- Postmortems (V4.4) ---------------------------------------------------------------
+class ActionItem(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    owner: str | None = Field(default=None, max_length=255)
+    done: bool = False
+
+
+class PostmortemUpsertRequest(BaseModel):
+    summary: str | None = None
+    root_cause: str | None = None
+    impact: str | None = None
+    action_items: list[ActionItem] = []
+    is_public: bool = False
+
+
+class PostmortemRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    incident_id: int
+    summary: str | None = None
+    root_cause: str | None = None
+    impact: str | None = None
+    # Parsed from the model's action_items_json column via from_attributes.
+    action_items: list[ActionItem] = []
+    is_public: bool
+    published_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
 # --- Maintenance windows (V3.2) ------------------------------------------------------
 class MaintenanceWindowCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=255)
@@ -586,6 +617,20 @@ class StatusIncident(BaseModel):
     updates: list[StatusIncidentUpdate] = []
 
 
+class StatusPostmortem(BaseModel):
+    """Published postmortem as shown on the public status page (V4.4)."""
+
+    id: int
+    incident_id: int
+    incident_title: str
+    severity: str
+    summary: str | None = None
+    root_cause: str | None = None
+    impact: str | None = None
+    action_items: list[ActionItem] = []
+    published_at: datetime | None = None
+
+
 class StatusPageResponse(BaseModel):
     org_name: str
     org_slug: str
@@ -594,6 +639,8 @@ class StatusPageResponse(BaseModel):
     recent_checks: list[StatusCheck]
     open_incidents: list[StatusIncident]
     recently_resolved_incidents: list[StatusIncident] = []
+    # V4.4: published postmortems, newest first.
+    postmortems: list[StatusPostmortem] = []
     # V3.3: org branding for the status page chrome.
     brand_color: str | None = None
     logo_url: str | None = None

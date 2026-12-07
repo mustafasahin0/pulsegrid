@@ -4,12 +4,18 @@ V3.3 additions:
 - POST /status/{slug}/subscribe + GET /status/{slug}/unsubscribe (rate-limited)
 - GET /status/{slug}/badge.svg — shields.io-style uptime badge
 - 90-day daily uptime buckets per monitor + org branding fields on the page
+
+V4.4 additions:
+- GET /status/{slug}/feed.xml — RSS 2.0 feed of recent incidents and
+  published postmortems
+- Published postmortems surfaced on the status page payload
 """
 import secrets
 from datetime import UTC, datetime, timedelta
+from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +26,7 @@ from app.models import (
     IncidentUpdate,
     Monitor,
     Organization,
+    Postmortem,
     StatusSubscriber,
 )
 from app.schemas import (
@@ -29,6 +36,7 @@ from app.schemas import (
     StatusIncidentUpdate,
     StatusMonitor,
     StatusPageResponse,
+    StatusPostmortem,
     SubscribeRequest,
     SubscribeResponse,
     UnsubscribeResponse,
@@ -187,6 +195,21 @@ async def public_status_page(
         for u in update_rows:
             updates_by_incident.setdefault(u.incident_id, []).append(u)
 
+    # Published postmortems (V4.4) — newest first.
+    pm_rows = (
+        await db.execute(
+            select(Postmortem, Incident.title, Incident.severity)
+            .join(Incident, Incident.id == Postmortem.incident_id)
+            .where(
+                Postmortem.org_id == org.id,
+                Postmortem.is_public.is_(True),
+                Postmortem.published_at.isnot(None),
+            )
+            .order_by(Postmortem.published_at.desc())
+            .limit(20)
+        )
+    ).all()
+
     def _to_status_incident(inc: Incident, monitor_name: str) -> StatusIncident:
         return StatusIncident(
             id=inc.id,
@@ -250,6 +273,20 @@ async def public_status_page(
             _to_status_incident(inc, name)
             for inc, name in incident_rows
             if inc.status == "resolved"
+        ],
+        postmortems=[
+            StatusPostmortem(
+                id=pm.id,
+                incident_id=pm.incident_id,
+                incident_title=title,
+                severity=severity,
+                summary=pm.summary,
+                root_cause=pm.root_cause,
+                impact=pm.impact,
+                action_items=pm.action_items,
+                published_at=pm.published_at,
+            )
+            for pm, title, severity in pm_rows
         ],
         brand_color=org.brand_color,
         logo_url=org.logo_url,
@@ -419,5 +456,115 @@ async def status_badge(slug: str, db: AsyncSession = Depends(get_db)) -> Respons
     return Response(
         content=_badge_svg(message, color),
         media_type="image/svg+xml",
+        headers={"Cache-Control": "max-age=60"},
+    )
+
+
+# --- RSS 2.0 feed (V4.4) ----------------------------------------------------------------
+FEED_ITEM_LIMIT = 25
+FEED_WINDOW_DAYS = 30
+
+
+def _rfc822(value: datetime | None) -> str:
+    """RFC 822 pubDate for RSS 2.0 (naive datetimes are treated as UTC)."""
+    dt = value if value is not None else datetime.now(UTC)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+
+def _rss_text(parent: ET.Element, tag: str, value: str) -> None:
+    el = ET.SubElement(parent, tag)
+    el.text = value
+
+
+@router.get("/{slug}/feed.xml", include_in_schema=False)
+async def status_feed(
+    slug: str, request: Request, db: AsyncSession = Depends(get_db)
+) -> Response:
+    """RSS 2.0 feed of recent incidents and published postmortems (V4.4).
+
+    Public — no auth. Items are the incidents started (or resolved) within
+    the last 30 days plus every published postmortem, newest first within
+    each group, capped at ``FEED_ITEM_LIMIT`` per group.
+    """
+    org = await _get_org(db, slug)
+    base = str(request.base_url)  # ends with "/" — e.g. https://host/
+    feed_link = f"{base}status/{org.slug}"
+
+    cutoff = datetime.now(UTC) - timedelta(days=FEED_WINDOW_DAYS)
+    incident_rows = (
+        await db.scalars(
+            select(Incident)
+            .where(
+                Incident.org_id == org.id,
+                Incident.started_at >= cutoff,
+                or_(
+                    Incident.status != "resolved",
+                    Incident.resolved_at >= cutoff,
+                ),
+            )
+            .order_by(Incident.started_at.desc())
+            .limit(FEED_ITEM_LIMIT)
+        )
+    ).all()
+
+    pm_rows = (
+        await db.execute(
+            select(Postmortem, Incident.title, Incident.severity)
+            .join(Incident, Incident.id == Postmortem.incident_id)
+            .where(
+                Postmortem.org_id == org.id,
+                Postmortem.is_public.is_(True),
+                Postmortem.published_at.isnot(None),
+            )
+            .order_by(Postmortem.published_at.desc())
+            .limit(FEED_ITEM_LIMIT)
+        )
+    ).all()
+
+    rss = ET.Element("rss", {"version": "2.0"})
+    channel = ET.SubElement(rss, "channel")
+    _rss_text(channel, "title", f"{org.name} — status updates")
+    _rss_text(channel, "link", feed_link)
+    _rss_text(
+        channel,
+        "description",
+        f"Recent incidents and published postmortems for {org.name}.",
+    )
+    _rss_text(channel, "language", "en")
+    _rss_text(channel, "lastBuildDate", _rfc822(datetime.now(UTC)))
+
+    for inc in incident_rows:
+        item = ET.SubElement(channel, "item")
+        _rss_text(item, "title", f"Incident: {inc.title}")
+        _rss_text(
+            item,
+            "description",
+            f"{inc.severity} incident — status: {inc.status}.",
+        )
+        _rss_text(item, "link", f"{feed_link}#incident-{inc.id}")
+        guid = ET.SubElement(item, "guid")
+        guid.text = f"pulsegrid:incident:{inc.id}"
+        guid.set("isPermaLink", "false")
+        _rss_text(item, "pubDate", _rfc822(inc.started_at))
+
+    for pm, title, severity in pm_rows:
+        item = ET.SubElement(channel, "item")
+        _rss_text(item, "title", f"Postmortem: {title}")
+        _rss_text(
+            item,
+            "description",
+            pm.summary or f"{severity} incident postmortem published.",
+        )
+        _rss_text(item, "link", f"{feed_link}#postmortem-{pm.id}")
+        guid = ET.SubElement(item, "guid")
+        guid.text = f"pulsegrid:postmortem:{pm.id}"
+        guid.set("isPermaLink", "false")
+        _rss_text(item, "pubDate", _rfc822(pm.published_at))
+
+    return Response(
+        content=ET.tostring(rss, encoding="UTF-8", xml_declaration=True),
+        media_type="application/rss+xml",
         headers={"Cache-Control": "max-age=60"},
     )

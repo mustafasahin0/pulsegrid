@@ -6,6 +6,7 @@ SQLite (tests); allowed values are validated in the Pydantic schemas.
 """
 import json
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -332,6 +333,66 @@ class IncidentUpdate(Base):
     )
 
     incident: Mapped["Incident"] = relationship(back_populates="updates")
+
+
+class Postmortem(Base):
+    """Blameless postmortem for an incident (V4.4).
+
+    One per incident (``incident_id`` is unique) and deleted with it.
+    ``action_items_json`` stores a JSON list of ``{title, owner, done}``
+    objects. Once ``is_public`` is True and ``published_at`` is stamped the
+    postmortem appears on the public status page and in the RSS feed.
+    """
+
+    __tablename__ = "postmortems"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    root_cause: Mapped[str | None] = mapped_column(Text, nullable=True)
+    impact: Mapped[str | None] = mapped_column(Text, nullable=True)
+    action_items_json: Mapped[str] = mapped_column(
+        Text, default="[]", server_default="[]"
+    )
+    is_public: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0"
+    )
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    @property
+    def action_items(self) -> list[dict[str, Any]]:
+        """Action items parsed from ``action_items_json`` (V4.4).
+
+        Defensive fallback to ``[]`` so hand-edited or legacy rows
+        (NULL / empty / invalid JSON) can never break the Markdown export
+        or the public feed.
+        """
+        if not self.action_items_json:
+            return []
+        try:
+            parsed = json.loads(self.action_items_json)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [item for item in parsed if isinstance(item, dict)]
+
+    @action_items.setter
+    def action_items(self, value: list[dict[str, Any]]) -> None:
+        self.action_items_json = json.dumps(list(value))
 
 
 class WebhookEndpoint(Base):

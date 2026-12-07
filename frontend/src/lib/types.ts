@@ -166,6 +166,28 @@ export interface IncidentUpdate {
   created_at: string;
 }
 
+// --- Postmortems (V4.4) -------------------------------------------------------------
+export interface ActionItem {
+  title: string;
+  owner: string | null;
+  done: boolean;
+}
+
+export interface Postmortem {
+  id: number;
+  org_id: number;
+  incident_id: number;
+  summary: string | null;
+  root_cause: string | null;
+  impact: string | null;
+  action_items: ActionItem[];
+  is_public: boolean;
+  /** Stamped the first time is_public flips to true; null while internal. */
+  published_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 // --- Maintenance windows (V3.2) -------------------------------------------------
 export interface MaintenanceWindow {
   id: number;
@@ -326,6 +348,19 @@ export interface StatusIncident {
   updates: StatusIncidentUpdate[];
 }
 
+/** Published postmortem as shown on the public status page (V4.4). */
+export interface StatusPostmortem {
+  id: number;
+  incident_id: number;
+  incident_title: string;
+  severity: string;
+  summary: string | null;
+  root_cause: string | null;
+  impact: string | null;
+  action_items: ActionItem[];
+  published_at: string | null;
+}
+
 export interface StatusPage {
   org_name: string;
   org_slug: string;
@@ -334,6 +369,8 @@ export interface StatusPage {
   recent_checks: StatusCheck[];
   open_incidents: StatusIncident[];
   recently_resolved_incidents: StatusIncident[];
+  // V4.4: published postmortems, newest first.
+  postmortems: StatusPostmortem[];
   // V3.3: org branding for the page chrome.
   brand_color: string | null;
   logo_url: string | null;
