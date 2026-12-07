@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   BellOff,
   Boxes,
   CalendarClock,
@@ -64,6 +65,7 @@ const NAV = [
   { href: "/dashboard/deployments", label: "Deployments", icon: Rocket },
   { href: "/dashboard/certificates", label: "Certificates", icon: ShieldCheck },
   { href: "/dashboard/routing", label: "Routing", icon: Route },
+  { href: "/dashboard/usage", label: "Usage", icon: BarChart3 },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

@@ -33,6 +33,7 @@ from app.api.v1 import (
     slos,
     status,
     status_subscribers,
+    usage,
     webhooks,
     workflows,
 )
@@ -76,3 +77,4 @@ api_router.include_router(incident_templates.router)
 api_router.include_router(deployments.router)
 api_router.include_router(certificates.router)
 api_router.include_router(routing_rules.router)
+api_router.include_router(usage.router)

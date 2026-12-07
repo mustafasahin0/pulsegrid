@@ -60,6 +60,7 @@ import type {
   OrgMembersResponse,
   Organization,
   OrgInvite,
+  OrgQuota,
   Postmortem,
   PublicDashboard,
   ReportCadence,
@@ -85,6 +86,8 @@ import type {
   SyntheticWorkflow,
   TokenPair,
   TrackedCertificate,
+  UsageResource,
+  UsageSummary,
   WebhookDelivery,
   WebhookEndpoint,
   WebhookTestResult,
@@ -1255,6 +1258,22 @@ export const api = {
   }) =>
     request<RoutingRule[]>("/routing-rules/simulate", {
       method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // Organization quotas & usage metering (V9.4)
+  /** Plan tier + live counts vs. limits (auto-provisions the org's row). */
+  getUsageSummary: () => request<UsageSummary>("/usage/summary"),
+  /** Adjust plan tier / limits — owner/admin only, audit-logged. */
+  patchUsageQuotas: (payload: {
+    plan_tier?: string;
+    max_monitors?: number;
+    max_members?: number;
+    max_webhooks?: number;
+    max_status_subscribers?: number;
+  }) =>
+    request<OrgQuota>("/usage/quotas", {
+      method: "PATCH",
       body: JSON.stringify(payload),
     }),
 
