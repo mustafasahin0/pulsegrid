@@ -22,6 +22,9 @@ import type {
   MaintenanceWindow,
   MeResponse,
   Monitor,
+  MonitorBulkAction,
+  MonitorBulkResult,
+  MonitorGroup,
   MonitorMetrics,
   MonitorStats,
   OnCallCurrent,
@@ -163,7 +166,15 @@ export const api = {
     }),
 
   // Monitors
-  listMonitors: () => request<Monitor[]>("/monitors"),
+  /** V6.2: optional group / tag filters. Params left undefined are omitted
+   *  entirely — never sent as empty strings. */
+  listMonitors: (params?: { group_id?: number; tag?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.group_id !== undefined) qs.set("group_id", String(params.group_id));
+    if (params?.tag) qs.set("tag", params.tag);
+    const query = qs.toString();
+    return request<Monitor[]>(`/monitors${query ? `?${query}` : ""}`);
+  },
   createMonitor: (payload: {
     name: string;
     url: string;
@@ -181,6 +192,8 @@ export const api = {
     escalation_policy_id?: number | null;
     regions?: string[];
     failure_threshold?: number;
+    group_id?: number | null;
+    tags?: string[];
     is_active?: boolean;
   }) =>
     request<Monitor>("/monitors", {
@@ -204,6 +217,8 @@ export const api = {
       escalation_policy_id: number | null;
       regions: string[];
       failure_threshold: number;
+      group_id: number | null;
+      tags: string[];
       is_active: boolean;
     }>
   ) =>
@@ -213,6 +228,18 @@ export const api = {
     }),
   deleteMonitor: (id: number) =>
     request<void>(`/monitors/${id}`, { method: "DELETE" }),
+  /** V6.2: bulk pause / resume / assign_group / add_tag / delete.
+   *  All-or-nothing: a single unknown id 404s the whole request. */
+  bulkMonitors: (payload: {
+    action: MonitorBulkAction;
+    monitor_ids: number[];
+    group_id?: number | null;
+    tags?: string[];
+  }) =>
+    request<MonitorBulkResult>("/monitors/bulk", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   checkNow: (id: number) =>
     request<CheckResult>(`/monitors/${id}/check-now`, { method: "POST" }),
   monitorHistory: (id: number, limit = 100) =>
@@ -221,6 +248,35 @@ export const api = {
   /** V4.3: p50/p95/p99 latency & uptime over the last N days. */
   monitorMetrics: (id: number, days = 7) =>
     request<MonitorMetrics>(`/monitors/${id}/metrics?days=${days}`),
+
+  // Monitor groups (V6.2)
+  listMonitorGroups: () => request<MonitorGroup[]>("/monitor-groups"),
+  createMonitorGroup: (payload: {
+    name: string;
+    slug?: string | null;
+    description?: string | null;
+    color?: string;
+  }) =>
+    request<MonitorGroup>("/monitor-groups", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchMonitorGroup: (
+    id: number,
+    payload: Partial<{
+      name: string;
+      slug: string;
+      description: string | null;
+      color: string;
+    }>
+  ) =>
+    request<MonitorGroup>(`/monitor-groups/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  /** Deleting a group ungroups its monitors — it never deletes them. */
+  deleteMonitorGroup: (id: number) =>
+    request<void>(`/monitor-groups/${id}`, { method: "DELETE" }),
 
   // Heartbeats / cron jobs (V4.1)
   listHeartbeats: () => request<Heartbeat[]>("/heartbeats"),

@@ -10,6 +10,7 @@ import {
   CalendarClock,
   ExternalLink,
   HeartPulse,
+  Layers,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -36,6 +37,7 @@ const NAV = [
   { href: "/dashboard/oncall", label: "On-call", icon: UserCheck },
   { href: "/dashboard/maintenance", label: "Maintenance", icon: CalendarClock },
   { href: "/dashboard/silences", label: "Silences", icon: BellOff },
+  { href: "/dashboard/groups", label: "Groups", icon: Layers },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

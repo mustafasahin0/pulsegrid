@@ -232,6 +232,23 @@ def _region_error(unknown: list[str]) -> ValueError:
     )
 
 
+# V6.2: free-form monitor tags. Normalize a tag list — strip whitespace,
+# reject blank or oversized entries, dedupe preserving order. An empty
+# result is fine (means "no tags"); bulk add_tag checks for that
+# separately since there it would be a no-op.
+def _clean_tags(tags: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    for tag in tags:
+        t = tag.strip()
+        if not t:
+            raise ValueError("tags must not contain blank entries")
+        if len(t) > 50:
+            raise ValueError("each tag must be 50 characters or fewer")
+        if t not in cleaned:
+            cleaned.append(t)
+    return cleaned
+
+
 class MonitorCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     url: str = Field(min_length=8, max_length=2048)  # URL (http) or host:port (tcp)
@@ -252,6 +269,9 @@ class MonitorCreateRequest(BaseModel):
     # V4.3: multi-region probing & failure confirmation.
     regions: list[str] = Field(default_factory=lambda: ["us-east"])
     failure_threshold: int = Field(default=1, ge=1, le=100)
+    # V6.2: group membership & free-form tags.
+    group_id: int | None = None
+    tags: list[str] = Field(default_factory=list)
     is_active: bool = True
 
     @model_validator(mode="after")
@@ -278,6 +298,11 @@ class MonitorCreateRequest(BaseModel):
         self.regions = list(dict.fromkeys(self.regions))
         return self
 
+    @model_validator(mode="after")
+    def _check_tags(self) -> "MonitorCreateRequest":
+        self.tags = _clean_tags(self.tags)
+        return self
+
 
 class MonitorUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -299,6 +324,11 @@ class MonitorUpdateRequest(BaseModel):
     # V4.3: multi-region probing & failure confirmation.
     regions: list[str] | None = None
     failure_threshold: int | None = Field(default=None, ge=1, le=100)
+    # V6.2: group membership & free-form tags. An explicit null group_id
+    # ungroups the monitor; ``tags`` replaces the whole list (an empty
+    # list clears it).
+    group_id: int | None = None
+    tags: list[str] | None = None
     is_active: bool | None = None
 
     @model_validator(mode="after")
@@ -315,6 +345,14 @@ class MonitorUpdateRequest(BaseModel):
             and self.failure_threshold is None
         ):
             raise ValueError("failure_threshold must be an integer >= 1")
+        return self
+
+    @model_validator(mode="after")
+    def _check_tags(self) -> "MonitorUpdateRequest":
+        if "tags" in self.model_fields_set:
+            if self.tags is None:
+                raise ValueError("tags must be a list of strings (or omitted)")
+            self.tags = _clean_tags(self.tags)
         return self
 
     @model_validator(mode="after")
@@ -361,6 +399,10 @@ class MonitorRead(BaseModel):
     # V4.3: parsed from regions_json by the ORM property.
     regions: list[str]
     failure_threshold: int
+    # V6.2: group_id is the FK column (null = ungrouped); tags comes from
+    # the ORM property that parses the tags JSON column.
+    group_id: int | None
+    tags: list[str]
     is_active: bool
     last_status: str | None
     last_latency_ms: int | None
@@ -1116,3 +1158,80 @@ class AlertSilenceRead(BaseModel):
     suppressed_count: int
     created_by_id: int | None
     created_at: datetime
+
+
+# --- Monitor groups, tags & bulk operations (V6.2) ------------------------------
+_SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
+_COLOR_PATTERN = r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"
+
+
+class MonitorGroupCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    # URL-safe handle; when omitted the router derives one from ``name``.
+    # Must be unique within the org — the router 409s on collision.
+    slug: str | None = Field(default=None, max_length=120, pattern=_SLUG_PATTERN)
+    description: str | None = Field(default=None, max_length=500)
+    color: str = Field(default="#3b82f6", pattern=_COLOR_PATTERN)
+
+
+class MonitorGroupPatchRequest(BaseModel):
+    """Partial update — omitted fields are untouched. ``description`` can be
+    cleared with null; ``slug`` and ``color`` cannot (both are NOT NULL)."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    slug: str | None = Field(default=None, max_length=120, pattern=_SLUG_PATTERN)
+    description: str | None = Field(default=None, max_length=500)
+    color: str | None = Field(default=None, pattern=_COLOR_PATTERN)
+
+    @model_validator(mode="after")
+    def _no_null_slug_or_color(self) -> "MonitorGroupPatchRequest":
+        if "slug" in self.model_fields_set and self.slug is None:
+            raise ValueError("slug cannot be null")
+        if "color" in self.model_fields_set and self.color is None:
+            raise ValueError("color cannot be null")
+        return self
+
+
+class MonitorGroupRead(BaseModel):
+    model_config = ORM
+
+    id: int
+    org_id: int
+    name: str
+    slug: str
+    description: str | None
+    color: str
+    created_at: datetime
+
+
+class MonitorBulkRequest(BaseModel):
+    """One action over many monitors at once — every id must belong to the
+    org (the router 404s otherwise; there is no partial application).
+
+    ``assign_group`` requires ``group_id`` (an explicit null ungroups);
+    ``add_tag`` requires ``tags`` and merges them into each monitor's
+    existing tags without duplicating.
+    """
+
+    action: Literal["pause", "resume", "assign_group", "add_tag", "delete"]
+    monitor_ids: list[int] = Field(min_length=1)
+    group_id: int | None = None
+    tags: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _check_payload(self) -> "MonitorBulkRequest":
+        if self.action == "assign_group" and "group_id" not in self.model_fields_set:
+            raise ValueError("group_id is required for action 'assign_group'")
+        if self.action == "add_tag":
+            if self.tags is None:
+                raise ValueError("tags is required for action 'add_tag'")
+            cleaned = _clean_tags(self.tags)
+            if not cleaned:
+                raise ValueError("at least one tag is required for action 'add_tag'")
+            self.tags = cleaned
+        return self
+
+
+class MonitorBulkResult(BaseModel):
+    action: str
+    affected: int

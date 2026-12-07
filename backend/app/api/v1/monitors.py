@@ -13,10 +13,18 @@ from app.api.deps import WriterRole, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.events import publish_org_event
-from app.models import CheckResult, EscalationPolicy, Monitor, Organization
+from app.models import (
+    CheckResult,
+    EscalationPolicy,
+    Monitor,
+    MonitorGroup,
+    Organization,
+)
 from app.schemas import (
     CheckResultRead,
     LatencyMetrics,
+    MonitorBulkRequest,
+    MonitorBulkResult,
     MonitorCreateRequest,
     MonitorMetrics,
     MonitorRead,
@@ -94,6 +102,23 @@ async def _check_escalation_policy(
         )
 
 
+async def _check_monitor_group(
+    db: AsyncSession, org: Organization, group_id: int
+) -> None:
+    """400 when the referenced monitor group doesn't exist in this org."""
+    exists = await db.scalar(
+        select(MonitorGroup.id).where(
+            MonitorGroup.id == group_id,
+            MonitorGroup.org_id == org.id,
+        )
+    )
+    if exists is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Monitor group not found",
+        )
+
+
 async def _attach_latest_ssl_days(
     db: AsyncSession, monitors: list[Monitor]
 ) -> list[Monitor]:
@@ -125,13 +150,26 @@ async def _attach_latest_ssl_days(
 
 @router.get("", response_model=list[MonitorRead])
 async def list_monitors(
+    group_id: int | None = Query(default=None),
+    tag: str | None = Query(default=None),
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
 ) -> list[Monitor]:
-    result = await db.scalars(
-        select(Monitor).where(Monitor.org_id == org.id).order_by(Monitor.id)
+    """V6.2: optional ``group_id`` / ``tag`` filters.
+
+    ``group_id`` filters in SQL (indexed column); ``tag`` matches one tag
+    exactly in Python — tags live in a JSON string column, and parsing per
+    row keeps the match exact and dialect-independent.
+    """
+    stmt = select(Monitor).where(Monitor.org_id == org.id)
+    if group_id is not None:
+        stmt = stmt.where(Monitor.group_id == group_id)
+    monitors = list(
+        (await db.scalars(stmt.order_by(Monitor.id))).all()
     )
-    return await _attach_latest_ssl_days(db, list(result.all()))
+    if tag is not None:
+        monitors = [m for m in monitors if tag in m.tags]
+    return await _attach_latest_ssl_days(db, monitors)
 
 
 @router.post(
@@ -156,6 +194,8 @@ async def create_monitor(
         )
     if body.escalation_policy_id is not None:
         await _check_escalation_policy(db, org, body.escalation_policy_id)
+    if body.group_id is not None:
+        await _check_monitor_group(db, org, body.group_id)
     monitor = Monitor(org_id=org.id, **body.model_dump())
     db.add(monitor)
     await db.flush()  # assign PK so the audit row can reference it
@@ -171,6 +211,75 @@ async def create_monitor(
     )
     await db.commit()
     return (await _attach_latest_ssl_days(db, [monitor]))[0]
+
+
+@router.post("/bulk", response_model=MonitorBulkResult)
+async def bulk_monitors(
+    body: MonitorBulkRequest,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> MonitorBulkResult:
+    """V6.2: one action over many monitors — pause / resume / assign_group /
+    add_tag / delete. Every id must belong to the org (404 otherwise; there
+    is no partial application). The whole batch commits in one transaction
+    and is recorded as a single ``monitor.bulk`` audit row."""
+    ids = list(dict.fromkeys(body.monitor_ids))  # dedupe, keep order
+    monitors = list(
+        (
+            await db.scalars(
+                select(Monitor).where(Monitor.org_id == org.id, Monitor.id.in_(ids))
+            )
+        ).all()
+    )
+    if len(monitors) != len(ids):
+        raise HTTPException(status_code=404, detail="Monitor not found")
+    if body.action == "assign_group" and body.group_id is not None:
+        await _check_monitor_group(db, org, body.group_id)
+
+    if body.action == "pause":
+        for monitor in monitors:
+            monitor.is_active = False
+    elif body.action == "resume":
+        for monitor in monitors:
+            monitor.is_active = True
+    elif body.action == "assign_group":
+        # body.group_id None = ungroup (schema requires the key to be set).
+        for monitor in monitors:
+            monitor.group_id = body.group_id
+    elif body.action == "add_tag":
+        for monitor in monitors:
+            merged = list(monitor.tags)
+            for tag in body.tags or []:
+                if tag not in merged:
+                    merged.append(tag)
+            monitor.tags = merged
+    elif body.action == "delete":
+        for monitor in monitors:
+            await db.delete(monitor)
+
+    metadata: dict[str, Any] = {
+        "action": body.action,
+        "count": len(monitors),
+        "monitor_ids": ids,
+    }
+    if body.action == "assign_group":
+        metadata["group_id"] = body.group_id
+    elif body.action == "add_tag":
+        metadata["tags"] = body.tags
+    await record_audit(
+        db,
+        org.id,
+        "monitor.bulk",
+        resource_type="monitor",
+        actor_user_id=actor_id,
+        metadata=metadata,
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    return MonitorBulkResult(action=body.action, affected=len(monitors))
 
 
 @router.get("/{monitor_id}", response_model=MonitorRead)
@@ -195,6 +304,8 @@ async def update_monitor(
     updates = body.model_dump(exclude_unset=True)
     if updates.get("escalation_policy_id") is not None:
         await _check_escalation_policy(db, org, updates["escalation_policy_id"])
+    if updates.get("group_id") is not None:
+        await _check_monitor_group(db, org, updates["group_id"])
     for field, value in updates.items():
         setattr(monitor, field, value)
     await db.commit()

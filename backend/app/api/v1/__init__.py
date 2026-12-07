@@ -11,6 +11,7 @@ from app.api.v1 import (
     heartbeats,
     incidents,
     maintenance,
+    monitor_groups,
     monitors,
     oncall,
     orgs,
@@ -26,6 +27,7 @@ api_router = APIRouter()
 api_router.include_router(auth.router)
 api_router.include_router(orgs.router)
 api_router.include_router(monitors.router)
+api_router.include_router(monitor_groups.router)
 api_router.include_router(heartbeats.router)
 api_router.include_router(heartbeats.ping_router)
 api_router.include_router(incidents.router)
