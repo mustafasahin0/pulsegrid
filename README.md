@@ -1,6 +1,6 @@
 # PulseGrid
 
-Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & Incident Management** platform.
+Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & Incident Management** platform — monitors, SLOs, on-call, incident response, public status pages and executive reporting in a single Docker Compose stack.
 
 [![CI](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml/badge.svg)](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml)
 
@@ -8,39 +8,78 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 
 **Monitoring**
 
-- HTTP(S) checks with method, expected status and keyword assertions
+- HTTP(S) checks with method, expected status and keyword assertions, plus rich
+  header/body assertions and degraded-latency thresholds
 - TCP port-connect checks and **TLS certificate expiry monitoring** with
-  configurable warning thresholds (automatic warning incidents)
-- Per-plan check intervals (60s free / 30s pro / 10s enterprise), latency
-  tracking, uptime statistics and check history
+  configurable warning thresholds (automatic warning incidents) and an
+  org-wide certificate inventory
+- **Heartbeat / cron-job monitoring** with secret ping URLs and overdue detection
+- **Synthetic multi-step API workflows** with variable passing between steps
+- **Multi-region probes** with per-region results and p50/p95/p99 latency
+  percentiles
+- Latency tracking, uptime statistics and check history, plus on-demand
+  `check-now` runs
+- Monitor **groups, tags and bulk operations**; per-org **quotas & usage
+  metering** (monitors, members, webhooks, status subscribers)
 
-**Realtime & incidents**
+**Incidents & response**
 
-- Live dashboard updates over **WebSockets** (`/api/ws`, JWT-authenticated,
+- Automatic incident open/resolve on status changes, plus manual incidents,
+  acknowledgement and **MTTA/MTTR** tracking
+- Incident **timelines** with public/private updates
+- **Incident roles**, **runbooks with checklist execution** and **incident
+  templates** for quick-declare workflows
+- **Postmortems** with Markdown export
+- **Maintenance windows**, **alert silences** and notification suppression
+- **On-call schedules** with rotation overrides and **escalation policies**
+- **Deployment & release tracking** with incident correlation, and **chaos /
+  GameDay drills** for planned resilience exercises
+
+**SLOs & reporting**
+
+- **SLOs with error budgets** and burn-rate alerts
+- SLA policies with **CSV/JSON report export**
+- **Scheduled reports** / executive digests
+- **Downtime cost & business impact calculator** — per-service cost profiles,
+  severity breakdown and SLA penalties
+- **Anomaly detection** with per-monitor latency baselines (z-score alerts)
+- **Audit logs** for organization mutations
+
+**Alerting & integrations**
+
+- **Alert channels**: Slack incoming webhooks and email (SMTP, with a log-only
+  dev fallback) — dispatched on incident open/resolve from the worker
+- **Notification routing rules** with a route simulator
+- Outbound **webhooks** with HMAC-SHA256 signatures, delivery logs and test
+  delivery
+- **Inbound alert integrations**: token-based webhook ingestion with optional
+  automatic incident creation
+- **External dependency tracking** for third-party services
+
+**Status pages & dashboards**
+
+- Public **status page** per organization (`/status/{slug}`) with branding,
+  announcement banner, **SVG badge** and **RSS feed**
+- Status page **subscribers** with email notifications and incident broadcasts
+- **Custom dashboards** with shareable public views (`/d/{token}`)
+- Live dashboard updates over **WebSockets** (`/api/ws`, JWT via `?token=`,
   Redis pub/sub fan-out)
-- Automatic incident open/resolve on status changes, plus manual incidents
-- Incident timelines with public/private updates and a public
-  **status page** per organization (`/status/{slug}`)
+- **Service catalog** with dependency graph
+- **Unified global search** across monitors, incidents, services, runbooks and
+  deployments, with saved queries
 
-**Team & access**
+**Platform & security**
 
-- Organization **invites** with 7-day tokens and owner/admin/member RBAC
+- **Config-as-code**: JSON export/import of monitors & SLOs with dry-run
+  previews and snapshot history
+- Organization **invites** (7-day tokens) and owner/admin/member RBAC
 - **API keys** (`pg_live_…`, SHA-256 hashed, shown once) accepted via the
   `X-API-Key` header alongside JWT auth
-- Outbound **webhooks** with HMAC-SHA256 signatures and test delivery
-
-**Alerting**
-
-- **Alert channels**: Slack incoming webhooks and email (SMTP, with a
-  log-only dev fallback) — dispatched on incident open/resolve from the
-  worker, check-now and manual incident transitions
-
-**Security & ops**
-
-- **Rate limiting** on `/api/v1/auth/*` — Redis fixed-window counters,
-  20 req/min per client IP (X-Forwarded-For aware), `429` + `Retry-After`,
-  fails open when Redis is down
+- **Rate limiting** on `/api/v1/auth/*` and public status-subscription
+  endpoints — Redis fixed-window counters, 20 req/min per client IP
+  (X-Forwarded-For aware), `429` + `Retry-After`, fails open when Redis is down
 - Prometheus metrics (`/api/metrics`), health/readiness probes
+- Demo tenant auto-seeded on first start (`SEED_DEMO_DATA`, on by default)
 - CI on every push/PR to `main`: ruff + pytest, frontend build, and
   `docker compose` validation/build — see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 - Security model & vulnerability reporting: [SECURITY.md](SECURITY.md)
@@ -72,10 +111,10 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 | Component | Tech | Role |
 |---|---|---|
 | **db** | PostgreSQL 16 (alpine) | Multi-tenant relational store; healthchecked |
-| **redis** | Redis 7 (alpine, AOF) | Queue/cache for check scheduling & incident events |
+| **redis** | Redis 7 (alpine, AOF) | Queue/cache for check scheduling, pub/sub events & rate limiting |
 | **backend** | FastAPI, Python 3.12, async SQLAlchemy 2.0, Alembic | REST + WebSocket API on `:8000` |
-| **worker** | Async synthetic monitor (`python -m app.worker`) | Executes HTTP/TCP/certificate checks on schedule |
-| **frontend** | Next.js 15 (App Router, TypeScript, Tailwind, Recharts) | Dashboard UI on `:3000` |
+| **worker** | Async monitor (`python -m app.worker`) | Executes HTTP/TCP/TLS checks, synthetic workflows & heartbeats on schedule; opens/resolves incidents; dispatches alerts & webhooks |
+| **frontend** | Next.js 15 (App Router, React 19, TypeScript, Tailwind, Recharts) | Dashboard UI on `:3000` |
 | **nginx** | nginx 1.27 (alpine) | Single entrypoint on `:80` — `/api/*` → backend, `/*` → frontend; gzip + WebSocket upgrade |
 
 ### Monorepo layout
@@ -108,16 +147,29 @@ Prerequisites: Docker ≥ 24 with Compose v2, GNU Make.
 cp .env.example .env
 #    Edit .env: set POSTGRES_PASSWORD and SECRET_KEY (openssl rand -hex 32)
 
-# 2. Build & start everything
-make up
+# 2. Build images and apply migrations BEFORE the first start — the backend
+#    runs create_all at startup, so starting first would create the tables
+#    and make `alembic upgrade head` fail with DuplicateTableError.
+make build
+docker compose run --rm backend alembic upgrade head
 
-# 3. Apply database migrations (once backend code exists — Milestone 2)
-make migrate
+# 3. Start everything
+docker compose up -d
 
 # 4. Open the app
-open http://localhost        # via nginx (all traffic)
-open http://localhost:8000/docs   # FastAPI Swagger directly
+open http://localhost           # via nginx (all traffic)
+open http://localhost:8000/docs # FastAPI Swagger directly
 ```
+
+On first start against an empty database a demo tenant is seeded — sign in as
+`demo@pulsegrid.io` / `demo1234` (org `acme-cloud`, pro plan, three monitors
+with ~8h of check history and one resolved incident). Set
+`SEED_DEMO_DATA=false` to skip seeding.
+
+> **Updating a running stack:** rebuild, run
+> `docker compose run --rm backend alembic upgrade head`, then
+> `docker compose up -d` and finally `docker compose restart nginx` — nginx
+> caches the old container IPs and will 502 otherwise.
 
 ## Make targets
 
@@ -128,7 +180,7 @@ open http://localhost:8000/docs   # FastAPI Swagger directly
 | `make build` | Rebuild all service images |
 | `make logs` | Tail logs from all services |
 | `make test` | Run backend tests inside the stack |
-| `make migrate` | Apply pending Alembic migrations |
+| `make migrate` | Apply pending Alembic migrations (in the running backend container) |
 | `make ps` | Show service status |
 | `make shell-backend` / `shell-db` / `shell-redis` | Open shells in containers |
 | `make clean` | Stop the stack **and remove volumes** (destroys data) |
@@ -157,13 +209,18 @@ Every push and pull request to `main` runs three jobs
 | **frontend** | Node 20 — `npm ci`, `npm run build` |
 | **docker** | `docker compose config` validation + full `docker compose build` |
 
-## Roadmap
+## Release history
 
-- **Milestone 1** — Scaffold & infrastructure ✅
-- **Milestone 2** — Backend core: auth, tenants, models, Alembic baseline ✅
-- **Milestone 3** — Synthetic monitor worker & check pipeline ✅
-- **Milestone 4** — Incident management, notifications, frontend dashboard ✅
-- **v2** — Outbound webhooks & realtime WebSocket dashboard ✅
-- **v2.2** — SSL certificate expiry & TCP port checks ✅
-- **v2.3** — Team invites, API keys & alerting channels ✅
-- **v2.4** — CI/CD & production hardening: rate limiting, security docs ✅
+Current release: **V10.4**.
+
+| Series | Highlights |
+|---|---|
+| **V1–V2** | Core platform: auth & tenants, monitors, check worker, incidents, status page, webhooks, realtime WebSocket dashboard, TLS/TCP checks, invites, API keys, alert channels, rate limiting, CI/CD |
+| **V3** | Rich assertions & degraded thresholds, maintenance windows, incident acknowledgement (MTTA/MTTR), status page v2 (subscribers, branding, badges), audit logs, SLA report export |
+| **V4** | Heartbeat/cron monitoring, escalation policies, multi-region probes & latency percentiles, postmortems & RSS feed |
+| **V5** | Synthetic multi-step workflows, SLOs & error budgets, signed webhooks & delivery logs, on-call schedules |
+| **V6** | Alert silences, monitor groups/tags/bulk ops, status page broadcasts, custom dashboards & shareable views |
+| **V7** | Incident runbooks, service catalog & dependency graph, incident roles & SLA metrics, scheduled reports |
+| **V8** | Anomaly detection, external dependencies, inbound alert integrations, incident templates |
+| **V9** | Deployment tracking & incident correlation, certificate inventory, routing rules & simulator, quotas & usage metering |
+| **V10** | Chaos/GameDay drills, config-as-code, downtime cost calculator, unified global search & saved queries |
