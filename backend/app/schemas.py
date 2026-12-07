@@ -2103,3 +2103,81 @@ class IncidentTemplateDeclareResponse(BaseModel):
 
     incident: IncidentRead
     runbook_run_id: int | None
+
+
+# --- V9.1: deployment & release tracking (change events) ---------------------------
+
+DeploymentStatus = Literal["succeeded", "failed", "in_progress", "rolled_back"]
+
+
+class DeploymentCreateRequest(BaseModel):
+    version: str = Field(min_length=1, max_length=120)
+    # Free-form environment label (production / staging / …); the column
+    # is a plain string, so no DDL is needed to add new ones.
+    environment: str = Field(default="production", min_length=1, max_length=50)
+    # Optional catalog service (V7.2) the deployment belongs to; must
+    # exist in the org (404 otherwise).
+    service_id: int | None = None
+    commit_sha: str | None = Field(default=None, max_length=64)
+    summary: str | None = Field(default=None, max_length=4000)
+    deployed_by: str | None = Field(default=None, max_length=255)
+    status: DeploymentStatus = "succeeded"
+    # Optional backdated timestamp for retroactive logging; defaults to
+    # now. Also the anchor for incident correlation.
+    deployed_at: datetime | None = None
+
+
+class DeploymentPatchRequest(BaseModel):
+    """Partial update — only the provided fields change.
+
+    ``service_id``, ``commit_sha``, ``summary`` and ``deployed_by`` are
+    nullable columns, so an explicit ``null`` clears them. Every other
+    column is NOT NULL, so an explicit ``null`` is rejected.
+    """
+
+    version: str | None = Field(default=None, min_length=1, max_length=120)
+    environment: str | None = Field(default=None, min_length=1, max_length=50)
+    service_id: int | None = None
+    commit_sha: str | None = Field(default=None, max_length=64)
+    summary: str | None = Field(default=None, max_length=4000)
+    deployed_by: str | None = Field(default=None, max_length=255)
+    status: DeploymentStatus | None = None
+    deployed_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "DeploymentPatchRequest":
+        for field_name in ("version", "environment", "status", "deployed_at"):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class DeploymentRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    service_id: int | None
+    environment: str
+    version: str
+    commit_sha: str | None
+    summary: str | None
+    deployed_by: str | None
+    status: str
+    deployed_at: datetime
+
+
+class DeploymentCorrelateResponse(BaseModel):
+    """Deployments that could have caused an incident.
+
+    ``deployments`` are the org's deployments that landed within
+    ``window_minutes`` before the incident started — narrowed to the
+    incident's services (plus org-wide, service-less deployments) when
+    the incident's monitor belongs to catalog services.
+    """
+
+    incident_id: int
+    incident_title: str
+    incident_started_at: datetime
+    window_minutes: int
+    window_start: datetime
+    deployments: list[DeploymentRead]

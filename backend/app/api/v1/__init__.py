@@ -9,6 +9,7 @@ from app.api.v1 import (
     auth,
     dashboard,
     dashboards,
+    deployments,
     escalation_policies,
     external_dependencies,
     heartbeats,
@@ -70,3 +71,4 @@ api_router.include_router(external_dependencies.router)
 api_router.include_router(inbound.router)
 api_router.include_router(inbound.ingest_router)
 api_router.include_router(incident_templates.router)
+api_router.include_router(deployments.router)

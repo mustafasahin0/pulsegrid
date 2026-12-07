@@ -23,6 +23,7 @@ import {
   Newspaper,
   Plug,
   Radar,
+  Rocket,
   Settings,
   Siren,
   Target,
@@ -58,6 +59,7 @@ const NAV = [
   { href: "/dashboard/dependencies", label: "Dependencies", icon: Network },
   { href: "/dashboard/integrations", label: "Integrations", icon: Plug },
   { href: "/dashboard/templates", label: "Templates", icon: FileText },
+  { href: "/dashboard/deployments", label: "Deployments", icon: Rocket },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

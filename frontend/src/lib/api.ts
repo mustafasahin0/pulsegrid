@@ -25,6 +25,9 @@ import type {
   DependencyRelationship,
   DependencyStatus,
   DependencySummary,
+  Deployment,
+  DeploymentCorrelation,
+  DeploymentStatus,
   EscalationPolicy,
   ExternalDependency,
   ExternalDependencyEvent,
@@ -1106,6 +1109,55 @@ export const api = {
     request<IncidentTemplateDeclareResult>(
       `/incident-templates/${id}/declare`,
       { method: "POST", body: JSON.stringify(payload) }
+    ),
+
+  // Deployment & release tracking (V9.1)
+  listDeployments: (params?: { environment?: string; service_id?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.environment) qs.set("environment", params.environment);
+    if (params?.service_id !== undefined)
+      qs.set("service_id", String(params.service_id));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<Deployment[]>(`/deployments${suffix}`);
+  },
+  createDeployment: (payload: {
+    version: string;
+    environment?: string;
+    service_id?: number | null;
+    commit_sha?: string | null;
+    summary?: string | null;
+    deployed_by?: string | null;
+    status?: DeploymentStatus;
+    deployed_at?: string | null;
+  }) =>
+    request<Deployment>("/deployments", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getDeployment: (id: number) => request<Deployment>(`/deployments/${id}`),
+  patchDeployment: (
+    id: number,
+    payload: {
+      version?: string;
+      environment?: string;
+      service_id?: number | null;
+      commit_sha?: string | null;
+      summary?: string | null;
+      deployed_by?: string | null;
+      status?: DeploymentStatus;
+      deployed_at?: string;
+    }
+  ) =>
+    request<Deployment>(`/deployments/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteDeployment: (id: number) =>
+    request<void>(`/deployments/${id}`, { method: "DELETE" }),
+  /** Deployments that landed within `windowMinutes` before an incident started. */
+  correlateDeployments: (incidentId: number, windowMinutes = 60) =>
+    request<DeploymentCorrelation>(
+      `/deployments/correlate/${incidentId}?window_minutes=${windowMinutes}`
     ),
 
   // Audit logs (V3.4 — owner/admin only)

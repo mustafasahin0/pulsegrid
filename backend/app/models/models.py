@@ -5,7 +5,7 @@ status) are stored as short strings for portability between PostgreSQL and
 SQLite (tests); allowed values are validated in the Pydantic schemas.
 """
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -1658,4 +1658,46 @@ class IncidentTemplate(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Deployment(Base):
+    """A logged change event — deployment or release (V9.1).
+
+    ``version``/``commit_sha`` identify what shipped, ``environment`` is a
+    free-form label (production by default), and ``status`` is
+    ``succeeded``/``failed``/``in_progress``/``rolled_back`` (validated in
+    the schemas). ``service_id`` — when set — links the deployment to a
+    catalog service (V7.2); deleting the service keeps the history and
+    just clears the link (ON DELETE SET NULL). ``deployed_at`` is both
+    the timeline ordering key and the anchor for incident correlation:
+    ``GET /deployments/correlate/{incident_id}`` returns the deployments
+    that landed within a window before an incident started.
+    """
+
+    __tablename__ = "deployments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    # SET NULL — deleting a service keeps the deployment, it just clears
+    # the link. Mirrors IncidentTemplate.default_runbook_id.
+    service_id: Mapped[int | None] = mapped_column(
+        ForeignKey("services.id", ondelete="SET NULL"), nullable=True
+    )
+    environment: Mapped[str] = mapped_column(
+        String(50), default="production", server_default="production"
+    )
+    version: Mapped[str] = mapped_column(String(120))
+    commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deployed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), default="succeeded", server_default="succeeded"
+    )  # succeeded | failed | in_progress | rolled_back
+    deployed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=func.now(),
     )
