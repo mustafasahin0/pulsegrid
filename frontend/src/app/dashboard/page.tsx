@@ -870,7 +870,13 @@ export default function DashboardPage() {
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  {expanded ? <MonitorDetail monitor={m} /> : null}
+                  {expanded ? (
+                    <MonitorDetail
+                      monitor={m}
+                      canRestore={me?.role === "owner" || me?.role === "admin"}
+                      onRestored={() => void load()}
+                    />
+                  ) : null}
                 </li>
               );
             })}

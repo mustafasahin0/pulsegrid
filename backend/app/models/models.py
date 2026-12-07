@@ -2030,3 +2030,61 @@ class SavedSearch(Base):
     @entity_types.setter
     def entity_types(self, value: list[str]) -> None:
         self.entity_types_json = json.dumps(list(value))
+
+
+class MonitorRevision(Base):
+    """One point in a monitor's configuration history (V11.1).
+
+    Written by the monitors API on every create, effective update and
+    restore. ``version`` is the 1-based revision number within the
+    monitor (1 = the initial create); ``snapshot_json`` holds the
+    monitor's configurable fields as a JSON object — the ``snapshot``
+    property parses it (same pattern as Monitor.tags / regions_json).
+    ``changed_by_id`` attributes the change to a user (SET NULL —
+    deleting the user keeps the history, it just clears the
+    attribution); writes via API keys leave it NULL. Rows die with
+    their monitor (CASCADE) and their org (CASCADE).
+    """
+
+    __tablename__ = "monitor_revisions"
+    __table_args__ = (
+        Index("ix_monitor_revisions_monitor_version", "monitor_id", "version"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    monitor_id: Mapped[int] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), index=True
+    )
+    version: Mapped[int] = mapped_column(Integer)
+    # The monitor config at this point in time, as JSON text (column
+    # name "snapshot" per the migration; attribute keeps the _json
+    # suffix convention).
+    snapshot_json: Mapped[str] = mapped_column("snapshot", Text)
+    changed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    change_summary: Mapped[str] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    @property
+    def snapshot(self) -> dict[str, Any]:
+        """Config snapshot parsed from ``snapshot_json``.
+
+        Defensive fallback to ``{}`` so hand-edited or corrupt rows
+        can never break a response (restore validates separately and
+        rejects bad snapshots with a 400).
+        """
+        if not self.snapshot_json:
+            return {}
+        try:
+            parsed = json.loads(self.snapshot_json)
+        except ValueError:
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        return parsed

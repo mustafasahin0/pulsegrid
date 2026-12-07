@@ -28,6 +28,7 @@ AUDIT_ACTIONS = (
     "monitor.create",
     "monitor.delete",
     "monitor.bulk",
+    "monitor.restore",
     "monitor_group.create",
     "monitor_group.update",
     "monitor_group.delete",

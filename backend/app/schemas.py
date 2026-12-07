@@ -2902,3 +2902,47 @@ class SavedSearchRead(BaseModel):
     #: Parsed from ``entity_types_json`` by the ORM property.
     entity_types: list[str]
     created_at: datetime
+
+
+# --- V11.1: monitor configuration revisions (history & restore) -------------------
+
+
+class MonitorRevisionRead(BaseModel):
+    """One recorded point in a monitor's configuration history."""
+
+    model_config = ORM
+    id: int
+    monitor_id: int
+    #: 1-based within the monitor (1 = the initial create).
+    version: int
+    #: The monitor config at this point in time — parsed from the
+    #: ``snapshot`` JSON column by the ORM property.
+    snapshot: dict[str, Any]
+    #: Attributed user id, or null for API-key-driven writes.
+    changed_by_id: int | None
+    change_summary: str
+    created_at: datetime
+
+
+class RevisionDiffChange(BaseModel):
+    """One field that differs between two revisions."""
+
+    field: str
+    from_value: Any
+    to_value: Any
+
+
+class RevisionDiffResponse(BaseModel):
+    """Field-level diff between two revisions of one monitor.
+
+    ``changes`` lists only the fields whose values differ (in
+    ``MONITOR_CONFIG_FIELDS`` order); an empty list means the two
+    revisions describe the same configuration.
+    """
+
+    monitor_id: int
+    from_version: int
+    to_version: int
+    from_revision_id: int
+    to_revision_id: int
+    changes: list[RevisionDiffChange]
