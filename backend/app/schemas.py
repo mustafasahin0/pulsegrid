@@ -791,3 +791,85 @@ class EscalationPolicyRead(BaseModel):
     description: str | None
     created_at: datetime
     steps: list[EscalationStepRead] = []
+
+
+# --- Synthetic multi-step workflows (V5.1) -----------------------------------------
+class WorkflowStep(BaseModel):
+    """One HTTP request inside a synthetic workflow.
+
+    Later steps can reference values extracted by earlier ones through
+    ``{{var}}`` placeholders in ``url``, ``headers``, and ``body``.
+    ``extract_var`` / ``extract_path`` pull a JSON value out of this step's
+    response (dotted path, e.g. ``data.token`` or ``items.0.id``);
+    ``assert_contains`` requires a substring in the response body.
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    method: Method = "GET"
+    url: str = Field(min_length=1, max_length=2048)
+    headers: dict[str, str] | None = None
+    body: str | None = Field(default=None, max_length=8192)
+    expected_status: int = Field(default=200, ge=100, le=599)
+    extract_var: str | None = Field(default=None, max_length=64)
+    extract_path: str | None = Field(default=None, max_length=255)
+    assert_contains: str | None = Field(default=None, max_length=512)
+
+    @model_validator(mode="after")
+    def _check_extraction_pair(self) -> "WorkflowStep":
+        # Extraction only makes sense as a pair: a variable with no path can
+        # never be populated, and a path with no variable would be discarded.
+        if bool(self.extract_var) != bool(self.extract_path):
+            raise ValueError("extract_var and extract_path must be set together")
+        return self
+
+
+class WorkflowStepResult(BaseModel):
+    """Outcome of one step within a SyntheticRun (parsed from step JSON)."""
+
+    name: str
+    status: Literal["pass", "fail"]
+    duration_ms: int
+    status_code: int | None = None
+    error: str | None = None
+
+
+class SyntheticWorkflowCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    interval_seconds: int = Field(default=300, ge=60, le=86_400)
+    steps: list[WorkflowStep] = Field(min_length=1, max_length=20)
+    is_active: bool = True
+
+
+class SyntheticWorkflowUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    interval_seconds: int | None = Field(default=None, ge=60, le=86_400)
+    # When provided, replaces the workflow's steps wholesale (revalidated).
+    steps: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=20)
+    is_active: bool | None = None
+
+
+class SyntheticWorkflowRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    interval_seconds: int
+    # Populated from the ORM's defensive ``steps`` property (parsed from
+    # steps_json); the write path validates every step, so rows are well-formed.
+    steps: list[WorkflowStep] = []
+    is_active: bool
+    last_status: str | None  # up | down | null (never run)
+    last_duration_ms: int | None
+    last_run_at: datetime | None
+    created_at: datetime
+
+
+class SyntheticRunRead(BaseModel):
+    model_config = ORM
+    id: int
+    workflow_id: int
+    status: str  # up | down
+    total_duration_ms: int
+    step_results: list[WorkflowStepResult] = []
+    error_message: str | None
+    ran_at: datetime

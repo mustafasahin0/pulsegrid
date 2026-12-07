@@ -17,6 +17,8 @@ from app.models.models import (
     OrgInvite,
     Postmortem,
     StatusSubscriber,
+    SyntheticRun,
+    SyntheticWorkflow,
     User,
     WebhookEndpoint,
 )
@@ -39,6 +41,8 @@ __all__ = [
     "Organization",
     "Postmortem",
     "StatusSubscriber",
+    "SyntheticRun",
+    "SyntheticWorkflow",
     "User",
     "WebhookEndpoint",
 ]

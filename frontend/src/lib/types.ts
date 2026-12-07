@@ -432,3 +432,59 @@ export interface SlaReport {
   monitors: SlaMonitorRow[];
   summary: SlaSummary;
 }
+
+// --- V5.1: synthetic multi-step workflows ---
+export type WorkflowMethod =
+  | "GET"
+  | "POST"
+  | "PUT"
+  | "PATCH"
+  | "DELETE"
+  | "HEAD";
+
+/** One HTTP step of a workflow. `{{var}}` placeholders in url/headers/body
+ *  are replaced with values extracted by earlier steps. */
+export interface WorkflowStep {
+  name: string;
+  method: WorkflowMethod;
+  url: string;
+  headers: Record<string, string> | null;
+  body: string | null;
+  expected_status: number;
+  extract_var: string | null;
+  extract_path: string | null;
+  assert_contains: string | null;
+}
+
+/** Per-step outcome inside a SyntheticRun. */
+export interface WorkflowStepResult {
+  name: string;
+  status: "pass" | "fail";
+  duration_ms: number;
+  status_code: number | null;
+  error: string | null;
+}
+
+export interface SyntheticWorkflow {
+  id: number;
+  org_id: number;
+  name: string;
+  interval_seconds: number;
+  steps: WorkflowStep[];
+  is_active: boolean;
+  last_status: string | null;
+  last_duration_ms: number | null;
+  last_run_at: string | null;
+  created_at: string;
+}
+
+/** One execution of a workflow (worker sweep or "Run now"). */
+export interface SyntheticRun {
+  id: number;
+  workflow_id: number;
+  status: "up" | "down";
+  total_duration_ms: number;
+  step_results: WorkflowStepResult[];
+  error_message: string | null;
+  ran_at: string;
+}
