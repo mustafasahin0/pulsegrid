@@ -24,6 +24,7 @@ from app.api.v1 import (
     oncall,
     orgs,
     reports,
+    routing_rules,
     runbooks,
     scheduled_reports,
     services,
@@ -74,3 +75,4 @@ api_router.include_router(inbound.ingest_router)
 api_router.include_router(incident_templates.router)
 api_router.include_router(deployments.router)
 api_router.include_router(certificates.router)
+api_router.include_router(routing_rules.router)

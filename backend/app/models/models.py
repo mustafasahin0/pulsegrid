@@ -1739,3 +1739,68 @@ class TrackedCertificate(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class RoutingRule(Base):
+    """Notification routing rule (V9.3).
+
+    One row per rule in an org's ordered routing table. A rule matches a
+    candidate alert payload when it is active *and* every filter that is
+    set is satisfied: ``match_severity`` (NULL = any severity) must equal
+    the payload's severity, and ``match_tag`` (NULL = any tags) must be
+    one of the payload's tags. Matching rules are reported in ``priority``
+    ascending order (ties on id), which is the order they would fire in.
+    """
+
+    __tablename__ = "routing_rules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    # Lower fires first.
+    priority: Mapped[int] = mapped_column(
+        Integer, default=100, server_default="100"
+    )
+    match_severity: Mapped[str | None] = mapped_column(
+        String(20), nullable=True
+    )
+    match_tag: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    target_channel: Mapped[str] = mapped_column(
+        String(40), default="email", server_default="email"
+    )
+    # Channel config as a JSON object: {"emails": [...]} for email,
+    # {"webhook_url": ...} for a hook. The ``target_config`` property
+    # parses/serializes it (same pattern as Monitor.tags / regions).
+    target_config_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}"
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    @property
+    def target_config(self) -> dict[str, Any]:
+        """Channel config parsed from ``target_config_json`` (V9.3).
+
+        Defensive fallback to ``{}`` so hand-edited or legacy rows
+        (NULL / empty / invalid JSON / a JSON array) can never break a
+        response.
+        """
+        if not self.target_config_json:
+            return {}
+        try:
+            parsed = json.loads(self.target_config_json)
+        except ValueError:
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        return parsed
+
+    @target_config.setter
+    def target_config(self, value: dict[str, Any]) -> None:
+        self.target_config_json = json.dumps(dict(value))

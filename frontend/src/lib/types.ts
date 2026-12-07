@@ -1218,3 +1218,29 @@ export interface TrackedCertificate {
   last_checked_at?: string | null;
   created_at: string;
 }
+
+// --- Notification routing rules & route simulator (V9.3) -------------------------
+
+/**
+ * One row of an org's ordered notification-routing table. Active rules
+ * fire in `priority` ascending order (ties break on id ascending); a
+ * filter that is null matches anything, so a rule with neither set is
+ * the catch-all.
+ */
+export interface RoutingRule {
+  id: number;
+  org_id: number;
+  name: string;
+  /** Lower fires first. */
+  priority: number;
+  /** When set, must equal the alert's severity; null matches any. */
+  match_severity?: string | null;
+  /** When set, must be one of the alert's tags; null matches any tags. */
+  match_tag?: string | null;
+  /** email | slack | webhook | ... — the channel the rule routes to. */
+  target_channel: string;
+  /** Channel-specific config (webhook URL, recipient emails, ...). */
+  target_config: Record<string, unknown>;
+  is_active: boolean;
+  created_at: string;
+}
