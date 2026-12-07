@@ -150,6 +150,18 @@ class Monitor(Base):
     failure_threshold: Mapped[int] = mapped_column(
         Integer, default=1, server_default="1"
     )
+    # V6.2: group membership & free-form tags. Deleting a group ungroups
+    # its monitors (SET NULL); it never deletes them.
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("monitor_groups.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # JSON array of tag strings; the ``tags`` property parses/serializes it
+    # (same pattern as regions_json / regions above).
+    tags_json: Mapped[str] = mapped_column(
+        "tags", Text, default="[]", server_default="[]"
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
@@ -197,6 +209,27 @@ class Monitor(Base):
     @regions.setter
     def regions(self, value: list[str]) -> None:
         self.regions_json = json.dumps(list(value))
+
+    @property
+    def tags(self) -> list[str]:
+        """Free-form tags parsed from the ``tags`` JSON column (V6.2).
+
+        Defensive fallback to ``[]`` so hand-edited or legacy rows
+        (NULL / empty / invalid JSON) can never break a response.
+        """
+        if not self.tags_json:
+            return []
+        try:
+            parsed = json.loads(self.tags_json)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [str(t) for t in parsed]
+
+    @tags.setter
+    def tags(self, value: list[str]) -> None:
+        self.tags_json = json.dumps(list(value))
 
 
 class CheckResult(Base):
@@ -953,6 +986,32 @@ class AlertSilence(Base):
     )
     created_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class MonitorGroup(Base):
+    """Named, colored group for organizing an org's monitors (V6.2).
+
+    Monitors reference a group through ``monitors.group_id`` (SET NULL on
+    delete — dropping a group ungroups its monitors, it never deletes
+    them). ``slug`` is a URL-safe, per-org-unique handle (enforced at the
+    API layer); ``color`` is a hex color used by the dashboard.
+    """
+
+    __tablename__ = "monitor_groups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    slug: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    color: Mapped[str] = mapped_column(
+        String(32), default="#3b82f6", server_default="#3b82f6"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

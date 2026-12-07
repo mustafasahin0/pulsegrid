@@ -9,11 +9,15 @@ import {
   Download,
   Gauge,
   Loader2,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
+  Tag,
   Timer,
   TimerReset,
   Trash2,
+  X,
 } from "lucide-react";
 
 import { StatusBadge } from "@/components/badges";
@@ -35,6 +39,7 @@ import type {
   MaintenanceWindow,
   MeResponse,
   Monitor,
+  MonitorGroup,
   MonitorStats,
 } from "@/lib/types";
 import { REGIONS } from "@/lib/types";
@@ -81,6 +86,9 @@ const EMPTY_FORM = {
   // V4.3: multi-region probes & failure confirmation.
   regions: ["us-east"] as string[],
   failure_threshold: "1",
+  // V6.2: group (" " = none) & comma-separated tags.
+  group: "",
+  tags: "",
 };
 
 /** SSL days-remaining pill colors: emerald >14d, amber <=14d, rose <=3d. */
@@ -98,8 +106,16 @@ export default function DashboardPage() {
   const [orgStats, setOrgStats] = useState<DashboardStats | null>(null);
   const [windows, setWindows] = useState<MaintenanceWindow[]>([]);
   const [policies, setPolicies] = useState<EscalationPolicy[]>([]);
+  const [groups, setGroups] = useState<MonitorGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // V6.2: group/tag filters, bulk selection & bulk action state.
+  const [filterGroup, setFilterGroup] = useState<number | null>(null);
+  const [filterTag, setFilterTag] = useState("");
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulkTag, setBulkTag] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [checkingId, setCheckingId] = useState<number | null>(null);
@@ -117,20 +133,29 @@ export default function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [meResp, monitorList, incidents, statsResp, windowList, policyList] =
-        await Promise.all([
-          api.me(),
-          api.listMonitors(),
-          api.listIncidents(),
-          api.dashboardStats(),
-          api.listMaintenanceWindows(),
-          api.listEscalationPolicies(),
-        ]);
+      const [
+        meResp,
+        monitorList,
+        incidents,
+        statsResp,
+        windowList,
+        policyList,
+        groupList,
+      ] = await Promise.all([
+        api.me(),
+        api.listMonitors(),
+        api.listIncidents(),
+        api.dashboardStats(),
+        api.listMaintenanceWindows(),
+        api.listEscalationPolicies(),
+        api.listMonitorGroups(),
+      ]);
       setMe(meResp);
       setMonitors(monitorList);
       setOrgStats(statsResp);
       setWindows(windowList);
       setPolicies(policyList);
+      setGroups(groupList);
       setOpenIncidents(
         incidents.filter((i) => i.status !== "resolved").length
       );
@@ -218,6 +243,58 @@ export default function DashboardPage() {
     }
   }
 
+  // V6.2: run one bulk action over the whole selection, then reload.
+  async function runBulk(
+    action: "pause" | "resume" | "assign_group" | "add_tag" | "delete",
+    extra?: { group_id?: number | null; tags?: string[] }
+  ) {
+    if (selected.size === 0) return;
+    if (
+      action === "delete" &&
+      !window.confirm(
+        `Delete ${selected.size} monitor(s)? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setBulkBusy(true);
+    setError(null);
+    try {
+      await api.bulkMonitors({
+        action,
+        monitor_ids: [...selected],
+        ...(extra ?? {}),
+      });
+      setSelected(new Set());
+      setBulkTag("");
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  function toggleSelected(id: number) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  /** Parse a comma-separated tag string; blanks are dropped. */
+  function parseTags(raw: string): string[] {
+    return raw
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+  }
+
   async function submitMonitor(e: React.FormEvent) {
     e.preventDefault();
     setFormBusy(true);
@@ -279,6 +356,8 @@ export default function DashboardPage() {
           form.escalation_policy === "" ? null : Number(form.escalation_policy),
         regions: form.regions,
         failure_threshold: threshold,
+        group_id: form.group === "" ? null : Number(form.group),
+        tags: parseTags(form.tags),
       });
       setShowAdd(false);
       setShowAdvanced(false);
@@ -319,6 +398,19 @@ export default function DashboardPage() {
   );
   const inMaintenance = (m: Monitor) =>
     activeWindows.some((w) => w.monitor_id === null || w.monitor_id === m.id);
+
+  // V6.2: client-side group/tag filters over the loaded monitors, plus the
+  // group lookup used for row chips.
+  const allTags = [...new Set(monitors.flatMap((m) => m.tags))].sort();
+  const visible = monitors.filter(
+    (m) =>
+      (filterGroup === null || m.group_id === filterGroup) &&
+      (filterTag === "" || m.tags.includes(filterTag))
+  );
+  const groupById = (id: number | null) =>
+    id === null ? undefined : groups.find((g) => g.id === id);
+  const allVisibleSelected =
+    visible.length > 0 && visible.every((m) => selected.has(m.id));
 
   async function exportSla(days: number, format: "csv" | "json") {
     setShowExport(false);
@@ -483,12 +575,149 @@ export default function DashboardPage() {
 
       {/* Monitors */}
       <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
-          <h2 className="text-sm font-semibold">Monitors</h2>
-          <span className="text-xs text-zinc-500">
-            {monitors.length} total
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            {visible.length > 0 ? (
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={() =>
+                  setSelected((prev) => {
+                    const next = new Set(prev);
+                    if (allVisibleSelected) {
+                      visible.forEach((m) => next.delete(m.id));
+                    } else {
+                      visible.forEach((m) => next.add(m.id));
+                    }
+                    return next;
+                  })
+                }
+                className="h-3.5 w-3.5 accent-emerald-500"
+                title="Select all visible monitors"
+              />
+            ) : null}
+            <h2 className="text-sm font-semibold">Monitors</h2>
+          </div>
+          <div className="flex items-center gap-2">
+            {/* V6.2: group & tag filters (client-side over the loaded list) */}
+            <select
+              value={filterGroup === null ? "" : String(filterGroup)}
+              onChange={(e) =>
+                setFilterGroup(
+                  e.target.value === "" ? null : Number(e.target.value)
+                )
+              }
+              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-300 outline-none focus:border-emerald-500/60"
+              title="Filter by group"
+            >
+              <option value="">All groups</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={filterTag}
+              onChange={(e) => setFilterTag(e.target.value)}
+              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-300 outline-none focus:border-emerald-500/60"
+              title="Filter by tag"
+            >
+              <option value="">All tags</option>
+              {allTags.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+            <span className="text-xs text-zinc-500">
+              {filterGroup === null && filterTag === ""
+                ? `${monitors.length} total`
+                : `${visible.length} of ${monitors.length}`}
+            </span>
+          </div>
         </div>
+
+        {/* V6.2: bulk action toolbar — visible while monitors are selected */}
+        {selected.size > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800 bg-zinc-950/60 px-5 py-2.5">
+            <span className="text-xs font-medium text-zinc-300">
+              {selected.size} selected
+            </span>
+            <button
+              onClick={() => void runBulk("pause")}
+              disabled={bulkBusy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+            >
+              <Pause className="h-3 w-3" /> Pause
+            </button>
+            <button
+              onClick={() => void runBulk("resume")}
+              disabled={bulkBusy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+            >
+              <Play className="h-3 w-3" /> Resume
+            </button>
+            <select
+              value=""
+              disabled={bulkBusy || groups.length === 0}
+              onChange={(e) => {
+                if (e.target.value === "") return;
+                void runBulk("assign_group", {
+                  group_id:
+                    e.target.value === "__none__" ? null : Number(e.target.value),
+                });
+              }}
+              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-300 outline-none focus:border-emerald-500/60 disabled:opacity-50"
+              title="Assign the selection to a group (or ungroup)"
+            >
+              <option value="">Assign group…</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+              <option value="__none__">Ungroup</option>
+            </select>
+            <input
+              value={bulkTag}
+              onChange={(e) => setBulkTag(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const tags = parseTags(bulkTag);
+                  if (tags.length > 0) void runBulk("add_tag", { tags });
+                }
+              }}
+              placeholder="Tag name…"
+              className="w-28 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-300 outline-none placeholder-zinc-600 focus:border-emerald-500/60"
+            />
+            <button
+              onClick={() => {
+                const tags = parseTags(bulkTag);
+                if (tags.length > 0) void runBulk("add_tag", { tags });
+              }}
+              disabled={bulkBusy || parseTags(bulkTag).length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+            >
+              <Tag className="h-3 w-3" /> Add tag
+            </button>
+            <button
+              onClick={() => void runBulk("delete")}
+              disabled={bulkBusy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-2.5 py-1 text-xs text-rose-400 transition hover:bg-rose-500/10 disabled:opacity-50"
+            >
+              <Trash2 className="h-3 w-3" /> Delete
+            </button>
+            <button
+              onClick={() => setSelected(new Set())}
+              className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-zinc-500 transition hover:text-zinc-200"
+              title="Clear selection"
+            >
+              <X className="h-3 w-3" /> Clear
+            </button>
+          </div>
+        ) : null}
 
         {loading && monitors.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-14 text-sm text-zinc-500">
@@ -504,14 +733,37 @@ export default function DashboardPage() {
               <Plus className="h-4 w-4" /> Add your first monitor
             </button>
           </div>
+        ) : visible.length === 0 ? (
+          <div className="py-14 text-center">
+            <p className="text-sm text-zinc-400">
+              No monitors match the current filters.
+            </p>
+            <button
+              onClick={() => {
+                setFilterGroup(null);
+                setFilterTag("");
+              }}
+              className={`${secondaryBtnCls} mt-4`}
+            >
+              Clear filters
+            </button>
+          </div>
         ) : (
           <ul className="divide-y divide-zinc-800/70">
-            {monitors.map((m) => {
+            {visible.map((m) => {
               const s = stats[m.id];
               const expanded = expandedId === m.id;
+              const group = groupById(m.group_id);
               return (
                 <li key={m.id}>
                   <div className="flex items-center gap-4 px-5 py-3.5">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(m.id)}
+                      onChange={() => toggleSelected(m.id)}
+                      className="h-3.5 w-3.5 shrink-0 accent-emerald-500"
+                      title="Select monitor"
+                    />
                     <button
                       onClick={() => setExpandedId(expanded ? null : m.id)}
                       className="flex min-w-0 flex-1 items-center gap-4 text-left"
@@ -537,8 +789,30 @@ export default function DashboardPage() {
                               maint
                             </span>
                           ) : null}
+                          {group ? (
+                            <span
+                              className="ml-2 inline-flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400"
+                              title={`Group: ${group.name}`}
+                            >
+                              <span
+                                className="h-1.5 w-1.5 rounded-full"
+                                style={{ backgroundColor: group.color }}
+                              />
+                              {group.name}
+                            </span>
+                          ) : null}
                         </p>
-                        <p className="truncate text-xs text-zinc-500">{m.url}</p>
+                        <p className="truncate text-xs text-zinc-500">
+                          {m.url}
+                          {m.tags.map((t) => (
+                            <span
+                              key={t}
+                              className="ml-1.5 rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400"
+                            >
+                              #{t}
+                            </span>
+                          ))}
+                        </p>
                       </div>
                     </button>
 
@@ -838,6 +1112,39 @@ export default function DashboardPage() {
                   </option>
                 ))}
               </select>
+            </div>
+            {/* V6.2: group & tags */}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className={labelCls} htmlFor="m-group">
+                  Group (optional)
+                </label>
+                <select
+                  id="m-group"
+                  value={form.group}
+                  onChange={(e) => setForm({ ...form, group: e.target.value })}
+                  className={inputCls}
+                >
+                  <option value="">None</option>
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls} htmlFor="m-tags">
+                  Tags (comma-separated)
+                </label>
+                <input
+                  id="m-tags"
+                  value={form.tags}
+                  onChange={(e) => setForm({ ...form, tags: e.target.value })}
+                  placeholder="prod, eu"
+                  className={inputCls}
+                />
+              </div>
             </div>
             {form.monitor_type === "http" ? (
               <div className="rounded-lg border border-zinc-800">

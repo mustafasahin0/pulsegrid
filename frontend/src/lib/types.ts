@@ -58,6 +58,10 @@ export interface Monitor {
   regions: string[];
   /** V4.3: consecutive failed checks required before an incident opens. */
   failure_threshold: number;
+  /** V6.2: organizing group; null = ungrouped. */
+  group_id: number | null;
+  /** V6.2: free-form tags, e.g. ["prod", "eu"]. */
+  tags: string[];
   is_active: boolean;
   last_status: string | null;
   last_latency_ms: number | null;
@@ -218,6 +222,32 @@ export interface AlertSilence {
   suppressed_count: number;
   created_by_id: number | null;
   created_at: string;
+}
+
+// --- Monitor groups, tags & bulk ops (V6.2) ---------------------------------------
+export interface MonitorGroup {
+  id: number;
+  org_id: number;
+  name: string;
+  /** Unique within the org; derived from the name when omitted. */
+  slug: string;
+  description: string | null;
+  /** Accent color used for the group dot / chip (#rrggbb). */
+  color: string;
+  created_at: string;
+}
+
+/** Actions the bulk endpoint accepts. */
+export type MonitorBulkAction =
+  | "pause"
+  | "resume"
+  | "assign_group"
+  | "add_tag"
+  | "delete";
+
+export interface MonitorBulkResult {
+  action: MonitorBulkAction;
+  affected: number;
 }
 
 // --- Dashboard stats (V3.2) -------------------------------------------------------

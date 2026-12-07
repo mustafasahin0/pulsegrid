@@ -27,6 +27,10 @@ router = APIRouter(prefix="/audit-logs", tags=["audit"])
 AUDIT_ACTIONS = (
     "monitor.create",
     "monitor.delete",
+    "monitor.bulk",
+    "monitor_group.create",
+    "monitor_group.update",
+    "monitor_group.delete",
     "invite.create",
     "invite.accept",
     "api_key.create",
