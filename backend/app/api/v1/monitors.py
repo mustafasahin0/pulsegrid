@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
+from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.models import CheckResult, Monitor, Organization
@@ -78,6 +79,8 @@ async def create_monitor(
     body: MonitorCreateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> Monitor:
     count = await db.scalar(
@@ -91,6 +94,17 @@ async def create_monitor(
         )
     monitor = Monitor(org_id=org.id, **body.model_dump())
     db.add(monitor)
+    await db.flush()  # assign PK so the audit row can reference it
+    await record_audit(
+        db,
+        org.id,
+        "monitor.create",
+        resource_type="monitor",
+        resource_id=monitor.id,
+        actor_user_id=actor_id,
+        metadata={"name": monitor.name, "method": monitor.method},
+        ip_address=ip_addr,
+    )
     await db.commit()
     return (await _attach_latest_ssl_days(db, [monitor]))[0]
 
@@ -125,9 +139,21 @@ async def delete_monitor(
     monitor_id: int,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     monitor = await _get_org_monitor(db, org, monitor_id)
+    await record_audit(
+        db,
+        org.id,
+        "monitor.delete",
+        resource_type="monitor",
+        resource_id=monitor.id,
+        actor_user_id=actor_id,
+        metadata={"name": monitor.name},
+        ip_address=ip_addr,
+    )
     await db.delete(monitor)
     await db.commit()
 

@@ -373,3 +373,32 @@ class StatusSubscriber(Base):
     )
 
     organization: Mapped["Organization"] = relationship(back_populates="status_subscribers")
+
+
+class AuditLog(Base):
+    """Append-only trail of org-scoped mutations (V3.4).
+
+    Written by ``record_audit`` (app/api/v1/audit.py) inside the same
+    transaction as the mutation it describes. ``actor_user_id`` is NULL
+    when the actor cannot be resolved (e.g. user deleted later — the FK
+    is SET NULL, keeping the row). ``metadata_json`` holds a small JSON
+    object with non-sensitive context (names, changed fields).
+    """
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    actor_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    action: Mapped[str] = mapped_column(String(64), index=True)
+    resource_type: Mapped[str] = mapped_column(String(32), index=True)
+    resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )

@@ -3,6 +3,7 @@ from app.models.base import Base
 from app.models.models import (
     AlertChannel,
     ApiKey,
+    AuditLog,
     CheckResult,
     Incident,
     IncidentUpdate,
@@ -19,6 +20,7 @@ from app.models.models import (
 __all__ = [
     "AlertChannel",
     "ApiKey",
+    "AuditLog",
     "Base",
     "CheckResult",
     "Incident",

@@ -10,6 +10,7 @@ import type {
   AlertChannelType,
   ApiKey,
   ApiKeyCreated,
+  AuditLogListResponse,
   CheckResult,
   DashboardStats,
   Incident,
@@ -321,4 +322,56 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email }),
     }),
+
+  // Audit logs (V3.4 — owner/admin only)
+  listAuditLogs: (params: {
+    limit?: number;
+    offset?: number;
+    action?: string;
+    resource_type?: string;
+  } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    if (params.action) qs.set("action", params.action);
+    if (params.resource_type) qs.set("resource_type", params.resource_type);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<AuditLogListResponse>(`/audit-logs${suffix}`);
+  },
+
+  // SLA report export (V3.4) — downloads the file via a blob URL because the
+  // JSON request helper above can't handle binary/attachment responses.
+  downloadSlaReport: async (days: number, format: "csv" | "json") => {
+    const token = getAccessToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(
+      `${API_BASE}/reports/sla?days=${days}&format=${format}`,
+      { headers, cache: "no-store" }
+    );
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const data = await res.json();
+        if (data && typeof data === "object" && "detail" in data) {
+          detail = String((data as { detail: unknown }).detail);
+        }
+      } catch {
+        // non-JSON error body — keep the status text
+      }
+      throw new ApiError(detail, res.status);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get("content-disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const fallback = `sla-report-${days}d.${format}`;
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = match ? match[1] : fallback;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  },
 };

@@ -3,7 +3,7 @@ import re
 from datetime import UTC, datetime
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +12,7 @@ from app.api.deps import (
     get_current_user,
     get_current_user_optional,
 )
+from app.api.v1.audit import client_ip, record_audit
 from app.core.database import get_db
 from app.core.security import (
     create_access_token,
@@ -139,6 +140,7 @@ async def me(
 @router.post("/accept-invite", response_model=TokenPair)
 async def accept_invite(
     body: AcceptInviteRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     user: User | None = Depends(get_current_user_optional),
 ) -> TokenPair:
@@ -202,6 +204,17 @@ async def accept_invite(
     if already is None:
         db.add(Membership(user_id=user.id, org_id=invite.org_id, role=invite.role))
 
+    # V3.4: audit the join in the same transaction as the membership change.
+    await record_audit(
+        db,
+        invite.org_id,
+        "invite.accept",
+        resource_type="invite",
+        resource_id=invite.id,
+        actor_user_id=user.id,
+        metadata={"email": invite.email, "role": invite.role},
+        ip_address=client_ip(request),
+    )
     invite.accepted_at = datetime.now(UTC)
     await db.commit()
 

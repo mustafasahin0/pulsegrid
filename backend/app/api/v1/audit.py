@@ -1,0 +1,140 @@
+"""V3.4: audit logs — record_audit helper + owner/admin listing endpoint.
+
+``record_audit`` stages an AuditLog row on the caller's session WITHOUT
+committing: callers commit the mutation and its audit row in the same
+transaction, so the two land (or roll back) together. For creates, flush
+first so ``resource_id`` can carry the new row's PK.
+
+Listing is restricted to owner/admin (403 for member); pagination is
+limit/offset with optional ``action`` / ``resource_type`` filters.
+"""
+import json
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_org, get_current_user, require_role
+from app.core.database import get_db
+from app.models import AuditLog, Organization, User
+from app.schemas import AuditLogListResponse, AuditLogRead
+
+router = APIRouter(prefix="/audit-logs", tags=["audit"])
+
+# Actions emitted by record_audit call sites (frontend filter options mirror
+# this list; unknown actions still list fine — the filter is exact-match).
+AUDIT_ACTIONS = (
+    "monitor.create",
+    "monitor.delete",
+    "invite.create",
+    "invite.accept",
+    "api_key.create",
+    "api_key.revoke",
+    "alert_channel.create",
+    "alert_channel.delete",
+    "maintenance_window.create",
+    "maintenance_window.delete",
+    "org.update",
+)
+
+
+def client_ip(request: Request) -> str | None:
+    """Best-effort client IP: left-most X-Forwarded-For value, else peer.
+
+    Usable directly as a FastAPI dependency (``Depends(client_ip)``) or
+    called inline where a Request is already at hand.
+    """
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    return request.client.host if request.client else None
+
+
+async def get_actor_id(user: User = Depends(get_current_user)) -> int:
+    """Authenticated user's id — actor attribution for record_audit."""
+    return user.id
+
+
+async def record_audit(
+    db: AsyncSession,
+    org_id: int,
+    action: str,
+    *,
+    resource_type: str,
+    resource_id: int | str | None = None,
+    actor_user_id: int | None = None,
+    metadata: dict[str, Any] | None = None,
+    ip_address: str | None = None,
+) -> None:
+    """Stage an audit row on the session (caller commits — see module doc)."""
+    db.add(
+        AuditLog(
+            org_id=org_id,
+            actor_user_id=actor_user_id,
+            action=action,
+            resource_type=resource_type,
+            resource_id=str(resource_id) if resource_id is not None else None,
+            metadata_json=json.dumps(metadata) if metadata else None,
+            ip_address=ip_address,
+        )
+    )
+
+
+def _read(log: AuditLog) -> AuditLogRead:
+    metadata: Any = None
+    if log.metadata_json:
+        try:
+            metadata = json.loads(log.metadata_json)
+        except ValueError:
+            metadata = None
+    return AuditLogRead(
+        id=log.id,
+        org_id=log.org_id,
+        actor_user_id=log.actor_user_id,
+        action=log.action,
+        resource_type=log.resource_type,
+        resource_id=log.resource_id,
+        metadata=metadata,
+        ip_address=log.ip_address,
+        created_at=log.created_at,
+    )
+
+
+@router.get("", response_model=AuditLogListResponse)
+async def list_audit_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    action: str | None = Query(default=None),
+    resource_type: str | None = Query(default=None),
+    org: Organization = Depends(get_current_org),
+    _admin: None = Depends(require_role("owner", "admin")),
+    db: AsyncSession = Depends(get_db),
+) -> AuditLogListResponse:
+    """Paginated audit trail for the caller's org (owner/admin only)."""
+    conditions = [AuditLog.org_id == org.id]
+    if action:
+        conditions.append(AuditLog.action == action)
+    if resource_type:
+        conditions.append(AuditLog.resource_type == resource_type)
+
+    total = await db.scalar(
+        select(func.count()).select_from(AuditLog).where(*conditions)
+    )
+    rows = (
+        await db.scalars(
+            select(AuditLog)
+            .where(*conditions)
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).all()
+    return AuditLogListResponse(
+        items=[_read(log) for log in rows],
+        total=total or 0,
+        limit=limit,
+        offset=offset,
+    )

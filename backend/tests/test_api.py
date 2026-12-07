@@ -1720,3 +1720,259 @@ async def test_incident_open_resolve_notifies_status_subscribers(
     for to_addrs, _, body in sent:
         assert "ops@test.io" in to_addrs
         assert "/status/test-org" in body
+
+
+# --- V3.4: audit logs & SLA report export -----------------------------------------
+async def test_audit_logs_record_key_mutations(auth_client):
+    """Every audited mutation must leave exactly one row, atomically with it."""
+    mon = await _create_monitor(auth_client, name="Audit Target")
+    monitor_id = mon["id"]
+
+    # Invite create + teammate accept (separate client: new-user flow).
+    resp = await auth_client.post(
+        "/api/v1/orgs/invites",
+        json={"email": "auditee@test.io", "role": "member"},
+    )
+    assert resp.status_code == 201
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as auditee:
+        accept = await auditee.post(
+            "/api/v1/auth/accept-invite",
+            json={
+                "token": resp.json()["token"],
+                "password": "auditeepass1",
+                "name": "Audit EE",
+            },
+        )
+        assert accept.status_code == 200, accept.text
+
+    # API key create + revoke.
+    resp = await auth_client.post("/api/v1/api-keys", json={"name": "ci-key"})
+    assert resp.status_code == 201
+    key_id = resp.json()["id"]
+    assert (
+        await auth_client.delete(f"/api/v1/api-keys/{key_id}")
+    ).status_code == 204
+
+    # Alert channel create + delete.
+    resp = await auth_client.post(
+        "/api/v1/alert-channels",
+        json={
+            "type": "slack",
+            "config": {"webhook_url": "https://hooks.slack.com/services/T0/B0/x"},
+        },
+    )
+    assert resp.status_code == 201
+    channel_id = resp.json()["id"]
+    assert (
+        await auth_client.delete(f"/api/v1/alert-channels/{channel_id}")
+    ).status_code == 204
+
+    # Maintenance window create + delete.
+    now = datetime.now(UTC)
+    resp = await auth_client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "title": "DB migration",
+            "starts_at": now.isoformat(),
+            "ends_at": (now + timedelta(hours=2)).isoformat(),
+        },
+    )
+    assert resp.status_code == 201
+    window_id = resp.json()["id"]
+    assert (
+        await auth_client.delete(f"/api/v1/maintenance-windows/{window_id}")
+    ).status_code == 204
+
+    # Org settings update.
+    resp = await auth_client.patch("/api/v1/orgs/current", json={"plan": "pro"})
+    assert resp.status_code == 200
+
+    # Monitor delete (last, so the full trail is in order).
+    assert (
+        await auth_client.delete(f"/api/v1/monitors/{monitor_id}")
+    ).status_code == 204
+
+    resp = await auth_client.get("/api/v1/audit-logs", params={"limit": 100})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 11
+    actions = {item["action"] for item in body["items"]}
+    assert actions == {
+        "monitor.create",
+        "monitor.delete",
+        "invite.create",
+        "invite.accept",
+        "api_key.create",
+        "api_key.revoke",
+        "alert_channel.create",
+        "alert_channel.delete",
+        "maintenance_window.create",
+        "maintenance_window.delete",
+        "org.update",
+    }
+
+    # Creates carry actor attribution and the new row's PK.
+    create_row = next(i for i in body["items"] if i["action"] == "monitor.create")
+    assert create_row["actor_user_id"] is not None
+    assert create_row["resource_type"] == "monitor"
+    assert create_row["resource_id"] == str(monitor_id)
+    assert create_row["metadata"]["name"] == "Audit Target"
+    assert create_row["metadata"]["method"] == "GET"
+
+    # org.update records which fields changed — and the plan value only.
+    org_row = next(i for i in body["items"] if i["action"] == "org.update")
+    assert org_row["metadata"]["fields"] == ["plan"]
+    assert org_row["metadata"]["plan"] == "pro"
+
+    # Alert channel rows must never leak the webhook URL (it is a secret).
+    for action in ("alert_channel.create", "alert_channel.delete"):
+        row = next(i for i in body["items"] if i["action"] == action)
+        assert row["metadata"] == {"type": "slack"}
+
+
+async def test_audit_logs_rbac(auth_client):
+    """GET /audit-logs is owner/admin only — member/viewer gets 403."""
+    # Owner may list.
+    assert (await auth_client.get("/api/v1/audit-logs")).status_code == 200
+
+    async def join_and_check(email: str, role: str, expected: int) -> None:
+        resp = await auth_client.post(
+            "/api/v1/orgs/invites", json={"email": email, "role": role}
+        )
+        assert resp.status_code == 201, resp.text
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as user:
+            accept = await user.post(
+                "/api/v1/auth/accept-invite",
+                json={"token": resp.json()["token"], "password": "joinpass123"},
+            )
+            assert accept.status_code == 200, accept.text
+            user.headers["Authorization"] = (
+                f"Bearer {accept.json()['access_token']}"
+            )
+            got = await user.get("/api/v1/audit-logs")
+            assert got.status_code == expected, f"{role}: {got.status_code}"
+
+    await join_and_check("member-a@test.io", "member", 403)
+    await join_and_check("admin-a@test.io", "admin", 200)
+
+
+async def test_audit_log_filters_and_pagination(auth_client):
+    # 3 monitor.create rows (free plan allows exactly 3) + 1 org.update.
+    for i in range(3):
+        await _create_monitor(auth_client, name=f"Filter M{i}")
+    resp = await auth_client.patch(
+        "/api/v1/orgs/current", json={"name": "Test Org Renamed"}
+    )
+    assert resp.status_code == 200
+
+    resp = await auth_client.get("/api/v1/audit-logs", params={"limit": 200})
+    assert resp.json()["total"] == 4
+
+    # Action filter is exact-match.
+    resp = await auth_client.get(
+        "/api/v1/audit-logs", params={"action": "monitor.create"}
+    )
+    body = resp.json()
+    assert body["total"] == 3
+    assert all(i["action"] == "monitor.create" for i in body["items"])
+
+    # Resource-type filter.
+    resp = await auth_client.get(
+        "/api/v1/audit-logs", params={"resource_type": "organization"}
+    )
+    body = resp.json()
+    assert body["total"] == 1
+    assert body["items"][0]["action"] == "org.update"
+
+    # Unknown action -> empty page, zero total.
+    resp = await auth_client.get(
+        "/api/v1/audit-logs", params={"action": "monitor.patch"}
+    )
+    assert resp.json()["total"] == 0
+
+    # Pagination: two disjoint pages covering everything, newest first.
+    p1 = (
+        await auth_client.get(
+            "/api/v1/audit-logs", params={"limit": 2, "offset": 0}
+        )
+    ).json()
+    p2 = (
+        await auth_client.get(
+            "/api/v1/audit-logs", params={"limit": 2, "offset": 2}
+        )
+    ).json()
+    assert p1["total"] == p2["total"] == 4
+    ids1 = {i["id"] for i in p1["items"]}
+    ids2 = {i["id"] for i in p2["items"]}
+    assert len(ids1) == 2 and len(ids2) == 2
+    assert not (ids1 & ids2)
+    assert p1["items"][0]["id"] > p1["items"][1]["id"]
+
+
+async def test_sla_report_csv_and_json(auth_client):
+    mon = await _create_monitor(auth_client, name="SLA Target")
+    now = datetime.now(UTC)
+    # 3 up + 1 down inside the window (default interval: 60s).
+    for minutes_ago in (5, 10, 15):
+        await _seed_check(mon["id"], "up", now - timedelta(minutes=minutes_ago))
+    await _seed_check(mon["id"], "down", now - timedelta(minutes=20))
+    # A check outside the 30-day window must not count.
+    await _seed_check(mon["id"], "down", now - timedelta(days=45))
+
+    inc = await auth_client.post(
+        "/api/v1/incidents",
+        json={"monitor_id": mon["id"], "title": "SLA blip", "severity": "major"},
+    )
+    assert inc.status_code == 201
+
+    # JSON format: per-monitor math + summary.
+    resp = await auth_client.get(
+        "/api/v1/reports/sla", params={"days": 30, "format": "json"}
+    )
+    assert resp.status_code == 200
+    report = resp.json()
+    assert report["org_slug"] == "test-org"
+    assert report["days"] == 30
+    row = next(m for m in report["monitors"] if m["name"] == "SLA Target")
+    assert row["total_checks"] == 4
+    assert row["uptime_percent"] == 75.0
+    # 1 down check × 60s interval = 1.0 minute of estimated downtime.
+    assert row["downtime_minutes"] == 1.0
+    assert row["incident_count"] == 1
+    assert report["summary"]["monitor_count"] == 1
+    assert report["summary"]["avg_uptime_percent"] == 75.0
+    assert report["summary"]["total_incidents"] == 1
+
+    # CSV format: attachment download with header, monitor row and summary.
+    resp = await auth_client.get(
+        "/api/v1/reports/sla", params={"days": 30, "format": "csv"}
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/csv")
+    assert (
+        resp.headers["content-disposition"]
+        == 'attachment; filename="sla-report-test-org-30d.csv"'
+    )
+    lines = resp.text.strip().splitlines()
+    assert (
+        lines[0]
+        == "monitor_id,name,total_checks,uptime_percent,downtime_minutes,incident_count"
+    )
+    assert any(
+        line.startswith(f"{mon['id']},SLA Target,4,75.0,1.0,1") for line in lines
+    )
+    assert any(line.startswith("summary,") for line in lines)
+
+    # Query validation.
+    assert (
+        await auth_client.get("/api/v1/reports/sla", params={"days": 0})
+    ).status_code == 422
+    assert (
+        await auth_client.get(
+            "/api/v1/reports/sla", params={"format": "xml"}
+        )
+    ).status_code == 422

@@ -2,11 +2,12 @@
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
+from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.models import Membership, Organization, OrgInvite, User
 from app.schemas import (
@@ -38,9 +39,11 @@ async def get_current_organization(
 @router.patch("/current", response_model=OrgRead)
 async def update_current_organization(
     body: OrgUpdateRequest,
+    request: Request,
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
 ) -> Organization:
     if body.name is not None:
         org.name = body.name
@@ -58,6 +61,20 @@ async def update_current_organization(
         org.logo_url = (body.logo_url or "").strip() or None
     if "announcement_banner" in body.model_fields_set:
         org.announcement_banner = (body.announcement_banner or "").strip() or None
+    # V3.4: audit settings/plan changes (field names only — no values beyond plan).
+    audit_meta: dict = {"fields": sorted(body.model_fields_set)}
+    if "plan" in body.model_fields_set:
+        audit_meta["plan"] = body.plan
+    await record_audit(
+        db,
+        org.id,
+        "org.update",
+        resource_type="organization",
+        resource_id=org.id,
+        actor_user_id=actor_id,
+        metadata=audit_meta,
+        ip_address=client_ip(request),
+    )
     await db.commit()
     return org
 
@@ -106,6 +123,8 @@ async def create_invite(
     body: InviteCreateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> InviteRead:
     email = body.email.lower()
@@ -146,5 +165,16 @@ async def create_invite(
         expires_at=now + timedelta(days=INVITE_TTL_DAYS),
     )
     db.add(invite)
+    await db.flush()  # assign PK so the audit row can reference it
+    await record_audit(
+        db,
+        org.id,
+        "invite.create",
+        resource_type="invite",
+        resource_id=invite.id,
+        actor_user_id=actor_id,
+        metadata={"email": invite.email, "role": invite.role},
+        ip_address=ip_addr,
+    )
     await db.commit()
     return InviteRead.model_validate(invite)

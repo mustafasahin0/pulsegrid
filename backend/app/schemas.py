@@ -534,3 +534,52 @@ class SubscribeResponse(BaseModel):
 class UnsubscribeResponse(BaseModel):
     status: str
     message: str
+
+
+# --- V3.4: audit logs & SLA report export ---------------------------------------
+class AuditLogRead(BaseModel):
+    id: int
+    org_id: int
+    actor_user_id: int | None = None
+    action: str
+    resource_type: str
+    resource_id: str | None = None
+    # Parsed metadata_json (None when absent or unparseable).
+    metadata: dict[str, Any] | None = None
+    ip_address: str | None = None
+    created_at: datetime
+
+
+class AuditLogListResponse(BaseModel):
+    items: list[AuditLogRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class SlaMonitorRow(BaseModel):
+    monitor_id: int
+    name: str
+    total_checks: int
+    # None when the monitor has no checks in the window.
+    uptime_percent: float | None = None
+    # Estimated from down checks × monitor interval (see reports.py).
+    downtime_minutes: float
+    incident_count: int
+
+
+class SlaSummary(BaseModel):
+    monitor_count: int
+    total_checks: int
+    avg_uptime_percent: float | None = None
+    total_downtime_minutes: float
+    total_incidents: int
+
+
+class SlaReport(BaseModel):
+    org_name: str
+    org_slug: str
+    days: int
+    generated_at: datetime
+    monitors: list[SlaMonitorRow]
+    summary: SlaSummary
