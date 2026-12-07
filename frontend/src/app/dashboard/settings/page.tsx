@@ -86,6 +86,11 @@ const AUDIT_ACTIONS = [
   "service.monitor.unlink",
   "service.dependency.create",
   "service.dependency.delete",
+  "incident_role.assign",
+  "incident_role.remove",
+  "sla_policy.create",
+  "sla_policy.update",
+  "sla_policy.delete",
 ] as const;
 
 const AUDIT_PAGE_SIZE = 25;

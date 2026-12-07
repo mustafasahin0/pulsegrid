@@ -21,6 +21,9 @@ import type {
   EscalationPolicy,
   Heartbeat,
   Incident,
+  IncidentMetrics,
+  IncidentRole,
+  IncidentRoleName,
   IncidentRunbookRun,
   IncidentSeverity,
   IncidentUpdate,
@@ -49,6 +52,7 @@ import type {
   ServiceGraph,
   ServiceMonitorInfo,
   ServiceTier,
+  SlaPolicy,
   SloTarget,
   StatusPage,
   StatusSubscriber,
@@ -839,6 +843,47 @@ export const api = {
     request<void>(`/services/${serviceId}/dependencies/${depId}`, {
       method: "DELETE",
     }),
+
+  // Incident roles & SLA metrics (V7.3)
+  listIncidentRoles: (incidentId: number) =>
+    request<IncidentRole[]>(`/incidents/${incidentId}/roles`),
+  assignIncidentRole: (
+    incidentId: number,
+    userId: number,
+    role: IncidentRoleName
+  ) =>
+    request<IncidentRole>(`/incidents/${incidentId}/roles`, {
+      method: "POST",
+      body: JSON.stringify({ user_id: userId, role }),
+    }),
+  removeIncidentRole: (incidentId: number, roleId: number) =>
+    request<void>(`/incidents/${incidentId}/roles/${roleId}`, {
+      method: "DELETE",
+    }),
+  listSlaPolicies: () => request<SlaPolicy[]>("/sla-policies"),
+  createSlaPolicy: (payload: {
+    severity: IncidentSeverity;
+    ack_target_minutes?: number;
+    resolve_target_minutes?: number;
+  }) =>
+    request<SlaPolicy>("/sla-policies", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchSlaPolicy: (
+    id: number,
+    payload: {
+      ack_target_minutes?: number;
+      resolve_target_minutes?: number;
+    }
+  ) =>
+    request<SlaPolicy>(`/sla-policies/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteSlaPolicy: (id: number) =>
+    request<void>(`/sla-policies/${id}`, { method: "DELETE" }),
+  getIncidentMetrics: () => request<IncidentMetrics>("/incidents/metrics"),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

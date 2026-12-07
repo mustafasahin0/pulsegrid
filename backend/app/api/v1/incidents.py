@@ -26,16 +26,22 @@ from app.models import (
     Monitor,
     Organization,
     Postmortem,
+    SlaPolicy,
     User,
 )
 from app.schemas import (
+    DEFAULT_ACK_TARGET_MINUTES,
+    DEFAULT_RESOLVE_TARGET_MINUTES,
+    SLA_SEVERITIES,
     IncidentCreateRequest,
+    IncidentMetricsResponse,
     IncidentPatchRequest,
     IncidentRead,
     IncidentUpdateRead,
     IncidentUpdateRequest,
     PostmortemRead,
     PostmortemUpsertRequest,
+    SeveritySlaMetrics,
 )
 from app.worker import (
     CheckEvents,
@@ -178,6 +184,132 @@ async def create_incident(
     await auto_attach_runbooks(db, org, incident)
     await _dispatch_incident_event(db, org, incident, "incident.opened")
     return incident
+
+
+# --- V7.3 metrics (registered before /{incident_id} so "metrics" is never
+# --- matched as an incident_id) --------------------------------------------------------
+def _to_utc(value: datetime | None) -> datetime | None:
+    """SQLite round-trips datetimes as naive values; assume UTC so the
+    duration arithmetic below is safe on every dialect (mirrors dashboard)."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+def _average_minutes(deltas: list[float]) -> float | None:
+    if not deltas:
+        return None
+    return round(sum(deltas) / len(deltas), 1)
+
+
+def _compliance_rate(compliant: int, violations: int) -> float | None:
+    """Percentage over the incidents that have the relevant timestamp."""
+    total = compliant + violations
+    if total == 0:
+        return None
+    return round(compliant / total * 100, 1)
+
+
+@router.get("/metrics", response_model=IncidentMetricsResponse)
+async def get_incident_metrics(
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> IncidentMetricsResponse:
+    """Org-wide incident metrics: MTTA / MTTR in minutes plus the SLA
+    compliance breakdown by severity (V7.3).
+
+    MTTA averages ``acknowledged_at - started_at`` over acknowledged
+    incidents; MTTR averages ``resolved_at - started_at`` over resolved
+    ones. Per severity, an incident is ack-compliant when acknowledged
+    within the org's target (policy row, else the 15-minute default) and
+    resolve-compliant when resolved within the resolve target (else the
+    120-minute default); unacked / unresolved incidents count toward
+    neither side and a rate stays None without samples.
+    """
+    incidents = (
+        await db.scalars(select(Incident).where(Incident.org_id == org.id))
+    ).all()
+    policies = {
+        policy.severity: policy
+        for policy in (
+            await db.scalars(select(SlaPolicy).where(SlaPolicy.org_id == org.id))
+        ).all()
+    }
+
+    mtta: list[float] = []
+    mttr: list[float] = []
+    for incident in incidents:
+        started = _to_utc(incident.started_at)
+        if started is None:
+            continue
+        acknowledged = _to_utc(incident.acknowledged_at)
+        if acknowledged is not None:
+            mtta.append((acknowledged - started).total_seconds() / 60)
+        resolved = _to_utc(incident.resolved_at)
+        if resolved is not None:
+            mttr.append((resolved - started).total_seconds() / 60)
+
+    by_severity: list[SeveritySlaMetrics] = []
+    for severity in SLA_SEVERITIES:
+        policy = policies.get(severity)
+        ack_target = (
+            policy.ack_target_minutes if policy else DEFAULT_ACK_TARGET_MINUTES
+        )
+        resolve_target = (
+            policy.resolve_target_minutes
+            if policy
+            else DEFAULT_RESOLVE_TARGET_MINUTES
+        )
+        bucket = [i for i in incidents if i.severity == severity]
+        ack_compliant = 0
+        ack_violations = 0
+        resolve_compliant = 0
+        resolve_violations = 0
+        for incident in bucket:
+            started = _to_utc(incident.started_at)
+            if started is None:
+                continue
+            acknowledged = _to_utc(incident.acknowledged_at)
+            if acknowledged is not None:
+                minutes = (acknowledged - started).total_seconds() / 60
+                if minutes <= ack_target:
+                    ack_compliant += 1
+                else:
+                    ack_violations += 1
+            resolved = _to_utc(incident.resolved_at)
+            if resolved is not None:
+                minutes = (resolved - started).total_seconds() / 60
+                if minutes <= resolve_target:
+                    resolve_compliant += 1
+                else:
+                    resolve_violations += 1
+        by_severity.append(
+            SeveritySlaMetrics(
+                severity=severity,
+                total_incidents=len(bucket),
+                ack_target_minutes=ack_target,
+                resolve_target_minutes=resolve_target,
+                ack_compliant=ack_compliant,
+                ack_violations=ack_violations,
+                ack_compliance_rate=_compliance_rate(ack_compliant, ack_violations),
+                resolve_compliant=resolve_compliant,
+                resolve_violations=resolve_violations,
+                resolve_compliance_rate=_compliance_rate(
+                    resolve_compliant, resolve_violations
+                ),
+            )
+        )
+
+    return IncidentMetricsResponse(
+        total_incidents=len(incidents),
+        acknowledged_incidents=len(mtta),
+        resolved_incidents=len(mttr),
+        mtta_minutes=_average_minutes(mtta),
+        mttr_minutes=_average_minutes(mttr),
+        by_severity=by_severity,
+    )
 
 
 @router.get("/{incident_id}", response_model=IncidentRead)

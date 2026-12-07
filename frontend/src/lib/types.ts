@@ -824,3 +824,55 @@ export interface ServiceGraph {
   nodes: ServiceGraphNode[];
   edges: ServiceGraphEdge[];
 }
+
+// --- Incident roles & SLA metrics (V7.3) ------------------------------------------
+/** The four incident-command roles; one assignee per role per incident. */
+export type IncidentRoleName = "commander" | "comms" | "scribe" | "responder";
+
+export interface IncidentRole {
+  id: number;
+  incident_id: number;
+  user_id: number;
+  user_name: string;
+  user_email: string;
+  role: IncidentRoleName;
+  assigned_at: string;
+}
+
+/** Per-severity ack / resolve response-time targets for one org. */
+export interface SlaPolicy {
+  id: number;
+  org_id: number;
+  severity: IncidentSeverity;
+  ack_target_minutes: number;
+  resolve_target_minutes: number;
+  created_at: string;
+}
+
+/** SLA compliance for one severity — rates are percentages over incidents
+ * that have the relevant timestamp (null when there are no samples). */
+export interface SeveritySlaMetrics {
+  severity: IncidentSeverity;
+  total_incidents: number;
+  ack_target_minutes: number;
+  resolve_target_minutes: number;
+  ack_compliant: number;
+  ack_violations: number;
+  ack_compliance_rate: number | null;
+  resolve_compliant: number;
+  resolve_violations: number;
+  resolve_compliance_rate: number | null;
+}
+
+/** GET /incidents/metrics — MTTA / MTTR averages plus per-severity SLA
+ * compliance against the org's policies (or the 15/120 defaults). */
+export interface IncidentMetrics {
+  total_incidents: number;
+  acknowledged_incidents: number;
+  resolved_incidents: number;
+  /** Mean acknowledgement time in minutes (null without samples). */
+  mtta_minutes: number | null;
+  /** Mean resolution time in minutes (null without samples). */
+  mttr_minutes: number | null;
+  by_severity: SeveritySlaMetrics[];
+}
