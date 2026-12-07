@@ -23,6 +23,15 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # "true" is the literal PostgreSQL prefers; "1" is what SQLite accepts
+    # (matching the dialect-aware pattern used in migrations 0002/0004). A
+    # bare sa.text("1") renders as an integer literal, which PostgreSQL
+    # rejects for BOOLEAN columns.
+    bool_default = (
+        sa.text("true")
+        if op.get_bind().dialect.name == "postgresql"
+        else sa.text("1")
+    )
     op.create_table(
         "status_subscribers",
         sa.Column("id", sa.Integer(), primary_key=True),
@@ -37,7 +46,7 @@ def upgrade() -> None:
             "unsubscribe_token", sa.String(length=64), nullable=False, unique=True
         ),
         sa.Column(
-            "is_active", sa.Boolean(), nullable=False, server_default=sa.text("1")
+            "is_active", sa.Boolean(), nullable=False, server_default=bool_default
         ),
         sa.Column(
             "created_at",
