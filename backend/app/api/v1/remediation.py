@@ -1,0 +1,258 @@
+"""Auto-remediation actions: CRUD, manual test fire & run log (V12.1).
+
+Actions fire from the worker when incidents open (see
+``app/core/remediation.py``). Mutations are owner/admin-only (RBAC via
+``WriterRole``); reads are open to every org member. Everything is
+strictly org-isolated — another org's action 404s on every endpoint,
+and a ``monitor_id`` referencing a monitor outside the org is a 400.
+
+``POST /{id}/test`` fires the action once with a synthetic context
+(monitor name from the scoped monitor or ``"test-monitor"``,
+``incident.id`` renders as ``0``), bypasses the cooldown and records a
+run with ``incident_id`` NULL.
+"""
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import WriterRole, get_current_org
+from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.core.database import get_db
+from app.core.remediation import RUN_SUCCESS, execute_remediation_action
+from app.models import Monitor, Organization, RemediationAction, RemediationRun
+from app.schemas import (
+    RemediationActionCreateRequest,
+    RemediationActionPatchRequest,
+    RemediationActionRead,
+    RemediationRunRead,
+    RemediationTestResult,
+)
+
+router = APIRouter(prefix="/remediation-actions", tags=["remediation"])
+
+
+def _action_read(
+    action: RemediationAction, monitor_name: str | None
+) -> RemediationActionRead:
+    return RemediationActionRead(
+        id=action.id,
+        org_id=action.org_id,
+        name=action.name,
+        monitor_id=action.monitor_id,
+        monitor_name=monitor_name,
+        trigger=action.trigger,
+        action_type=action.action_type,
+        url=action.url,
+        method=action.method,
+        headers=dict(action.headers or {}),
+        body_template=action.body_template,
+        cooldown_seconds=action.cooldown_seconds,
+        enabled=action.enabled,
+        created_at=action.created_at,
+    )
+
+
+async def _get_org_action(
+    db: AsyncSession, org: Organization, action_id: int
+) -> RemediationAction:
+    action = await db.get(RemediationAction, action_id)
+    if action is None or action.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Remediation action not found")
+    return action
+
+
+async def _check_monitor(
+    db: AsyncSession, org: Organization, monitor_id: int
+) -> None:
+    """400 when the referenced monitor doesn't exist in this org."""
+    exists = await db.scalar(
+        select(Monitor.id).where(
+            Monitor.id == monitor_id,
+            Monitor.org_id == org.id,
+        )
+    )
+    if exists is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Monitor not found in this organization",
+        )
+
+
+async def _monitor_name(
+    db: AsyncSession, org_id: int, monitor_id: int | None
+) -> str | None:
+    """Scoped monitor's name (org-checked); None for org-wide actions."""
+    if monitor_id is None:
+        return None
+    return await db.scalar(
+        select(Monitor.name).where(
+            Monitor.id == monitor_id,
+            Monitor.org_id == org_id,
+        )
+    )
+
+
+@router.get("", response_model=list[RemediationActionRead])
+async def list_actions(
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[RemediationActionRead]:
+    actions = (
+        await db.scalars(
+            select(RemediationAction)
+            .where(RemediationAction.org_id == org.id)
+            .order_by(RemediationAction.id)
+        )
+    ).all()
+    # One query for every scoped monitor name (no N+1 on the list).
+    monitor_ids = {a.monitor_id for a in actions if a.monitor_id is not None}
+    names: dict[int, str] = {}
+    if monitor_ids:
+        rows = (
+            await db.execute(
+                select(Monitor.id, Monitor.name).where(
+                    Monitor.id.in_(monitor_ids),
+                    Monitor.org_id == org.id,
+                )
+            )
+        ).all()
+        names = {row.id: row.name for row in rows}
+    return [_action_read(a, names.get(a.monitor_id)) for a in actions]
+
+
+@router.post(
+    "", response_model=RemediationActionRead, status_code=status.HTTP_201_CREATED
+)
+async def create_action(
+    body: RemediationActionCreateRequest,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> RemediationActionRead:
+    if body.monitor_id is not None:
+        await _check_monitor(db, org, body.monitor_id)
+    action = RemediationAction(
+        org_id=org.id,
+        name=body.name,
+        monitor_id=body.monitor_id,
+        trigger=body.trigger,
+        action_type=body.action_type,
+        url=body.url,
+        method=body.method,
+        body_template=body.body_template,
+        cooldown_seconds=body.cooldown_seconds,
+        enabled=body.enabled,
+    )
+    action.headers = body.headers  # None => headers_json NULL => no headers
+    db.add(action)
+    await db.flush()  # assign PK so the audit row can reference it
+    await record_audit(
+        db,
+        org.id,
+        "remediation.create",
+        resource_type="remediation_action",
+        resource_id=action.id,
+        actor_user_id=actor_id,
+        metadata={"name": action.name, "url": action.url},
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    return _action_read(action, await _monitor_name(db, org.id, action.monitor_id))
+
+
+@router.get("/{action_id}", response_model=RemediationActionRead)
+async def get_action(
+    action_id: int,
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> RemediationActionRead:
+    action = await _get_org_action(db, org, action_id)
+    return _action_read(action, await _monitor_name(db, org.id, action.monitor_id))
+
+
+@router.patch("/{action_id}", response_model=RemediationActionRead)
+async def update_action(
+    action_id: int,
+    body: RemediationActionPatchRequest,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    db: AsyncSession = Depends(get_db),
+) -> RemediationActionRead:
+    action = await _get_org_action(db, org, action_id)
+    updates = body.model_dump(exclude_unset=True)
+    if updates.get("monitor_id") is not None:
+        await _check_monitor(db, org, updates["monitor_id"])
+    if "headers" in updates:
+        # Replaced wholesale via the model property (None => no headers).
+        action.headers = updates.pop("headers")
+    for field, value in updates.items():
+        setattr(action, field, value)
+    await db.commit()
+    return _action_read(action, await _monitor_name(db, org.id, action.monitor_id))
+
+
+@router.delete("/{action_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_action(
+    action_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    action = await _get_org_action(db, org, action_id)
+    await record_audit(
+        db,
+        org.id,
+        "remediation.delete",
+        resource_type="remediation_action",
+        resource_id=action.id,
+        actor_user_id=actor_id,
+        metadata={"name": action.name},
+        ip_address=ip_addr,
+    )
+    await db.delete(action)
+    await db.commit()
+
+
+@router.post("/{action_id}/test", response_model=RemediationTestResult)
+async def test_action(
+    action_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    db: AsyncSession = Depends(get_db),
+) -> RemediationTestResult:
+    action = await _get_org_action(db, org, action_id)
+    monitor_name = await _monitor_name(db, org.id, action.monitor_id) or "test-monitor"
+    # A manual test always fires: cooldown is bypassed and the run is
+    # recorded with incident_id NULL (no incident involved).
+    run = await execute_remediation_action(
+        db, action, incident_id=None, monitor_name=monitor_name
+    )
+    return RemediationTestResult(
+        success=run.status == RUN_SUCCESS,
+        status_code=run.response_code,
+        error=run.error,
+        duration_ms=run.duration_ms or 0,
+    )
+
+
+@router.get("/{action_id}/runs", response_model=list[RemediationRunRead])
+async def list_runs(
+    action_id: int,
+    limit: int = Query(default=50, ge=1, le=200),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[RemediationRun]:
+    action = await _get_org_action(db, org, action_id)
+    rows = (
+        await db.scalars(
+            select(RemediationRun)
+            .where(RemediationRun.action_id == action.id)
+            .order_by(RemediationRun.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    return list(rows)

@@ -32,6 +32,7 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.events import publish_org_event
 from app.core.recurrence import record_incident_recurrence
+from app.core.remediation import run_remediation_from_events
 from app.models import (
     AlertChannel,
     AlertSilence,
@@ -1704,6 +1705,9 @@ async def _process_monitor(
                 await fire_webhook(db, monitor.org_id, event_name, payload)
         async with AsyncSessionLocal() as db:
             await dispatch_alerts(db, monitor.org_id, events)
+        # V12.1: fire enabled remediation actions for incidents opened above.
+        async with AsyncSessionLocal() as db:
+            await run_remediation_from_events(db, monitor.org_id, events.webhook_events)
         for event_name, payload in events.live_events:
             await publish_org_event(monitor.org_id, event_name, payload)
 
@@ -1740,6 +1744,9 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
                 await fire_webhook(db, org_id, event_name, payload)
         async with AsyncSessionLocal() as db:
             await dispatch_alerts(db, org_id, events)
+        # V12.1: fire enabled remediation actions for incidents opened above.
+        async with AsyncSessionLocal() as db:
+            await run_remediation_from_events(db, org_id, events.webhook_events)
         for event_name, payload in events.live_events:
             await publish_org_event(org_id, event_name, payload)
 

@@ -529,6 +529,47 @@ export interface WebhookTestResult {
   error: string | null;
 }
 
+/** Auto-remediation webhook action fired when incidents open (V12.1). */
+export interface RemediationAction {
+  id: number;
+  org_id: number;
+  name: string;
+  /** null = org-wide (fires for every incident in the org). */
+  monitor_id: number | null;
+  /** Denormalized for the UI; null for org-wide actions. */
+  monitor_name: string | null;
+  trigger: string;
+  action_type: string;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  /** Template with {{monitor.name}} / {{incident.id}} placeholders; null = no body. */
+  body_template: string | null;
+  /** Throttle window in seconds (0 = no throttle). */
+  cooldown_seconds: number;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface RemediationRun {
+  id: number;
+  action_id: number;
+  incident_id: number | null;
+  /** success | failed | skipped (skipped = blocked by cooldown). */
+  status: "success" | "failed" | "skipped";
+  response_code: number | null;
+  duration_ms: number | null;
+  error: string | null;
+  created_at: string;
+}
+
+export interface RemediationTestResult {
+  success: boolean;
+  status_code: number | null;
+  error: string | null;
+  duration_ms: number;
+}
+
 export interface StatusDailyBucket {
   date: string; // YYYY-MM-DD
   status: "up" | "degraded" | "down" | "none";

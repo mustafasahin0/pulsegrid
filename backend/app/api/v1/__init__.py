@@ -29,6 +29,7 @@ from app.api.v1 import (
     monitors,
     oncall,
     orgs,
+    remediation,
     reports,
     routing_rules,
     runbooks,
@@ -94,3 +95,4 @@ api_router.include_router(chaos_drills.router)
 api_router.include_router(config_as_code.router)
 api_router.include_router(cost_profiles.router)
 api_router.include_router(search.router)
+api_router.include_router(remediation.router)

@@ -117,6 +117,27 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 Frontend: the status **history page** lives at `/status/{slug}/history`
 (linked from the status page header).
 
+## New in V12 — Auto-remediation
+
+When an incident opens, the worker fires any matching **enabled remediation
+actions**: org-wide or scoped to a single monitor, with per-action cooldowns,
+JSON headers, and a body template supporting `{{monitor.name}}` and
+`{{incident.id}}`. Every fire is recorded as a run (`success` / `failed` /
+`skipped` — skipped means the cooldown was still active).
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/v1/remediation-actions` | List the org's remediation actions |
+| `POST /api/v1/remediation-actions` | Create an action (owner/admin) |
+| `GET /api/v1/remediation-actions/{id}` | One action |
+| `PATCH /api/v1/remediation-actions/{id}` | Update fields (owner/admin; omit = keep, `null` = clear) |
+| `DELETE /api/v1/remediation-actions/{id}` | Delete an action and its run log (owner/admin) |
+| `POST /api/v1/remediation-actions/{id}/test` | Fire once now — bypasses cooldown, recorded as a run (owner/admin) |
+| `GET /api/v1/remediation-actions/{id}/runs?limit=50` | Run history, newest first |
+
+Frontend: the **Remediation** page lives at `/dashboard/remediation` —
+list/create/edit actions, enable/disable, test fire, and a per-action run log.
+
 ## Architecture
 
 ```
@@ -245,7 +266,7 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V11.4**.
+Current release: **V12.1**.
 
 | Series | Highlights |
 |---|---|
@@ -259,3 +280,4 @@ Current release: **V11.4**.
 | **V9** | Deployment tracking & incident correlation, certificate inventory, routing rules & simulator, quotas & usage metering |
 | **V10** | Chaos/GameDay drills, config-as-code, downtime cost calculator, unified global search & saved queries |
 | **V11** | Monitor configuration revisions (history, diff & restore), incident recurrence (fingerprints, clusters & similarity), team health / alert-fatigue analytics, public status history & uptime calendar |
+| **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log |

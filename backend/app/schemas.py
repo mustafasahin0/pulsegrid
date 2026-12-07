@@ -3124,3 +3124,85 @@ class StatusCalendarResponse(BaseModel):
     window_end: str
     generated_at: datetime
     components: list[StatusCalendarComponent] = []
+
+
+# --- Auto-remediation (V12.1) --------------------------------------------------------
+#: Trigger fired when an incident opens. Kept as a Literal for API input;
+#: the model column is a plain string so future triggers need no DDL.
+RemediationTrigger = Literal["incident_opened"]
+#: The only action type today: an outbound HTTP request.
+RemediationActionType = Literal["webhook"]
+
+
+class RemediationActionCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    #: None = org-wide (fires for every incident in the org); a set id
+    #: narrows the action to that monitor's incidents.
+    monitor_id: int | None = None
+    trigger: RemediationTrigger = "incident_opened"
+    action_type: RemediationActionType = "webhook"
+    url: str = Field(min_length=8, max_length=2048)
+    method: Method = "POST"
+    #: Custom request headers; they override the JSON content-type default.
+    headers: dict[str, str] | None = None
+    #: Optional body with ``{{monitor.name}}`` / ``{{incident.id}}``
+    #: placeholders; None sends the request without a body.
+    body_template: str | None = None
+    #: Throttle window in seconds (0 = no throttle). A fire blocked by
+    #: cooldown is recorded as a ``skipped`` run instead of an HTTP call.
+    cooldown_seconds: int = Field(default=0, ge=0, le=604800)
+    enabled: bool = True
+
+
+class RemediationActionPatchRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    #: Absent leaves the scope untouched; explicit null makes it org-wide.
+    monitor_id: int | None = None
+    url: str | None = Field(default=None, min_length=8, max_length=2048)
+    method: Method | None = None
+    #: Replaces the header map wholesale; explicit null clears it.
+    headers: dict[str, str] | None = None
+    #: Explicit null clears the template (requests then send no body).
+    body_template: str | None = None
+    cooldown_seconds: int | None = Field(default=None, ge=0, le=604800)
+    enabled: bool | None = None
+
+
+class RemediationActionRead(BaseModel):
+    id: int
+    org_id: int
+    name: str
+    monitor_id: int | None = None
+    #: Denormalized for the UI; null when the action is org-wide.
+    monitor_name: str | None = None
+    trigger: str
+    action_type: str
+    url: str
+    method: str
+    headers: dict[str, str] = {}
+    body_template: str | None = None
+    cooldown_seconds: int
+    enabled: bool
+    created_at: datetime
+
+
+class RemediationRunRead(BaseModel):
+    model_config = ORM
+    id: int
+    action_id: int
+    incident_id: int | None = None
+    #: success | failed | skipped (skipped = blocked by cooldown).
+    status: str
+    response_code: int | None = None
+    duration_ms: int | None = None
+    error: str | None = None
+    created_at: datetime
+
+
+class RemediationTestResult(BaseModel):
+    """Outcome of ``POST /remediation-actions/{id}/test`` (V12.1)."""
+
+    success: bool
+    status_code: int | None = None
+    error: str | None = None
+    duration_ms: int
