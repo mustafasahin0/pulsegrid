@@ -969,3 +969,61 @@ export interface ReportRun {
   status: string;
   created_at: string;
 }
+
+// --- Anomaly detection & latency baseline alerts (V8.1) --------------------------
+
+export type AnomalyMetric = "latency_ms";
+
+export type AnomalyEventStatus = "open" | "acknowledged";
+
+/** A statistical baseline rule for one monitor. */
+export interface AnomalyRule {
+  id: number;
+  org_id: number;
+  monitor_id: number;
+  metric: AnomalyMetric;
+  /** Anomaly when abs(z_score) >= this. */
+  z_score_threshold: number;
+  /** Trailing window (hours) used to compute the baseline mean/stddev. */
+  baseline_window_hours: number;
+  is_active: boolean;
+  created_at: string;
+}
+
+/** One detected anomaly, with the baseline statistics it was compared
+ * against. */
+export interface AnomalyEvent {
+  id: number;
+  org_id: number;
+  rule_id: number;
+  monitor_id: number;
+  observed_value: number;
+  baseline_mean: number;
+  baseline_stddev: number;
+  z_score: number;
+  status: AnomalyEventStatus;
+  detected_at: string;
+}
+
+/** Outcome of evaluating one rule. Baseline statistics are null when the
+ * window held fewer than two samples (nothing to compare against). */
+export interface AnomalyEvaluationResult {
+  rule_id: number;
+  monitor_id: number;
+  metric: AnomalyMetric;
+  observed_value: number | null;
+  baseline_mean: number | null;
+  baseline_stddev: number | null;
+  z_score: number | null;
+  z_score_threshold: number;
+  sample_count: number;
+  is_anomaly: boolean;
+  event: AnomalyEvent | null;
+}
+
+/** POST /anomalies/evaluate/{monitor_id} response. */
+export interface AnomalyEvaluateResponse {
+  monitor_id: number;
+  results: AnomalyEvaluationResult[];
+  events: AnomalyEvent[];
+}

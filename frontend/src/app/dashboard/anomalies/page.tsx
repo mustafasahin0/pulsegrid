@@ -1,0 +1,721 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Check,
+  Loader2,
+  Pencil,
+  Play,
+  Plus,
+  Radar,
+  Trash2,
+} from "lucide-react";
+
+import {
+  Modal,
+  inputCls,
+  labelCls,
+  primaryBtnCls,
+  secondaryBtnCls,
+} from "@/components/modal";
+import { api, errorMessage } from "@/lib/api";
+import type {
+  AnomalyEvaluateResponse,
+  AnomalyEvent,
+  AnomalyEventStatus,
+  AnomalyRule,
+  MeResponse,
+  Monitor,
+} from "@/lib/types";
+
+function fmtDateTime(value: string | null): string {
+  if (!value) return "—";
+  try {
+    return new Date(value).toLocaleString();
+  } catch {
+    return value;
+  }
+}
+
+function fmtNum(value: number | null, digits = 2): string {
+  if (value === null) return "—";
+  return value.toFixed(digits);
+}
+
+interface RuleModalState {
+  mode: "create" | "edit";
+  /** Set when editing. */
+  id?: number;
+  monitorId: string;
+  zScoreThreshold: string;
+  baselineWindowHours: string;
+}
+
+export default function AnomaliesPage() {
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [monitors, setMonitors] = useState<Monitor[]>([]);
+  const [rules, setRules] = useState<AnomalyRule[]>([]);
+  const [events, setEvents] = useState<AnomalyEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [ruleModal, setRuleModal] = useState<RuleModalState | null>(null);
+
+  // Evaluate panel state.
+  const [evalMonitorId, setEvalMonitorId] = useState<string>("");
+  const [observedValue, setObservedValue] = useState<string>("");
+  const [evaluating, setEvaluating] = useState(false);
+  const [evalResult, setEvalResult] = useState<AnomalyEvaluateResponse | null>(
+    null
+  );
+
+  // Events filter.
+  const [statusFilter, setStatusFilter] = useState<AnomalyEventStatus | "">(
+    ""
+  );
+  const [ackingId, setAckingId] = useState<number | null>(null);
+
+  // Only owners/admins may mutate rules / evaluate / ack (backend 403s members).
+  const isWriter = me?.role === "owner" || me?.role === "admin";
+
+  const monitorName = useCallback(
+    (id: number) => monitors.find((m) => m.id === id)?.name ?? `Monitor #${id}`,
+    [monitors]
+  );
+
+  const refresh = useCallback(async () => {
+    const [ruleList, eventList] = await Promise.all([
+      api.listAnomalyRules(),
+      api.listAnomalyEvents(),
+    ]);
+    setRules(ruleList);
+    setEvents(eventList);
+  }, []);
+
+  const refreshEvents = useCallback(async () => {
+    const params: { status?: AnomalyEventStatus; monitor_id?: number } = {};
+    if (statusFilter) params.status = statusFilter;
+    setEvents(await api.listAnomalyEvents(params));
+  }, [statusFilter]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.me(), api.listMonitors(), refresh()])
+      .then(([meResp, monitorList]) => {
+        if (cancelled) return;
+        setMe(meResp);
+        setMonitors(monitorList);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refresh]);
+
+  // Re-apply the status filter whenever it changes (skip the initial load).
+  useEffect(() => {
+    if (!loading) {
+      refreshEvents().catch((err) => setError(errorMessage(err)));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusFilter]);
+
+  const openEvents = useMemo(
+    () => events.filter((e) => e.status === "open").length,
+    [events]
+  );
+
+  function openCreate() {
+    setRuleModal({
+      mode: "create",
+      monitorId: monitors[0]?.id ? String(monitors[0].id) : "",
+      zScoreThreshold: "3.0",
+      baselineWindowHours: "24",
+    });
+  }
+
+  function openEdit(rule: AnomalyRule) {
+    setRuleModal({
+      mode: "edit",
+      id: rule.id,
+      monitorId: String(rule.monitor_id),
+      zScoreThreshold: String(rule.z_score_threshold),
+      baselineWindowHours: String(rule.baseline_window_hours),
+    });
+  }
+
+  /** Create or patch the rule in the modal, then refresh. */
+  async function saveRule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ruleModal) return;
+    const monitorId = Number(ruleModal.monitorId);
+    const threshold = Number(ruleModal.zScoreThreshold);
+    const windowHours = Number(ruleModal.baselineWindowHours);
+    if (!monitorId || Number.isNaN(threshold) || threshold <= 0) {
+      setError("Pick a monitor and a positive z-score threshold.");
+      return;
+    }
+    if (Number.isNaN(windowHours) || windowHours < 1) {
+      setError("Baseline window must be at least 1 hour.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (ruleModal.mode === "create") {
+        await api.createAnomalyRule({
+          monitor_id: monitorId,
+          z_score_threshold: threshold,
+          baseline_window_hours: windowHours,
+        });
+      } else if (ruleModal.id !== undefined) {
+        await api.patchAnomalyRule(ruleModal.id, {
+          z_score_threshold: threshold,
+          baseline_window_hours: windowHours,
+        });
+      }
+      await refresh();
+      setRuleModal(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleActive(rule: AnomalyRule) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.patchAnomalyRule(rule.id, { is_active: !rule.is_active });
+      await refresh();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteRule(rule: AnomalyRule) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteAnomalyRule(rule.id);
+      await refresh();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Run an on-demand evaluation for the selected monitor. */
+  async function runEvaluation() {
+    const monitorId = Number(evalMonitorId);
+    if (!monitorId) {
+      setError("Pick a monitor to evaluate.");
+      return;
+    }
+    setEvaluating(true);
+    setError(null);
+    try {
+      const payload: { observed_value?: number } = {};
+      const observed = observedValue.trim();
+      if (observed !== "") {
+        const parsed = Number(observed);
+        if (Number.isNaN(parsed) || parsed < 0) {
+          setError("Observed value must be a non-negative number.");
+          return;
+        }
+        payload.observed_value = parsed;
+      }
+      const result = await api.evaluateAnomaly(monitorId, payload);
+      setEvalResult(result);
+      await refreshEvents();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setEvaluating(false);
+    }
+  }
+
+  async function ackEvent(event: AnomalyEvent) {
+    setAckingId(event.id);
+    setError(null);
+    try {
+      await api.acknowledgeAnomalyEvent(event.id);
+      await refreshEvents();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAckingId(null);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">Anomalies</h1>
+          <p className="mt-0.5 text-sm text-zinc-500">
+            Statistical latency baselines — z-score rules flag anomalies and
+            open events you can acknowledge.
+          </p>
+        </div>
+        {isWriter && !loading ? (
+          <button onClick={openCreate} className={primaryBtnCls}>
+            <Plus className="h-4 w-4" />
+            New rule
+          </button>
+        ) : null}
+      </div>
+
+      {error ? (
+        <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
+          {error}
+        </p>
+      ) : null}
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-20 text-sm text-zinc-500">
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading anomalies…
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {/* Rules */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900">
+            <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3">
+              <h2 className="text-sm font-medium text-zinc-200">
+                Anomaly rules
+              </h2>
+              {isWriter && monitors.length > 0 ? (
+                <button
+                  onClick={openCreate}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-400 transition hover:bg-emerald-500/20"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New rule
+                </button>
+              ) : null}
+            </div>
+            {rules.length === 0 ? (
+              <div className="px-6 py-10 text-center">
+                <Radar className="mx-auto h-8 w-8 text-zinc-700" />
+                <p className="mt-3 text-sm font-medium text-zinc-300">
+                  No anomaly rules yet
+                </p>
+                <p className="mt-1 text-sm text-zinc-500">
+                  Create a rule to watch a monitor&apos;s latency against its
+                  own statistical baseline.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-zinc-800/60">
+                {rules.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2.5">
+                        <p className="truncate text-sm font-medium text-zinc-100">
+                          {monitorName(rule.monitor_id)}
+                        </p>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                            rule.is_active
+                              ? "bg-emerald-500/10 text-emerald-400"
+                              : "bg-zinc-800 text-zinc-500"
+                          }`}
+                        >
+                          {rule.is_active ? "Active" : "Paused"}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        {rule.metric} · z-score ≥ {rule.z_score_threshold} ·
+                        baseline window {rule.baseline_window_hours}h
+                      </p>
+                    </div>
+                    {isWriter ? (
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          onClick={() => openEdit(rule)}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          onClick={() => void toggleActive(rule)}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+                        >
+                          {rule.is_active ? "Pause" : "Resume"}
+                        </button>
+                        <button
+                          onClick={() => void deleteRule(rule)}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-500 transition hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Evaluate panel */}
+          {isWriter ? (
+            <section className="rounded-xl border border-zinc-800 bg-zinc-900">
+              <div className="border-b border-zinc-800 px-5 py-3">
+                <h2 className="text-sm font-medium text-zinc-200">
+                  Evaluate a monitor
+                </h2>
+              </div>
+              <div className="space-y-4 px-5 py-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className={labelCls} htmlFor="eval-monitor">
+                      Monitor
+                    </label>
+                    <select
+                      id="eval-monitor"
+                      value={evalMonitorId}
+                      onChange={(e) => setEvalMonitorId(e.target.value)}
+                      className={inputCls}
+                    >
+                      <option value="">Select a monitor…</option>
+                      {monitors.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls} htmlFor="eval-observed">
+                      Observed value (ms, optional)
+                    </label>
+                    <input
+                      id="eval-observed"
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={observedValue}
+                      onChange={(e) => setObservedValue(e.target.value)}
+                      placeholder="Uses latest latency"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <button
+                      onClick={() => void runEvaluation()}
+                      disabled={evaluating || !evalMonitorId}
+                      className={`${primaryBtnCls} w-full justify-center`}
+                    >
+                      {evaluating ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Play className="h-4 w-4" />
+                      )}
+                      Evaluate
+                    </button>
+                  </div>
+                </div>
+
+                {evalResult ? (
+                  <div className="space-y-2">
+                    {evalResult.results.length === 0 ? (
+                      <p className="text-sm text-zinc-600">
+                        No active anomaly rules for this monitor — nothing to
+                        evaluate.
+                      </p>
+                    ) : (
+                      <table className="w-full text-left text-sm">
+                        <thead>
+                          <tr className="border-b border-zinc-800 text-[11px] uppercase tracking-wide text-zinc-600">
+                            <th className="py-2 pr-3 font-medium">Rule</th>
+                            <th className="px-3 py-2 font-medium">Observed</th>
+                            <th className="px-3 py-2 font-medium">
+                              Baseline (μ ± σ)
+                            </th>
+                            <th className="px-3 py-2 font-medium">Z-score</th>
+                            <th className="px-3 py-2 font-medium">Samples</th>
+                            <th className="py-2 pl-3 font-medium">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {evalResult.results.map((r) => (
+                            <tr
+                              key={r.rule_id}
+                              className="border-b border-zinc-800/60 last:border-0"
+                            >
+                              <td className="py-2.5 pr-3 text-zinc-300">
+                                #{r.rule_id} · z ≥ {r.z_score_threshold}
+                              </td>
+                              <td className="px-3 py-2.5 text-zinc-300">
+                                {fmtNum(r.observed_value)} ms
+                              </td>
+                              <td className="px-3 py-2.5 text-zinc-400">
+                                {fmtNum(r.baseline_mean)} ±{" "}
+                                {fmtNum(r.baseline_stddev)}
+                              </td>
+                              <td className="px-3 py-2.5 text-zinc-300">
+                                {fmtNum(r.z_score)}
+                              </td>
+                              <td className="px-3 py-2.5 text-zinc-400">
+                                {r.sample_count}
+                              </td>
+                              <td className="py-2.5 pl-3">
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                    r.is_anomaly
+                                      ? "bg-rose-500/10 text-rose-400"
+                                      : "bg-emerald-500/10 text-emerald-400"
+                                  }`}
+                                >
+                                  {r.is_anomaly ? "Anomaly" : "Normal"}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                    {evalResult.events.length > 0 ? (
+                      <p className="text-xs text-rose-400">
+                        {evalResult.events.length} anomaly event
+                        {evalResult.events.length === 1 ? "" : "s"} created —
+                        see below.
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            </section>
+          ) : null}
+
+          {/* Events */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-5 py-3">
+              <h2 className="text-sm font-medium text-zinc-200">
+                Anomaly events
+                {openEvents > 0 ? (
+                  <span className="ml-2 rounded-full bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-400">
+                    {openEvents} open
+                  </span>
+                ) : null}
+              </h2>
+              <select
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(e.target.value as AnomalyEventStatus | "")
+                }
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-300 focus:border-emerald-500/50 focus:outline-none"
+              >
+                <option value="">All statuses</option>
+                <option value="open">Open</option>
+                <option value="acknowledged">Acknowledged</option>
+              </select>
+            </div>
+            {events.length === 0 ? (
+              <p className="px-6 py-10 text-center text-sm text-zinc-600">
+                No anomaly events{statusFilter ? ` with status “${statusFilter}”` : ""} —
+                the fleet is behaving. 🎉
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-zinc-800 text-[11px] uppercase tracking-wide text-zinc-600">
+                      <th className="px-5 py-2 font-medium">Detected</th>
+                      <th className="px-3 py-2 font-medium">Monitor</th>
+                      <th className="px-3 py-2 font-medium">Observed</th>
+                      <th className="px-3 py-2 font-medium">Baseline (μ ± σ)</th>
+                      <th className="px-3 py-2 font-medium">Z-score</th>
+                      <th className="px-3 py-2 font-medium">Status</th>
+                      {isWriter ? (
+                        <th className="py-2 pl-3 pr-5 font-medium" />
+                      ) : null}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {events.map((event) => (
+                      <tr
+                        key={event.id}
+                        className="border-b border-zinc-800/60 last:border-0"
+                      >
+                        <td className="whitespace-nowrap px-5 py-2.5 text-zinc-400">
+                          {fmtDateTime(event.detected_at)}
+                        </td>
+                        <td className="px-3 py-2.5 text-zinc-200">
+                          {monitorName(event.monitor_id)}
+                        </td>
+                        <td className="px-3 py-2.5 text-zinc-300">
+                          {fmtNum(event.observed_value, 0)} ms
+                        </td>
+                        <td className="px-3 py-2.5 text-zinc-400">
+                          {fmtNum(event.baseline_mean)} ±{" "}
+                          {fmtNum(event.baseline_stddev)}
+                        </td>
+                        <td className="px-3 py-2.5 text-zinc-300">
+                          {fmtNum(event.z_score)}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              event.status === "open"
+                                ? "bg-rose-500/10 text-rose-400"
+                                : "bg-zinc-800 text-zinc-400"
+                            }`}
+                          >
+                            {event.status === "open" ? "Open" : "Acknowledged"}
+                          </span>
+                        </td>
+                        {isWriter ? (
+                          <td className="py-2.5 pl-3 pr-5 text-right">
+                            {event.status === "open" ? (
+                              <button
+                                onClick={() => void ackEvent(event)}
+                                disabled={ackingId === event.id}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-400 transition hover:bg-emerald-500/20 disabled:opacity-50"
+                              >
+                                {ackingId === event.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="h-3.5 w-3.5" />
+                                )}
+                                Ack
+                              </button>
+                            ) : null}
+                          </td>
+                        ) : null}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Create / edit rule modal */}
+      {ruleModal ? (
+        <Modal
+          title={
+            ruleModal.mode === "create"
+              ? "New anomaly rule"
+              : "Edit anomaly rule"
+          }
+          onClose={() => setRuleModal(null)}
+        >
+          <form onSubmit={saveRule} className="space-y-4">
+            <div>
+              <label className={labelCls} htmlFor="rule-monitor">
+                Monitor
+              </label>
+              <select
+                id="rule-monitor"
+                value={ruleModal.monitorId}
+                onChange={(e) =>
+                  setRuleModal({ ...ruleModal, monitorId: e.target.value })
+                }
+                required
+                disabled={ruleModal.mode === "edit"}
+                className={inputCls}
+              >
+                <option value="" disabled>
+                  Select a monitor…
+                </option>
+                {monitors.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+              {ruleModal.mode === "edit" ? (
+                <p className="mt-1 text-[11px] text-zinc-600">
+                  The monitor can&apos;t be changed after creation.
+                </p>
+              ) : null}
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="rule-threshold">
+                Z-score threshold
+              </label>
+              <input
+                id="rule-threshold"
+                type="number"
+                min={0.1}
+                max={100}
+                step="any"
+                required
+                value={ruleModal.zScoreThreshold}
+                onChange={(e) =>
+                  setRuleModal({
+                    ...ruleModal,
+                    zScoreThreshold: e.target.value,
+                  })
+                }
+                className={inputCls}
+              />
+              <p className="mt-1 text-[11px] text-zinc-600">
+                An anomaly is flagged when the observed latency deviates by at
+                least this many standard deviations.
+              </p>
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="rule-window">
+                Baseline window (hours)
+              </label>
+              <input
+                id="rule-window"
+                type="number"
+                min={1}
+                max={720}
+                step={1}
+                required
+                value={ruleModal.baselineWindowHours}
+                onChange={(e) =>
+                  setRuleModal({
+                    ...ruleModal,
+                    baselineWindowHours: e.target.value,
+                  })
+                }
+                className={inputCls}
+              />
+              <p className="mt-1 text-[11px] text-zinc-600">
+                Trailing window of check results used to compute the baseline
+                mean and standard deviation.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRuleModal(null)}
+                className={secondaryBtnCls}
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className={primaryBtnCls}>
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                {ruleModal.mode === "create" ? "Create rule" : "Save"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+    </div>
+  );
+}

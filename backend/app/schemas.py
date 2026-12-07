@@ -1763,3 +1763,91 @@ class ReportRunRead(BaseModel):
     summary: dict[str, Any]
     status: str
     created_at: datetime
+
+
+# --- Anomaly detection & latency baseline alerts (V8.1) --------------------------
+
+AnomalyMetric = Literal["latency_ms"]
+
+AnomalyEventStatus = Literal["open", "acknowledged"]
+
+
+class AnomalyRuleCreateRequest(BaseModel):
+    monitor_id: int
+    metric: AnomalyMetric = "latency_ms"
+    z_score_threshold: float = Field(default=3.0, gt=0, le=100)
+    baseline_window_hours: int = Field(default=24, ge=1, le=24 * 30)
+
+
+class AnomalyRulePatchRequest(BaseModel):
+    """Partial update — every column is NOT NULL, so an explicit null on
+    any field is a 422."""
+
+    metric: AnomalyMetric | None = None
+    z_score_threshold: float | None = Field(default=None, gt=0, le=100)
+    baseline_window_hours: int | None = Field(default=None, ge=1, le=24 * 30)
+    is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_null_fields(self) -> "AnomalyRulePatchRequest":
+        for field in self.model_fields_set:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class AnomalyRuleRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    monitor_id: int
+    metric: str
+    z_score_threshold: float
+    baseline_window_hours: int
+    is_active: bool
+    created_at: datetime
+
+
+class AnomalyEventRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    rule_id: int
+    monitor_id: int
+    observed_value: float
+    baseline_mean: float
+    baseline_stddev: float
+    z_score: float
+    status: str
+    detected_at: datetime
+
+
+class AnomalyEvaluateRequest(BaseModel):
+    """Optional evaluation body: an explicit observed value (defaults to
+    the monitor's latest recorded latency) and/or a single rule to run."""
+
+    observed_value: float | None = Field(default=None, ge=0)
+    rule_id: int | None = None
+
+
+class AnomalyEvaluationResult(BaseModel):
+    """Outcome of evaluating one rule. Baseline statistics are None when
+    the window held fewer than two samples (nothing to compare against)."""
+
+    rule_id: int
+    monitor_id: int
+    metric: str
+    observed_value: float | None
+    baseline_mean: float | None
+    baseline_stddev: float | None
+    z_score: float | None
+    z_score_threshold: float
+    sample_count: int
+    is_anomaly: bool
+    event: AnomalyEventRead | None = None
+
+
+class AnomalyEvaluateResponse(BaseModel):
+    monitor_id: int
+    results: list[AnomalyEvaluationResult]
+    events: list[AnomalyEventRead]

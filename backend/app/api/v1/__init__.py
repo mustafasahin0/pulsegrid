@@ -3,6 +3,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import (
     alert_channels,
+    anomalies,
     api_keys,
     audit,
     auth,
@@ -61,3 +62,4 @@ api_router.include_router(status_subscribers.public_router)
 api_router.include_router(audit.router)
 api_router.include_router(reports.router)
 api_router.include_router(scheduled_reports.router)
+api_router.include_router(anomalies.router)
