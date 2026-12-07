@@ -9,6 +9,11 @@ import type {
   AlertChannel,
   AlertChannelType,
   AlertSilence,
+  AnomalyEvaluateResponse,
+  AnomalyEvent,
+  AnomalyEventStatus,
+  AnomalyMetric,
+  AnomalyRule,
   ApiKey,
   ApiKeyCreated,
   AuditLogListResponse,
@@ -922,6 +927,54 @@ export const api = {
     request<ReportRun>(`/scheduled-reports/${id}/run`, { method: "POST" }),
   listReportRuns: (id: number) =>
     request<ReportRun[]>(`/scheduled-reports/${id}/runs`),
+
+  // Anomaly detection & latency baseline alerts (V8.1)
+  listAnomalyRules: () => request<AnomalyRule[]>("/anomalies/rules"),
+  createAnomalyRule: (payload: {
+    monitor_id: number;
+    metric?: AnomalyMetric;
+    z_score_threshold?: number;
+    baseline_window_hours?: number;
+  }) =>
+    request<AnomalyRule>("/anomalies/rules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchAnomalyRule: (
+    id: number,
+    payload: {
+      z_score_threshold?: number;
+      baseline_window_hours?: number;
+      is_active?: boolean;
+    }
+  ) =>
+    request<AnomalyRule>(`/anomalies/rules/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteAnomalyRule: (id: number) =>
+    request<void>(`/anomalies/rules/${id}`, { method: "DELETE" }),
+  evaluateAnomaly: (
+    monitorId: number,
+    payload: { observed_value?: number; rule_id?: number } = {}
+  ) =>
+    request<AnomalyEvaluateResponse>(`/anomalies/evaluate/${monitorId}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listAnomalyEvents: (params: {
+    status?: AnomalyEventStatus;
+    monitor_id?: number;
+  } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set("status", params.status);
+    if (params.monitor_id !== undefined)
+      qs.set("monitor_id", String(params.monitor_id));
+    const query = qs.toString();
+    return request<AnomalyEvent[]>(`/anomalies/events${query ? `?${query}` : ""}`);
+  },
+  acknowledgeAnomalyEvent: (id: number) =>
+    request<AnomalyEvent>(`/anomalies/events/${id}/ack`, { method: "POST" }),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

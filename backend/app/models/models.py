@@ -1407,3 +1407,80 @@ class ReportRun(Base):
     )
 
     report: Mapped["ScheduledReport"] = relationship(back_populates="runs")
+
+
+class AnomalyRule(Base):
+    """Statistical baseline rule for one monitor (V8.1).
+
+    Evaluations compare an observed value (or the monitor's latest check
+    latency) against the mean/stddev of ``check_results`` inside the
+    trailing ``baseline_window_hours`` window; an anomaly event is raised
+    when ``abs(z_score) >= z_score_threshold``. ``metric`` is currently
+    ``latency_ms`` — the column is a plain string so more metrics can be
+    added without DDL. Events die with the rule (mirrors the DB-level ON
+    DELETE CASCADE — matters for SQLite tests, which don't enforce FKs).
+    """
+
+    __tablename__ = "anomaly_rules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    monitor_id: Mapped[int] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), index=True
+    )
+    metric: Mapped[str] = mapped_column(
+        String(30), default="latency_ms", server_default="latency_ms"
+    )
+    z_score_threshold: Mapped[float] = mapped_column(
+        Float, default=3.0, server_default="3.0"
+    )
+    baseline_window_hours: Mapped[int] = mapped_column(
+        Integer, default=24, server_default="24"
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    events: Mapped[list["AnomalyEvent"]] = relationship(
+        back_populates="rule", cascade="all, delete-orphan"
+    )
+
+
+class AnomalyEvent(Base):
+    """One detected anomaly for a rule (V8.1).
+
+    Stores the observed value plus the baseline statistics it was
+    compared against, so the event stays interpretable even after the
+    rule or the check history changes. ``status`` is ``open`` or
+    ``acknowledged``.
+    """
+
+    __tablename__ = "anomaly_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    rule_id: Mapped[int] = mapped_column(
+        ForeignKey("anomaly_rules.id", ondelete="CASCADE"), index=True
+    )
+    monitor_id: Mapped[int] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), index=True
+    )
+    observed_value: Mapped[float] = mapped_column(Float)
+    baseline_mean: Mapped[float] = mapped_column(Float)
+    baseline_stddev: Mapped[float] = mapped_column(Float)
+    z_score: Mapped[float] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(
+        String(20), default="open", server_default="open"
+    )  # open | acknowledged
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    rule: Mapped["AnomalyRule"] = relationship(back_populates="events")
