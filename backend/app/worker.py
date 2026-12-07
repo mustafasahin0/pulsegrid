@@ -45,6 +45,7 @@ from app.models import (
     StatusSubscriber,
     SyntheticRun,
     SyntheticWorkflow,
+    WebhookDelivery,
     WebhookEndpoint,
 )
 
@@ -751,10 +752,69 @@ async def _apply_ssl_warning(
             events.live_events.append(resolved)
 
 
+def hook_subscribed(hook: WebhookEndpoint, event: str) -> bool:
+    """True when *hook* should receive *event*.
+
+    Endpoints with no stored subscription list (``events_json`` NULL) keep
+    the pre-V5.3 behaviour and receive every event.
+    """
+    events = hook.events
+    return events is None or event in events
+
+
+async def deliver_webhook(
+    db, hook: WebhookEndpoint, event: str, payload: dict[str, Any]
+) -> WebhookDelivery:
+    """POST one HMAC-SHA256-signed event to a single endpoint and log it.
+
+    The signature covers the exact JSON body bytes sent, under the
+    ``X-PulseGrid-Signature: sha256=<hex>`` header; ``X-PulseGrid-Event``
+    carries the event name. Every attempt writes a ``WebhookDelivery`` row
+    (V5.3 delivery log) — 2xx counts as success, transport errors leave
+    ``response_status`` null and record the exception summary.
+    """
+    body = json.dumps(payload, separators=(",", ":"), default=str)
+    signature = hmac.new(
+        hook.secret.encode(), body.encode(), hashlib.sha256
+    ).hexdigest()
+    delivery = WebhookDelivery(
+        endpoint_id=hook.id, event_type=event, payload_json=body
+    )
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                hook.url,
+                content=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PulseGrid-Event": event,
+                    "X-PulseGrid-Signature": f"sha256={signature}",
+                },
+            )
+        delivery.response_status = resp.status_code
+        delivery.success = 200 <= resp.status_code < 300
+        if delivery.success:
+            logger.info(
+                "webhook %s -> %s (%s)", hook.url, event, resp.status_code
+            )
+        else:
+            delivery.error_message = f"HTTP {resp.status_code}"
+            logger.warning(
+                "webhook %s rejected %s (%s)", hook.url, event, resp.status_code
+            )
+    except httpx.HTTPError as exc:
+        delivery.success = False
+        delivery.error_message = f"{type(exc).__name__}: {exc}"
+        logger.warning("webhook %s failed (%s): %s", hook.url, event, exc)
+    db.add(delivery)
+    await db.commit()
+    return delivery
+
+
 async def fire_webhook(
     db, org_id: int, event: str, payload: dict[str, Any]
 ) -> None:
-    """Deliver an event to all active org webhooks with HMAC-SHA256 signature."""
+    """Deliver an event to every active org webhook subscribed to it."""
     hooks = (
         await db.scalars(
             select(WebhookEndpoint).where(
@@ -763,30 +823,9 @@ async def fire_webhook(
             )
         )
     ).all()
-    if not hooks:
-        return
-
-    body = json.dumps(payload, separators=(",", ":"), default=str)
-    async with httpx.AsyncClient(timeout=10) as client:
-        for hook in hooks:
-            signature = hmac.new(
-                hook.secret.encode(), body.encode(), hashlib.sha256
-            ).hexdigest()
-            try:
-                resp = await client.post(
-                    hook.url,
-                    content=body,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-PulseGrid-Event": event,
-                        "X-PulseGrid-Signature": f"sha256={signature}",
-                    },
-                )
-                logger.info(
-                    "webhook %s -> %s (%s)", hook.url, event, resp.status_code
-                )
-            except httpx.HTTPError as exc:
-                logger.warning("webhook %s failed (%s): %s", hook.url, event, exc)
+    for hook in hooks:
+        if hook_subscribed(hook, event):
+            await deliver_webhook(db, hook, event, payload)
 
 
 # --- Alert channel dispatch (Slack / email) -----------------------------------
@@ -1086,6 +1125,18 @@ async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
             )
             events.webhook_events.append(opened)
             events.live_events.append(opened)
+            # V5.3: dedicated webhook event for the missed check-in itself.
+            # Webhook-only — the dashboard live stream consumes heartbeat.down.
+            events.webhook_events.append(
+                (
+                    "heartbeat.missed",
+                    {
+                        "event": "heartbeat.missed",
+                        "heartbeat": heartbeat_payload,
+                        "timestamp": now.isoformat(),
+                    },
+                )
+            )
         results.append((heartbeat.org_id, events))
     if results:
         await db.commit()

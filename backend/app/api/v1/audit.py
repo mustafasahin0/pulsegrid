@@ -47,6 +47,8 @@ AUDIT_ACTIONS = (
     "workflow.delete",
     "slo.create",
     "slo.delete",
+    "webhook.create",
+    "webhook.delete",
 )
 
 

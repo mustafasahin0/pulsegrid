@@ -159,7 +159,12 @@ async def test_worker_flags_overdue_and_opens_incident(auth_client):
         "heartbeat.down",
         "incident.opened",
     ]
-    opened = events.webhook_events[-1][1]
+    # V5.3: webhook_events also carries the dedicated heartbeat.missed event.
+    assert [name for name, _ in events.webhook_events] == [
+        "incident.opened",
+        "heartbeat.missed",
+    ]
+    opened = events.webhook_events[0][1]
     assert opened["incident"]["monitor"] is None
     assert opened["incident"]["heartbeat"] == {"id": hb["id"], "name": "Stale job"}
 

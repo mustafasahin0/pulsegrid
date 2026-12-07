@@ -21,6 +21,7 @@ from app.models.models import (
     SyntheticRun,
     SyntheticWorkflow,
     User,
+    WebhookDelivery,
     WebhookEndpoint,
 )
 
@@ -46,5 +47,6 @@ __all__ = [
     "SyntheticRun",
     "SyntheticWorkflow",
     "User",
+    "WebhookDelivery",
     "WebhookEndpoint",
 ]

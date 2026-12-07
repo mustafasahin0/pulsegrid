@@ -35,7 +35,7 @@ from app.schemas import (
     PostmortemRead,
     PostmortemUpsertRequest,
 )
-from app.worker import CheckEvents, dispatch_alerts
+from app.worker import CheckEvents, dispatch_alerts, fire_webhook
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
@@ -106,6 +106,8 @@ async def _dispatch_incident_event(
     }
     events = CheckEvents(webhook_events=[(event_name, payload)])
     await dispatch_alerts(db, org.id, events)
+    # V5.3: manually opened/resolved incidents reach org webhooks too.
+    await fire_webhook(db, org.id, event_name, payload)
 
 
 async def _get_org_incident(

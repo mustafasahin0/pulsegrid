@@ -15,6 +15,7 @@ import {
   Settings,
   Siren,
   Target,
+  Webhook,
   Workflow,
 } from "lucide-react";
 
@@ -29,6 +30,7 @@ const NAV = [
   { href: "/dashboard/workflows", label: "Workflows", icon: Workflow },
   { href: "/dashboard/slos", label: "SLOs", icon: Target },
   { href: "/dashboard/escalations", label: "Escalations", icon: Siren },
+  { href: "/dashboard/webhooks", label: "Webhooks", icon: Webhook },
   { href: "/dashboard/maintenance", label: "Maintenance", icon: CalendarClock },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
