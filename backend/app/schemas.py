@@ -1929,3 +1929,88 @@ class ExternalDependencySummary(BaseModel):
     degraded: int
     outage: int
     maintenance: int
+
+
+# --- V8.3: inbound alert integrations & webhook ingestion -------------------------
+
+InboundSeverity = Literal["info", "warning", "critical"]
+
+# Severities an inbound alert may carry; the integration's default
+# severity is used when a payload omits (or misnames) one.
+INBOUND_SEVERITIES: tuple[str, ...] = ("info", "warning", "critical")
+
+# Inbound severity → incident severity (incidents are critical|major|minor).
+INBOUND_TO_INCIDENT_SEVERITY: dict[str, str] = {
+    "info": "minor",
+    "warning": "major",
+    "critical": "critical",
+}
+
+
+class InboundIntegrationCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    source_type: str = Field(default="generic", min_length=1, max_length=30)
+    default_severity: InboundSeverity = "warning"
+    auto_create_incident: bool = True
+
+
+class InboundIntegrationPatchRequest(BaseModel):
+    """Partial update — only the provided fields change.
+
+    All columns are NOT NULL, so an explicit ``null`` for any of them is
+    rejected (toggling means sending ``false``/``true``).
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    source_type: str | None = Field(default=None, min_length=1, max_length=30)
+    default_severity: InboundSeverity | None = None
+    auto_create_incident: bool | None = None
+    is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "InboundIntegrationPatchRequest":
+        for field_name in (
+            "name",
+            "source_type",
+            "default_severity",
+            "auto_create_incident",
+            "is_active",
+        ):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class InboundIntegrationRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    source_type: str
+    ingest_token: str
+    default_severity: str
+    auto_create_incident: bool
+    is_active: bool
+    events_received: int
+    created_at: datetime
+
+
+class InboundEventRead(BaseModel):
+    model_config = ORM
+    id: int
+    integration_id: int
+    org_id: int
+    external_id: str | None
+    title: str
+    severity: str
+    payload_json: str
+    incident_id: int | None
+    received_at: datetime
+
+
+class IngestResponse(BaseModel):
+    """Receipt for one public ingest call."""
+
+    received: bool
+    event_id: int
+    incident_id: int | None

@@ -12,6 +12,7 @@ from app.api.v1 import (
     escalation_policies,
     external_dependencies,
     heartbeats,
+    inbound,
     incident_roles,
     incidents,
     maintenance,
@@ -65,3 +66,5 @@ api_router.include_router(reports.router)
 api_router.include_router(scheduled_reports.router)
 api_router.include_router(anomalies.router)
 api_router.include_router(external_dependencies.router)
+api_router.include_router(inbound.router)
+api_router.include_router(inbound.ingest_router)

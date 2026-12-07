@@ -29,6 +29,9 @@ import type {
   ExternalDependency,
   ExternalDependencyEvent,
   Heartbeat,
+  InboundEvent,
+  InboundIntegration,
+  InboundSeverity,
   Incident,
   IncidentMetrics,
   IncidentRole,
@@ -1021,6 +1024,38 @@ export const api = {
     ),
   getDependencySummary: () =>
     request<DependencySummary>("/external-dependencies/summary"),
+
+  // Inbound alert integrations & webhook ingestion (V8.3)
+  listInboundIntegrations: () =>
+    request<InboundIntegration[]>("/inbound-integrations"),
+  createInboundIntegration: (payload: {
+    name: string;
+    source_type?: string;
+    default_severity?: InboundSeverity;
+    auto_create_incident?: boolean;
+  }) =>
+    request<InboundIntegration>("/inbound-integrations", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchInboundIntegration: (
+    id: number,
+    payload: {
+      name?: string;
+      source_type?: string;
+      default_severity?: InboundSeverity;
+      auto_create_incident?: boolean;
+      is_active?: boolean;
+    }
+  ) =>
+    request<InboundIntegration>(`/inbound-integrations/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteInboundIntegration: (id: number) =>
+    request<void>(`/inbound-integrations/${id}`, { method: "DELETE" }),
+  listInboundEvents: (id: number) =>
+    request<InboundEvent[]>(`/inbound-integrations/${id}/events`),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {
