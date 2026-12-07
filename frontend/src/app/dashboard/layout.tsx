@@ -39,6 +39,7 @@ import {
   Users,
   Webhook,
   Workflow,
+  Wrench,
   Zap,
 } from "lucide-react";
 
@@ -52,6 +53,7 @@ const NAV = [
   { href: "/dashboard/recurring-incidents", label: "Recurring", icon: Repeat },
   { href: "/dashboard/sla", label: "SLA", icon: Gauge },
   { href: "/dashboard/runbooks", label: "Runbooks", icon: ListChecks },
+  { href: "/dashboard/remediation", label: "Remediation", icon: Wrench },
   { href: "/dashboard/services", label: "Services", icon: Boxes },
   { href: "/dashboard/heartbeats", label: "Heartbeats", icon: HeartPulse },
   { href: "/dashboard/workflows", label: "Workflows", icon: Workflow },

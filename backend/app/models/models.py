@@ -2134,3 +2134,111 @@ class IncidentCluster(Base):
     last_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class RemediationAction(Base):
+    """Org-scoped auto-remediation action (V12.1).
+
+    When an incident opens, the worker executes every enabled action of
+    the incident's org whose ``monitor_id`` is NULL (org-wide) or matches
+    the incident's monitor. ``trigger`` / ``action_type`` are string
+    columns with a single supported value each today (``incident_opened``
+    / ``webhook``) so future values need no DDL. ``headers_json`` holds a
+    JSON object of string headers (the ``headers`` property parses it —
+    same pattern as Monitor.tags). ``body_template`` supports the
+    ``{{monitor.name}}`` and ``{{incident.id}}`` placeholders, rendered
+    at fire time (``app/core/remediation.py``). ``cooldown_seconds``
+    throttles repeat fires; a blocked fire is recorded as a ``skipped``
+    run. Deleting a monitor CASCADEs its actions — a scoped action never
+    silently broadens to the whole org.
+    """
+
+    __tablename__ = "remediation_actions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    # NULL => org-wide; a set monitor scopes the action to that monitor.
+    monitor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    trigger: Mapped[str] = mapped_column(
+        String(40), default="incident_opened", server_default="incident_opened"
+    )
+    action_type: Mapped[str] = mapped_column(
+        String(20), default="webhook", server_default="webhook"
+    )
+    url: Mapped[str] = mapped_column(String(2048))
+    method: Mapped[str] = mapped_column(
+        String(10), default="POST", server_default="POST"
+    )
+    # JSON object of string headers; the ``headers`` property
+    # parses/serializes it (same pattern as Monitor.tags).
+    headers_json: Mapped[str | None] = mapped_column("headers", Text, nullable=True)
+    body_template: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cooldown_seconds: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    @property
+    def headers(self) -> dict[str, str]:
+        """Custom request headers parsed from the ``headers`` JSON column.
+
+        Defensive fallback to ``{}`` so hand-edited or corrupt rows can
+        never break a worker cycle.
+        """
+        if not self.headers_json:
+            return {}
+        try:
+            parsed = json.loads(self.headers_json)
+        except ValueError:
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        return {str(k): str(v) for k, v in parsed.items()}
+
+    @headers.setter
+    def headers(self, value: dict[str, str] | None) -> None:
+        self.headers_json = (
+            json.dumps({str(k): str(v) for k, v in value.items()})
+            if value is not None
+            else None
+        )
+
+
+class RemediationRun(Base):
+    """One execution attempt of a remediation action (V12.1).
+
+    ``status`` is success (2xx response), failed (non-2xx or transport
+    error — ``response_code`` stays null on transport errors and the
+    exception summary lands in ``error``) or skipped (blocked by the
+    action's cooldown — no HTTP call was made). ``incident_id`` is SET
+    NULL at the DB level so the run log survives incident deletion;
+    rows die with their action (CASCADE).
+    """
+
+    __tablename__ = "remediation_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    action_id: Mapped[int] = mapped_column(
+        ForeignKey("remediation_actions.id", ondelete="CASCADE"), index=True
+    )
+    # NULL for manual test fires and for incidents deleted since.
+    incident_id: Mapped[int | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(20))  # success | failed | skipped
+    response_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

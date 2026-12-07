@@ -78,6 +78,9 @@ import type {
   OrgQuota,
   Postmortem,
   PublicDashboard,
+  RemediationAction,
+  RemediationRun,
+  RemediationTestResult,
   ReportCadence,
   ReportRun,
   ReportType,
@@ -688,6 +691,49 @@ export const api = {
     request<{ secret: string }>(`/webhooks/${id}/secret`),
   listWebhookDeliveries: (id: number, limit = 50) =>
     request<WebhookDelivery[]>(`/webhooks/${id}/deliveries?limit=${limit}`),
+
+  // Auto-remediation (V12.1)
+  listRemediationActions: () =>
+    request<RemediationAction[]>("/remediation-actions"),
+  createRemediationAction: (payload: {
+    name: string;
+    url: string;
+    monitor_id?: number | null;
+    method?: string;
+    headers?: Record<string, string> | null;
+    body_template?: string | null;
+    cooldown_seconds?: number;
+    enabled?: boolean;
+  }) =>
+    request<RemediationAction>("/remediation-actions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchRemediationAction: (
+    id: number,
+    payload: {
+      name?: string;
+      monitor_id?: number | null;
+      url?: string;
+      method?: string;
+      headers?: Record<string, string> | null;
+      body_template?: string | null;
+      cooldown_seconds?: number;
+      enabled?: boolean;
+    }
+  ) =>
+    request<RemediationAction>(`/remediation-actions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteRemediationAction: (id: number) =>
+    request<void>(`/remediation-actions/${id}`, { method: "DELETE" }),
+  testRemediationAction: (id: number) =>
+    request<RemediationTestResult>(`/remediation-actions/${id}/test`, {
+      method: "POST",
+    }),
+  listRemediationRuns: (id: number, limit = 50) =>
+    request<RemediationRun[]>(`/remediation-actions/${id}/runs?limit=${limit}`),
 
   // Team: invites & members (V2.3)
   listMembers: () => request<OrgMembersResponse>("/orgs/members"),
