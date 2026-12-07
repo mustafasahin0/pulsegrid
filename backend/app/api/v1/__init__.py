@@ -7,6 +7,7 @@ from app.api.v1 import (
     api_keys,
     audit,
     auth,
+    certificates,
     dashboard,
     dashboards,
     deployments,
@@ -72,3 +73,4 @@ api_router.include_router(inbound.router)
 api_router.include_router(inbound.ingest_router)
 api_router.include_router(incident_templates.router)
 api_router.include_router(deployments.router)
+api_router.include_router(certificates.router)
