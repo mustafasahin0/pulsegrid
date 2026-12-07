@@ -49,6 +49,8 @@ AUDIT_ACTIONS = (
     "slo.delete",
     "webhook.create",
     "webhook.delete",
+    "oncall.create",
+    "oncall.delete",
 )
 
 

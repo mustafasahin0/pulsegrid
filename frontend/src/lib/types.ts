@@ -538,3 +538,47 @@ export interface SloTarget {
   burn_rate: number;
   status: SloStatus;
 }
+
+// --- V5.4: on-call schedules & rotation overrides ---------------------------------
+export type OnCallRotationType = "daily" | "weekly";
+
+export interface OnCallParticipant {
+  name: string;
+  email: string;
+}
+
+export interface OnCallSchedule {
+  id: number;
+  org_id: number;
+  name: string;
+  /** Display timezone only — rotation math is anchored in UTC. */
+  timezone: string;
+  rotation_type: OnCallRotationType;
+  /** UTC hour (0–23) at which the active responder hands off. */
+  handoff_hour_utc: number;
+  /** Ordered rotation; index 0 covers the first handoff slot. */
+  participants: OnCallParticipant[];
+  created_at: string;
+}
+
+export interface OnCallOverride {
+  id: number;
+  schedule_id: number;
+  responder_name: string;
+  responder_email: string;
+  starts_at: string;
+  ends_at: string;
+  reason: string | null;
+  created_at: string;
+}
+
+/** GET /oncall-schedules/{id}/current — who is on call right now. */
+export interface OnCallCurrent {
+  schedule_id: number;
+  responder: OnCallParticipant | null;
+  /** Where the responder came from: an active override beats the rotation. */
+  source: "override" | "rotation" | "none";
+  active_override: OnCallOverride | null;
+  /** Next rotation boundary — the override's end while one is active. */
+  next_handoff_at: string | null;
+}
