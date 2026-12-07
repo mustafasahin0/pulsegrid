@@ -1275,3 +1275,69 @@ export interface UsageSummary {
   updated_at: string;
   resources: UsageResource[];
 }
+
+// --- Chaos / GameDay drills & fault injection exercises (V10.1) ------------------
+
+export type DrillType =
+  | "failover"
+  | "latency"
+  | "error_injection"
+  | "resource_exhaustion"
+  | "network_partition"
+  | "dependency_failure";
+
+/** Drill types offered in the plan form, in display order. */
+export const DRILL_TYPES: { value: DrillType; label: string }[] = [
+  { value: "failover", label: "Failover" },
+  { value: "latency", label: "Latency injection" },
+  { value: "error_injection", label: "Error injection" },
+  { value: "resource_exhaustion", label: "Resource exhaustion" },
+  { value: "network_partition", label: "Network partition" },
+  { value: "dependency_failure", label: "Dependency failure" },
+];
+
+export type DrillStatus = "planned" | "running" | "completed";
+
+export const DRILL_STATUSES: DrillStatus[] = [
+  "planned",
+  "running",
+  "completed",
+];
+
+/**
+ * A planned chaos / GameDay exercise. The lifecycle is a strict state
+ * machine — planned → running → completed — driven by the start/complete
+ * endpoints, so planning fields are the only ones editable after create.
+ */
+export interface ChaosDrill {
+  id: number;
+  org_id: number;
+  name: string;
+  /** Catalog service (V7.2) the drill targets; null = org-wide. */
+  service_id: number | null;
+  drill_type: DrillType;
+  /** The hypothesis under test ("if X fails, Y holds up"); null = unset. */
+  hypothesis: string | null;
+  status: DrillStatus;
+  started_at: string | null;
+  ended_at: string | null;
+  /** Verdict notes recorded at completion; null = none. */
+  outcome_notes: string | null;
+  /** Pass/fail verdict — null until the drill is completed. */
+  passed: boolean | null;
+  created_by_id: number | null;
+  created_at: string;
+}
+
+/** GET /chaos-drills/summary — totals, counts by status, and pass rate. */
+export interface ChaosDrillSummary {
+  total: number;
+  planned: number;
+  running: number;
+  completed: number;
+  passed: number;
+  failed: number;
+  /** Pass rate over completed drills (percent, 1 decimal); null when
+   *  nothing has completed yet. */
+  pass_rate: number | null;
+}

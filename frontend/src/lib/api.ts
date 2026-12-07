@@ -18,6 +18,8 @@ import type {
   ApiKeyCreated,
   AuditLogListResponse,
   CertificateStatus,
+  ChaosDrill,
+  ChaosDrillSummary,
   CheckResult,
   CustomDashboard,
   DashboardDataResponse,
@@ -29,6 +31,8 @@ import type {
   Deployment,
   DeploymentCorrelation,
   DeploymentStatus,
+  DrillStatus,
+  DrillType,
   EscalationPolicy,
   ExternalDependency,
   ExternalDependencyEvent,
@@ -1276,6 +1280,58 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+
+  // Chaos / GameDay drills & fault injection exercises (V10.1)
+  /** The drill board, newest first; optionally filtered by status. */
+  listChaosDrills: (status?: DrillStatus) =>
+    request<ChaosDrill[]>(
+      status
+        ? `/chaos-drills?status=${encodeURIComponent(status)}`
+        : "/chaos-drills"
+    ),
+  /** Plan a drill — owner/admin only, audit-logged. */
+  createChaosDrill: (payload: {
+    name: string;
+    drill_type?: DrillType;
+    service_id?: number | null;
+    hypothesis?: string | null;
+  }) =>
+    request<ChaosDrill>("/chaos-drills", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getChaosDrill: (id: number) => request<ChaosDrill>(`/chaos-drills/${id}`),
+  /** Patch planning fields only — lifecycle fields are start/complete-only. */
+  patchChaosDrill: (
+    id: number,
+    payload: {
+      name?: string;
+      drill_type?: DrillType;
+      service_id?: number | null;
+      hypothesis?: string | null;
+    }
+  ) =>
+    request<ChaosDrill>(`/chaos-drills/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteChaosDrill: (id: number) =>
+    request<void>(`/chaos-drills/${id}`, { method: "DELETE" }),
+  /** Begin the exercise: planned → running, stamps started_at (409 otherwise). */
+  startChaosDrill: (id: number) =>
+    request<ChaosDrill>(`/chaos-drills/${id}/start`, { method: "POST" }),
+  /** Record the verdict: running → completed, stamps ended_at + passed. */
+  completeChaosDrill: (
+    id: number,
+    payload: { passed: boolean; outcome_notes?: string | null }
+  ) =>
+    request<ChaosDrill>(`/chaos-drills/${id}/complete`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  /** Totals, counts by status, and the pass rate over completed drills. */
+  getChaosDrillSummary: () =>
+    request<ChaosDrillSummary>("/chaos-drills/summary"),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {
