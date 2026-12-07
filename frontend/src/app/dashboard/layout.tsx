@@ -18,6 +18,7 @@ import {
   ListChecks,
   Loader2,
   LogOut,
+  Newspaper,
   Settings,
   Siren,
   Target,
@@ -48,6 +49,7 @@ const NAV = [
   { href: "/dashboard/groups", label: "Groups", icon: Layers },
   { href: "/dashboard/subscribers", label: "Subscribers", icon: Users },
   { href: "/dashboard/views", label: "Views", icon: LayoutGrid },
+  { href: "/dashboard/reports", label: "Reports", icon: Newspaper },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

@@ -19,6 +19,7 @@ from app.api.v1 import (
     orgs,
     reports,
     runbooks,
+    scheduled_reports,
     services,
     silences,
     sla_policies,
@@ -59,3 +60,4 @@ api_router.include_router(status_subscribers.router)
 api_router.include_router(status_subscribers.public_router)
 api_router.include_router(audit.router)
 api_router.include_router(reports.router)
+api_router.include_router(scheduled_reports.router)

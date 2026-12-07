@@ -44,6 +44,9 @@ import type {
   OrgInvite,
   Postmortem,
   PublicDashboard,
+  ReportCadence,
+  ReportRun,
+  ReportType,
   Runbook,
   RunbookRunStatus,
   RunbookStep,
@@ -52,6 +55,7 @@ import type {
   ServiceGraph,
   ServiceMonitorInfo,
   ServiceTier,
+  ScheduledReport,
   SlaPolicy,
   SloTarget,
   StatusPage,
@@ -884,6 +888,40 @@ export const api = {
   deleteSlaPolicy: (id: number) =>
     request<void>(`/sla-policies/${id}`, { method: "DELETE" }),
   getIncidentMetrics: () => request<IncidentMetrics>("/incidents/metrics"),
+
+  // Scheduled reports & executive digests (V7.4)
+  listScheduledReports: () =>
+    request<ScheduledReport[]>("/scheduled-reports"),
+  createScheduledReport: (payload: {
+    name: string;
+    cadence: ReportCadence;
+    report_type: ReportType;
+    recipients: string[];
+  }) =>
+    request<ScheduledReport>("/scheduled-reports", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchScheduledReport: (
+    id: number,
+    payload: {
+      name?: string;
+      cadence?: ReportCadence;
+      report_type?: ReportType;
+      recipients?: string[];
+      is_active?: boolean;
+    }
+  ) =>
+    request<ScheduledReport>(`/scheduled-reports/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteScheduledReport: (id: number) =>
+    request<void>(`/scheduled-reports/${id}`, { method: "DELETE" }),
+  runScheduledReport: (id: number) =>
+    request<ReportRun>(`/scheduled-reports/${id}/run`, { method: "POST" }),
+  listReportRuns: (id: number) =>
+    request<ReportRun[]>(`/scheduled-reports/${id}/runs`),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {
