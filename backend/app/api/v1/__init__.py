@@ -10,6 +10,7 @@ from app.api.v1 import (
     dashboards,
     escalation_policies,
     heartbeats,
+    incident_roles,
     incidents,
     maintenance,
     monitor_groups,
@@ -20,6 +21,7 @@ from app.api.v1 import (
     runbooks,
     services,
     silences,
+    sla_policies,
     slos,
     status,
     status_subscribers,
@@ -35,6 +37,7 @@ api_router.include_router(monitor_groups.router)
 api_router.include_router(heartbeats.router)
 api_router.include_router(heartbeats.ping_router)
 api_router.include_router(incidents.router)
+api_router.include_router(incident_roles.router)
 api_router.include_router(runbooks.router)
 api_router.include_router(runbooks.incident_router)
 api_router.include_router(services.router)
@@ -47,6 +50,7 @@ api_router.include_router(api_keys.router)
 api_router.include_router(alert_channels.router)
 api_router.include_router(escalation_policies.router)
 api_router.include_router(workflows.router)
+api_router.include_router(sla_policies.router)
 api_router.include_router(slos.router)
 api_router.include_router(oncall.router)
 api_router.include_router(silences.router)

@@ -1284,3 +1284,54 @@ class ServiceDependency(Base):
     relationship_type: Mapped[str] = mapped_column(
         String(20), default="hard", server_default="hard"
     )  # hard | soft
+
+
+class IncidentRole(Base):
+    """Incident role assignment (V7.3): who is doing what during an incident.
+
+    ``role`` is ``commander`` / ``comms`` / ``scribe`` / ``responder`` —
+    one row per (incident, role); the same user may hold several roles.
+    Rows die with their incident (mirrors the DB-level ON DELETE CASCADE —
+    matters for SQLite tests, which don't enforce FKs).
+    """
+
+    __tablename__ = "incident_roles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(20))  # commander | comms | scribe | responder
+    assigned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class SlaPolicy(Base):
+    """Org-scoped incident response-time targets per severity (V7.3).
+
+    One policy per severity per org (enforced at the API layer). The
+    metrics endpoint joins these against incident timestamps to compute
+    the SLA compliance rate by severity; defaults are 15 min to ack and
+    120 min to resolve.
+    """
+
+    __tablename__ = "sla_policies"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    severity: Mapped[str] = mapped_column(String(20))  # critical | major | minor
+    ack_target_minutes: Mapped[int] = mapped_column(
+        Integer, default=15, server_default="15"
+    )
+    resolve_target_minutes: Mapped[int] = mapped_column(
+        Integer, default=120, server_default="120"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

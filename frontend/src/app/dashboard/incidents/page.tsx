@@ -5,14 +5,18 @@ import Link from "next/link";
 import {
   AlertTriangle,
   CheckCheck,
+  Crown,
   Download,
   FileText,
   ListChecks,
   Loader2,
   Lock,
+  Megaphone,
   Plus,
   Send,
   Trash2,
+  Wrench,
+  X,
 } from "lucide-react";
 
 import {
@@ -32,10 +36,14 @@ import type {
   ActionItem,
   Heartbeat,
   Incident,
+  IncidentRole,
+  IncidentRoleName,
   IncidentRunbookRun,
   IncidentStatus,
   IncidentUpdate,
+  MeResponse,
   Monitor,
+  OrgMember,
   Postmortem,
   Runbook,
   RunbookRunStatus,
@@ -54,6 +62,39 @@ const RUN_STATUS_CLS: Record<RunbookRunStatus, string> = {
   completed: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
   abandoned: "border-rose-500/30 bg-rose-500/10 text-rose-400",
 };
+
+/** The four incident-command roles (V7.3) — icon, blurb, accent color. */
+const ROLE_META: Record<
+  IncidentRoleName,
+  { label: string; description: string; icon: typeof Crown; cls: string }
+> = {
+  commander: {
+    label: "Commander",
+    description: "Leads the response and makes the calls.",
+    icon: Crown,
+    cls: "border-amber-500/30 bg-amber-500/10 text-amber-400",
+  },
+  comms: {
+    label: "Comms",
+    description: "Keeps users and stakeholders in the loop.",
+    icon: Megaphone,
+    cls: "border-sky-500/30 bg-sky-500/10 text-sky-400",
+  },
+  scribe: {
+    label: "Scribe",
+    description: "Takes the notes and keeps the timeline straight.",
+    icon: FileText,
+    cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
+  },
+  responder: {
+    label: "Responder",
+    description: "Digs into the fix.",
+    icon: Wrench,
+    cls: "border-violet-500/30 bg-violet-500/10 text-violet-400",
+  },
+};
+
+const ROLE_NAMES = Object.keys(ROLE_META) as IncidentRoleName[];
 
 function fmtDateTime(iso: string): string {
   return new Date(iso).toLocaleString([], {
@@ -90,6 +131,17 @@ export default function IncidentsPage() {
   const [showAttach, setShowAttach] = useState(false);
   const [runBusy, setRunBusy] = useState(false);
 
+  // V7.3: incident-command role board for the selected incident.
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [members, setMembers] = useState<OrgMember[]>([]);
+  const [roles, setRoles] = useState<IncidentRole[]>([]);
+  const [showRoleModal, setShowRoleModal] = useState(false);
+  const [roleForm, setRoleForm] = useState<{
+    user_id: string;
+    role: IncidentRoleName;
+  }>({ user_id: "", role: "commander" });
+  const [roleBusy, setRoleBusy] = useState(false);
+
   // V4.4: postmortem editor (resolved incidents only).
   const [postmortem, setPostmortem] = useState<Postmortem | null>(null);
   const [pmModal, setPmModal] = useState(false);
@@ -102,21 +154,27 @@ export default function IncidentsPage() {
   });
 
   const selected = incidents.find((i) => i.id === selectedId) ?? null;
+  // V7.3: only owners/admins may assign or remove roles (backend 403s members).
+  const isWriter = me?.role === "owner" || me?.role === "admin";
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [inc, mons, hbs, rbs] = await Promise.all([
+      const [inc, mons, hbs, rbs, meResp, memResp] = await Promise.all([
         api.listIncidents(),
         api.listMonitors(),
         api.listHeartbeats(),
         api.listRunbooks(),
+        api.me(),
+        api.listMembers(),
       ]);
       setIncidents(inc);
       setMonitors(mons);
       setHeartbeats(hbs);
       setRunbooks(rbs);
+      setMe(meResp);
+      setMembers(memResp.members);
       setSelectedId((prev) =>
         prev !== null && inc.some((i) => i.id === prev) ? prev : inc[0]?.id ?? null
       );
@@ -171,6 +229,27 @@ export default function IncidentsPage() {
       cancelled = true;
     };
   }, [selectedId, incidents]);
+
+  // V7.3: role board for the selected incident. Roles only change through
+  // this page's own mutations, so `selectedId` alone is the right key.
+  useEffect(() => {
+    if (selectedId === null) {
+      setRoles([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listIncidentRoles(selectedId)
+      .then((r) => {
+        if (!cancelled) setRoles(r);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
 
   // V4.4: load the postmortem when a resolved incident is selected (404 =
   // none written yet — the editor then opens blank).
@@ -372,6 +451,53 @@ export default function IncidentsPage() {
       setError(errorMessage(err));
     } finally {
       setRunBusy(false);
+    }
+  }
+
+  // --- V7.3: incident roles -----------------------------------------------------
+
+  /** Open the assign modal with the first unassigned role preselected. */
+  function openRoleModal() {
+    const firstFree =
+      ROLE_NAMES.find((name) => !roles.some((r) => r.role === name)) ??
+      "commander";
+    setRoleForm({ user_id: "", role: firstFree });
+    setShowRoleModal(true);
+  }
+
+  /** Assign a member to a role, then refresh the board. */
+  async function assignRole(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selected || !roleForm.user_id) return;
+    setRoleBusy(true);
+    setError(null);
+    try {
+      await api.assignIncidentRole(
+        selected.id,
+        Number(roleForm.user_id),
+        roleForm.role
+      );
+      setRoles(await api.listIncidentRoles(selected.id));
+      setShowRoleModal(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRoleBusy(false);
+    }
+  }
+
+  /** Unassign a role holder from the selected incident. */
+  async function removeRole(role: IncidentRole) {
+    if (!selected) return;
+    setRoleBusy(true);
+    setError(null);
+    try {
+      await api.removeIncidentRole(selected.id, role.id);
+      setRoles((prev) => prev.filter((r) => r.id !== role.id));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRoleBusy(false);
     }
   }
 
@@ -607,6 +733,70 @@ export default function IncidentsPage() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                {/* Incident roles (V7.3) — who is running the response. */}
+                <div>
+                  <div className="mb-3 flex items-center justify-between">
+                    <p className="text-xs font-medium uppercase tracking-wider text-zinc-500">
+                      Incident roles
+                    </p>
+                    {isWriter ? (
+                      <button
+                        onClick={openRoleModal}
+                        disabled={roleBusy}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Assign role
+                      </button>
+                    ) : null}
+                  </div>
+                  {roles.length === 0 ? (
+                    <p className="text-sm text-zinc-600">
+                      No roles assigned. Assign a commander to get the response
+                      organized.
+                    </p>
+                  ) : (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {roles.map((role) => {
+                        const meta = ROLE_META[role.role];
+                        const RoleIcon = meta.icon;
+                        return (
+                          <div
+                            key={role.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span
+                                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${meta.cls}`}
+                              >
+                                <RoleIcon className="h-4 w-4" />
+                              </span>
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-medium text-zinc-200">
+                                  {role.user_name}
+                                </p>
+                                <p className="truncate text-[11px] text-zinc-500">
+                                  {meta.label} · {role.user_email}
+                                </p>
+                              </div>
+                            </div>
+                            {isWriter ? (
+                              <button
+                                onClick={() => void removeRole(role)}
+                                disabled={roleBusy}
+                                className="shrink-0 rounded-lg border border-zinc-800 p-1.5 text-zinc-500 transition hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-50"
+                                title={`Unassign ${meta.label.toLowerCase()}`}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Runbooks (V7.1) — attached checklists with step execution. */}
@@ -1127,6 +1317,102 @@ export default function IncidentsPage() {
               </div>
             );
           })()}
+        </Modal>
+      ) : null}
+
+      {/* Assign incident role modal (V7.3) */}
+      {showRoleModal && selected ? (
+        <Modal title="Assign incident role" onClose={() => setShowRoleModal(false)}>
+          <form onSubmit={assignRole} className="space-y-4">
+            <div>
+              <label className={labelCls} htmlFor="role-user">
+                Team member
+              </label>
+              <select
+                id="role-user"
+                required
+                value={roleForm.user_id}
+                onChange={(e) =>
+                  setRoleForm({ ...roleForm, user_id: e.target.value })
+                }
+                className={inputCls}
+              >
+                <option value="" disabled>
+                  Select a member…
+                </option>
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.full_name || m.email} ({m.email})
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] text-zinc-600">
+                Only org members can be assigned. The same person may hold
+                several roles.
+              </p>
+            </div>
+            <div>
+              <p className={labelCls}>Role</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {ROLE_NAMES.map((name) => {
+                  const meta = ROLE_META[name];
+                  const taken = roles.some((r) => r.role === name);
+                  const selectedRole = roleForm.role === name;
+                  const RoleIcon = meta.icon;
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      disabled={taken}
+                      onClick={() => setRoleForm({ ...roleForm, role: name })}
+                      className={`rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                        selectedRole
+                          ? "border-emerald-500/50 bg-emerald-500/5"
+                          : "border-zinc-800 hover:border-zinc-700"
+                      }`}
+                      title={
+                        taken
+                          ? "Already assigned — remove it first to reassign"
+                          : meta.description
+                      }
+                    >
+                      <span className="flex items-center gap-2">
+                        <RoleIcon className="h-4 w-4 text-zinc-400" />
+                        <span className="text-sm font-medium text-zinc-200">
+                          {meta.label}
+                        </span>
+                        {taken ? (
+                          <span className="ml-auto rounded-full border border-zinc-700 px-2 py-0.5 text-[10px] font-medium text-zinc-500">
+                            Taken
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="mt-1 block text-[11px] text-zinc-600">
+                        {meta.description}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowRoleModal(false)}
+                className={secondaryBtnCls}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={roleBusy || !roleForm.user_id}
+                className={primaryBtnCls}
+              >
+                {roleBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                Assign
+              </button>
+            </div>
+          </form>
         </Modal>
       ) : null}
     </div>

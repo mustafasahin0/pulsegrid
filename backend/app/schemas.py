@@ -1608,3 +1608,97 @@ class ServiceGraphResponse(BaseModel):
 
     nodes: list[ServiceGraphNode]
     edges: list[ServiceGraphEdge]
+
+
+# --- Incident roles & SLA metrics (V7.3) ------------------------------------------------
+
+IncidentRoleName = Literal["commander", "comms", "scribe", "responder"]
+
+# Fallback targets used by the metrics endpoint when the org has no
+# SLA policy row for a severity (mirrors the column server_defaults).
+DEFAULT_ACK_TARGET_MINUTES = 15
+DEFAULT_RESOLVE_TARGET_MINUTES = 120
+SLA_SEVERITIES = ("critical", "major", "minor")
+
+
+class IncidentRoleAssignRequest(BaseModel):
+    user_id: int
+    role: IncidentRoleName
+
+
+class IncidentRoleRead(BaseModel):
+    """One role assignment, with the assignee's display fields joined in
+    (built manually in the router — not pure ORM mode)."""
+
+    id: int
+    incident_id: int
+    user_id: int
+    user_name: str
+    user_email: str
+    role: str
+    assigned_at: datetime
+
+
+class SlaPolicyCreateRequest(BaseModel):
+    severity: Severity
+    ack_target_minutes: int = Field(default=15, ge=1, le=525600)
+    resolve_target_minutes: int = Field(default=120, ge=1, le=525600)
+
+
+class SlaPolicyPatchRequest(BaseModel):
+    """Partial update — only the targets change; ``severity`` identifies
+    the policy and is not editable (both columns are NOT NULL, so an
+    explicit null is a 422)."""
+
+    ack_target_minutes: int | None = Field(default=None, ge=1, le=525600)
+    resolve_target_minutes: int | None = Field(default=None, ge=1, le=525600)
+
+    @model_validator(mode="after")
+    def _no_null_targets(self) -> "SlaPolicyPatchRequest":
+        for field in ("ack_target_minutes", "resolve_target_minutes"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class SlaPolicyRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    severity: str
+    ack_target_minutes: int
+    resolve_target_minutes: int
+    created_at: datetime
+
+
+class SeveritySlaMetrics(BaseModel):
+    """SLA compliance for one severity bucket.
+
+    Rates are percentages over the incidents that have the relevant
+    timestamp (acked / resolved); unacked or unresolved incidents count
+    toward neither side and the rate stays None when there are no
+    samples. Targets come from the org's policy row or the defaults.
+    """
+
+    severity: str
+    total_incidents: int
+    ack_target_minutes: int
+    resolve_target_minutes: int
+    ack_compliant: int
+    ack_violations: int
+    ack_compliance_rate: float | None
+    resolve_compliant: int
+    resolve_violations: int
+    resolve_compliance_rate: float | None
+
+
+class IncidentMetricsResponse(BaseModel):
+    """Org-wide incident metrics: MTTA / MTTR in minutes plus the SLA
+    compliance breakdown by severity."""
+
+    total_incidents: int
+    acknowledged_incidents: int
+    resolved_incidents: int
+    mtta_minutes: float | None
+    mttr_minutes: float | None
+    by_severity: list[SeveritySlaMetrics]
