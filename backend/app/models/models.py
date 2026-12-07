@@ -1974,3 +1974,59 @@ class ServiceCostProfile(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class SavedSearch(Base):
+    """A named, personal saved search query (V10.4).
+
+    ``entity_types_json`` holds the selected entity types as a JSON
+    array of strings; the ``entity_types`` property parses/serializes
+    it (same pattern as Monitor.tags / regions_json). Rows are scoped
+    to an org *and* the user who saved them — saved queries are
+    personal, so they die with either parent (CASCADE, mirroring
+    ``memberships.user_id``).
+    """
+
+    __tablename__ = "saved_searches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    query: Mapped[str] = mapped_column(String(500))
+    # JSON array of entity-type strings; defaults to the four
+    # browseable types (deployments excluded — same default as the
+    # migration's server_default).
+    entity_types_json: Mapped[str] = mapped_column(
+        Text,
+        default='["monitors","incidents","services","runbooks"]',
+        server_default='["monitors","incidents","services","runbooks"]',
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    @property
+    def entity_types(self) -> list[str]:
+        """Selected entity types parsed from ``entity_types_json``.
+
+        Defensive fallback to ``[]`` so hand-edited or legacy rows
+        (NULL / empty / invalid JSON) can never break a response.
+        """
+        if not self.entity_types_json:
+            return []
+        try:
+            parsed = json.loads(self.entity_types_json)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [str(t) for t in parsed]
+
+    @entity_types.setter
+    def entity_types(self, value: list[str]) -> None:
+        self.entity_types_json = json.dumps(list(value))

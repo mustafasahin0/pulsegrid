@@ -2770,3 +2770,135 @@ class DowntimeImpactReport(BaseModel):
     total_sla_penalty_usd: float
     total_impact_usd: float
     by_severity: list[ImpactSeverityBreakdown]
+
+
+# --- V10.4: unified global search & saved queries ---------------------------------
+
+#: Entity types the global search queries — also the only valid values
+#: for a saved search's ``entity_types``.
+SEARCH_ENTITY_TYPES: tuple[str, ...] = (
+    "monitors",
+    "incidents",
+    "services",
+    "runbooks",
+    "deployments",
+)
+
+#: Types a saved search selects when the client omits them — the same
+#: default as the ``entity_types_json`` column's server default.
+DEFAULT_SAVED_SEARCH_TYPES: tuple[str, ...] = (
+    "monitors",
+    "incidents",
+    "services",
+    "runbooks",
+)
+
+
+def _validated_entity_types(value: list[str]) -> list[str]:
+    """Shared validation for the saved-search create/patch payloads.
+
+    Rejects empty selections and unknown types; dedupes while keeping
+    the caller's order (order is cosmetic — results always come back
+    grouped by type).
+    """
+    if not value:
+        raise ValueError("entity_types cannot be empty")
+    unknown = sorted({t for t in value if t not in SEARCH_ENTITY_TYPES})
+    if unknown:
+        raise ValueError(
+            f"Unknown entity types: {', '.join(unknown)} "
+            f"(allowed: {', '.join(SEARCH_ENTITY_TYPES)})"
+        )
+    deduped: dict[str, None] = {}
+    for entity_type in value:
+        deduped.setdefault(entity_type, None)
+    return list(deduped)
+
+
+class SearchResultItem(BaseModel):
+    """One hit in the grouped search response.
+
+    ``subtitle`` / ``status`` / ``severity`` are type-specific display
+    hints (monitor URL, incident status/severity, deployment status,
+    service tier, ...) and ``timestamp`` is the row's display time
+    (created / started / deployed) — any of them may be null.
+    """
+
+    id: int
+    title: str
+    subtitle: str | None = None
+    status: str | None = None
+    severity: str | None = None
+    timestamp: datetime | None = None
+
+
+class SearchTypeResults(BaseModel):
+    """Matches for one entity type (capped at 50 hits per type)."""
+
+    count: int
+    items: list[SearchResultItem]
+
+
+class GlobalSearchResponse(BaseModel):
+    """GET /search — grouped, org-scoped hits across entity types.
+
+    ``results`` contains only the requested types; ``total`` is the
+    sum of the per-type counts (each capped at 50 matches).
+    """
+
+    query: str
+    total: int
+    results: dict[str, SearchTypeResults]
+
+
+class SavedSearchCreateRequest(BaseModel):
+    """Save the current search for later (personal to the caller).
+
+    ``entity_types`` defaults to the four browseable types (the same
+    default as the column's server default); empty or unknown
+    selections are rejected.
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    query: str = Field(min_length=1, max_length=500)
+    entity_types: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_SAVED_SEARCH_TYPES)
+    )
+
+    @model_validator(mode="after")
+    def _check_entity_types(self) -> "SavedSearchCreateRequest":
+        self.entity_types = _validated_entity_types(self.entity_types)
+        return self
+
+
+class SavedSearchPatchRequest(BaseModel):
+    """Partial update — only the provided fields change.
+
+    Every column is NOT NULL, so an explicit null on any field is a
+    client error.
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    query: str | None = Field(default=None, min_length=1, max_length=500)
+    entity_types: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _check_fields(self) -> "SavedSearchPatchRequest":
+        for field_name in ("name", "query", "entity_types"):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        if self.entity_types is not None:
+            self.entity_types = _validated_entity_types(self.entity_types)
+        return self
+
+
+class SavedSearchRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    user_id: int
+    name: str
+    query: str
+    #: Parsed from ``entity_types_json`` by the ORM property.
+    entity_types: list[str]
+    created_at: datetime

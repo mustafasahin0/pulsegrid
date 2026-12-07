@@ -30,6 +30,7 @@ from app.api.v1 import (
     routing_rules,
     runbooks,
     scheduled_reports,
+    search,
     services,
     silences,
     sla_policies,
@@ -84,3 +85,4 @@ api_router.include_router(usage.router)
 api_router.include_router(chaos_drills.router)
 api_router.include_router(config_as_code.router)
 api_router.include_router(cost_profiles.router)
+api_router.include_router(search.router)
