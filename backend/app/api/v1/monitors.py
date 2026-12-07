@@ -1,5 +1,8 @@
-"""Monitor CRUD, check-now, history and stats."""
+"""Monitor CRUD, check-now, history, stats and V4.3 latency metrics."""
+import math
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -13,14 +16,55 @@ from app.core.events import publish_org_event
 from app.models import CheckResult, EscalationPolicy, Monitor, Organization
 from app.schemas import (
     CheckResultRead,
+    LatencyMetrics,
     MonitorCreateRequest,
+    MonitorMetrics,
     MonitorRead,
     MonitorStats,
     MonitorUpdateRequest,
 )
-from app.worker import apply_check_result, dispatch_alerts, execute_check
+from app.worker import (
+    _aggregate_results,
+    apply_check_results,
+    dispatch_alerts,
+    run_monitor_checks,
+)
 
 router = APIRouter(prefix="/monitors", tags=["monitors"])
+
+
+def _percentile(values: list[float], q: float) -> float | None:
+    """Nearest-rank percentile (``q`` in 0-100); None for an empty sample.
+
+    rank = ceil(q/100 * n), 1-based, clamped to [1, n]. Computed in Python
+    so results are identical on SQLite (tests) and PostgreSQL (prod).
+    """
+    if not values:
+        return None
+    ordered = sorted(values)
+    n = len(ordered)
+    rank = min(max(math.ceil(q / 100 * n), 1), n)
+    return float(ordered[rank - 1])
+
+
+def _metrics_for(rows: Iterable[Any]) -> LatencyMetrics:
+    """Latency/uptime metrics over (region, status, latency_ms) rows."""
+    statuses: list[str] = []
+    latencies: list[float] = []
+    for _, status_, latency_ms in rows:
+        statuses.append(status_)
+        if latency_ms is not None:
+            latencies.append(float(latency_ms))
+    total = len(statuses)
+    available = sum(1 for s in statuses if s in ("up", "degraded"))
+    return LatencyMetrics(
+        p50_ms=_percentile(latencies, 50),
+        p95_ms=_percentile(latencies, 95),
+        p99_ms=_percentile(latencies, 99),
+        avg_ms=round(sum(latencies) / len(latencies), 2) if latencies else None,
+        uptime_pct=round(100.0 * available / total, 2) if total else None,
+        total_checks=total,
+    )
 
 
 async def _get_org_monitor(
@@ -187,18 +231,24 @@ async def check_now(
     _writer: None = Depends(WriterRole),
     db: AsyncSession = Depends(get_db),
 ) -> CheckResult:
-    """Run a single synthetic check immediately and record the result."""
+    """Run one synthetic check per region immediately and record the results.
+
+    V4.3: every per-region row is persisted (visible via /history); the
+    response carries the aggregated worst-region outcome.
+    """
     monitor = await _get_org_monitor(db, org, monitor_id)
     async with httpx.AsyncClient() as client:
-        result = await execute_check(client, monitor)
-    events = await apply_check_result(db, monitor, result)
+        results = await run_monitor_checks(client, monitor)
+    events = await apply_check_results(db, monitor, results)
     await db.commit()
     # Notify alert channels (Slack/email) on incident open/resolve transitions.
     await dispatch_alerts(db, org.id, events)
     # Stream the outcome to connected dashboards (no-op when Redis is down).
     for event_name, payload in events.live_events:
         await publish_org_event(org.id, event_name, payload)
-    return result
+    aggregate = _aggregate_results(results)
+    aggregate.id = results[0].id  # persisted row id, for CheckResultRead
+    return aggregate
 
 
 @router.get("/{monitor_id}/history", response_model=list[CheckResultRead])
@@ -258,4 +308,45 @@ async def monitor_stats(
         uptime_percent=round(100.0 * (up + degraded) / total, 2) if total else 100.0,
         avg_latency_ms=avg_latency,
         last_status=monitor.last_status,
+    )
+
+
+@router.get("/{monitor_id}/metrics", response_model=MonitorMetrics)
+async def monitor_metrics(
+    monitor_id: int,
+    days: int = Query(default=7, ge=1, le=90),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> MonitorMetrics:
+    """V4.3: p50/p95/p99 latency & uptime over the last N days.
+
+    Reported overall (all regions pooled) and per probe region.
+    """
+    # _get_org_monitor also enforces org ownership (404 otherwise).
+    await _get_org_monitor(db, org, monitor_id)
+    since = datetime.now(UTC) - timedelta(days=days)
+    rows = (
+        await db.execute(
+            select(
+                CheckResult.region,
+                CheckResult.status,
+                CheckResult.latency_ms,
+            ).where(
+                CheckResult.monitor_id == monitor_id,
+                CheckResult.checked_at >= since,
+            )
+        )
+    ).all()
+    by_region: dict[str, list[Any]] = {}
+    for row in rows:
+        by_region.setdefault(row.region or "us-east", []).append(row)
+    return MonitorMetrics(
+        monitor_id=monitor_id,
+        days=days,
+        generated_at=datetime.now(UTC),
+        overall=_metrics_for(rows),
+        regions={
+            region: _metrics_for(region_rows)
+            for region, region_rows in sorted(by_region.items())
+        },
     )

@@ -4,6 +4,7 @@ Enum-like columns (plan, role, method, severity, incident status, check
 status) are stored as short strings for portability between PostgreSQL and
 SQLite (tests); allowed values are validated in the Pydantic schemas.
 """
+import json
 from datetime import datetime
 
 from sqlalchemy import (
@@ -134,6 +135,13 @@ class Monitor(Base):
         nullable=True,
         index=True,
     )
+    # V4.3: multi-region probing & failure confirmation.
+    regions_json: Mapped[str | None] = mapped_column(
+        Text, nullable=True, default='["us-east"]', server_default='["us-east"]'
+    )
+    failure_threshold: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1"
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
@@ -158,6 +166,27 @@ class Monitor(Base):
         back_populates="monitor", cascade="all, delete-orphan"
     )
 
+    @property
+    def regions(self) -> list[str]:
+        """Configured probe regions parsed from ``regions_json`` (V4.3).
+
+        Defensive fallback to ``["us-east"]`` so hand-edited or legacy rows
+        (NULL / empty / invalid JSON) can never break a worker cycle.
+        """
+        if not self.regions_json:
+            return ["us-east"]
+        try:
+            parsed = json.loads(self.regions_json)
+        except ValueError:
+            return ["us-east"]
+        if not isinstance(parsed, list) or not parsed:
+            return ["us-east"]
+        return [str(r) for r in parsed]
+
+    @regions.setter
+    def regions(self, value: list[str]) -> None:
+        self.regions_json = json.dumps(list(value))
+
 
 class CheckResult(Base):
     __tablename__ = "check_results"
@@ -168,6 +197,9 @@ class CheckResult(Base):
         ForeignKey("monitors.id", ondelete="CASCADE"), index=True
     )
     status: Mapped[str] = mapped_column(String(10))  # up | down | degraded
+    region: Mapped[str] = mapped_column(
+        String(20), default="us-east", server_default="us-east"
+    )
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

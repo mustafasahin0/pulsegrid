@@ -37,6 +37,7 @@ import type {
   Monitor,
   MonitorStats,
 } from "@/lib/types";
+import { REGIONS } from "@/lib/types";
 
 function fmtDateTime(iso: string | null): string {
   if (!iso) return "never";
@@ -77,6 +78,9 @@ const EMPTY_FORM = {
   degraded_threshold_ms: "",
   // V4.2: on-call escalation policy ("" = none).
   escalation_policy: "",
+  // V4.3: multi-region probes & failure confirmation.
+  regions: ["us-east"] as string[],
+  failure_threshold: "1",
 };
 
 /** SSL days-remaining pill colors: emerald >14d, amber <=14d, rose <=3d. */
@@ -237,6 +241,15 @@ export default function DashboardPage() {
           );
         }
       }
+      const threshold = Number(form.failure_threshold);
+      if (form.regions.length === 0) {
+        throw new Error("Select at least one probe region.");
+      }
+      if (!Number.isInteger(threshold) || threshold < 1) {
+        throw new Error(
+          "Failure threshold must be a whole number of 1 or more."
+        );
+      }
       await api.createMonitor({
         name: form.name,
         url: form.url,
@@ -264,6 +277,8 @@ export default function DashboardPage() {
             }),
         escalation_policy_id:
           form.escalation_policy === "" ? null : Number(form.escalation_policy),
+        regions: form.regions,
+        failure_threshold: threshold,
       });
       setShowAdd(false);
       setShowAdvanced(false);
@@ -749,6 +764,60 @@ export default function DashboardPage() {
                 />
               </div>
             ) : null}
+            <div>
+              <span className={labelCls}>Probe regions</span>
+              <div className="mt-1 flex flex-wrap gap-2">
+                {REGIONS.map((region) => {
+                  const checked = form.regions.includes(region);
+                  return (
+                    <label
+                      key={region}
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs transition ${
+                        checked
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                          : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setForm({
+                            ...form,
+                            regions: checked
+                              ? form.regions.filter((r) => r !== region)
+                              : [...form.regions, region],
+                          })
+                        }
+                        className="h-3.5 w-3.5 accent-emerald-500"
+                      />
+                      {region}
+                    </label>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-[11px] text-zinc-600">
+                Each check runs from every selected region; the worst result
+                wins for the cycle.
+              </p>
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="m-failure-threshold">
+                Failure threshold (consecutive checks)
+              </label>
+              <input
+                id="m-failure-threshold"
+                type="number"
+                min={1}
+                max={100}
+                value={form.failure_threshold}
+                onChange={(e) =>
+                  setForm({ ...form, failure_threshold: e.target.value })
+                }
+                className={inputCls}
+                title="Number of consecutive failed checks required before an incident opens. 1 = open immediately."
+              />
+            </div>
             <div>
               <label className={labelCls} htmlFor="m-escalation">
                 Escalation policy (optional)
