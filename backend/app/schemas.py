@@ -1379,3 +1379,104 @@ class PublicDashboardResponse(BaseModel):
     org_name: str
     generated_at: datetime
     widgets: list[WidgetData]
+
+
+# --- V7.1: incident runbooks & checklist execution --------------------------------
+
+# Cap so a single runbook can't grow an unbounded checklist.
+MAX_RUNBOOK_STEPS = 50
+
+RunbookRunStatus = Literal["in_progress", "completed", "abandoned"]
+
+
+class RunbookStep(BaseModel):
+    """One checklist step stored in ``runbooks.steps_json``."""
+
+    title: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=1000)
+
+
+class RunbookCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    # URL-safe handle; when omitted the router derives one from ``name``.
+    # Unique within the org — the router 409s on collision.
+    slug: str | None = Field(default=None, max_length=120, pattern=_SLUG_PATTERN)
+    description: str | None = Field(default=None, max_length=500)
+    steps: list[RunbookStep] = Field(
+        default_factory=list, max_length=MAX_RUNBOOK_STEPS
+    )
+    # When set together with auto_attach, opening a manual incident for this
+    # monitor starts a runbook run automatically.
+    trigger_monitor_id: int | None = None
+    auto_attach: bool = False
+
+
+class RunbookPatchRequest(BaseModel):
+    """Partial update — only the fields present in the payload change.
+
+    ``description`` and ``trigger_monitor_id`` can be cleared with null;
+    ``slug`` cannot (NOT NULL). ``steps`` replaces the whole checklist.
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    slug: str | None = Field(default=None, max_length=120, pattern=_SLUG_PATTERN)
+    description: str | None = Field(default=None, max_length=500)
+    steps: list[RunbookStep] | None = Field(
+        default=None, max_length=MAX_RUNBOOK_STEPS
+    )
+    trigger_monitor_id: int | None = None
+    auto_attach: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_null_slug(self) -> "RunbookPatchRequest":
+        if "slug" in self.model_fields_set and self.slug is None:
+            raise ValueError("slug cannot be null")
+        return self
+
+
+class RunbookRead(BaseModel):
+    """Runbook as returned by the API (``steps`` reads the model property)."""
+
+    model_config = ORM
+
+    id: int
+    org_id: int
+    name: str
+    slug: str
+    description: str | None
+    steps: list[RunbookStep]
+    trigger_monitor_id: int | None
+    auto_attach: bool
+    created_by_id: int | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class IncidentRunbookRunRead(BaseModel):
+    """One runbook run on an incident, with the runbook's live step list.
+
+    ``completed_steps`` are indices into ``steps``; the router validates
+    them against the runbook's current step count on every write.
+    """
+
+    id: int
+    incident_id: int
+    runbook_id: int
+    runbook_name: str
+    steps: list[RunbookStep]
+    completed_steps: list[int]
+    status: str
+    started_at: datetime
+    completed_at: datetime | None
+
+
+class IncidentRunbookRunPatchRequest(BaseModel):
+    """Check off / uncheck steps or flip the run's status.
+
+    Indices are validated against the runbook's current step count by the
+    router (out of range → 422). Completing every step auto-flips the run
+    to ``completed`` and stamps ``completed_at``.
+    """
+
+    completed_steps: list[int] | None = None
+    status: RunbookRunStatus | None = None

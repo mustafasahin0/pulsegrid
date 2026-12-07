@@ -20,6 +20,7 @@ import type {
   EscalationPolicy,
   Heartbeat,
   Incident,
+  IncidentRunbookRun,
   IncidentSeverity,
   IncidentUpdate,
   MaintenanceWindow,
@@ -39,6 +40,9 @@ import type {
   OrgInvite,
   Postmortem,
   PublicDashboard,
+  Runbook,
+  RunbookRunStatus,
+  RunbookStep,
   SloTarget,
   StatusPage,
   StatusSubscriber,
@@ -725,6 +729,54 @@ export const api = {
     request<DashboardDataResponse>(`/dashboards/${id}/data`),
   getPublicDashboard: (shareToken: string) =>
     request<PublicDashboard>(`/public/dashboards/${shareToken}`),
+
+  // Incident runbooks & checklist execution (V7.1)
+  listRunbooks: () => request<Runbook[]>("/runbooks"),
+  createRunbook: (payload: {
+    name: string;
+    slug?: string | null;
+    description?: string | null;
+    steps?: RunbookStep[];
+    trigger_monitor_id?: number | null;
+    auto_attach?: boolean;
+  }) =>
+    request<Runbook>("/runbooks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchRunbook: (
+    id: number,
+    payload: {
+      name?: string;
+      slug?: string;
+      description?: string | null;
+      steps?: RunbookStep[];
+      trigger_monitor_id?: number | null;
+      auto_attach?: boolean;
+    }
+  ) =>
+    request<Runbook>(`/runbooks/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteRunbook: (id: number) =>
+    request<void>(`/runbooks/${id}`, { method: "DELETE" }),
+  listIncidentRunbooks: (incidentId: number) =>
+    request<IncidentRunbookRun[]>(`/incidents/${incidentId}/runbooks`),
+  attachIncidentRunbook: (incidentId: number, runbookId: number) =>
+    request<IncidentRunbookRun>(
+      `/incidents/${incidentId}/runbooks/${runbookId}/attach`,
+      { method: "POST" }
+    ),
+  patchIncidentRunbookRun: (
+    incidentId: number,
+    runId: number,
+    payload: { completed_steps?: number[]; status?: RunbookRunStatus }
+  ) =>
+    request<IncidentRunbookRun>(`/incidents/${incidentId}/runbooks/${runId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

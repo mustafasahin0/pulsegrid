@@ -714,3 +714,44 @@ export interface OnCallCurrent {
   /** Next rotation boundary — the override's end while one is active. */
   next_handoff_at: string | null;
 }
+
+// --- Incident runbooks & checklist execution (V7.1) --------------------------------
+/** One checklist step inside a runbook. */
+export interface RunbookStep {
+  title: string;
+  description?: string | null;
+}
+
+export interface Runbook {
+  id: number;
+  org_id: number;
+  name: string;
+  /** Unique within the org; derived from the name when omitted. */
+  slug: string;
+  description?: string | null;
+  /** Ordered checklist — the runbook's response procedure. */
+  steps: RunbookStep[];
+  /** When set with auto_attach, manual incidents for this monitor start a run. */
+  trigger_monitor_id?: number | null;
+  auto_attach: boolean;
+  created_by_id?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type RunbookRunStatus = "in_progress" | "completed" | "abandoned";
+
+/** One runbook execution attached to an incident. */
+export interface IncidentRunbookRun {
+  id: number;
+  incident_id: number;
+  runbook_id: number;
+  runbook_name: string;
+  /** The runbook's current steps (may have changed since the run started). */
+  steps: RunbookStep[];
+  /** Indices into `steps` that are checked off. */
+  completed_steps: number[];
+  status: RunbookRunStatus;
+  started_at: string;
+  completed_at: string | null;
+}

@@ -63,6 +63,11 @@ AUDIT_ACTIONS = (
     "dashboard.create",
     "dashboard.update",
     "dashboard.delete",
+    "runbook.create",
+    "runbook.update",
+    "runbook.delete",
+    "runbook.attach",
+    "runbook_run.update",
 )
 
 

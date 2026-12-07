@@ -1107,3 +1107,108 @@ class CustomDashboard(Base):
     @widgets.setter
     def widgets(self, value: list[dict[str, Any]]) -> None:
         self.widgets_json = json.dumps(list(value))
+
+
+class Runbook(Base):
+    """Reusable incident response runbook (V7.1).
+
+    ``steps_json`` holds an ordered JSON array of checklist step dicts
+    (``{"title": ..., "description": ...}``); the ``steps`` property parses
+    it defensively. ``trigger_monitor_id`` together with ``auto_attach``
+    starts a run automatically when a manual incident is opened for that
+    monitor.
+    """
+
+    __tablename__ = "runbooks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    # URL-safe handle, unique within the org (enforced at the API layer,
+    # same convention as monitor groups in V6.2).
+    slug: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Ordered JSON array of step dicts; '[]' when empty.
+    steps_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    # When set with auto_attach, opening a manual incident for this monitor
+    # starts a run. SET NULL — deleting a monitor keeps the runbook, it
+    # just clears the trigger.
+    trigger_monitor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("monitors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    auto_attach: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    @property
+    def steps(self) -> list[dict[str, Any]]:
+        """Parsed checklist steps; malformed or non-list JSON reads as empty."""
+        try:
+            parsed = json.loads(self.steps_json)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [s for s in parsed if isinstance(s, dict)]
+
+    @steps.setter
+    def steps(self, value: list[dict[str, Any]]) -> None:
+        self.steps_json = json.dumps(list(value))
+
+
+class IncidentRunbookRun(Base):
+    """One runbook execution attached to an incident (V7.1).
+
+    ``completed_steps_json`` holds the JSON array of completed step indices
+    (into the runbook's current ``steps``); ``status`` is ``in_progress``
+    until every step is checked off (auto-completed by the router) or the
+    run is explicitly completed / abandoned.
+    """
+
+    __tablename__ = "incident_runbook_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+    runbook_id: Mapped[int] = mapped_column(
+        ForeignKey("runbooks.id", ondelete="CASCADE"), index=True
+    )
+    # JSON array of completed step indices; '[]' when nothing is done yet.
+    completed_steps_json: Mapped[str] = mapped_column(
+        Text, default="[]", server_default="[]"
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), default="in_progress", server_default="in_progress"
+    )  # in_progress | completed | abandoned
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    @property
+    def completed_steps(self) -> list[int]:
+        """Parsed completed step indices, deduped and sorted; malformed
+        JSON (or non-int entries) reads as empty."""
+        try:
+            parsed = json.loads(self.completed_steps_json)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return sorted({i for i in parsed if isinstance(i, int)})
+
+    @completed_steps.setter
+    def completed_steps(self, value: list[int]) -> None:
+        self.completed_steps_json = json.dumps(sorted({int(i) for i in value}))
