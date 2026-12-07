@@ -1,30 +1,126 @@
-"""Public (no-auth) status page payload for a tenant slug."""
-from datetime import UTC, datetime, timedelta
+"""Public (no-auth) status page payload, subscriptions & SVG badge for a tenant slug.
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, or_, select
+V3.3 additions:
+- POST /status/{slug}/subscribe + GET /status/{slug}/unsubscribe (rate-limited)
+- GET /status/{slug}/badge.svg — shields.io-style uptime badge
+- 90-day daily uptime buckets per monitor + org branding fields on the page
+"""
+import secrets
+from datetime import UTC, datetime, timedelta
+from xml.sax.saxutils import escape as xml_escape
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.models import CheckResult, Incident, IncidentUpdate, Monitor, Organization
+from app.models import (
+    CheckResult,
+    Incident,
+    IncidentUpdate,
+    Monitor,
+    Organization,
+    StatusSubscriber,
+)
 from app.schemas import (
     StatusCheck,
+    StatusDailyBucket,
     StatusIncident,
     StatusIncidentUpdate,
     StatusMonitor,
     StatusPageResponse,
+    SubscribeRequest,
+    SubscribeResponse,
+    UnsubscribeResponse,
 )
 
 router = APIRouter(prefix="/status", tags=["status"])
 
+DAILY_BUCKET_DAYS = 90
+_WORST_RANK = {"up": 0, "degraded": 1, "down": 2}
 
+# Badge palette (shields.io-ish).
+_BADGE_OK = "#3fb950"
+_BADGE_WARN = "#d29922"
+_BADGE_BAD = "#f85149"
+_BADGE_GRAY = "#484f58"
+_BADGE_LEFT = "#444444"
+_BADGE_LABEL = "PulseGrid"
+
+
+async def _get_org(db: AsyncSession, slug: str) -> Organization:
+    org = await db.scalar(select(Organization).where(Organization.slug == slug))
+    if org is None:
+        raise HTTPException(status_code=404, detail="Status page not found")
+    return org
+
+
+async def _daily_buckets(
+    db: AsyncSession, org_id: int, monitor_ids: list[int]
+) -> dict[int, list[StatusDailyBucket]]:
+    """90 daily buckets per monitor, oldest first, always exactly 90 entries.
+
+    Days without checks are emitted as ``status="none"`` so the frontend can
+    render a fixed-width strip. Worst-of-day aggregation: down > degraded > up.
+    """
+    today = datetime.now(UTC).date()
+    cutoff = datetime.combine(today - timedelta(days=DAILY_BUCKET_DAYS - 1), datetime.min.time()).replace(tzinfo=UTC)
+
+    per_monitor: dict[int, dict[str, dict[str, int]]] = {}
+    if monitor_ids:
+        rows = (
+            await db.execute(
+                select(
+                    CheckResult.monitor_id,
+                    func.date(CheckResult.checked_at),
+                    CheckResult.status,
+                    func.count(),
+                )
+                .where(
+                    CheckResult.monitor_id.in_(monitor_ids),
+                    CheckResult.checked_at >= cutoff,
+                )
+                .group_by(
+                    CheckResult.monitor_id,
+                    func.date(CheckResult.checked_at),
+                    CheckResult.status,
+                )
+            )
+        ).unique().all()
+        for monitor_id, day, status_, count in rows:
+            # SQLite returns 'YYYY-MM-DD' strings; Postgres returns date objects.
+            per_monitor.setdefault(monitor_id, {}).setdefault(str(day), {})[status_] = count
+
+    out: dict[int, list[StatusDailyBucket]] = {}
+    for monitor_id in monitor_ids:
+        by_day = per_monitor.get(monitor_id, {})
+        buckets: list[StatusDailyBucket] = []
+        for i in range(DAILY_BUCKET_DAYS - 1, -1, -1):
+            day = today - timedelta(days=i)
+            counts = by_day.get(str(day), {})
+            checks = sum(counts.values())
+            if checks:
+                worst = max(counts, key=lambda s: _WORST_RANK.get(s, 0))
+            else:
+                worst = "none"
+            buckets.append(
+                StatusDailyBucket(
+                    date=str(day),
+                    status=worst,
+                    checks=checks,
+                    downs=counts.get("down", 0),
+                )
+            )
+        out[monitor_id] = buckets
+    return out
+
+
+# --- Public status page ----------------------------------------------------------
 @router.get("/{slug}", response_model=StatusPageResponse)
 async def public_status_page(
     slug: str, db: AsyncSession = Depends(get_db)
 ) -> StatusPageResponse:
-    org = await db.scalar(select(Organization).where(Organization.slug == slug))
-    if org is None:
-        raise HTTPException(status_code=404, detail="Status page not found")
+    org = await _get_org(db, slug)
 
     monitors = (
         await db.scalars(
@@ -44,6 +140,8 @@ async def public_status_page(
     totals: dict[int, dict[str, int]] = {}
     for monitor_id, status_, count in uptime_rows:
         totals.setdefault(monitor_id, {})[status_] = count
+
+    buckets = await _daily_buckets(db, org.id, [m.id for m in monitors])
 
     recent = (
         await db.execute(
@@ -128,6 +226,7 @@ async def public_status_page(
                     if m.id in totals and sum(totals[m.id].values())
                     else None
                 ),
+                daily_buckets=buckets.get(m.id, []),
             )
             for m in monitors
         ],
@@ -152,4 +251,173 @@ async def public_status_page(
             for inc, name in incident_rows
             if inc.status == "resolved"
         ],
+        brand_color=org.brand_color,
+        logo_url=org.logo_url,
+        announcement_banner=org.announcement_banner,
+    )
+
+
+# --- Subscriptions (public, rate-limited in RateLimitMiddleware) -----------------
+@router.post(
+    "/{slug}/subscribe",
+    response_model=SubscribeResponse,
+    status_code=201,
+)
+async def subscribe(
+    slug: str,
+    body: SubscribeRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> SubscribeResponse:
+    org = await _get_org(db, slug)
+    email = body.email.lower()
+
+    existing = await db.scalar(
+        select(StatusSubscriber).where(
+            StatusSubscriber.org_id == org.id,
+            StatusSubscriber.email == email,
+        )
+    )
+    if existing is not None:
+        if existing.is_active:
+            response.status_code = 200
+            return SubscribeResponse(
+                status="already_subscribed",
+                message="This email is already subscribed to status updates.",
+            )
+        # Reactivate a previous subscription (keeps the original token).
+        existing.is_active = True
+        await db.commit()
+        return SubscribeResponse(
+            status="subscribed",
+            message="Subscribed — you'll be emailed when incidents open or resolve.",
+        )
+
+    db.add(
+        StatusSubscriber(
+            org_id=org.id,
+            email=email,
+            unsubscribe_token=secrets.token_urlsafe(32),
+        )
+    )
+    await db.commit()
+    return SubscribeResponse(
+        status="subscribed",
+        message="Subscribed — you'll be emailed when incidents open or resolve.",
+    )
+
+
+@router.get("/{slug}/unsubscribe", response_model=UnsubscribeResponse)
+async def unsubscribe(
+    slug: str, token: str, db: AsyncSession = Depends(get_db)
+) -> UnsubscribeResponse:
+    org = await _get_org(db, slug)
+    sub = await db.scalar(
+        select(StatusSubscriber).where(
+            StatusSubscriber.org_id == org.id,
+            StatusSubscriber.unsubscribe_token == token,
+        )
+    )
+    if sub is None:
+        raise HTTPException(status_code=404, detail="Invalid unsubscribe token")
+    if sub.is_active:
+        sub.is_active = False
+        await db.commit()
+    return UnsubscribeResponse(
+        status="unsubscribed",
+        message="You have been unsubscribed from status updates.",
+    )
+
+
+# --- SVG uptime badge --------------------------------------------------------------
+def _badge_svg(message: str, color: str) -> str:
+    """Render a crisp shields.io-style two-segment badge as SVG."""
+    # ~6.6px per Verdana 11px character + 20px total horizontal padding.
+    label_w = round(len(_BADGE_LABEL) * 6.6) + 20
+    msg_w = round(len(message) * 6.6) + 20
+    total_w = label_w + msg_w
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" '
+        f'role="img" aria-label="{xml_escape(_BADGE_LABEL)}: {xml_escape(message)}">'
+        f'<linearGradient id="b" x2="0" y2="100%">'
+        f'<stop offset="0" stop-color="#ffffff" stop-opacity=".1"/>'
+        f'<stop offset="1" stop-opacity=".1"/>'
+        f'</linearGradient>'
+        f'<clipPath id="c"><rect width="{total_w}" height="20" rx="3" fill="#fff"/></clipPath>'
+        f'<g clip-path="url(#c)">'
+        f'<rect width="{total_w}" height="20" fill="{_BADGE_LEFT}"/>'
+        f'<rect x="{label_w}" width="{msg_w}" height="20" fill="{color}"/>'
+        f'<rect width="{total_w}" height="20" fill="url(#b)"/>'
+        f'</g>'
+        f'<g fill="#fff" text-anchor="middle" '
+        f'font-family="Verdana,DejaVu Sans,sans-serif" font-size="11">'
+        f'<text x="{label_w // 2}" y="14" textLength="{len(_BADGE_LABEL) * 6.6}" '
+        f'lengthAdjust="spacingAndGlyphs">{xml_escape(_BADGE_LABEL)}</text>'
+        f'<text x="{label_w + msg_w // 2}" y="14" '
+        f'textLength="{len(message) * 6.6}" lengthAdjust="spacingAndGlyphs">'
+        f'{xml_escape(message)}</text>'
+        f'</g></svg>'
+    )
+
+
+@router.get("/{slug}/badge.svg", include_in_schema=False)
+async def status_badge(slug: str, db: AsyncSession = Depends(get_db)) -> Response:
+    org = await _get_org(db, slug)
+
+    monitors = (
+        await db.scalars(select(Monitor).where(Monitor.org_id == org.id))
+    ).all()
+    if not monitors:
+        return Response(
+            content=_badge_svg("No Data", _BADGE_GRAY),
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "max-age=60"},
+        )
+
+    severities = set(
+        (
+            await db.scalars(
+                select(Incident.severity).where(
+                    Incident.org_id == org.id, Incident.status != "resolved"
+                )
+            )
+        ).all()
+    )
+    if severities & {"critical", "major"}:
+        message, color = "Major Outage", _BADGE_BAD
+    elif severities:
+        message, color = "Degraded", _BADGE_WARN
+    elif any(m.last_status == "degraded" for m in monitors):
+        message, color = "Degraded", _BADGE_WARN
+    elif any(m.last_status == "down" for m in monitors):
+        message, color = "Major Outage", _BADGE_BAD
+    else:
+        # Org-wide 24h uptime across every monitor.
+        since = datetime.now(UTC) - timedelta(hours=24)
+        row = (
+            await db.execute(
+                select(
+                    func.sum(
+                        case(
+                            (CheckResult.status.in_(("up", "degraded")), 1),
+                            else_=0,
+                        )
+                    ),
+                    func.count(),
+                )
+                .join(Monitor, Monitor.id == CheckResult.monitor_id)
+                .where(Monitor.org_id == org.id, CheckResult.checked_at >= since)
+            )
+        ).one()
+        good, total = row[0] or 0, row[1] or 0
+        if total:
+            pct = round(100.0 * good / total, 2)
+            message, color = f"{pct}% uptime", _BADGE_OK
+        else:
+            message, color = "No Data", _BADGE_GRAY
+
+    return Response(
+        content=_badge_svg(message, color),
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "max-age=60"},
     )

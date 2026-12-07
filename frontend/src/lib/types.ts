@@ -12,6 +12,10 @@ export interface Organization {
   slug: string;
   plan: "free" | "pro" | "enterprise";
   max_monitors: number;
+  // V3.3: public status page branding.
+  brand_color: string | null;
+  logo_url: string | null;
+  announcement_banner: string | null;
   created_at: string;
 }
 
@@ -207,6 +211,13 @@ export interface WebhookTestResult {
   error: string | null;
 }
 
+export interface StatusDailyBucket {
+  date: string; // YYYY-MM-DD
+  status: "up" | "degraded" | "down" | "none";
+  checks: number;
+  downs: number;
+}
+
 export interface StatusMonitor {
   id: number;
   name: string;
@@ -214,6 +225,8 @@ export interface StatusMonitor {
   last_status: string | null;
   last_checked_at: string | null;
   uptime_percent_24h: number | null;
+  // V3.3: 90 daily buckets, oldest first, always 90 entries ending today.
+  daily_buckets: StatusDailyBucket[];
 }
 
 export interface StatusCheck {
@@ -252,4 +265,18 @@ export interface StatusPage {
   recent_checks: StatusCheck[];
   open_incidents: StatusIncident[];
   recently_resolved_incidents: StatusIncident[];
+  // V3.3: org branding for the page chrome.
+  brand_color: string | null;
+  logo_url: string | null;
+  announcement_banner: string | null;
+}
+
+export interface SubscribeResponse {
+  status: "subscribed" | "already_subscribed";
+  message: string;
+}
+
+export interface UnsubscribeResponse {
+  status: string;
+  message: string;
 }

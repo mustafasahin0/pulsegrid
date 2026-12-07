@@ -32,6 +32,14 @@ class Organization(Base):
     max_monitors: Mapped[int] = mapped_column(
         Integer, default=3, server_default="3"
     )
+    # V3.3: public status page branding (rendered by /status/{slug} & badge).
+    brand_color: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, default="#10b981", server_default="#10b981"
+    )
+    logo_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    announcement_banner: Mapped[str | None] = mapped_column(
+        String(280), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -40,6 +48,9 @@ class Organization(Base):
         back_populates="organization", cascade="all, delete-orphan"
     )
     monitors: Mapped[list["Monitor"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan"
+    )
+    status_subscribers: Mapped[list["StatusSubscriber"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"
     )
 
@@ -333,3 +344,32 @@ class MaintenanceWindow(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class StatusSubscriber(Base):
+    """Email subscriber to an org's public status page (V3.3).
+
+    Anyone can subscribe without an account; ``unsubscribe_token`` is the
+    one-way secret carried in the unsubscribe link of incident emails.
+    Unsubscribing deactivates the row (``is_active = False``) rather than
+    deleting it, so re-subscribing keeps the same token.
+    """
+
+    __tablename__ = "status_subscribers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    unsubscribe_token: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    organization: Mapped["Organization"] = relationship(back_populates="status_subscribers")

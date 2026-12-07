@@ -39,6 +39,7 @@ async def get_current_organization(
 async def update_current_organization(
     body: OrgUpdateRequest,
     org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
     _writer: None = Depends(WriterRole),
 ) -> Organization:
     if body.name is not None:
@@ -47,6 +48,17 @@ async def update_current_organization(
         org.plan = body.plan
     if body.max_monitors is not None:
         org.max_monitors = body.max_monitors
+    # V3.3: status page branding. Empty string clears a field to NULL.
+    if "brand_color" in body.model_fields_set:
+        bc = (body.brand_color or "").strip()
+        org.brand_color = (
+            (bc if bc.startswith("#") else f"#{bc}") if bc else None
+        )
+    if "logo_url" in body.model_fields_set:
+        org.logo_url = (body.logo_url or "").strip() or None
+    if "announcement_banner" in body.model_fields_set:
+        org.announcement_banner = (body.announcement_banner or "").strip() or None
+    await db.commit()
     return org
 
 

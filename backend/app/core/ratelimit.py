@@ -23,6 +23,11 @@ from app.core.config import settings
 #: Only these paths are rate limited (login, register, refresh, accept-invite…).
 AUTH_PATH_PREFIX = "/api/v1/auth"
 
+#: V3.3: public status-page subscription endpoints are rate limited per IP.
+#: The status page itself and the badge SVG stay unlimited (they are polled).
+STATUS_PATH_PREFIX = "/api/v1/status"
+STATUS_RATE_LIMITED_ACTIONS = frozenset({"subscribe", "unsubscribe"})
+
 
 class RateLimiter(Protocol):
     """Counter backend interface."""
@@ -135,8 +140,23 @@ def _client_ip(scope: dict) -> str:
     return "unknown"
 
 
+def _rate_limit_key(scope: dict) -> str | None:
+    """Return the per-IP counter key for rate-limited paths, else None."""
+    path = scope.get("path", "")
+    if path.startswith(AUTH_PATH_PREFIX):
+        return f"auth:{_client_ip(scope)}"
+    if path.startswith(STATUS_PATH_PREFIX):
+        # scope["path"] excludes the query string; only the final segment
+        # matters (subscribe / unsubscribe), so badge.svg & the page stay open.
+        action = path.rstrip("/").rsplit("/", 1)[-1]
+        if action in STATUS_RATE_LIMITED_ACTIONS:
+            return f"status:{_client_ip(scope)}"
+    return None
+
+
 class RateLimitMiddleware:
-    """Pure-ASGI middleware rate limiting ``/api/v1/auth/*`` per client IP.
+    """Pure-ASGI middleware rate limiting ``/api/v1/auth/*`` (and the
+    public status subscribe/unsubscribe endpoints) per client IP.
 
     Returns ``429 Too Many Requests`` with a ``Retry-After`` header once the
     window limit is exceeded. Any error from the counter backend fails open.
@@ -146,16 +166,13 @@ class RateLimitMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or not scope.get("path", "").startswith(
-            AUTH_PATH_PREFIX
-        ):
+        key = _rate_limit_key(scope) if scope["type"] == "http" else None
+        if key is None:
             await self.app(scope, receive, send)
             return
 
         try:
-            allowed, retry_after = await get_rate_limiter().hit(
-                f"auth:{_client_ip(scope)}"
-            )
+            allowed, retry_after = await get_rate_limiter().hit(key)
         except Exception:  # noqa: BLE001 — fail open on backend errors
             allowed, retry_after = True, 0
 

@@ -22,6 +22,7 @@ import type {
   Organization,
   OrgInvite,
   StatusPage,
+  SubscribeResponse,
   TokenPair,
   WebhookEndpoint,
   WebhookTestResult,
@@ -136,6 +137,9 @@ export const api = {
     name?: string;
     plan?: "free" | "pro" | "enterprise";
     max_monitors?: number;
+    brand_color?: string | null;
+    logo_url?: string | null;
+    announcement_banner?: string | null;
   }) =>
     request<Organization>("/orgs/current", {
       method: "PATCH",
@@ -312,4 +316,9 @@ export const api = {
 
   // Public status page (no auth)
   statusPage: (slug: string) => request<StatusPage>(`/status/${slug}`),
+  subscribeStatus: (slug: string, email: string) =>
+    request<SubscribeResponse>(`/status/${slug}/subscribe`, {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
 };

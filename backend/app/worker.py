@@ -37,6 +37,8 @@ from app.models import (
     IncidentUpdate,
     MaintenanceWindow,
     Monitor,
+    Organization,
+    StatusSubscriber,
     WebhookEndpoint,
 )
 
@@ -735,10 +737,39 @@ def _alert_subject_and_body(
     return subject, body
 
 
-async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
-    """Deliver incident open/resolve events to the org's active alert channels.
+async def _notify_status_subscribers(
+    db, org_id: int, relevant: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """Email active public status-page subscribers about incident events (V3.3).
 
-    Best-effort: any channel failure is logged and skipped, never raised.
+    One email per event addressed to every active subscriber of the org;
+    uses the same SMTP plumbing (with log-only dev fallback) as email
+    alert channels. Best-effort — failures are logged, never raised.
+    """
+    subscribers = (
+        await db.scalars(
+            select(StatusSubscriber).where(
+                StatusSubscriber.org_id == org_id,
+                StatusSubscriber.is_active.is_(True),
+            )
+        )
+    ).all()
+    if not subscribers:
+        return
+    emails = sorted({s.email for s in subscribers})
+    org = await db.get(Organization, org_id)
+    suffix = f"\n\nView the status page: /status/{org.slug}" if org else ""
+    for event_name, payload in relevant:
+        subject, body = _alert_subject_and_body(event_name, payload)
+        await send_email_alert(emails, subject, body + suffix)
+
+
+async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
+    """Deliver incident open/resolve events to the org's active alert channels
+    and public status-page subscribers (V3.3).
+
+    Best-effort: any channel/subscriber failure is logged and skipped, never
+    raised.
     """
     try:
         relevant = [
@@ -748,6 +779,12 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
         ]
         if not relevant:
             return
+        try:
+            await _notify_status_subscribers(db, org_id, relevant)
+        except Exception as exc:  # noqa: BLE001 — subscribers never block alerts
+            logger.warning(
+                "status subscriber notify error (org %s): %s", org_id, exc
+            )
         channels = (
             await db.scalars(
                 select(AlertChannel).where(

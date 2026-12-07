@@ -11,6 +11,7 @@ from app.models.models import (
     Monitor,
     Organization,
     OrgInvite,
+    StatusSubscriber,
     User,
     WebhookEndpoint,
 )
@@ -27,6 +28,7 @@ __all__ = [
     "Monitor",
     "OrgInvite",
     "Organization",
+    "StatusSubscriber",
     "User",
     "WebhookEndpoint",
 ]
