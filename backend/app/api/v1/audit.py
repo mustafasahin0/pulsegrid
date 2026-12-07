@@ -59,6 +59,7 @@ AUDIT_ACTIONS = (
     "silence.update",
     "silence.expire",
     "silence.delete",
+    "status_subscriber.delete",
 )
 
 

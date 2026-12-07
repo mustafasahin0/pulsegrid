@@ -1,0 +1,439 @@
+"""V6.3 tests: status page subscribers & incident broadcasts.
+
+Covers:
+- Public channel-aware subscribe (email + webhook): 201/200 already,
+  reactivation keeps the token, validation 422s, unknown slug 404
+- New token-path unsubscribe (POST /public/status/{slug}/unsubscribe/{token})
+  plus the legacy V3.3 email endpoint still working on the evolved table
+- Auth: subscriber list (never leaks the unsubscribe token), org isolation,
+  delete (204 + audit row, 404 cross-org/unknown, notifications cascade)
+- Broadcast fan-out: incident open queues one row per active subscriber
+  (email rows stamped sent/failed by delivery, webhook rows stay queued),
+  public incident updates fan out, private updates and resolved events don't,
+  inactive subscribers get nothing
+- Rate limiting covers the new public paths (and spares everything else)
+"""
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app import worker
+from app.core import ratelimit
+from app.core.database import AsyncSessionLocal
+from app.main import app
+from app.models import AuditLog, Incident, StatusSubscriber, SubscriberNotification
+from tests.conftest import REGISTER_PAYLOAD
+
+SUBSCRIBE_URL = "/api/v1/public/status/test-org/subscribe"
+UNSUBSCRIBE_URL = "/api/v1/public/status/test-org/unsubscribe"
+
+
+# --- Helpers ---------------------------------------------------------------------
+async def _subscribe(client, endpoint, channel=None):
+    body = {"endpoint": endpoint}
+    if channel is not None:
+        body["channel"] = channel
+    return await client.post(SUBSCRIBE_URL, json=body)
+
+
+async def _register_org(client):
+    """Create the 'test-org' tenant on an unauthenticated client (public
+    subscribe/unsubscribe need the slug to exist, but no auth header)."""
+    resp = await client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
+    assert resp.status_code == 201
+
+
+async def _get_subscriber(endpoint: str):
+    async with AsyncSessionLocal() as db:
+        return await db.scalar(
+            select(StatusSubscriber).where(StatusSubscriber.endpoint == endpoint)
+        )
+
+
+async def _create_monitor(client, name="Website", url="https://example.com"):
+    resp = await client.post("/api/v1/monitors", json={"name": name, "url": url})
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+async def _create_incident(client, monitor_id, title="DB down"):
+    resp = await client.post(
+        "/api/v1/incidents",
+        json={"monitor_id": monitor_id, "title": title, "severity": "major"},
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+async def _notifications():
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.scalars(select(SubscriberNotification).order_by(SubscriberNotification.id))
+        ).all()
+        return [(r.subscriber_id, r.incident_id, r.status) for r in rows]
+
+
+# --- Public subscribe -------------------------------------------------------------
+async def test_public_subscribe_email_and_webhook(client):
+    await _register_org(client)
+
+    # Unknown slug -> 404.
+    resp = await client.post(
+        "/api/v1/public/status/nope/subscribe",
+        json={"channel": "email", "endpoint": "sub@test.io"},
+    )
+    assert resp.status_code == 404
+
+    # Validation: bad email, scheme-less webhook, blank endpoint -> 422.
+    for body in (
+        {"channel": "email", "endpoint": "not-an-email"},
+        {"channel": "webhook", "endpoint": "hooks.test.io/x"},
+        {"channel": "webhook", "endpoint": "   "},
+        {"channel": "sms", "endpoint": "+15551234567"},
+    ):
+        resp = await client.post(SUBSCRIBE_URL, json=body)
+        assert resp.status_code == 422, body
+
+    # Email subscribe -> 201, endpoint lowercased, channel 'email'.
+    resp = await _subscribe(client, " Sub@Test.io ")
+    assert resp.status_code == 201
+    assert resp.json()["status"] == "subscribed"
+    sub = await _get_subscriber("sub@test.io")
+    assert sub is not None
+    assert sub.channel == "email"
+    assert sub.is_active is True
+    assert sub.unsubscribe_token
+
+    # Channel defaults to email when omitted.
+    resp = await client.post(SUBSCRIBE_URL, json={"endpoint": "ops@test.io"})
+    assert resp.status_code == 201
+    assert (await _get_subscriber("ops@test.io")).channel == "email"
+
+    # Duplicate -> 200 already_subscribed (no second row).
+    resp = await _subscribe(client, "sub@test.io")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "already_subscribed"
+
+    # Webhook subscribe -> 201 on the same org.
+    resp = await _subscribe(client, "https://hooks.test.io/pulse", channel="webhook")
+    assert resp.status_code == 201
+    wh = await _get_subscriber("https://hooks.test.io/pulse")
+    assert wh is not None
+    assert wh.channel == "webhook"
+
+    # A URL is not a valid email endpoint (channel validation holds).
+    resp = await _subscribe(client, "https://hooks.test.io/pulse", channel="email")
+    assert resp.status_code == 422
+
+    # Duplicate webhook subscribe -> 200 already_subscribed.
+    resp = await _subscribe(client, "https://hooks.test.io/pulse", channel="webhook")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "already_subscribed"
+
+
+async def test_public_subscribe_reactivates_with_same_token(client):
+    await _register_org(client)
+    resp = await _subscribe(client, "again@test.io")
+    assert resp.status_code == 201
+    token = (await _get_subscriber("again@test.io")).unsubscribe_token
+
+    resp = await client.post(UNSUBSCRIBE_URL + f"/{token}")
+    assert resp.status_code == 200
+
+    # Re-subscribe reactivates the same row, keeps the token, status 201.
+    resp = await _subscribe(client, "again@test.io")
+    assert resp.status_code == 201
+    sub = await _get_subscriber("again@test.io")
+    assert sub.is_active is True
+    assert sub.unsubscribe_token == token
+
+    # Already active -> 200.
+    resp = await _subscribe(client, "again@test.io")
+    assert resp.status_code == 200
+
+
+# --- Unsubscribe -------------------------------------------------------------------
+async def test_public_unsubscribe_token_path(client):
+    await _register_org(client)
+    await _subscribe(client, "bye@test.io")
+    token = (await _get_subscriber("bye@test.io")).unsubscribe_token
+
+    # Unknown token -> 404.
+    resp = await client.post(UNSUBSCRIBE_URL + "/bogus")
+    assert resp.status_code == 404
+
+    resp = await client.post(UNSUBSCRIBE_URL + f"/{token}")
+    assert resp.status_code == 200
+    assert (await _get_subscriber("bye@test.io")).is_active is False
+
+    # Idempotent.
+    resp = await client.post(UNSUBSCRIBE_URL + f"/{token}")
+    assert resp.status_code == 200
+
+
+async def test_legacy_email_endpoint_still_works(auth_client):
+    """The V3.3 email-only endpoint writes channel='email' rows and its
+    tokens work on the new path-based unsubscribe too."""
+    resp = await auth_client.post(
+        "/api/v1/status/test-org/subscribe", json={"email": "Old@test.io"}
+    )
+    assert resp.status_code == 201
+    sub = await _get_subscriber("old@test.io")
+    assert sub is not None
+    assert sub.channel == "email"
+
+    # New POST unsubscribe path honours the legacy row's token.
+    resp = await auth_client.post(
+        f"/api/v1/public/status/test-org/unsubscribe/{sub.unsubscribe_token}"
+    )
+    assert resp.status_code == 200
+    assert (await _get_subscriber("old@test.io")).is_active is False
+
+    # The legacy GET unsubscribe keeps working as well.
+    await auth_client.post(
+        "/api/v1/status/test-org/subscribe", json={"email": "legacy2@test.io"}
+    )
+    sub2 = await _get_subscriber("legacy2@test.io")
+    resp = await auth_client.get(
+        "/api/v1/status/test-org/unsubscribe", params={"token": sub2.unsubscribe_token}
+    )
+    assert resp.status_code == 200
+    assert (await _get_subscriber("legacy2@test.io")).is_active is False
+
+
+# --- Auth: list / delete -------------------------------------------------------------
+async def test_subscriber_list_never_leaks_tokens(auth_client):
+    # Unauthenticated -> 401.
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as anon:
+        assert (await anon.get("/api/v1/status-subscribers")).status_code == 401
+
+    await _subscribe(auth_client, "listed@test.io")
+    await _subscribe(auth_client, "https://hooks.test.io/l", channel="webhook")
+
+    resp = await auth_client.get("/api/v1/status-subscribers")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body) == 2
+    for row in body:
+        assert set(row) == {"id", "org_id", "channel", "endpoint", "is_active", "created_at"}
+    assert {row["channel"] for row in body} == {"email", "webhook"}
+
+
+async def test_subscriber_delete_org_isolation_and_audit(auth_client):
+    await _subscribe(auth_client, "mine@test.io")
+
+    # A second org subscribes to its own status page.
+    other_payload = dict(REGISTER_PAYLOAD, email="other@test.io", org_name="Other Org")
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as other:
+        resp = await other.post("/api/v1/auth/register", json=other_payload)
+        assert resp.status_code == 201
+        token = resp.json()["access_token"]
+        other.headers["Authorization"] = f"Bearer {token}"
+        resp = await other.post(
+            "/api/v1/public/status/other-org/subscribe",
+            json={"channel": "email", "endpoint": "theirs@test.io"},
+        )
+        assert resp.status_code == 201
+        their_sub = await _get_subscriber("theirs@test.io")
+        their_id = their_sub.id
+
+    # Owner sees only their own org's subscribers.
+    body = (await auth_client.get("/api/v1/status-subscribers")).json()
+    assert [row["endpoint"] for row in body] == ["mine@test.io"]
+    mine_id = body[0]["id"]
+
+    # Cross-org and unknown ids -> 404.
+    assert (
+        await auth_client.delete(f"/api/v1/status-subscribers/{their_id}")
+    ).status_code == 404
+    assert (
+        await auth_client.delete("/api/v1/status-subscribers/999999")
+    ).status_code == 404
+
+    # Delete own -> 204, gone from the list, audited.
+    assert (
+        await auth_client.delete(f"/api/v1/status-subscribers/{mine_id}")
+    ).status_code == 204
+    body = (await auth_client.get("/api/v1/status-subscribers")).json()
+    assert body == []
+    async with AsyncSessionLocal() as db:
+        audit = await db.scalar(
+            select(AuditLog).where(AuditLog.action == "status_subscriber.delete")
+        )
+        assert audit is not None
+        assert audit.resource_type == "status_subscriber"
+        assert audit.resource_id == str(mine_id)
+
+
+async def test_delete_subscriber_removes_notifications(auth_client):
+    await _subscribe(auth_client, "cascade@test.io")
+    sub = await _get_subscriber("cascade@test.io")
+
+    # Seed an incident + a queued broadcast row for the subscriber directly.
+    async with AsyncSessionLocal() as db:
+        incident = Incident(org_id=sub.org_id, title="Seed outage", severity="major")
+        db.add(incident)
+        await db.commit()
+        db.add(
+            SubscriberNotification(subscriber_id=sub.id, incident_id=incident.id)
+        )
+        await db.commit()
+
+    listed = (await auth_client.get("/api/v1/status-subscribers")).json()
+    assert (
+        await auth_client.delete(f"/api/v1/status-subscribers/{listed[0]['id']}")
+    ).status_code == 204
+
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.scalars(select(SubscriberNotification))
+        ).all()
+        assert rows == []
+
+
+# --- Fan-out -------------------------------------------------------------------------
+async def test_incident_open_fans_out_to_subscribers(auth_client, monkeypatch):
+    sent: list[tuple[list[str], str]] = []
+
+    async def fake_send(to_addrs, subject, body):
+        sent.append((list(to_addrs), subject))
+        return True
+
+    monkeypatch.setattr(worker, "send_email_alert", fake_send)
+
+    await _subscribe(auth_client, "ops@test.io")
+    await _subscribe(auth_client, "https://hooks.test.io/p", channel="webhook")
+    mon = await _create_monitor(auth_client)
+    inc = await _create_incident(auth_client, mon["id"])
+
+    # One queued row per active subscriber; email stamped 'sent' after
+    # delivery, webhook rows stay 'queued' (HTTP delivery is a later milestone).
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                select(
+                    SubscriberNotification,
+                    StatusSubscriber.endpoint,
+                    StatusSubscriber.channel,
+                ).join(
+                    StatusSubscriber,
+                    SubscriberNotification.subscriber_id == StatusSubscriber.id,
+                )
+            )
+        ).all()
+    assert len(rows) == 2
+    assert all(n.incident_id == inc["id"] for n, _, _ in rows)
+    statuses = {endpoint: n.status for n, endpoint, _ in rows}
+    assert statuses == {"ops@test.io": "sent", "https://hooks.test.io/p": "queued"}
+    channels = {channel for _, _, channel in rows}
+    assert channels == {"email", "webhook"}
+    assert any("OPENED" in s and "DB down" in s for _, s in sent)
+
+    # The dashboard log shows both rows with joined context.
+    resp = await auth_client.get("/api/v1/status-subscribers/notifications")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body) == 2
+    for row in body:
+        assert row["incident_id"] == inc["id"]
+        assert row["incident_title"] == "DB down"
+    assert {row["channel"] for row in body} == {"email", "webhook"}
+
+    # Resolving does NOT fan out again (rows are only queued on open).
+    resp = await auth_client.patch(
+        f"/api/v1/incidents/{inc['id']}", json={"status": "resolved"}
+    )
+    assert resp.status_code == 200
+    assert len(await _notifications()) == 2
+
+
+async def test_fan_out_marks_failed_when_email_fails(auth_client, monkeypatch):
+    async def fail_send(to_addrs, subject, body):
+        return False
+
+    monkeypatch.setattr(worker, "send_email_alert", fail_send)
+
+    await _subscribe(auth_client, "ops@test.io")
+    mon = await _create_monitor(auth_client)
+    await _create_incident(auth_client, mon["id"])
+
+    rows = await _notifications()
+    assert len(rows) == 1
+    assert rows[0][2] == "failed"
+
+
+async def test_fan_out_skips_inactive_subscribers(auth_client, monkeypatch):
+    async def never_send(to_addrs, subject, body):
+        raise AssertionError("no email should go out with no active subscribers")
+
+    monkeypatch.setattr(worker, "send_email_alert", never_send)
+
+    await _subscribe(auth_client, "gone@test.io")
+    sub = await _get_subscriber("gone@test.io")
+    resp = await auth_client.post(
+        f"/api/v1/public/status/test-org/unsubscribe/{sub.unsubscribe_token}"
+    )
+    assert resp.status_code == 200
+
+    mon = await _create_monitor(auth_client)
+    await _create_incident(auth_client, mon["id"])
+    assert await _notifications() == []
+
+
+async def _true_send(to_addrs, subject, body):
+    return True
+
+
+async def test_public_update_fans_out_private_does_not(auth_client, monkeypatch):
+    monkeypatch.setattr(worker, "send_email_alert", _true_send)
+
+    await _subscribe(auth_client, "ops@test.io")
+    mon = await _create_monitor(auth_client)
+    inc = await _create_incident(auth_client, mon["id"])
+    assert len(await _notifications()) == 1  # from the open
+
+    # Public update -> one more row for the same incident.
+    resp = await auth_client.post(
+        f"/api/v1/incidents/{inc['id']}/updates",
+        json={"message": "Still down", "is_public": True},
+    )
+    assert resp.status_code == 201
+    rows = await _notifications()
+    assert len(rows) == 2
+    assert all(row[1] == inc["id"] for row in rows)
+
+    # Private update -> no new rows.
+    resp = await auth_client.post(
+        f"/api/v1/incidents/{inc['id']}/updates",
+        json={"message": "internal note", "is_public": False},
+    )
+    assert resp.status_code == 201
+    assert len(await _notifications()) == 2
+
+
+# --- Rate limiting --------------------------------------------------------------------
+async def test_public_status_endpoints_rate_limited(monkeypatch, client):
+    monkeypatch.setattr(
+        ratelimit, "_limiter", ratelimit.InMemoryRateLimiter(limit=2, window_seconds=60)
+    )
+    # Reads under the public prefix stay unlimited.
+    for _ in range(4):
+        assert (
+            await client.get("/api/v1/public/status/test-org/page-data")
+        ).status_code == 404
+
+    # Subscribe is limited: third hit in the window -> 429.
+    codes = [(await _subscribe(client, "x@y.io")).status_code for _ in range(3)]
+    assert codes == [404, 404, 429]
+
+    # Unsubscribe (token in the path) shares the same counter bucket.
+    monkeypatch.setattr(
+        ratelimit, "_limiter", ratelimit.InMemoryRateLimiter(limit=2, window_seconds=60)
+    )
+    codes = [
+        (await client.post(f"{UNSUBSCRIBE_URL}/tok")).status_code for _ in range(3)
+    ]
+    assert codes == [404, 404, 429]

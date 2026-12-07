@@ -357,6 +357,11 @@ class Incident(Base):
         back_populates="incident", cascade="all, delete-orphan",
         order_by="IncidentUpdate.created_at",
     )
+    # V6.3: broadcast log rows die with the incident (mirrors the DB-level
+    # ON DELETE CASCADE — matters for SQLite tests, which don't enforce FKs).
+    notifications: Mapped[list["SubscriberNotification"]] = relationship(
+        back_populates="incident", cascade="all, delete-orphan"
+    )
 
 
 class IncidentUpdate(Base):
@@ -674,12 +679,15 @@ class MaintenanceWindow(Base):
 
 
 class StatusSubscriber(Base):
-    """Email subscriber to an org's public status page (V3.3).
+    """Channel subscriber to an org's public status page (V3.3, evolved V6.3).
 
     Anyone can subscribe without an account; ``unsubscribe_token`` is the
     one-way secret carried in the unsubscribe link of incident emails.
     Unsubscribing deactivates the row (``is_active = False``) rather than
-    deleting it, so re-subscribing keeps the same token.
+    deleting it, so re-subscribing keeps the same token. V6.3 adds
+    ``channel`` ('email' | 'webhook') and renames ``email`` to ``endpoint``
+    so webhook subscribers share the same table; legacy email rows keep
+    their address untouched.
     """
 
     __tablename__ = "status_subscribers"
@@ -688,7 +696,10 @@ class StatusSubscriber(Base):
     org_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
-    email: Mapped[str] = mapped_column(String(255), index=True)
+    channel: Mapped[str] = mapped_column(
+        String(16), default="email", server_default="email"
+    )
+    endpoint: Mapped[str] = mapped_column(String(500), index=True)
     unsubscribe_token: Mapped[str] = mapped_column(
         String(64), unique=True, index=True
     )
@@ -700,6 +711,38 @@ class StatusSubscriber(Base):
     )
 
     organization: Mapped["Organization"] = relationship(back_populates="status_subscribers")
+    notifications: Mapped[list["SubscriberNotification"]] = relationship(
+        back_populates="subscriber", cascade="all, delete-orphan"
+    )
+
+
+class SubscriberNotification(Base):
+    """One queued incident broadcast per (subscriber, incident) (V6.3).
+
+    Rows are fanned out when a public incident opens or a public incident
+    update is posted. ``status`` tracks delivery: 'queued' until the worker
+    processes it, then 'sent' or 'failed'. Webhook delivery is not yet
+    implemented, so webhook rows stay 'queued' for now.
+    """
+
+    __tablename__ = "subscriber_notifications"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subscriber_id: Mapped[int] = mapped_column(
+        ForeignKey("status_subscribers.id", ondelete="CASCADE"), index=True
+    )
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), default="queued", server_default="queued"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    subscriber: Mapped["StatusSubscriber"] = relationship(back_populates="notifications")
+    incident: Mapped["Incident"] = relationship(back_populates="notifications")
 
 
 class AuditLog(Base):

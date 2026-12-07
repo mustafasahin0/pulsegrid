@@ -312,7 +312,8 @@ async def subscribe(
     existing = await db.scalar(
         select(StatusSubscriber).where(
             StatusSubscriber.org_id == org.id,
-            StatusSubscriber.email == email,
+            StatusSubscriber.channel == "email",
+            StatusSubscriber.endpoint == email,
         )
     )
     if existing is not None:
@@ -333,7 +334,8 @@ async def subscribe(
     db.add(
         StatusSubscriber(
             org_id=org.id,
-            email=email,
+            channel="email",
+            endpoint=email,
             unsubscribe_token=secrets.token_urlsafe(32),
         )
     )

@@ -19,6 +19,7 @@ from app.api.v1 import (
     silences,
     slos,
     status,
+    status_subscribers,
     webhooks,
     workflows,
 )
@@ -42,5 +43,7 @@ api_router.include_router(slos.router)
 api_router.include_router(oncall.router)
 api_router.include_router(silences.router)
 api_router.include_router(status.router)
+api_router.include_router(status_subscribers.router)
+api_router.include_router(status_subscribers.public_router)
 api_router.include_router(audit.router)
 api_router.include_router(reports.router)

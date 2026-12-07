@@ -37,6 +37,8 @@ import type {
   Postmortem,
   SloTarget,
   StatusPage,
+  StatusSubscriber,
+  SubscriberNotification,
   SubscribeResponse,
   SyntheticRun,
   SyntheticWorkflow,
@@ -678,6 +680,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email }),
     }),
+
+  // Status page subscribers & incident broadcasts (V6.3)
+  listStatusSubscribers: () =>
+    request<StatusSubscriber[]>("/status-subscribers"),
+  deleteStatusSubscriber: (id: number) =>
+    request<void>(`/status-subscribers/${id}`, { method: "DELETE" }),
+  listSubscriberNotifications: (limit = 50) =>
+    request<SubscriberNotification[]>(
+      `/status-subscribers/notifications?limit=${limit}`
+    ),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {
