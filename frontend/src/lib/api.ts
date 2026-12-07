@@ -23,7 +23,11 @@ import type {
   DashboardStats,
   DashboardWidget,
   DependencyRelationship,
+  DependencyStatus,
+  DependencySummary,
   EscalationPolicy,
+  ExternalDependency,
+  ExternalDependencyEvent,
   Heartbeat,
   Incident,
   IncidentMetrics,
@@ -975,6 +979,48 @@ export const api = {
   },
   acknowledgeAnomalyEvent: (id: number) =>
     request<AnomalyEvent>(`/anomalies/events/${id}/ack`, { method: "POST" }),
+
+  // External dependencies & third-party status tracking (V8.2)
+  listExternalDependencies: () =>
+    request<ExternalDependency[]>("/external-dependencies"),
+  createExternalDependency: (payload: {
+    name: string;
+    provider?: string;
+    status_url?: string | null;
+  }) =>
+    request<ExternalDependency>("/external-dependencies", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchExternalDependency: (
+    id: number,
+    payload: {
+      name?: string;
+      provider?: string;
+      status_url?: string | null;
+      last_note?: string | null;
+    }
+  ) =>
+    request<ExternalDependency>(`/external-dependencies/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteExternalDependency: (id: number) =>
+    request<void>(`/external-dependencies/${id}`, { method: "DELETE" }),
+  updateDependencyStatus: (
+    id: number,
+    payload: { status: DependencyStatus; note?: string | null }
+  ) =>
+    request<ExternalDependency>(`/external-dependencies/${id}/status`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listDependencyEvents: (id: number) =>
+    request<ExternalDependencyEvent[]>(
+      `/external-dependencies/${id}/events`
+    ),
+  getDependencySummary: () =>
+    request<DependencySummary>("/external-dependencies/summary"),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

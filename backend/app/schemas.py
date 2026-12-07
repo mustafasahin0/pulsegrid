@@ -1851,3 +1851,81 @@ class AnomalyEvaluateResponse(BaseModel):
     monitor_id: int
     results: list[AnomalyEvaluationResult]
     events: list[AnomalyEventRead]
+
+
+# --- External dependencies & third-party status tracking (V8.2) -------------------
+
+DependencyStatus = Literal["operational", "degraded", "outage", "maintenance"]
+
+# The statuses the summary endpoint reports counts for, in display order.
+DEPENDENCY_STATUSES: tuple[str, ...] = (
+    "operational",
+    "degraded",
+    "outage",
+    "maintenance",
+)
+
+
+class ExternalDependencyCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    provider: str = Field(default="custom", min_length=1, max_length=30)
+    status_url: str | None = Field(default=None, max_length=500)
+
+
+class ExternalDependencyPatchRequest(BaseModel):
+    """Partial update. ``name`` / ``provider`` are NOT NULL columns, so an
+    explicit null on them is a 422; ``status_url`` / ``last_note`` are
+    nullable and may be cleared with an explicit null."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    provider: str | None = Field(default=None, min_length=1, max_length=30)
+    status_url: str | None = Field(default=None, max_length=500)
+    last_note: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "ExternalDependencyPatchRequest":
+        for field in ("name", "provider"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class ExternalDependencyRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    provider: str
+    status_url: str | None
+    current_status: str
+    last_checked_at: datetime | None
+    last_note: str | None
+    created_at: datetime
+
+
+class ExternalDependencyEventRead(BaseModel):
+    model_config = ORM
+    id: int
+    dependency_id: int
+    previous_status: str
+    new_status: str
+    note: str | None
+    recorded_at: datetime
+
+
+class ExternalDependencyStatusUpdateRequest(BaseModel):
+    """Status change body — the transition is recorded in the event
+    history and ``last_checked_at`` is stamped to now."""
+
+    status: DependencyStatus
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ExternalDependencySummary(BaseModel):
+    """Org-wide counts by current status."""
+
+    total: int
+    operational: int
+    degraded: int
+    outage: int
+    maintenance: int
