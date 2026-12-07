@@ -26,7 +26,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
@@ -44,6 +44,7 @@ from app.models import (
     Monitor,
     Organization,
     StatusSubscriber,
+    SubscriberNotification,
     SyntheticRun,
     SyntheticWorkflow,
     WebhookDelivery,
@@ -911,14 +912,75 @@ def _alert_subject_and_body(
     return subject, body
 
 
+async def fan_out_incident_notifications(
+    db, org_id: int, incident_ids: list[int]
+) -> None:
+    """Queue one broadcast row per (active subscriber, incident) (V6.3).
+
+    Called when a public incident opens (via ``dispatch_alerts``) or a public
+    incident update is posted (incidents router). Webhook subscribers get
+    rows too — HTTP delivery lands in a later milestone, so webhook rows
+    stay 'queued'; email rows are stamped sent/failed by
+    ``_notify_status_subscribers``. Commits itself; best-effort for callers.
+    """
+    if not incident_ids:
+        return
+    subscriber_ids = (
+        await db.scalars(
+            select(StatusSubscriber.id).where(
+                StatusSubscriber.org_id == org_id,
+                StatusSubscriber.is_active.is_(True),
+            )
+        )
+    ).all()
+    if not subscriber_ids:
+        return
+    db.add_all(
+        SubscriberNotification(subscriber_id=sid, incident_id=iid)
+        for sid in subscriber_ids
+        for iid in incident_ids
+    )
+    await db.commit()
+
+
+async def _mark_subscriber_notifications(
+    db, incident_ids: list[int], status_value: str
+) -> None:
+    """Stamp queued email-channel broadcast rows for these incidents (V6.3).
+
+    Only rows still 'queued' on email subscribers are touched — webhook rows
+    and anything already delivered are left alone.
+    """
+    if not incident_ids:
+        return
+    result = await db.execute(
+        update(SubscriberNotification)
+        .where(
+            SubscriberNotification.incident_id.in_(incident_ids),
+            SubscriberNotification.status == "queued",
+            SubscriberNotification.subscriber_id.in_(
+                select(StatusSubscriber.id).where(
+                    StatusSubscriber.channel == "email"
+                )
+            ),
+        )
+        .values(status=status_value)
+    )
+    if result.rowcount:
+        await db.commit()
+
+
 async def _notify_status_subscribers(
     db, org_id: int, relevant: list[tuple[str, dict[str, Any]]]
 ) -> None:
     """Email active public status-page subscribers about incident events (V3.3).
 
-    One email per event addressed to every active subscriber of the org;
-    uses the same SMTP plumbing (with log-only dev fallback) as email
-    alert channels. Best-effort — failures are logged, never raised.
+    One email per event addressed to every active email subscriber of the
+    org; uses the same SMTP plumbing (with log-only dev fallback) as email
+    alert channels. V6.3: webhook subscribers are skipped here (delivery is
+    a later milestone), and each successful send stamps the queued
+    broadcast-log rows for that incident 'sent' (or 'failed'). Best-effort —
+    failures are logged, never raised.
     """
     subscribers = (
         await db.scalars(
@@ -930,12 +992,24 @@ async def _notify_status_subscribers(
     ).all()
     if not subscribers:
         return
-    emails = sorted({s.email for s in subscribers})
+    emails = sorted({s.endpoint for s in subscribers if s.channel == "email"})
+    if not emails:
+        return
     org = await db.get(Organization, org_id)
     suffix = f"\n\nView the status page: /status/{org.slug}" if org else ""
     for event_name, payload in relevant:
         subject, body = _alert_subject_and_body(event_name, payload)
-        await send_email_alert(emails, subject, body + suffix)
+        sent = await send_email_alert(emails, subject, body + suffix)
+        # V6.3: rows are only fanned out on open — stamp those, never a
+        # later resolve event (it would clobber a 'failed' open row).
+        if event_name != "incident.opened":
+            continue
+        incident_id = (payload.get("incident") or {}).get("id")
+        if not isinstance(incident_id, int):
+            continue
+        await _mark_subscriber_notifications(
+            db, [incident_id], "sent" if sent else "failed"
+        )
 
 
 async def is_alert_silenced(
@@ -1025,6 +1099,24 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
             await db.commit()
         if not delivered:
             return
+        # V6.3: queue broadcast rows for active subscribers before delivery.
+        # Only incident.opened fans out (public incident *updates* are fanned
+        # out by the incidents router). Silenced events never reach here, so
+        # suppressed incidents get no rows — matching the notify behaviour.
+        opened_ids: list[int] = []
+        for event_name, payload in delivered:
+            if event_name != "incident.opened":
+                continue
+            incident_id = (payload.get("incident") or {}).get("id")
+            if isinstance(incident_id, int):
+                opened_ids.append(incident_id)
+        if opened_ids:
+            try:
+                await fan_out_incident_notifications(db, org_id, opened_ids)
+            except Exception as exc:  # noqa: BLE001 — fan-out never blocks alerts
+                logger.warning(
+                    "subscriber fan-out error (org %s): %s", org_id, exc
+                )
         try:
             await _notify_status_subscribers(db, org_id, delivered)
         except Exception as exc:  # noqa: BLE001 — subscribers never block alerts

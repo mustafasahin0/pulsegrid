@@ -1481,7 +1481,7 @@ async def _get_subscriber(email: str):
 
     async with AsyncSessionLocal() as db:
         return await db.scalar(
-            select(StatusSubscriber).where(StatusSubscriber.email == email)
+            select(StatusSubscriber).where(StatusSubscriber.endpoint == email)
         )
 
 

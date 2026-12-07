@@ -1,4 +1,5 @@
 """Incident management: list, create, update status, timeline updates."""
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -35,9 +36,16 @@ from app.schemas import (
     PostmortemRead,
     PostmortemUpsertRequest,
 )
-from app.worker import CheckEvents, dispatch_alerts, fire_webhook
+from app.worker import (
+    CheckEvents,
+    dispatch_alerts,
+    fan_out_incident_notifications,
+    fire_webhook,
+)
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
+
+logger = logging.getLogger("pulsegrid.api.incidents")
 
 RESOLVED = "resolved"
 
@@ -281,6 +289,15 @@ async def add_incident_update(
     )
     db.add(update)
     await db.commit()
+    # V6.3: a public update is a broadcast too — queue rows for the org's
+    # active subscribers. Best-effort: never fail the update over fan-out.
+    if body.is_public:
+        try:
+            await fan_out_incident_notifications(db, org.id, [incident.id])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "subscriber fan-out error for update (org %s): %s", org.id, exc
+            )
     return update
 
 

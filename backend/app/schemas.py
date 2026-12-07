@@ -1235,3 +1235,63 @@ class MonitorBulkRequest(BaseModel):
 class MonitorBulkResult(BaseModel):
     action: str
     affected: int
+
+
+# --- V6.3: status page subscribers & incident broadcasts ------------------------
+SubscriberChannel = Literal["email", "webhook"]
+
+# Deliberately loose email check — we lowercase before storing, and full RFC
+# validation is not the gate here (deliverability is the mail server's job).
+_SUBSCRIBER_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class StatusSubscriberSubscribeRequest(BaseModel):
+    """Channel-aware subscribe payload for the public status page (V6.3).
+
+    ``endpoint`` is an email address for ``channel='email'`` (normalized to
+    lowercase) or an http(s) URL for ``channel='webhook'``.
+    """
+
+    channel: SubscriberChannel = "email"
+    endpoint: str = Field(max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_endpoint(self) -> "StatusSubscriberSubscribeRequest":
+        self.endpoint = self.endpoint.strip()
+        if not self.endpoint:
+            raise ValueError("endpoint is required")
+        if self.channel == "email":
+            if not _SUBSCRIBER_EMAIL_RE.match(self.endpoint):
+                raise ValueError("endpoint must be a valid email address")
+            self.endpoint = self.endpoint.lower()
+        elif not self.endpoint.startswith(("http://", "https://")):
+            raise ValueError("webhook endpoint must start with http:// or https://")
+        return self
+
+
+class StatusSubscriberRead(BaseModel):
+    """Subscriber as shown in the dashboard — never carries the token."""
+
+    model_config = ORM
+
+    id: int
+    org_id: int
+    channel: str
+    endpoint: str
+    is_active: bool
+    created_at: datetime
+
+
+class SubscriberNotificationRead(BaseModel):
+    """Broadcast log row with the joined subscriber/incident context."""
+
+    model_config = ORM
+
+    id: int
+    subscriber_id: int
+    incident_id: int
+    status: str
+    created_at: datetime
+    subscriber_endpoint: str
+    channel: str
+    incident_title: str

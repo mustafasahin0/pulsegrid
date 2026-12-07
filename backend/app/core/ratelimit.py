@@ -28,6 +28,11 @@ AUTH_PATH_PREFIX = "/api/v1/auth"
 STATUS_PATH_PREFIX = "/api/v1/status"
 STATUS_RATE_LIMITED_ACTIONS = frozenset({"subscribe", "unsubscribe"})
 
+#: V6.3: the channel-aware public endpoints share that same per-IP counter.
+#: Unsubscribe carries the token as the final segment, so its action is a
+#: prefix match rather than the last segment.
+PUBLIC_STATUS_PATH_PREFIX = "/api/v1/public/status"
+
 
 class RateLimiter(Protocol):
     """Counter backend interface."""
@@ -145,6 +150,13 @@ def _rate_limit_key(scope: dict) -> str | None:
     path = scope.get("path", "")
     if path.startswith(AUTH_PATH_PREFIX):
         return f"auth:{_client_ip(scope)}"
+    if path.startswith(PUBLIC_STATUS_PATH_PREFIX):
+        # /{org_slug}/subscribe or /{org_slug}/unsubscribe/{token}; anything
+        # else under the prefix is not a mutation and stays unlimited.
+        rest = path[len(PUBLIC_STATUS_PATH_PREFIX):]
+        if "/subscribe" in rest or "/unsubscribe/" in rest:
+            return f"status:{_client_ip(scope)}"
+        return None
     if path.startswith(STATUS_PATH_PREFIX):
         # scope["path"] excludes the query string; only the final segment
         # matters (subscribe / unsubscribe), so badge.svg & the page stay open.

@@ -250,6 +250,33 @@ export interface MonitorBulkResult {
   affected: number;
 }
 
+// --- Status page subscribers & incident broadcasts (V6.3) -----------------------
+/** Delivery channel for a status-page subscriber. */
+export type SubscriberChannel = "email" | "webhook";
+
+export interface StatusSubscriber {
+  id: number;
+  org_id: number;
+  channel: SubscriberChannel;
+  /** Email address (channel=email) or http(s) URL (channel=webhook). */
+  endpoint: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+/** One queued incident broadcast per (subscriber, incident). */
+export interface SubscriberNotification {
+  id: number;
+  subscriber_id: number;
+  incident_id: number;
+  /** queued | sent | failed (webhook delivery lands in a later milestone). */
+  status: "queued" | "sent" | "failed";
+  created_at: string;
+  subscriber_endpoint: string;
+  channel: SubscriberChannel;
+  incident_title: string;
+}
+
 // --- Dashboard stats (V3.2) -------------------------------------------------------
 export interface DashboardStats {
   total_monitors: number;
