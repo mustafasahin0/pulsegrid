@@ -1139,3 +1139,54 @@ export interface IncidentTemplateDeclareResult {
   incident: Incident;
   runbook_run_id?: number | null;
 }
+
+// --- Deployment & release tracking (V9.1) -----------------------------------------
+
+/** Outcome of a logged deployment. */
+export type DeploymentStatus =
+  | "succeeded"
+  | "failed"
+  | "in_progress"
+  | "rolled_back";
+
+export const DEPLOYMENT_STATUSES: DeploymentStatus[] = [
+  "succeeded",
+  "failed",
+  "in_progress",
+  "rolled_back",
+];
+
+/** Environment presets offered in the log form (free text allowed). */
+export const DEPLOYMENT_ENVIRONMENTS = [
+  "production",
+  "staging",
+  "development",
+];
+
+/** A logged change event — deployment or release. */
+export interface Deployment {
+  id: number;
+  org_id: number;
+  /** Catalog service (V7.2) the deployment belongs to; null = org-wide. */
+  service_id?: number | null;
+  environment: string;
+  version: string;
+  commit_sha?: string | null;
+  summary?: string | null;
+  deployed_by?: string | null;
+  status: DeploymentStatus;
+  deployed_at: string;
+}
+
+/**
+ * GET /deployments/correlate/{incidentId} — deployments that landed
+ * within the window before an incident started (prime suspects).
+ */
+export interface DeploymentCorrelation {
+  incident_id: number;
+  incident_title: string;
+  incident_started_at: string;
+  window_minutes: number;
+  window_start: string;
+  deployments: Deployment[];
+}
