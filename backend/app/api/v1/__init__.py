@@ -23,6 +23,7 @@ from app.api.v1 import (
     incidents,
     maintenance,
     monitor_groups,
+    monitor_revisions,
     monitors,
     oncall,
     orgs,
@@ -47,6 +48,7 @@ api_router.include_router(auth.router)
 api_router.include_router(orgs.router)
 api_router.include_router(monitors.router)
 api_router.include_router(monitor_groups.router)
+api_router.include_router(monitor_revisions.router)
 api_router.include_router(heartbeats.router)
 api_router.include_router(heartbeats.ping_router)
 api_router.include_router(incidents.router)

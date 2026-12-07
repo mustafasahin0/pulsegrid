@@ -64,6 +64,7 @@ import type {
   MonitorBulkResult,
   MonitorGroup,
   MonitorMetrics,
+  MonitorRevision,
   MonitorStats,
   OnCallCurrent,
   OnCallOverride,
@@ -78,6 +79,7 @@ import type {
   ReportCadence,
   ReportRun,
   ReportType,
+  RevisionDiff,
   RoutingRule,
   Runbook,
   RunbookRunStatus,
@@ -310,6 +312,19 @@ export const api = {
   /** V4.3: p50/p95/p99 latency & uptime over the last N days. */
   monitorMetrics: (id: number, days = 7) =>
     request<MonitorMetrics>(`/monitors/${id}/metrics?days=${days}`),
+  /** V11.1: configuration revision history for a monitor (newest first). */
+  listMonitorRevisions: (id: number) =>
+    request<MonitorRevision[]>(`/monitors/${id}/revisions`),
+  /** V11.1: field-level diff between two revision versions. */
+  diffMonitorRevisions: (id: number, from: number, to: number) =>
+    request<RevisionDiff>(
+      `/monitors/${id}/revisions/diff?from=${from}&to=${to}`
+    ),
+  /** V11.1: re-apply a revision's snapshot (admin+); returns the updated monitor. */
+  restoreMonitorRevision: (id: number, revisionId: number) =>
+    request<Monitor>(`/monitors/${id}/revisions/${revisionId}/restore`, {
+      method: "POST",
+    }),
 
   // Monitor groups (V6.2)
   listMonitorGroups: () => request<MonitorGroup[]>("/monitor-groups"),

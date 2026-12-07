@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Loader2, RotateCcw } from "lucide-react";
 
 import { LatencyChart, type LatencyPoint } from "@/components/latency-chart";
 import { StatusBadge } from "@/components/badges";
 import { api, errorMessage } from "@/lib/api";
-import type { CheckResult, Monitor, MonitorMetrics } from "@/lib/types";
+import type {
+  CheckResult,
+  Monitor,
+  MonitorMetrics,
+  MonitorRevision,
+  RevisionDiff,
+} from "@/lib/types";
 
 function fmtMs(value: number | null): string {
   return value !== null ? `${value} ms` : "—";
@@ -28,11 +34,57 @@ function fmtDateTime(iso: string): string {
   });
 }
 
-export function MonitorDetail({ monitor }: { monitor: Monitor }) {
+/** Snapshot/diff values are arbitrary JSON — render them readably. */
+function fmtValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (Array.isArray(value)) {
+    return value.length > 0 ? value.map((v) => String(v)).join(", ") : "—";
+  }
+  return String(value);
+}
+
+function TabButton({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`-mb-px border-b-2 px-3 py-2 text-xs font-medium transition ${
+        active
+          ? "border-sky-500 text-zinc-100"
+          : "border-transparent text-zinc-500 hover:text-zinc-300"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function MonitorDetail({
+  monitor,
+  canRestore = false,
+  onRestored,
+}: {
+  monitor: Monitor;
+  /** V11.1: owners/admins may restore a revision (the server enforces this too). */
+  canRestore?: boolean;
+  /** V11.1: called with the updated monitor after a successful restore. */
+  onRestored?: (monitor: Monitor) => void;
+}) {
   const [history, setHistory] = useState<CheckResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // V4.3: p50/p95/p99 latency metrics (best-effort — never blanks the view).
   const [metrics, setMetrics] = useState<MonitorMetrics | null>(null);
+  // V11.1: "checks" = the original detail view, "history" = config revisions.
+  const [tab, setTab] = useState<"checks" | "history">("checks");
 
   useEffect(() => {
     let cancelled = false;
@@ -83,170 +135,435 @@ export function MonitorDetail({ monitor }: { monitor: Monitor }) {
 
   return (
     <div className="space-y-5 border-t border-zinc-800 bg-zinc-950/60 px-5 py-5">
-      <div className="grid gap-3 text-xs text-zinc-400 sm:grid-cols-4">
-        <div>
-          <span className="block text-zinc-600">Target</span>
-          <span className="text-zinc-300">
-            {monitor.method} {monitor.url}
-          </span>
-        </div>
-        <div>
-          <span className="block text-zinc-600">Interval / Timeout</span>
-          <span className="text-zinc-300">
-            {monitor.interval_seconds}s / {monitor.timeout_ms}ms
-          </span>
-        </div>
-        <div>
-          <span className="block text-zinc-600">Expected</span>
-          <span className="text-zinc-300">
-            HTTP {monitor.expected_status}
-            {monitor.keyword ? ` + "${monitor.keyword}"` : ""}
-            {monitor.json_path_assertion
-              ? ` + ${monitor.json_path_assertion}`
-              : ""}
-            {monitor.degraded_threshold_ms !== null
-              ? ` · degraded > ${monitor.degraded_threshold_ms}ms`
-              : ""}
-          </span>
-        </div>
-        <div>
-          <span className="block text-zinc-600">Last checked</span>
-          <span className="text-zinc-300">
-            {monitor.last_checked_at
-              ? fmtDateTime(monitor.last_checked_at)
-              : "never"}
-          </span>
-        </div>
+      <div className="flex items-center gap-1 border-b border-zinc-800">
+        <TabButton active={tab === "checks"} onClick={() => setTab("checks")}>
+          Checks
+        </TabButton>
+        <TabButton
+          active={tab === "history"}
+          onClick={() => setTab("history")}
+        >
+          History
+        </TabButton>
       </div>
 
-      {metrics ? (
-        <div className="space-y-3">
-          <h4 className="text-xs font-medium uppercase tracking-wider text-zinc-500">
-            Latency percentiles (last {metrics.days} days ·{" "}
-            {metrics.overall.total_checks} checks)
-          </h4>
-          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            {(
-              [
-                ["p50", metrics.overall.p50_ms],
-                ["p95", metrics.overall.p95_ms],
-                ["p99", metrics.overall.p99_ms],
-                ["Average", metrics.overall.avg_ms],
-              ] as [string, number | null][]
-            ).map(([label, value]) => (
-              <div
-                key={label}
-                className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3"
-              >
-                <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
-                  {label} latency
-                </span>
-                <span className="text-lg font-semibold tabular-nums text-zinc-100">
-                  {fmtMs(value)}
-                </span>
-              </div>
-            ))}
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3">
-              <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
-                Uptime
+      {tab === "checks" ? (
+        <>
+          <div className="grid gap-3 text-xs text-zinc-400 sm:grid-cols-4">
+            <div>
+              <span className="block text-zinc-600">Target</span>
+              <span className="text-zinc-300">
+                {monitor.method} {monitor.url}
               </span>
-              <span className="text-lg font-semibold tabular-nums text-zinc-100">
-                {metrics.overall.uptime_pct !== null
-                  ? `${metrics.overall.uptime_pct}%`
-                  : "—"}
+            </div>
+            <div>
+              <span className="block text-zinc-600">Interval / Timeout</span>
+              <span className="text-zinc-300">
+                {monitor.interval_seconds}s / {monitor.timeout_ms}ms
+              </span>
+            </div>
+            <div>
+              <span className="block text-zinc-600">Expected</span>
+              <span className="text-zinc-300">
+                HTTP {monitor.expected_status}
+                {monitor.keyword ? ` + "${monitor.keyword}"` : ""}
+                {monitor.json_path_assertion
+                  ? ` + ${monitor.json_path_assertion}`
+                  : ""}
+                {monitor.degraded_threshold_ms !== null
+                  ? ` · degraded > ${monitor.degraded_threshold_ms}ms`
+                  : ""}
+              </span>
+            </div>
+            <div>
+              <span className="block text-zinc-600">Last checked</span>
+              <span className="text-zinc-300">
+                {monitor.last_checked_at
+                  ? fmtDateTime(monitor.last_checked_at)
+                  : "never"}
               </span>
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-lg border border-zinc-800">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-zinc-900 text-zinc-500">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Region</th>
-                  <th className="px-3 py-2 font-medium">Checks</th>
-                  <th className="px-3 py-2 font-medium">Uptime</th>
-                  <th className="px-3 py-2 font-medium">Avg</th>
-                  <th className="px-3 py-2 font-medium">p50</th>
-                  <th className="px-3 py-2 font-medium">p95</th>
-                  <th className="px-3 py-2 font-medium">p99</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800/70">
-                {Object.entries(metrics.regions).map(([region, m]) => (
-                  <tr key={region} className="text-zinc-300">
-                    <td className="px-3 py-2 font-medium text-zinc-200">
-                      {region}
-                    </td>
-                    <td className="px-3 py-2 tabular-nums">{m.total_checks}</td>
-                    <td className="px-3 py-2 tabular-nums">
-                      {m.uptime_pct !== null ? `${m.uptime_pct}%` : "—"}
-                    </td>
-                    <td className="px-3 py-2 tabular-nums">{fmtMs(m.avg_ms)}</td>
-                    <td className="px-3 py-2 tabular-nums">{fmtMs(m.p50_ms)}</td>
-                    <td className="px-3 py-2 tabular-nums">{fmtMs(m.p95_ms)}</td>
-                    <td className="px-3 py-2 tabular-nums">{fmtMs(m.p99_ms)}</td>
-                  </tr>
+          {metrics ? (
+            <div className="space-y-3">
+              <h4 className="text-xs font-medium uppercase tracking-wider text-zinc-500">
+                Latency percentiles (last {metrics.days} days ·{" "}
+                {metrics.overall.total_checks} checks)
+              </h4>
+              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                {(
+                  [
+                    ["p50", metrics.overall.p50_ms],
+                    ["p95", metrics.overall.p95_ms],
+                    ["p99", metrics.overall.p99_ms],
+                    ["Average", metrics.overall.avg_ms],
+                  ] as [string, number | null][]
+                ).map(([label, value]) => (
+                  <div
+                    key={label}
+                    className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3"
+                  >
+                    <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
+                      {label} latency
+                    </span>
+                    <span className="text-lg font-semibold tabular-nums text-zinc-100">
+                      {fmtMs(value)}
+                    </span>
+                  </div>
                 ))}
-              </tbody>
-            </table>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3">
+                  <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
+                    Uptime
+                  </span>
+                  <span className="text-lg font-semibold tabular-nums text-zinc-100">
+                    {metrics.overall.uptime_pct !== null
+                      ? `${metrics.overall.uptime_pct}%`
+                      : "—"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-lg border border-zinc-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-zinc-900 text-zinc-500">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">Region</th>
+                      <th className="px-3 py-2 font-medium">Checks</th>
+                      <th className="px-3 py-2 font-medium">Uptime</th>
+                      <th className="px-3 py-2 font-medium">Avg</th>
+                      <th className="px-3 py-2 font-medium">p50</th>
+                      <th className="px-3 py-2 font-medium">p95</th>
+                      <th className="px-3 py-2 font-medium">p99</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {Object.entries(metrics.regions).map(([region, m]) => (
+                      <tr key={region} className="text-zinc-300">
+                        <td className="px-3 py-2 font-medium text-zinc-200">
+                          {region}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">
+                          {m.total_checks}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">
+                          {m.uptime_pct !== null ? `${m.uptime_pct}%` : "—"}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">
+                          {fmtMs(m.avg_ms)}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">
+                          {fmtMs(m.p50_ms)}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">
+                          {fmtMs(m.p95_ms)}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">
+                          {fmtMs(m.p99_ms)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          <div>
+            <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
+              Latency (last {history.length} checks)
+            </h4>
+            <LatencyChart data={points} />
           </div>
-        </div>
-      ) : null}
 
-      <div>
-        <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
-          Latency (last {history.length} checks)
-        </h4>
-        <LatencyChart data={points} />
+          <div>
+            <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
+              Recent check results
+            </h4>
+            <div className="overflow-x-auto rounded-lg border border-zinc-800">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-zinc-900 text-zinc-500">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">Status</th>
+                    <th className="px-3 py-2 font-medium">Region</th>
+                    <th className="px-3 py-2 font-medium">Code</th>
+                    <th className="px-3 py-2 font-medium">Latency</th>
+                    <th className="px-3 py-2 font-medium">Checked at</th>
+                    <th className="px-3 py-2 font-medium">Error</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {history.slice(0, 10).map((r) => (
+                    <tr key={r.id} className="text-zinc-300">
+                      <td className="px-3 py-2">
+                        <StatusBadge status={r.status} />
+                      </td>
+                      <td className="px-3 py-2 text-zinc-400">{r.region}</td>
+                      <td className="px-3 py-2 tabular-nums">
+                        {r.status_code ?? "—"}
+                      </td>
+                      <td className="px-3 py-2 tabular-nums">
+                        {r.latency_ms !== null ? `${r.latency_ms} ms` : "—"}
+                      </td>
+                      <td className="px-3 py-2 text-zinc-400">
+                        {fmtDateTime(r.checked_at)}
+                      </td>
+                      <td className="max-w-[280px] truncate px-3 py-2 text-rose-400/80">
+                        {r.error_message ?? ""}
+                      </td>
+                    </tr>
+                  ))}
+                  {history.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="px-3 py-4 text-center text-zinc-600"
+                      >
+                        No checks recorded yet — use “Check now” to run one.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : (
+        <RevisionHistory
+          monitorId={monitor.id}
+          canRestore={canRestore}
+          onRestored={onRestored}
+        />
+      )}
+    </div>
+  );
+}
+
+/** V11.1: configuration revision history — list, compare & restore.
+ *  Mounted only while the History tab is open, so the revision fetch is
+ *  lazy (the Checks tab never pays for it). */
+function RevisionHistory({
+  monitorId,
+  canRestore,
+  onRestored,
+}: {
+  monitorId: number;
+  canRestore: boolean;
+  onRestored?: (monitor: Monitor) => void;
+}) {
+  const [revisions, setRevisions] = useState<MonitorRevision[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [fromVersion, setFromVersion] = useState<number | "">("");
+  const [toVersion, setToVersion] = useState<number | "">("");
+  const [diff, setDiff] = useState<RevisionDiff | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [restoringId, setRestoringId] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listMonitorRevisions(monitorId)
+      .then((rows) => {
+        if (cancelled) return;
+        setRevisions(rows);
+        // Default comparison: newest version vs. the one before it.
+        if (rows.length > 1) {
+          setToVersion(rows[0].version);
+          setFromVersion(rows[1].version);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [monitorId]);
+
+  useEffect(() => {
+    if (fromVersion === "" || toVersion === "") {
+      setDiff(null);
+      return;
+    }
+    let cancelled = false;
+    setDiffLoading(true);
+    api
+      .diffMonitorRevisions(monitorId, fromVersion, toVersion)
+      .then((d) => {
+        if (!cancelled) setDiff(d);
+      })
+      .catch(() => {
+        // A failed compare shouldn't blank the list — show nothing instead.
+        if (!cancelled) setDiff(null);
+      })
+      .finally(() => {
+        if (!cancelled) setDiffLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [monitorId, fromVersion, toVersion]);
+
+  async function restore(rev: MonitorRevision) {
+    if (
+      !window.confirm(
+        `Restore this monitor to its v${rev.version} configuration? ` +
+          "The restore itself is recorded as a new revision."
+      )
+    ) {
+      return;
+    }
+    setRestoringId(rev.id);
+    try {
+      const updated = await api.restoreMonitorRevision(monitorId, rev.id);
+      // Refresh the list (the restore added a revision) and re-default the
+      // comparison to the two newest versions.
+      const rows = await api.listMonitorRevisions(monitorId);
+      setRevisions(rows);
+      setDiff(null);
+      setFromVersion(rows.length > 1 ? rows[1].version : "");
+      setToVersion(rows.length > 0 ? rows[0].version : "");
+      onRestored?.(updated);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRestoringId(null);
+    }
+  }
+
+  if (error) {
+    return <p className="text-sm text-rose-400">{error}</p>;
+  }
+  if (!revisions) {
+    return (
+      <div className="flex items-center gap-2 text-sm text-zinc-500">
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading revision history…
       </div>
+    );
+  }
 
+  const versionSelect = (
+    value: number | "",
+    onChange: (v: number | "") => void,
+    placeholder: string
+  ) => (
+    <select
+      value={value}
+      onChange={(e) =>
+        onChange(e.target.value === "" ? "" : Number(e.target.value))
+      }
+      className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200"
+    >
+      <option value="">{placeholder}</option>
+      {revisions.map((rev) => (
+        <option key={rev.id} value={rev.version}>
+          v{rev.version}
+        </option>
+      ))}
+    </select>
+  );
+
+  return (
+    <div className="space-y-5">
       <div>
         <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
-          Recent check results
+          Configuration revisions ({revisions.length})
         </h4>
         <div className="overflow-x-auto rounded-lg border border-zinc-800">
           <table className="w-full text-left text-xs">
             <thead className="bg-zinc-900 text-zinc-500">
               <tr>
-                <th className="px-3 py-2 font-medium">Status</th>
-                <th className="px-3 py-2 font-medium">Region</th>
-                <th className="px-3 py-2 font-medium">Code</th>
-                <th className="px-3 py-2 font-medium">Latency</th>
-                <th className="px-3 py-2 font-medium">Checked at</th>
-                <th className="px-3 py-2 font-medium">Error</th>
+                <th className="px-3 py-2 font-medium">Version</th>
+                <th className="px-3 py-2 font-medium">Change</th>
+                <th className="px-3 py-2 font-medium">When</th>
+                {canRestore ? <th className="px-3 py-2 font-medium" /> : null}
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-800/70">
-              {history.slice(0, 10).map((r) => (
-                <tr key={r.id} className="text-zinc-300">
-                  <td className="px-3 py-2">
-                    <StatusBadge status={r.status} />
+              {revisions.map((rev) => (
+                <tr key={rev.id} className="text-zinc-300">
+                  <td className="px-3 py-2 font-medium tabular-nums text-zinc-200">
+                    v{rev.version}
                   </td>
-                  <td className="px-3 py-2 text-zinc-400">{r.region}</td>
-                  <td className="px-3 py-2 tabular-nums">
-                    {r.status_code ?? "—"}
-                  </td>
-                  <td className="px-3 py-2 tabular-nums">
-                    {r.latency_ms !== null ? `${r.latency_ms} ms` : "—"}
-                  </td>
+                  <td className="px-3 py-2">{rev.change_summary}</td>
                   <td className="px-3 py-2 text-zinc-400">
-                    {fmtDateTime(r.checked_at)}
+                    {fmtDateTime(rev.created_at)}
                   </td>
-                  <td className="max-w-[280px] truncate px-3 py-2 text-rose-400/80">
-                    {r.error_message ?? ""}
-                  </td>
+                  {canRestore ? (
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => void restore(rev)}
+                        disabled={restoringId !== null}
+                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-2 py-1 text-zinc-400 transition hover:border-sky-500/40 hover:text-sky-400 disabled:opacity-50"
+                        title={`Restore configuration to v${rev.version}`}
+                      >
+                        {restoringId === rev.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3 w-3" />
+                        )}
+                        Restore
+                      </button>
+                    </td>
+                  ) : null}
                 </tr>
               ))}
-              {history.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-3 py-4 text-center text-zinc-600">
-                    No checks recorded yet — use “Check now” to run one.
-                  </td>
-                </tr>
-              ) : null}
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div>
+        <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
+          Compare versions
+        </h4>
+        <div className="mb-3 flex items-center gap-2 text-xs text-zinc-400">
+          {versionSelect(fromVersion, setFromVersion, "from…")}
+          <span>→</span>
+          {versionSelect(toVersion, setToVersion, "to…")}
+        </div>
+        {diffLoading ? (
+          <div className="flex items-center gap-2 text-sm text-zinc-500">
+            <Loader2 className="h-4 w-4 animate-spin" /> Comparing…
+          </div>
+        ) : diff ? (
+          diff.changes.length === 0 ? (
+            <p className="text-xs text-zinc-500">
+              No configuration changes between v{diff.from_version} and v
+              {diff.to_version}.
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-zinc-800">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-zinc-900 text-zinc-500">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">Field</th>
+                    <th className="px-3 py-2 font-medium">
+                      v{diff.from_version}
+                    </th>
+                    <th className="px-3 py-2 font-medium">v{diff.to_version}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {diff.changes.map((c) => (
+                    <tr key={c.field} className="text-zinc-300">
+                      <td className="px-3 py-2 font-medium text-zinc-200">
+                        {c.field}
+                      </td>
+                      <td className="max-w-[280px] truncate px-3 py-2 text-zinc-400">
+                        {fmtValue(c.from_value)}
+                      </td>
+                      <td className="max-w-[280px] truncate px-3 py-2 text-zinc-300">
+                        {fmtValue(c.to_value)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : null}
       </div>
     </div>
   );

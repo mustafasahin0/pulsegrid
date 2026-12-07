@@ -1504,3 +1504,36 @@ export interface SavedSearch {
   entity_types: SearchEntityType[];
   created_at: string;
 }
+
+// --- Monitor configuration revisions (V11.1) ---------------------------------
+
+/** One recorded revision of a monitor's configuration. */
+export interface MonitorRevision {
+  id: number;
+  monitor_id: number;
+  /** 1-based within the monitor; create records version 1. */
+  version: number;
+  /** Snapshot of the monitor's configurable fields at that point. */
+  snapshot: Record<string, unknown>;
+  changed_by_id: number | null;
+  /** Short human-readable summary ("Initial configuration", "Changed: …", …). */
+  change_summary: string;
+  created_at: string;
+}
+
+/** One field whose value differs between two revisions. */
+export interface RevisionDiffChange {
+  field: string;
+  from_value: unknown;
+  to_value: unknown;
+}
+
+/** GET /monitors/{id}/revisions/diff — field-level diff (?from=&to=). */
+export interface RevisionDiff {
+  monitor_id: number;
+  from_version: number;
+  to_version: number;
+  from_revision_id: number;
+  to_revision_id: number;
+  changes: RevisionDiffChange[];
+}

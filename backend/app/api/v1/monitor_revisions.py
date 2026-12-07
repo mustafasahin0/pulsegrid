@@ -1,0 +1,326 @@
+"""V11.1: monitor configuration revisions — history, diff & restore.
+
+Every monitor create, effective update and restore records one
+``monitor_revisions`` row: a JSON ``snapshot`` of the monitor's
+configurable fields (``MONITOR_CONFIG_FIELDS`` — runtime/state fields
+like ``last_status`` are excluded so a snapshot stays re-appliable),
+a 1-based ``version`` within the monitor, and a short
+``change_summary``. The monitors API (``app.api.v1.monitors``) calls
+``record_revision`` from its create/update endpoints; this module
+serves the history:
+
+* ``GET  /monitors/{id}/revisions``            — newest first
+* ``GET  /monitors/{id}/revisions/diff``       — field-level diff (?from=&to=)
+* ``GET  /monitors/{id}/revisions/{rev_id}``   — one revision
+* ``POST /monitors/{id}/revisions/{rev_id}/restore`` — admin+ only
+
+All endpoints are tenant-isolated (the monitor must belong to the
+caller's org; revisions are then matched on both ``monitor_id`` and
+``org_id``). Restore re-applies the snapshot, records the restore as
+a new revision and writes a ``monitor.restore`` audit row — the
+history stays a truthful timeline. Bulk actions (pause/resume/tags)
+go through the monitors bulk endpoint and are not revision-tracked;
+only config edits (PATCH) and restores are.
+"""
+import json
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import WriterRole, get_current_org
+from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.core.database import get_db
+from app.models import (
+    EscalationPolicy,
+    Monitor,
+    MonitorGroup,
+    MonitorRevision,
+    Organization,
+)
+from app.schemas import (
+    MonitorRead,
+    MonitorRevisionRead,
+    RevisionDiffChange,
+    RevisionDiffResponse,
+)
+
+router = APIRouter(prefix="/monitors/{monitor_id}/revisions", tags=["monitors"])
+
+#: The monitor fields a snapshot captures — everything an operator
+#: configures, nothing the worker stamps at runtime. ``regions`` and
+#: ``tags`` are read through the ORM properties, so snapshots store
+#: parsed lists (and re-apply through the property setters).
+MONITOR_CONFIG_FIELDS: tuple[str, ...] = (
+    "name",
+    "url",
+    "method",
+    "interval_seconds",
+    "timeout_ms",
+    "expected_status",
+    "keyword",
+    "monitor_type",
+    "ssl_expiry_warn_days",
+    "request_headers_json",
+    "request_body",
+    "json_path_assertion",
+    "degraded_threshold_ms",
+    "escalation_policy_id",
+    "regions",
+    "failure_threshold",
+    "group_id",
+    "tags",
+    "is_active",
+)
+
+
+def monitor_snapshot(monitor: Monitor) -> dict[str, Any]:
+    """The monitor's configurable fields as a JSON-safe dict."""
+    return {field: getattr(monitor, field) for field in MONITOR_CONFIG_FIELDS}
+
+
+def changed_fields(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    """Config fields whose values differ between two snapshots."""
+    return [
+        field
+        for field in MONITOR_CONFIG_FIELDS
+        if before.get(field) != after.get(field)
+    ]
+
+
+def update_change_summary(changed: list[str]) -> str:
+    """Human-readable summary for an update revision (``Changed: a, b``)."""
+    return f"Changed: {', '.join(changed)}"
+
+
+async def record_revision(
+    db: AsyncSession,
+    org_id: int,
+    monitor: Monitor,
+    *,
+    changed_by_id: int | None,
+    change_summary: str,
+) -> MonitorRevision:
+    """Stage the monitor's next revision row (caller commits).
+
+    Versions are 1-based per monitor: create records version 1, every
+    effective update / restore the next one. The snapshot is taken
+    from the monitor's *current* state, so callers must apply their
+    changes before calling.
+    """
+    latest = await db.scalar(
+        select(func.max(MonitorRevision.version)).where(
+            MonitorRevision.monitor_id == monitor.id
+        )
+    )
+    revision = MonitorRevision(
+        org_id=org_id,
+        monitor_id=monitor.id,
+        version=(latest or 0) + 1,
+        snapshot_json=json.dumps(monitor_snapshot(monitor)),
+        changed_by_id=changed_by_id,
+        change_summary=change_summary[:500],
+    )
+    db.add(revision)
+    return revision
+
+
+async def _get_org_monitor(
+    db: AsyncSession, org: Organization, monitor_id: int
+) -> Monitor:
+    monitor = await db.get(Monitor, monitor_id)
+    if monitor is None or monitor.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Monitor not found")
+    return monitor
+
+
+async def _get_org_revision(
+    db: AsyncSession, org: Organization, monitor_id: int, revision_id: int
+) -> MonitorRevision:
+    """404 unless the revision exists AND belongs to this org + monitor."""
+    revision = await db.get(MonitorRevision, revision_id)
+    if (
+        revision is None
+        or revision.org_id != org.id
+        or revision.monitor_id != monitor_id
+    ):
+        raise HTTPException(status_code=404, detail="Revision not found")
+    return revision
+
+
+async def _get_revision_by_version(
+    db: AsyncSession, org: Organization, monitor_id: int, version: int
+) -> MonitorRevision:
+    revision = await db.scalar(
+        select(MonitorRevision).where(
+            MonitorRevision.monitor_id == monitor_id,
+            MonitorRevision.org_id == org.id,
+            MonitorRevision.version == version,
+        )
+    )
+    if revision is None:
+        raise HTTPException(status_code=404, detail="Revision not found")
+    return revision
+
+
+async def _check_org_reference(
+    db: AsyncSession, org: Organization, model: Any, ref_id: int, label: str
+) -> None:
+    """400 when an FK target referenced by a snapshot no longer exists.
+
+    Mirrors the checks in the monitors API (which live there to avoid
+    an import cycle with this module): a group or escalation policy
+    deleted since the revision was taken cannot be re-linked by a
+    restore.
+    """
+    exists = await db.scalar(
+        select(model.id).where(model.id == ref_id, model.org_id == org.id)
+    )
+    if exists is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=f"{label} not found"
+        )
+
+
+@router.get("", response_model=list[MonitorRevisionRead])
+async def list_revisions(
+    monitor_id: int,
+    limit: int = Query(default=100, ge=1, le=500),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[MonitorRevision]:
+    """Revision history for one monitor, newest first.
+
+    ``limit`` caps the page — revisions accumulate one row per
+    effective update, so long-lived monitors can have many.
+    """
+    await _get_org_monitor(db, org, monitor_id)
+    rows = await db.scalars(
+        select(MonitorRevision)
+        .where(
+            MonitorRevision.monitor_id == monitor_id,
+            MonitorRevision.org_id == org.id,
+        )
+        .order_by(MonitorRevision.version.desc())
+        .limit(limit)
+    )
+    return list(rows.all())
+
+
+@router.get("/diff", response_model=RevisionDiffResponse)
+async def diff_revisions(
+    monitor_id: int,
+    from_version: int = Query(alias="from"),
+    to_version: int = Query(alias="to"),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> RevisionDiffResponse:
+    """Field-level diff between two revisions (``?from=&to=`` versions).
+
+    ``changes`` lists only the fields whose values differ, in
+    ``MONITOR_CONFIG_FIELDS`` order; the direction is from → to, so
+    swapping the two versions swaps the ``from_value`` / ``to_value``
+    columns. Identical versions (or identical configs) yield an empty
+    ``changes`` list.
+    """
+    await _get_org_monitor(db, org, monitor_id)
+    from_rev = await _get_revision_by_version(db, org, monitor_id, from_version)
+    to_rev = await _get_revision_by_version(db, org, monitor_id, to_version)
+    from_snapshot = from_rev.snapshot
+    to_snapshot = to_rev.snapshot
+    changes = [
+        RevisionDiffChange(
+            field=field,
+            from_value=from_snapshot.get(field),
+            to_value=to_snapshot.get(field),
+        )
+        for field in changed_fields(from_snapshot, to_snapshot)
+    ]
+    return RevisionDiffResponse(
+        monitor_id=monitor_id,
+        from_version=from_rev.version,
+        to_version=to_rev.version,
+        from_revision_id=from_rev.id,
+        to_revision_id=to_rev.id,
+        changes=changes,
+    )
+
+
+@router.get("/{revision_id}", response_model=MonitorRevisionRead)
+async def get_revision(
+    monitor_id: int,
+    revision_id: int,
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> MonitorRevision:
+    """One revision, snapshot included."""
+    await _get_org_monitor(db, org, monitor_id)
+    return await _get_org_revision(db, org, monitor_id, revision_id)
+
+
+@router.post("/{revision_id}/restore", response_model=MonitorRead)
+async def restore_revision(
+    monitor_id: int,
+    revision_id: int,
+    org: Organization = Depends(get_current_org),
+    # Admin+ only (owner/admin): restoring rewrites live config, so it
+    # is deliberately stricter than a plain read.
+    _admin: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> Monitor:
+    """Re-apply a revision's snapshot to the monitor.
+
+    The restore itself is recorded as a new revision
+    (``Restored from vN``) and audited (``monitor.restore``), so the
+    history stays a truthful timeline. FK targets in the snapshot
+    (escalation policy, group) must still exist in the org — a 400
+    otherwise, never a dangling id.
+    """
+    monitor = await _get_org_monitor(db, org, monitor_id)
+    revision = await _get_org_revision(db, org, monitor_id, revision_id)
+    snapshot = revision.snapshot
+    if not snapshot:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Revision snapshot is invalid",
+        )
+    if snapshot.get("escalation_policy_id") is not None:
+        await _check_org_reference(
+            db, org, EscalationPolicy, snapshot["escalation_policy_id"],
+            "Escalation policy",
+        )
+    if snapshot.get("group_id") is not None:
+        await _check_org_reference(
+            db, org, MonitorGroup, snapshot["group_id"], "Monitor group"
+        )
+    # Fields missing from a (hand-edited) snapshot are left untouched
+    # rather than blanked — restore only what the revision recorded.
+    for field in MONITOR_CONFIG_FIELDS:
+        if field in snapshot:
+            setattr(monitor, field, snapshot[field])
+    await record_revision(
+        db,
+        org.id,
+        monitor,
+        changed_by_id=actor_id,
+        change_summary=f"Restored from v{revision.version}",
+    )
+    await record_audit(
+        db,
+        org.id,
+        "monitor.restore",
+        resource_type="monitor",
+        resource_id=monitor.id,
+        actor_user_id=actor_id,
+        metadata={
+            "name": monitor.name,
+            "revision_id": revision.id,
+            "restored_from_version": revision.version,
+        },
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    return monitor

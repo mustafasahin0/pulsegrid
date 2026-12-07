@@ -1,4 +1,9 @@
-"""Monitor CRUD, check-now, history, stats and V4.3 latency metrics."""
+"""Monitor CRUD, check-now, history, stats and V4.3 latency metrics.
+
+V11.1: create and update also record a config revision (see
+``app.api.v1.monitor_revisions``) — a PATCH that changes nothing
+records no revision, so the history stays a change log.
+"""
 import math
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -11,6 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.api.v1.monitor_revisions import (
+    changed_fields,
+    monitor_snapshot,
+    record_revision,
+    update_change_summary,
+)
 from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.models import (
@@ -209,6 +220,14 @@ async def create_monitor(
         metadata={"name": monitor.name, "method": monitor.method},
         ip_address=ip_addr,
     )
+    # V11.1: version 1 — the initial configuration snapshot.
+    await record_revision(
+        db,
+        org.id,
+        monitor,
+        changed_by_id=actor_id,
+        change_summary="Initial configuration",
+    )
     await db.commit()
     return (await _attach_latest_ssl_days(db, [monitor]))[0]
 
@@ -298,6 +317,7 @@ async def update_monitor(
     body: MonitorUpdateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
     db: AsyncSession = Depends(get_db),
 ) -> Monitor:
     monitor = await _get_org_monitor(db, org, monitor_id)
@@ -306,8 +326,20 @@ async def update_monitor(
         await _check_escalation_policy(db, org, updates["escalation_policy_id"])
     if updates.get("group_id") is not None:
         await _check_monitor_group(db, org, updates["group_id"])
+    # V11.1: snapshot before/after; a PATCH that changes nothing records
+    # no revision (the history stays a change log, not an access log).
+    before = monitor_snapshot(monitor)
     for field, value in updates.items():
         setattr(monitor, field, value)
+    changed = changed_fields(before, monitor_snapshot(monitor))
+    if changed:
+        await record_revision(
+            db,
+            org.id,
+            monitor,
+            changed_by_id=actor_id,
+            change_summary=update_change_summary(changed),
+        )
     await db.commit()
     return (await _attach_latest_ssl_days(db, [monitor]))[0]
 
