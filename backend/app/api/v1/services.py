@@ -1,0 +1,628 @@
+"""Service catalog & dependency graph (V7.2).
+
+``/api/v1/services`` — org-scoped CRUD for the service catalog: services
+carry a tier (``tier1``/``tier2``/``tier3``), an optional owner email,
+repo URL and description. Slugs follow the monitor-groups convention
+(V6.2): derived from the name when omitted, unique per org, enforced at
+the API layer.
+
+Two relationship kinds hang off a service:
+
+* **monitor links** (``service_monitors``) — POST/DELETE
+  ``/services/{id}/monitors/{monitor_id}``. A service's computed health
+  is the worst ``last_status`` among its *active* linked monitors
+  (``down`` > ``degraded`` > ``up``; no signal reads as ``unknown``).
+* **dependency edges** (``service_dependencies``) — POST
+  ``/services/{id}/dependencies`` (self-dependencies and cycles rejected
+  with 422, duplicates with 409) and DELETE
+  ``/services/{id}/dependencies/{dep_id}``.
+
+``GET /services/graph`` returns every node with its computed health, all
+edges, and — per unhealthy node — the transitive downstream services its
+failure would impact.
+
+SQLite (tests) does not enforce FK ``ON DELETE CASCADE``, so deleting a
+service explicitly removes its monitor links and dependency edges (as
+either endpoint) first — the runbook precedent from V7.1.
+"""
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import WriterRole, get_current_org
+from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.core.database import get_db
+from app.models import (
+    Monitor,
+    Organization,
+    Service,
+    ServiceDependency,
+    ServiceMonitor,
+)
+from app.schemas import (
+    ServiceCreateRequest,
+    ServiceDependencyCreateRequest,
+    ServiceDependencyRead,
+    ServiceGraphEdge,
+    ServiceGraphNode,
+    ServiceGraphResponse,
+    ServiceHealth,
+    ServiceMonitorRead,
+    ServicePatchRequest,
+    ServiceRead,
+)
+
+router = APIRouter(prefix="/services", tags=["services"])
+
+# Same slug rules as monitor groups (V6.2) and runbooks (V7.1).
+_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+# ``last_status`` values that count as a health signal.
+_HEALTH_SIGNALS = ("up", "degraded", "down")
+
+
+def _slugify(name: str) -> str:
+    """Derive a slug from a service name ('Checkout API!' → 'checkout-api')."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+async def _slug_taken(
+    db: AsyncSession, org: Organization, slug: str, *, exclude_id: int | None = None
+) -> bool:
+    query = select(Service.id).where(Service.org_id == org.id, Service.slug == slug)
+    if exclude_id is not None:
+        query = query.where(Service.id != exclude_id)
+    return (await db.scalars(query)).first() is not None
+
+
+async def _get_org_service(
+    db: AsyncSession, org: Organization, service_id: int
+) -> Service:
+    service = await db.get(Service, service_id)
+    if service is None or service.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Service not found")
+    return service
+
+
+async def _get_org_monitor(
+    db: AsyncSession, org: Organization, monitor_id: int
+) -> Monitor:
+    monitor = await db.get(Monitor, monitor_id)
+    if monitor is None or monitor.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Monitor not found")
+    return monitor
+
+
+def _aggregate_health(monitors: list[Monitor]) -> str:
+    """Worst ``last_status`` among the *active* monitors: down > degraded >
+    up. No linked monitors — or none ever checked — reads as ``unknown``.
+    """
+    signals = [
+        m.last_status
+        for m in monitors
+        if m.is_active and m.last_status in _HEALTH_SIGNALS
+    ]
+    if not signals:
+        return "unknown"
+    if "down" in signals:
+        return "down"
+    if "degraded" in signals:
+        return "degraded"
+    return "up"
+
+
+def _monitor_read(monitor: Monitor) -> ServiceMonitorRead:
+    return ServiceMonitorRead(
+        id=monitor.id,
+        name=monitor.name,
+        url=monitor.url,
+        is_active=monitor.is_active,
+        last_status=monitor.last_status,
+        last_checked_at=monitor.last_checked_at,
+    )
+
+
+async def _monitors_by_service(
+    db: AsyncSession, service_ids: list[int]
+) -> dict[int, list[Monitor]]:
+    """Linked monitors per service id (sorted by monitor id).
+
+    Link rows whose monitor no longer exists are skipped defensively —
+    SQLite (tests) does not enforce the FK.
+    """
+    result: dict[int, list[Monitor]] = {sid: [] for sid in service_ids}
+    if not service_ids:
+        return result
+    links = (
+        await db.execute(
+            select(ServiceMonitor.service_id, ServiceMonitor.monitor_id).where(
+                ServiceMonitor.service_id.in_(service_ids)
+            )
+        )
+    ).all()
+    monitor_ids = [monitor_id for _, monitor_id in links]
+    monitors: dict[int, Monitor] = {}
+    if monitor_ids:
+        rows = (
+            await db.scalars(
+                select(Monitor).where(Monitor.id.in_(monitor_ids))
+            )
+        ).all()
+        monitors = {m.id: m for m in rows}
+    for service_id, monitor_id in links:
+        monitor = monitors.get(monitor_id)
+        if monitor is not None:
+            result[service_id].append(monitor)
+    for monitors_list in result.values():
+        monitors_list.sort(key=lambda m: m.id)
+    return result
+
+
+async def _reaches_via_dependencies(
+    db: AsyncSession, org_id: int, start_id: int, goal_id: int
+) -> bool:
+    """True when ``start_id`` depends (transitively) on ``goal_id``.
+
+    Walks the ``depends_on`` edges breadth-first. Adding an edge
+    S → D would close a cycle exactly when D already reaches S.
+    """
+    visited: set[int] = set()
+    frontier = [start_id]
+    while frontier:
+        current = frontier.pop()
+        if current == goal_id:
+            return True
+        if current in visited:
+            continue
+        visited.add(current)
+        nexts = (
+            await db.scalars(
+                select(ServiceDependency.depends_on_service_id).where(
+                    ServiceDependency.org_id == org_id,
+                    ServiceDependency.service_id == current,
+                )
+            )
+        ).all()
+        frontier.extend(nexts)
+    return False
+
+
+def _reverse_adjacency(edges: list[ServiceDependency]) -> dict[int, list[int]]:
+    """``dependents[x]`` = services that (directly) depend on ``x``."""
+    dependents: dict[int, list[int]] = {}
+    for edge in edges:
+        dependents.setdefault(edge.depends_on_service_id, []).append(edge.service_id)
+    return dependents
+
+
+def _collect_dependents(
+    dependents: dict[int, list[int]], root_id: int
+) -> set[int]:
+    """Transitive dependents of ``root_id`` (BFS over the reverse graph)."""
+    seen: set[int] = set()
+    frontier = [root_id]
+    while frontier:
+        current = frontier.pop()
+        for dependent in dependents.get(current, []):
+            if dependent not in seen:
+                seen.add(dependent)
+                frontier.append(dependent)
+    return seen
+
+
+# --- Service CRUD -------------------------------------------------------------------
+@router.get("", response_model=list[ServiceRead])
+async def list_services(
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[Service]:
+    query = (
+        select(Service)
+        .where(Service.org_id == org.id)
+        .order_by(Service.tier, Service.name, Service.id)
+    )
+    return list((await db.scalars(query)).all())
+
+
+@router.post("", response_model=ServiceRead, status_code=status.HTTP_201_CREATED)
+async def create_service(
+    body: ServiceCreateRequest,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> Service:
+    slug = body.slug or _slugify(body.name)
+    if not slug or not _SLUG_RE.match(slug):
+        raise HTTPException(
+            status_code=422,
+            detail="Could not derive a slug from the name — provide one explicitly",
+        )
+    if await _slug_taken(db, org, slug):
+        raise HTTPException(status_code=409, detail="Slug already in use")
+
+    service = Service(
+        org_id=org.id,
+        name=body.name,
+        slug=slug,
+        tier=body.tier,
+        owner_email=body.owner_email,
+        repo_url=body.repo_url,
+        description=body.description,
+    )
+    db.add(service)
+    await db.flush()  # assign the PK so the audit row can reference it
+    await record_audit(
+        db,
+        org.id,
+        "service.create",
+        resource_type="service",
+        resource_id=service.id,
+        actor_user_id=actor_id,
+        metadata={"name": service.name, "slug": slug, "tier": service.tier},
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    await db.refresh(service)
+    return service
+
+
+# Declared before /{service_id} so "graph" is not parsed as an int id.
+@router.get("/graph", response_model=ServiceGraphResponse)
+async def get_service_graph(
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> ServiceGraphResponse:
+    """All services with computed health, dependency edges, and impact.
+
+    ``impacted_services`` on a node lists the transitive dependents
+    affected *right now* — non-empty only while the node is down or
+    degraded.
+    """
+    services = list(
+        (
+            await db.scalars(
+                select(Service)
+                .where(Service.org_id == org.id)
+                .order_by(Service.tier, Service.name, Service.id)
+            )
+        ).all()
+    )
+    service_ids = [s.id for s in services]
+    monitors_by_service = await _monitors_by_service(db, service_ids)
+    edges = list(
+        (
+            await db.scalars(
+                select(ServiceDependency)
+                .where(ServiceDependency.org_id == org.id)
+                .order_by(ServiceDependency.id)
+            )
+        ).all()
+    )
+
+    dependencies: dict[int, list[int]] = {}
+    for edge in edges:
+        dependencies.setdefault(edge.service_id, []).append(
+            edge.depends_on_service_id
+        )
+    dependents = _reverse_adjacency(edges)
+    unhealthy = {
+        s.id
+        for s in services
+        if _aggregate_health(monitors_by_service.get(s.id, []))
+        in ("down", "degraded")
+    }
+    impacted_by_node = {
+        uid: sorted(_collect_dependents(dependents, uid)) for uid in unhealthy
+    }
+
+    nodes = [
+        ServiceGraphNode(
+            id=service.id,
+            name=service.name,
+            slug=service.slug,
+            tier=service.tier,
+            health=ServiceHealth(
+                status=_aggregate_health(monitors_by_service.get(service.id, [])),
+                monitors=[
+                    _monitor_read(m) for m in monitors_by_service.get(service.id, [])
+                ],
+            ),
+            dependencies=dependencies.get(service.id, []),
+            dependents=dependents.get(service.id, []),
+            impacted_services=impacted_by_node.get(service.id, []),
+        )
+        for service in services
+    ]
+    return ServiceGraphResponse(
+        nodes=nodes,
+        edges=[
+            ServiceGraphEdge(
+                id=edge.id,
+                service_id=edge.service_id,
+                depends_on_service_id=edge.depends_on_service_id,
+                relationship_type=edge.relationship_type,
+            )
+            for edge in edges
+        ],
+    )
+
+
+@router.get("/{service_id}", response_model=ServiceRead)
+async def get_service(
+    service_id: int,
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> Service:
+    return await _get_org_service(db, org, service_id)
+
+
+@router.patch("/{service_id}", response_model=ServiceRead)
+async def update_service(
+    service_id: int,
+    body: ServicePatchRequest,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> Service:
+    service = await _get_org_service(db, org, service_id)
+    updates = body.model_dump(exclude_unset=True)
+    # name / slug / tier are NOT NULL — the schema rejects explicit nulls
+    # (owner_email / repo_url / description are the clearable fields).
+    if "slug" in updates and await _slug_taken(
+        db, org, updates["slug"], exclude_id=service.id
+    ):
+        raise HTTPException(status_code=409, detail="Slug already in use")
+    for field, value in updates.items():
+        setattr(service, field, value)
+    await record_audit(
+        db,
+        org.id,
+        "service.update",
+        resource_type="service",
+        resource_id=service.id,
+        actor_user_id=actor_id,
+        metadata={"name": service.name, "changed": sorted(updates)},
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    await db.refresh(service)
+    return service
+
+
+@router.delete("/{service_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_service(
+    service_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    service = await _get_org_service(db, org, service_id)
+    service_name = service.name
+    # SQLite (tests) does not enforce FK ON DELETE CASCADE — drop the
+    # monitor links and dependency edges (as either endpoint) explicitly
+    # first (runbook precedent, V7.1).
+    await db.execute(
+        delete(ServiceMonitor).where(ServiceMonitor.service_id == service.id)
+    )
+    await db.execute(
+        delete(ServiceDependency).where(
+            ServiceDependency.org_id == org.id,
+            (
+                ServiceDependency.service_id == service.id
+            )
+            | (ServiceDependency.depends_on_service_id == service.id),
+        )
+    )
+    await db.delete(service)
+    await record_audit(
+        db,
+        org.id,
+        "service.delete",
+        resource_type="service",
+        resource_id=service.id,
+        actor_user_id=actor_id,
+        metadata={"name": service_name},
+        ip_address=ip_addr,
+    )
+    await db.commit()
+
+
+# --- Monitor links -------------------------------------------------------------------
+@router.post(
+    "/{service_id}/monitors/{monitor_id}",
+    response_model=ServiceMonitorRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def link_monitor(
+    service_id: int,
+    monitor_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> ServiceMonitorRead:
+    """Link one of the org's monitors to a service (409 if already on)."""
+    service = await _get_org_service(db, org, service_id)
+    monitor = await _get_org_monitor(db, org, monitor_id)
+    existing = await db.scalar(
+        select(ServiceMonitor.id).where(
+            ServiceMonitor.service_id == service.id,
+            ServiceMonitor.monitor_id == monitor.id,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=409, detail="Monitor already linked to this service"
+        )
+    db.add(ServiceMonitor(service_id=service.id, monitor_id=monitor.id))
+    await record_audit(
+        db,
+        org.id,
+        "service.monitor.link",
+        resource_type="service",
+        resource_id=service.id,
+        actor_user_id=actor_id,
+        metadata={"monitor_id": monitor.id, "monitor": monitor.name},
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    return _monitor_read(monitor)
+
+
+@router.delete(
+    "/{service_id}/monitors/{monitor_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def unlink_monitor(
+    service_id: int,
+    monitor_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    service = await _get_org_service(db, org, service_id)
+    link = await db.scalar(
+        select(ServiceMonitor).where(
+            ServiceMonitor.service_id == service.id,
+            ServiceMonitor.monitor_id == monitor_id,
+        )
+    )
+    if link is None:
+        raise HTTPException(
+            status_code=404, detail="Monitor is not linked to this service"
+        )
+    await db.delete(link)
+    await record_audit(
+        db,
+        org.id,
+        "service.monitor.unlink",
+        resource_type="service",
+        resource_id=service.id,
+        actor_user_id=actor_id,
+        metadata={"monitor_id": monitor_id},
+        ip_address=ip_addr,
+    )
+    await db.commit()
+
+
+# --- Dependency edges -------------------------------------------------------------------
+@router.post(
+    "/{service_id}/dependencies",
+    response_model=ServiceDependencyRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_dependency(
+    service_id: int,
+    body: ServiceDependencyCreateRequest,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> ServiceDependencyRead:
+    """Record that ``service_id`` depends on ``body.depends_on_service_id``.
+
+    Self-dependencies and edges that would close a cycle are rejected
+    with 422; duplicate edges with 409.
+    """
+    service = await _get_org_service(db, org, service_id)
+    if body.depends_on_service_id == service.id:
+        raise HTTPException(
+            status_code=422, detail="A service cannot depend on itself"
+        )
+    target = await db.get(Service, body.depends_on_service_id)
+    if target is None or target.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Service not found")
+    existing = await db.scalar(
+        select(ServiceDependency.id).where(
+            ServiceDependency.service_id == service.id,
+            ServiceDependency.depends_on_service_id == target.id,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="Dependency already exists")
+    # Cycle check: the edge S → D is safe only when D cannot already
+    # reach S through existing depends_on edges.
+    if await _reaches_via_dependencies(db, org.id, target.id, service.id):
+        raise HTTPException(
+            status_code=422, detail="This dependency would create a cycle"
+        )
+
+    edge = ServiceDependency(
+        org_id=org.id,
+        service_id=service.id,
+        depends_on_service_id=target.id,
+        relationship_type=body.relationship_type,
+    )
+    db.add(edge)
+    await db.flush()  # assign the PK so the audit row can reference it
+    await record_audit(
+        db,
+        org.id,
+        "service.dependency.create",
+        resource_type="service",
+        resource_id=service.id,
+        actor_user_id=actor_id,
+        metadata={
+            "dependency_id": edge.id,
+            "service": service.name,
+            "depends_on": target.name,
+            "relationship_type": edge.relationship_type,
+        },
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    await db.refresh(edge)
+    return ServiceDependencyRead(
+        id=edge.id,
+        service_id=service.id,
+        service_name=service.name,
+        depends_on_service_id=target.id,
+        depends_on_name=target.name,
+        relationship_type=edge.relationship_type,
+    )
+
+
+@router.delete(
+    "/{service_id}/dependencies/{dep_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_dependency(
+    service_id: int,
+    dep_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    service = await _get_org_service(db, org, service_id)
+    edge = await db.get(ServiceDependency, dep_id)
+    if edge is None or edge.service_id != service.id:
+        raise HTTPException(status_code=404, detail="Dependency not found")
+    metadata = {
+        "dependency_id": edge.id,
+        "service_id": edge.service_id,
+        "depends_on_service_id": edge.depends_on_service_id,
+    }
+    await db.delete(edge)
+    await record_audit(
+        db,
+        org.id,
+        "service.dependency.delete",
+        resource_type="service",
+        resource_id=service.id,
+        actor_user_id=actor_id,
+        metadata=metadata,
+        ip_address=ip_addr,
+    )
+    await db.commit()
