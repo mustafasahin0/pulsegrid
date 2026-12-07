@@ -1546,3 +1546,77 @@ class ExternalDependencyEvent(Base):
     )
 
     dependency: Mapped["ExternalDependency"] = relationship(back_populates="events")
+
+
+class InboundIntegration(Base):
+    """An inbound webhook endpoint the org hands to an alert source (V8.3).
+
+    The unique ``ingest_token`` is the secret that forms the public
+    ``POST /api/v1/ingest/{token}`` URL — no session auth. ``source_type``
+    is a free-form label (grafana, sentry, pagerduty, generic …),
+    ``default_severity`` is the fallback when a payload omits one, and
+    ``auto_create_incident`` decides whether each alert also opens an
+    incident. Events die with the integration (mirrors the DB-level ON
+    DELETE CASCADE — matters for SQLite tests, which don't enforce FKs).
+    """
+
+    __tablename__ = "inbound_integrations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    source_type: Mapped[str] = mapped_column(
+        String(30), default="generic", server_default="generic"
+    )
+    ingest_token: Mapped[str] = mapped_column(String(64), unique=True)
+    default_severity: Mapped[str] = mapped_column(
+        String(20), default="warning", server_default="warning"
+    )  # info | warning | critical
+    auto_create_incident: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    events_received: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    events: Mapped[list["InboundEvent"]] = relationship(
+        back_populates="integration", cascade="all, delete-orphan"
+    )
+
+
+class InboundEvent(Base):
+    """One ingested inbound alert (V8.3).
+
+    Stores the extracted title/severity/external_id plus the raw payload
+    (truncated) and the incident the event created, if any. ``org_id`` is
+    denormalized from the integration so events can be queried org-wide
+    without a join.
+    """
+
+    __tablename__ = "inbound_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    integration_id: Mapped[int] = mapped_column(
+        ForeignKey("inbound_integrations.id", ondelete="CASCADE"), index=True
+    )
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    external_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    title: Mapped[str] = mapped_column(String(255))
+    severity: Mapped[str] = mapped_column(String(20))  # info | warning | critical
+    payload_json: Mapped[str] = mapped_column(Text)
+    incident_id: Mapped[int | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    integration: Mapped["InboundIntegration"] = relationship(back_populates="events")

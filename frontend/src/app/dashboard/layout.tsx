@@ -20,6 +20,7 @@ import {
   LogOut,
   Network,
   Newspaper,
+  Plug,
   Radar,
   Settings,
   Siren,
@@ -54,6 +55,7 @@ const NAV = [
   { href: "/dashboard/reports", label: "Reports", icon: Newspaper },
   { href: "/dashboard/anomalies", label: "Anomalies", icon: Radar },
   { href: "/dashboard/dependencies", label: "Dependencies", icon: Network },
+  { href: "/dashboard/integrations", label: "Integrations", icon: Plug },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

@@ -1076,3 +1076,41 @@ export interface DependencySummary {
   outage: number;
   maintenance: number;
 }
+
+// --- Inbound alert integrations & webhook ingestion (V8.3) --------------------------
+
+/** Severity an inbound alert may carry. */
+export type InboundSeverity = "info" | "warning" | "critical";
+
+export const INBOUND_SEVERITIES: InboundSeverity[] = [
+  "info",
+  "warning",
+  "critical",
+];
+
+/** A public POST /api/v1/ingest/{ingest_token} endpoint the org hands to an alert source. */
+export interface InboundIntegration {
+  id: number;
+  org_id: number;
+  name: string;
+  source_type: string;
+  ingest_token: string;
+  default_severity: InboundSeverity;
+  auto_create_incident: boolean;
+  is_active: boolean;
+  events_received: number;
+  created_at: string;
+}
+
+/** One ingested inbound alert. */
+export interface InboundEvent {
+  id: number;
+  integration_id: number;
+  org_id: number;
+  external_id?: string | null;
+  title: string;
+  severity: string;
+  payload_json: string;
+  incident_id?: number | null;
+  received_at: string;
+}
