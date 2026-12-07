@@ -25,6 +25,7 @@ import type {
   OrgMembersResponse,
   Organization,
   OrgInvite,
+  Postmortem,
   StatusPage,
   SubscribeResponse,
   TokenPair,
@@ -272,6 +273,58 @@ export const api = {
     request<IncidentUpdate[]>(`/incidents/${id}/updates`),
   acknowledgeIncident: (id: number) =>
     request<Incident>(`/incidents/${id}/acknowledge`, { method: "POST" }),
+
+  // Postmortems (V4.4)
+  getPostmortem: (incidentId: number) =>
+    request<Postmortem>(`/incidents/${incidentId}/postmortem`),
+  putPostmortem: (
+    incidentId: number,
+    payload: {
+      summary?: string | null;
+      root_cause?: string | null;
+      impact?: string | null;
+      action_items?: { title: string; owner?: string | null; done?: boolean }[];
+      is_public?: boolean;
+    }
+  ) =>
+    request<Postmortem>(`/incidents/${incidentId}/postmortem`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  /** V4.4: downloads the incident's postmortem as a Markdown file. */
+  downloadPostmortem: async (incidentId: number) => {
+    const token = getAccessToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(
+      `${API_BASE}/incidents/${incidentId}/postmortem.md`,
+      { headers, cache: "no-store" }
+    );
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const data = await res.json();
+        if (data && typeof data === "object" && "detail" in data) {
+          detail = String((data as { detail: unknown }).detail);
+        }
+      } catch {
+        // non-JSON error body — keep the status text
+      }
+      throw new ApiError(detail, res.status);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get("content-disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const fallback = `postmortem-${incidentId}.md`;
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = match ? match[1] : fallback;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  },
 
   // Maintenance windows (V3.2)
   listMaintenanceWindows: () =>

@@ -4,10 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCheck,
+  Download,
+  FileText,
   Loader2,
   Lock,
   Plus,
   Send,
+  Trash2,
 } from "lucide-react";
 
 import {
@@ -24,11 +27,13 @@ import {
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
 import type {
+  ActionItem,
   Heartbeat,
   Incident,
   IncidentStatus,
   IncidentUpdate,
   Monitor,
+  Postmortem,
 } from "@/lib/types";
 
 const STATUS_FLOW: IncidentStatus[] = [
@@ -66,6 +71,17 @@ export default function IncidentsPage() {
 
   const [newUpdate, setNewUpdate] = useState("");
   const [newUpdatePublic, setNewUpdatePublic] = useState(true);
+
+  // V4.4: postmortem editor (resolved incidents only).
+  const [postmortem, setPostmortem] = useState<Postmortem | null>(null);
+  const [pmModal, setPmModal] = useState(false);
+  const [pmForm, setPmForm] = useState({
+    summary: "",
+    root_cause: "",
+    impact: "",
+    action_items: [] as ActionItem[],
+    is_public: false,
+  });
 
   const selected = incidents.find((i) => i.id === selectedId) ?? null;
 
@@ -108,6 +124,32 @@ export default function IncidentsPage() {
       })
       .catch((err) => {
         if (!cancelled) setError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, incidents]);
+
+  // V4.4: load the postmortem when a resolved incident is selected (404 =
+  // none written yet — the editor then opens blank).
+  useEffect(() => {
+    if (selectedId === null) {
+      setPostmortem(null);
+      return;
+    }
+    const inc = incidents.find((i) => i.id === selectedId);
+    if (!inc || inc.status !== "resolved") {
+      setPostmortem(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getPostmortem(selectedId)
+      .then((pm) => {
+        if (!cancelled) setPostmortem(pm);
+      })
+      .catch(() => {
+        if (!cancelled) setPostmortem(null);
       });
     return () => {
       cancelled = true;
@@ -232,6 +274,68 @@ export default function IncidentsPage() {
       setError(errorMessage(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** Open the postmortem editor, prefilled from the stored postmortem (V4.4). */
+  function openPostmortem() {
+    setPmForm(
+      postmortem
+        ? {
+            summary: postmortem.summary ?? "",
+            root_cause: postmortem.root_cause ?? "",
+            impact: postmortem.impact ?? "",
+            action_items: postmortem.action_items.map((a) => ({ ...a })),
+            is_public: postmortem.is_public,
+          }
+        : {
+            summary: "",
+            root_cause: "",
+            impact: "",
+            action_items: [],
+            is_public: false,
+          }
+    );
+    setPmModal(true);
+  }
+
+  /** PUT the editor form; returns the saved postmortem (null on error). */
+  async function savePostmortem(): Promise<Postmortem | null> {
+    if (!selected) return null;
+    setBusy(true);
+    setError(null);
+    try {
+      const pm = await api.putPostmortem(selected.id, {
+        summary: pmForm.summary.trim() || null,
+        root_cause: pmForm.root_cause.trim() || null,
+        impact: pmForm.impact.trim() || null,
+        action_items: pmForm.action_items
+          .filter((a) => a.title.trim())
+          .map((a) => ({
+            title: a.title.trim(),
+            owner: a.owner?.trim() || null,
+            done: a.done,
+          })),
+        is_public: pmForm.is_public,
+      });
+      setPostmortem(pm);
+      return pm;
+    } catch (err) {
+      setError(errorMessage(err));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Download Markdown = save first so the file matches the editor (V4.4). */
+  async function downloadPostmortemMarkdown() {
+    const pm = await savePostmortem();
+    if (!pm || !selected) return;
+    try {
+      await api.downloadPostmortem(selected.id);
+    } catch (err) {
+      setError(errorMessage(err));
     }
   }
 
@@ -360,6 +464,27 @@ export default function IncidentsPage() {
                       <CheckCheck className="h-3.5 w-3.5" />
                       Acknowledge incident
                     </button>
+                  ) : null}
+                  {/* V4.4: postmortem for resolved incidents. */}
+                  {selected.status === "resolved" ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={openPostmortem}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        {postmortem ? "Edit postmortem" : "Write postmortem"}
+                      </button>
+                      {postmortem?.is_public ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-400">
+                          Published
+                          {postmortem.published_at
+                            ? ` ${fmtDateTime(postmortem.published_at)}`
+                            : ""}
+                        </span>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
 
@@ -540,6 +665,191 @@ export default function IncidentsPage() {
               </button>
             </div>
           </form>
+        </Modal>
+      ) : null}
+
+      {/* Postmortem editor modal (V4.4) */}
+      {pmModal && selected ? (
+        <Modal title="Postmortem" onClose={() => setPmModal(false)}>
+          <div className="space-y-4">
+            <div>
+              <label className={labelCls} htmlFor="pm-summary">
+                Summary
+              </label>
+              <textarea
+                id="pm-summary"
+                rows={3}
+                value={pmForm.summary}
+                onChange={(e) =>
+                  setPmForm({ ...pmForm, summary: e.target.value })
+                }
+                placeholder="What happened, in a few sentences…"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="pm-root-cause">
+                Root cause
+              </label>
+              <textarea
+                id="pm-root-cause"
+                rows={3}
+                value={pmForm.root_cause}
+                onChange={(e) =>
+                  setPmForm({ ...pmForm, root_cause: e.target.value })
+                }
+                placeholder="The underlying cause of the incident…"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="pm-impact">
+                Impact
+              </label>
+              <textarea
+                id="pm-impact"
+                rows={2}
+                value={pmForm.impact}
+                onChange={(e) =>
+                  setPmForm({ ...pmForm, impact: e.target.value })
+                }
+                placeholder="Who/what was affected, for how long…"
+                className={inputCls}
+              />
+            </div>
+
+            {/* Action items — dynamic {title, owner, done} list */}
+            <div>
+              <p className={labelCls}>Action items</p>
+              <div className="space-y-2">
+                {pmForm.action_items.map((item, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={item.done}
+                      onChange={(e) =>
+                        setPmForm({
+                          ...pmForm,
+                          action_items: pmForm.action_items.map((a, i) =>
+                            i === idx ? { ...a, done: e.target.checked } : a
+                          ),
+                        })
+                      }
+                      className="h-4 w-4 shrink-0 rounded border-zinc-700 bg-zinc-950"
+                      title="Mark done"
+                    />
+                    <input
+                      value={item.title}
+                      onChange={(e) =>
+                        setPmForm({
+                          ...pmForm,
+                          action_items: pmForm.action_items.map((a, i) =>
+                            i === idx ? { ...a, title: e.target.value } : a
+                          ),
+                        })
+                      }
+                      placeholder="Action item…"
+                      className={inputCls}
+                    />
+                    <input
+                      value={item.owner ?? ""}
+                      onChange={(e) =>
+                        setPmForm({
+                          ...pmForm,
+                          action_items: pmForm.action_items.map((a, i) =>
+                            i === idx ? { ...a, owner: e.target.value } : a
+                          ),
+                        })
+                      }
+                      placeholder="Owner"
+                      className={`${inputCls} w-32 shrink-0`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPmForm({
+                          ...pmForm,
+                          action_items: pmForm.action_items.filter(
+                            (_, i) => i !== idx
+                          ),
+                        })
+                      }
+                      className="shrink-0 rounded-lg border border-zinc-800 p-2 text-zinc-500 transition hover:border-rose-500/40 hover:text-rose-400"
+                      title="Remove action item"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPmForm({
+                      ...pmForm,
+                      action_items: [
+                        ...pmForm.action_items,
+                        { title: "", owner: null, done: false },
+                      ],
+                    })
+                  }
+                  className={secondaryBtnCls}
+                >
+                  <Plus className="h-4 w-4" />
+                  Add action item
+                </button>
+              </div>
+            </div>
+
+            {/* Public toggle — first flip to public stamps published_at. */}
+            <button
+              type="button"
+              onClick={() => setPmForm({ ...pmForm, is_public: !pmForm.is_public })}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                pmForm.is_public
+                  ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
+                  : "border-amber-500/40 bg-amber-500/10 text-amber-400"
+              }`}
+              title={
+                pmForm.is_public
+                  ? "Published on the public status page & RSS feed — click to unpublish"
+                  : "Internal only — click to publish on the status page"
+              }
+            >
+              {pmForm.is_public ? "Public" : "Internal"}
+            </button>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPmModal(false)}
+                className={secondaryBtnCls}
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadPostmortemMarkdown()}
+                disabled={busy}
+                className={secondaryBtnCls}
+                title="Saves the postmortem, then downloads it as Markdown"
+              >
+                <Download className="h-4 w-4" />
+                Download Markdown
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const pm = await savePostmortem();
+                  if (pm) setPmModal(false);
+                }}
+                disabled={busy}
+                className={primaryBtnCls}
+              >
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                Save
+              </button>
+            </div>
+          </div>
         </Modal>
       ) : null}
     </div>
