@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import WriterRole, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.recurrence import record_incident_recurrence
 from app.models import (
     InboundEvent,
     InboundIntegration,
@@ -269,6 +270,8 @@ async def ingest_alert(
         )
         db.add(incident)
         await db.flush()  # assign incident.id before linking the event
+        # V11.2: fingerprint + cluster upsert (no monitor/heartbeat here).
+        await record_incident_recurrence(db, integration.org_id, incident)
         incident_id = incident.id
         event.incident_id = incident.id
 

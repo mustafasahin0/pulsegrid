@@ -21,6 +21,7 @@ from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.api.v1.incidents import _dispatch_incident_event
 from app.api.v1.runbooks import auto_attach_runbooks
 from app.core.database import get_db
+from app.core.recurrence import record_incident_recurrence
 from app.models import (
     Incident,
     IncidentRunbookRun,
@@ -271,6 +272,8 @@ async def declare_incident_from_template(
     )
     db.add(incident)
     await db.flush()  # assign the PK
+    # V11.2: fingerprint + cluster upsert (same transaction).
+    await record_incident_recurrence(db, org.id, incident)
 
     if message:
         db.add(

@@ -18,6 +18,7 @@ from app.api.v1 import (
     external_dependencies,
     heartbeats,
     inbound,
+    incident_recurrence,
     incident_roles,
     incident_templates,
     incidents,
@@ -52,6 +53,8 @@ api_router.include_router(monitor_revisions.router)
 api_router.include_router(heartbeats.router)
 api_router.include_router(heartbeats.ping_router)
 api_router.include_router(incidents.router)
+api_router.include_router(incident_recurrence.similar_router)
+api_router.include_router(incident_recurrence.router)
 api_router.include_router(incident_roles.router)
 api_router.include_router(runbooks.router)
 api_router.include_router(runbooks.incident_router)

@@ -484,6 +484,8 @@ class IncidentRead(BaseModel):
     # V3.2: acknowledgement (MTTA input) — set via POST /incidents/{id}/acknowledge.
     acknowledged_at: datetime | None = None
     acknowledged_by: int | None = None
+    # V11.2: recurrence fingerprint — null on incidents created before then.
+    fingerprint: str | None = None
     created_at: datetime
 
 
@@ -501,6 +503,31 @@ class IncidentUpdateRead(BaseModel):
     is_public: bool
     status: str
     created_at: datetime
+
+
+# --- V11.2: incident recurrence (clusters & similar incidents) ------------------------
+class IncidentClusterRead(BaseModel):
+    """One recurring-incident pattern (a fingerprint group)."""
+
+    model_config = ORM
+    id: int
+    org_id: int
+    fingerprint: str
+    # Title of the first occurrence — the cluster's display label.
+    title: str
+    occurrence_count: int
+    first_seen: datetime
+    last_seen: datetime
+
+
+class SimilarIncidentRead(BaseModel):
+    """One ranked "similar incident" hit with its match metadata."""
+
+    incident: IncidentRead
+    # Jaccard similarity (0.0–1.0) of the two titles' normalized tokens.
+    similarity: float
+    # True when the fingerprints match exactly (same target + same tokens).
+    same_fingerprint: bool
 
 
 # --- Postmortems (V4.4) ---------------------------------------------------------------

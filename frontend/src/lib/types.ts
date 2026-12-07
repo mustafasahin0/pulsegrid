@@ -140,7 +140,30 @@ export interface Incident {
   /** V3.2: acknowledgement (MTTA input) — set via POST /incidents/{id}/acknowledge. */
   acknowledged_at: string | null;
   acknowledged_by: number | null;
+  /** V11.2: recurrence fingerprint — null on incidents created before then. */
+  fingerprint?: string | null;
   created_at: string;
+}
+
+/** V11.2: a recurring-incident pattern (a fingerprint group). */
+export interface IncidentCluster {
+  id: number;
+  org_id: number;
+  fingerprint: string;
+  /** Title of the first occurrence — the cluster's display label. */
+  title: string;
+  occurrence_count: number;
+  first_seen: string;
+  last_seen: string;
+}
+
+/** V11.2: one ranked "similar incident" hit with its match metadata. */
+export interface SimilarIncident {
+  incident: Incident;
+  /** Jaccard similarity (0–1) of the two titles' normalized tokens. */
+  similarity: number;
+  /** True when the fingerprints match exactly (same target + same tokens). */
+  same_fingerprint: boolean;
 }
 
 // --- Heartbeats / cron-job monitoring (V4.1) -----------------------------------

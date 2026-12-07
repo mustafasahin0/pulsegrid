@@ -26,6 +26,7 @@ import {
   Newspaper,
   Plug,
   Radar,
+  Repeat,
   Rocket,
   Route,
   Search,
@@ -47,6 +48,7 @@ import type { MeResponse } from "@/lib/types";
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/dashboard/incidents", label: "Incidents", icon: AlertTriangle },
+  { href: "/dashboard/recurring-incidents", label: "Recurring", icon: Repeat },
   { href: "/dashboard/sla", label: "SLA", icon: Gauge },
   { href: "/dashboard/runbooks", label: "Runbooks", icon: ListChecks },
   { href: "/dashboard/services", label: "Services", icon: Boxes },

@@ -47,6 +47,7 @@ import type {
   Postmortem,
   Runbook,
   RunbookRunStatus,
+  SimilarIncident,
 } from "@/lib/types";
 
 const STATUS_FLOW: IncidentStatus[] = [
@@ -124,6 +125,9 @@ export default function IncidentsPage() {
 
   const [newUpdate, setNewUpdate] = useState("");
   const [newUpdatePublic, setNewUpdatePublic] = useState(true);
+
+  // V11.2: similar incidents for the selected incident.
+  const [similar, setSimilar] = useState<SimilarIncident[]>([]);
 
   // V7.1: runbook checklists attached to the selected incident.
   const [runbooks, setRunbooks] = useState<Runbook[]>([]);
@@ -207,6 +211,26 @@ export default function IncidentsPage() {
       cancelled = true;
     };
   }, [selectedId, incidents]);
+
+  // V11.2: similar-incident panel for the selected incident.
+  useEffect(() => {
+    if (selectedId === null) {
+      setSimilar([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .similarIncidents(selectedId)
+      .then((rows) => {
+        if (!cancelled) setSimilar(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setSimilar([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
 
   // V7.1: runbook runs attached to the selected incident. Keyed on
   // `incidents` like the timeline effect so runs auto-attached at incident
@@ -733,6 +757,57 @@ export default function IncidentsPage() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                {/* Similar incidents (V11.2) — same pattern / similar titles. */}
+                <div>
+                  <p className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
+                    Similar incidents
+                  </p>
+                  {similar.length === 0 ? (
+                    <p className="text-sm text-zinc-500">
+                      No similar incidents found.
+                    </p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {similar.map((s) => {
+                        const inList = incidents.some(
+                          (i) => i.id === s.incident.id
+                        );
+                        return (
+                          <li key={s.incident.id}>
+                            <button
+                              onClick={() => setSelectedId(s.incident.id)}
+                              disabled={!inList}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-800 px-3 py-2 text-left transition hover:border-zinc-700 disabled:cursor-default disabled:opacity-60 disabled:hover:border-zinc-800"
+                            >
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm text-zinc-200">
+                                  {s.incident.title}
+                                </span>
+                                <span className="block text-xs text-zinc-500">
+                                  {fmtDateTime(s.incident.started_at)} ·{" "}
+                                  <span className="capitalize">
+                                    {s.incident.status}
+                                  </span>
+                                </span>
+                              </span>
+                              <span className="flex shrink-0 items-center gap-1.5">
+                                {s.same_fingerprint ? (
+                                  <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                                    Same pattern
+                                  </span>
+                                ) : null}
+                                <span className="rounded-full border border-zinc-700 px-2 py-0.5 text-[10px] font-semibold text-zinc-400">
+                                  {Math.round(s.similarity * 100)}% match
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                 </div>
 
                 {/* Incident roles (V7.3) — who is running the response. */}

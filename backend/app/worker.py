@@ -31,6 +31,7 @@ from sqlalchemy import or_, select, update
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.events import publish_org_event
+from app.core.recurrence import record_incident_recurrence
 from app.models import (
     AlertChannel,
     AlertSilence,
@@ -532,6 +533,8 @@ async def apply_check_results(
                 )
                 db.add(incident)
                 await db.flush()
+                # V11.2: fingerprint + cluster upsert (same transaction).
+                await record_incident_recurrence(db, monitor.org_id, incident)
                 message = (
                     "Automated check detected DOWN: "
                     f"{aggregate.error_message or 'unhealthy response'}"
@@ -686,6 +689,8 @@ async def _apply_ssl_warning(
         )
         db.add(incident)
         await db.flush()
+        # V11.2: fingerprint + cluster upsert (same transaction).
+        await record_incident_recurrence(db, monitor.org_id, incident)
         db.add(
             IncidentUpdate(
                 incident_id=incident.id,
@@ -1262,6 +1267,8 @@ async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
             )
             db.add(incident)
             await db.flush()
+            # V11.2: fingerprint + cluster upsert (same transaction).
+            await record_incident_recurrence(db, heartbeat.org_id, incident)
             db.add(
                 IncidentUpdate(
                     incident_id=incident.id,
