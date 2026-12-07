@@ -1335,3 +1335,75 @@ class SlaPolicy(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class ScheduledReport(Base):
+    """Recurring executive report definition (V7.4).
+
+    ``cadence`` is ``daily`` / ``weekly`` / ``monthly`` and ``report_type``
+    is ``uptime_summary`` / ``slo_compliance`` / ``incident_digest``.
+    ``recipients_json`` holds a JSON array of email addresses. Runs die
+    with the report (mirrors the DB-level ON DELETE CASCADE — matters for
+    SQLite tests, which don't enforce FKs).
+    """
+
+    __tablename__ = "scheduled_reports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    cadence: Mapped[str] = mapped_column(String(20))  # daily | weekly | monthly
+    report_type: Mapped[str] = mapped_column(
+        String(30)
+    )  # uptime_summary | slo_compliance | incident_digest
+    recipients_json: Mapped[str] = mapped_column(
+        Text, default="[]", server_default="[]"
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    last_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    runs: Mapped[list["ReportRun"]] = relationship(
+        back_populates="report", cascade="all, delete-orphan"
+    )
+
+    @property
+    def recipients(self) -> list[str]:
+        return json.loads(self.recipients_json)
+
+
+class ReportRun(Base):
+    """One generated digest for a scheduled report (V7.4).
+
+    Covers ``[period_start, period_end)`` — the trailing window implied by
+    the report's cadence at run time. ``summary_json`` holds the rendered
+    digest payload as JSON text.
+    """
+
+    __tablename__ = "report_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey("scheduled_reports.id", ondelete="CASCADE"), index=True
+    )
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    summary_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}"
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), default="completed", server_default="completed"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    report: Mapped["ScheduledReport"] = relationship(back_populates="runs")

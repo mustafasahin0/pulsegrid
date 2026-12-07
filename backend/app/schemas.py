@@ -1702,3 +1702,64 @@ class IncidentMetricsResponse(BaseModel):
     mtta_minutes: float | None
     mttr_minutes: float | None
     by_severity: list[SeveritySlaMetrics]
+
+
+# --- Scheduled reports & executive digests (V7.4) ----------------------------------
+
+ReportCadence = Literal["daily", "weekly", "monthly"]
+
+ReportType = Literal["uptime_summary", "slo_compliance", "incident_digest"]
+
+# Trailing window (in days) each cadence covers when a run computes its digest.
+CADENCE_PERIOD_DAYS = {"daily": 1, "weekly": 7, "monthly": 30}
+
+
+class ScheduledReportCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    cadence: ReportCadence
+    report_type: ReportType
+    recipients: list[EmailStr] = Field(default_factory=list)
+
+
+class ScheduledReportPatchRequest(BaseModel):
+    """Partial update — every column is NOT NULL, so an explicit null on
+    any field is a 422."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    cadence: ReportCadence | None = None
+    report_type: ReportType | None = None
+    recipients: list[EmailStr] | None = None
+    is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_null_fields(self) -> "ScheduledReportPatchRequest":
+        for field in self.model_fields_set:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class ScheduledReportRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    cadence: str
+    report_type: str
+    recipients: list[str]
+    is_active: bool
+    last_sent_at: datetime | None
+    created_at: datetime
+
+
+class ReportRunRead(BaseModel):
+    """One generated run — built manually in the router (``summary`` is
+    the parsed ``summary_json`` payload, not an ORM column)."""
+
+    id: int
+    report_id: int
+    period_start: datetime
+    period_end: datetime
+    summary: dict[str, Any]
+    status: str
+    created_at: datetime

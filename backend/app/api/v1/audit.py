@@ -80,6 +80,10 @@ AUDIT_ACTIONS = (
     "sla_policy.create",
     "sla_policy.update",
     "sla_policy.delete",
+    "scheduled_report.create",
+    "scheduled_report.update",
+    "scheduled_report.delete",
+    "scheduled_report.run",
 )
 
 

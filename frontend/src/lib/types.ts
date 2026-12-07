@@ -876,3 +876,96 @@ export interface IncidentMetrics {
   mttr_minutes: number | null;
   by_severity: SeveritySlaMetrics[];
 }
+
+// --- Scheduled reports & executive digests (V7.4) ----------------------------------
+
+export type ReportCadence = "daily" | "weekly" | "monthly";
+
+export type ReportType =
+  | "uptime_summary"
+  | "slo_compliance"
+  | "incident_digest";
+
+/** A recurring report definition. */
+export interface ScheduledReport {
+  id: number;
+  org_id: number;
+  name: string;
+  cadence: ReportCadence;
+  report_type: ReportType;
+  recipients: string[];
+  is_active: boolean;
+  last_sent_at: string | null;
+  created_at: string;
+}
+
+/** Payload of an ``uptime_summary`` digest run. */
+export interface UptimeSummaryDigest {
+  monitors: {
+    monitor_id: number;
+    name: string;
+    total_checks: number;
+    uptime_percent: number | null;
+    downtime_minutes: number;
+    incident_count: number;
+  }[];
+  summary: {
+    monitor_count: number;
+    total_checks: number;
+    avg_uptime_percent: number | null;
+    total_downtime_minutes: number;
+    total_incidents: number;
+  };
+}
+
+/** Payload of an ``slo_compliance`` digest run. */
+export interface SloComplianceDigest {
+  slos: {
+    slo_id: number;
+    name: string;
+    monitor_id: number;
+    target_pct: number;
+    uptime_percent: number | null;
+    met: boolean;
+  }[];
+  summary: {
+    slo_count: number;
+    met_count: number;
+    compliance_rate: number | null;
+  };
+}
+
+/** Payload of an ``incident_digest`` run. */
+export interface IncidentDigest {
+  incidents: {
+    id: number;
+    title: string;
+    severity: IncidentSeverity;
+    status: string;
+    started_at: string | null;
+    resolved_at: string | null;
+  }[];
+  summary: {
+    total_incidents: number;
+    resolved: number;
+    open: number;
+    by_severity: { critical: number; major: number; minor: number };
+  };
+}
+
+/** Any digest payload — inspect via the report's ``report_type``. */
+export type ReportDigest =
+  | UptimeSummaryDigest
+  | SloComplianceDigest
+  | IncidentDigest;
+
+/** One generated digest run for a scheduled report. */
+export interface ReportRun {
+  id: number;
+  report_id: number;
+  period_start: string;
+  period_end: string;
+  summary: ReportDigest;
+  status: string;
+  created_at: string;
+}
