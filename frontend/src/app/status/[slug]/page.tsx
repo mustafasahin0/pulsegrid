@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Bell,
   Check,
+  History,
   Loader2,
   Megaphone,
   Rss,
@@ -121,6 +122,15 @@ export default function StatusPage() {
           </Link>
           <div className="flex items-center gap-3">
             <span className="text-xs text-zinc-500">Public status page</span>
+            {/* V11.4: incident history & uptime calendar archive. */}
+            <Link
+              href={`/status/${slug}/history`}
+              className="flex items-center gap-1 text-xs text-zinc-500 transition hover:text-zinc-300"
+              title="Incident history & uptime calendar"
+            >
+              <History className="h-3.5 w-3.5" />
+              History
+            </Link>
             {/* V4.4: RSS 2.0 feed of incidents & published postmortems. */}
             <a
               href={`${API_BASE}/status/${slug}/feed.xml`}
