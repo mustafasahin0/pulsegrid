@@ -2973,3 +2973,63 @@ class RevisionDiffResponse(BaseModel):
     from_revision_id: int
     to_revision_id: int
     changes: list[RevisionDiffChange]
+
+
+# --- V11.3: Alert fatigue analytics (team health) ----------------------------------
+
+
+class AlertFatigueUserStats(BaseModel):
+    """One team member's page load inside the analysis window."""
+
+    user_id: int
+    full_name: str
+    email: str
+    #: Incidents whose on-call responder was this user when they started.
+    pages_received: int
+    #: Of those, the ones that started between 22:00 and 07:00 org-local.
+    off_hours_pages: int
+
+
+class AckLatencyStats(BaseModel):
+    """Nearest-rank percentiles of acknowledgement latency (minutes)."""
+
+    acknowledged_count: int
+    p50_minutes: float | None
+    p90_minutes: float | None
+
+
+class NoisiestMonitorStats(BaseModel):
+    """One monitor's incident-noise profile plus tuning suggestions."""
+
+    monitor_id: int
+    name: str
+    incident_count: int
+    #: Check-result down/up flips inside the window (0 when no checks recorded).
+    flap_count: int
+    #: Incidents this monitor auto-resolved within five minutes.
+    fast_auto_resolved_count: int
+    suggestions: list[str]
+
+
+class AlertFatigueReport(BaseModel):
+    """Org-wide alert-fatigue analytics for the trailing window (V11.3).
+
+    Computed entirely from existing rows (incidents, incident updates,
+    check results, on-call schedules/overrides) — no cache table.
+    """
+
+    days: int
+    window_start: datetime
+    #: IANA timezone used for the off-hours window (org on-call tz, else UTC).
+    timezone: str
+    total_incidents: int
+    off_hours_incidents: int
+    #: Incidents resolved inside the window.
+    resolved_count: int
+    #: Resolved by an auto-resolve path within five minutes of starting.
+    auto_resolved_fast_count: int
+    #: ``auto_resolved_fast_count / resolved_count``; null with no resolutions.
+    auto_resolved_fast_ratio: float | None
+    ack_latency: AckLatencyStats
+    users: list[AlertFatigueUserStats]
+    noisiest_monitors: list[NoisiestMonitorStats]
