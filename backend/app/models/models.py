@@ -1484,3 +1484,65 @@ class AnomalyEvent(Base):
     )
 
     rule: Mapped["AnomalyRule"] = relationship(back_populates="events")
+
+
+class ExternalDependency(Base):
+    """A third-party provider the org tracks (V8.2).
+
+    ``provider`` is a free-form string (aws, cloudflare, stripe, github,
+    custom …) so new providers need no DDL. ``current_status`` is one of
+    ``operational`` / ``degraded`` / ``outage`` / ``maintenance`` and is
+    updated via the status endpoint, which records every transition in
+    ``external_dependency_events``. Events die with the dependency
+    (mirrors the DB-level ON DELETE CASCADE — matters for SQLite tests,
+    which don't enforce FKs).
+    """
+
+    __tablename__ = "external_dependencies"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    provider: Mapped[str] = mapped_column(
+        String(30), default="custom", server_default="custom"
+    )
+    status_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    current_status: Mapped[str] = mapped_column(
+        String(20), default="operational", server_default="operational"
+    )  # operational | degraded | outage | maintenance
+    last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    events: Mapped[list["ExternalDependencyEvent"]] = relationship(
+        back_populates="dependency", cascade="all, delete-orphan"
+    )
+
+
+class ExternalDependencyEvent(Base):
+    """One status transition of an external dependency (V8.2).
+
+    Stores both the previous and the new status so the history stays
+    interpretable even if the dependency's current status changes again.
+    """
+
+    __tablename__ = "external_dependency_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dependency_id: Mapped[int] = mapped_column(
+        ForeignKey("external_dependencies.id", ondelete="CASCADE"), index=True
+    )
+    previous_status: Mapped[str] = mapped_column(String(20))
+    new_status: Mapped[str] = mapped_column(String(20))
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    dependency: Mapped["ExternalDependency"] = relationship(back_populates="events")

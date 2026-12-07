@@ -18,6 +18,7 @@ import {
   ListChecks,
   Loader2,
   LogOut,
+  Network,
   Newspaper,
   Radar,
   Settings,
@@ -52,6 +53,7 @@ const NAV = [
   { href: "/dashboard/views", label: "Views", icon: LayoutGrid },
   { href: "/dashboard/reports", label: "Reports", icon: Newspaper },
   { href: "/dashboard/anomalies", label: "Anomalies", icon: Radar },
+  { href: "/dashboard/dependencies", label: "Dependencies", icon: Network },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

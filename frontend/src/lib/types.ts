@@ -1027,3 +1027,52 @@ export interface AnomalyEvaluateResponse {
   results: AnomalyEvaluationResult[];
   events: AnomalyEvent[];
 }
+
+// --- External dependencies & third-party status tracking (V8.2) -------------------
+
+export type DependencyStatus =
+  | "operational"
+  | "degraded"
+  | "outage"
+  | "maintenance";
+
+/** The statuses the summary endpoint reports counts for. */
+export const DEPENDENCY_STATUSES: DependencyStatus[] = [
+  "operational",
+  "degraded",
+  "outage",
+  "maintenance",
+];
+
+/** A tracked third-party provider (AWS, Cloudflare, Stripe, …). */
+export interface ExternalDependency {
+  id: number;
+  org_id: number;
+  name: string;
+  /** Free-form provider tag; "custom" when unset. */
+  provider: string;
+  status_url?: string | null;
+  current_status: DependencyStatus;
+  last_checked_at: string | null;
+  last_note?: string | null;
+  created_at: string;
+}
+
+/** One recorded status transition of a dependency. */
+export interface ExternalDependencyEvent {
+  id: number;
+  dependency_id: number;
+  previous_status: string;
+  new_status: string;
+  note?: string | null;
+  recorded_at: string;
+}
+
+/** GET /external-dependencies/summary — org-wide counts by status. */
+export interface DependencySummary {
+  total: number;
+  operational: number;
+  degraded: number;
+  outage: number;
+  maintenance: number;
+}
