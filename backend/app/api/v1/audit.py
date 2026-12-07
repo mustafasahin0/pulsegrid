@@ -60,6 +60,9 @@ AUDIT_ACTIONS = (
     "silence.expire",
     "silence.delete",
     "status_subscriber.delete",
+    "dashboard.create",
+    "dashboard.update",
+    "dashboard.delete",
 )
 
 

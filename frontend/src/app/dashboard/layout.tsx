@@ -12,6 +12,7 @@ import {
   HeartPulse,
   Layers,
   LayoutDashboard,
+  LayoutGrid,
   Loader2,
   LogOut,
   Settings,
@@ -40,6 +41,7 @@ const NAV = [
   { href: "/dashboard/silences", label: "Silences", icon: BellOff },
   { href: "/dashboard/groups", label: "Groups", icon: Layers },
   { href: "/dashboard/subscribers", label: "Subscribers", icon: Users },
+  { href: "/dashboard/views", label: "Views", icon: LayoutGrid },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

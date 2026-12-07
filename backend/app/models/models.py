@@ -1059,3 +1059,51 @@ class MonitorGroup(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class CustomDashboard(Base):
+    """User-built dashboard definition (V6.4).
+
+    ``widgets_json`` holds an ordered JSON array of widget specs (each a
+    dict with at least a ``type`` key); the ``widgets`` property parses it
+    defensively. ``share_token`` is a unique, unguessable handle that —
+    together with ``is_public`` — exposes a read-only public view of the
+    dashboard at ``/api/v1/public/dashboards/{share_token}``.
+    """
+
+    __tablename__ = "custom_dashboards"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Ordered JSON array of widget spec dicts; '[]' when empty.
+    widgets_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    share_token: Mapped[str] = mapped_column(String(64), unique=True)
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    @property
+    def widgets(self) -> list[dict[str, Any]]:
+        """Parsed widget specs; malformed or non-list JSON reads as empty."""
+        try:
+            parsed = json.loads(self.widgets_json)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [w for w in parsed if isinstance(w, dict)]
+
+    @widgets.setter
+    def widgets(self, value: list[dict[str, Any]]) -> None:
+        self.widgets_json = json.dumps(list(value))

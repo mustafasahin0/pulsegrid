@@ -1295,3 +1295,87 @@ class SubscriberNotificationRead(BaseModel):
     subscriber_endpoint: str
     channel: str
     incident_title: str
+
+
+# --- V6.4: custom dashboards & shareable views -----------------------------------
+DashboardWidgetType = Literal[
+    "uptime_summary", "open_incidents", "slo_summary", "monitor_group_status"
+]
+
+# Cap so a single dashboard can't grow an unbounded widget list.
+MAX_DASHBOARD_WIDGETS = 24
+
+
+class DashboardWidget(BaseModel):
+    """One widget spec stored in ``custom_dashboards.widgets_json``.
+
+    ``monitor_id`` / ``group_id`` narrow a widget to a single monitor or
+    group (validated against the org at write time); NULL means the widget
+    covers the whole org. ``title`` overrides the type's default heading.
+    """
+
+    type: DashboardWidgetType
+    title: str | None = Field(default=None, max_length=120)
+    monitor_id: int | None = None
+    group_id: int | None = None
+
+
+class CustomDashboardCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    widgets: list[DashboardWidget] = Field(
+        default_factory=list, max_length=MAX_DASHBOARD_WIDGETS
+    )
+
+
+class CustomDashboardPatchRequest(BaseModel):
+    """Partial update — only the fields present in the payload change."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    widgets: list[DashboardWidget] | None = Field(
+        default=None, max_length=MAX_DASHBOARD_WIDGETS
+    )
+    is_public: bool | None = None
+
+
+class CustomDashboardRead(BaseModel):
+    """Dashboard as returned by the API (``widgets`` reads the model property)."""
+
+    model_config = ORM
+
+    id: int
+    org_id: int
+    name: str
+    description: str | None
+    widgets: list[DashboardWidget]
+    is_public: bool
+    share_token: str
+    created_by_id: int | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class WidgetData(BaseModel):
+    """One computed widget: its resolved title plus live aggregated data."""
+
+    type: str
+    title: str
+    data: dict[str, Any]
+
+
+class DashboardDataResponse(BaseModel):
+    dashboard_id: int
+    generated_at: datetime
+    widgets: list[WidgetData]
+
+
+class PublicDashboardResponse(BaseModel):
+    """Read-only public view — never carries the share token or org id."""
+
+    id: int
+    name: str
+    description: str | None
+    org_name: str
+    generated_at: datetime
+    widgets: list[WidgetData]
