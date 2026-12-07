@@ -7,6 +7,7 @@ from app.api.v1 import (
     audit,
     auth,
     dashboard,
+    heartbeats,
     incidents,
     maintenance,
     monitors,
@@ -20,6 +21,8 @@ api_router = APIRouter()
 api_router.include_router(auth.router)
 api_router.include_router(orgs.router)
 api_router.include_router(monitors.router)
+api_router.include_router(heartbeats.router)
+api_router.include_router(heartbeats.ping_router)
 api_router.include_router(incidents.router)
 api_router.include_router(maintenance.router)
 api_router.include_router(dashboard.router)

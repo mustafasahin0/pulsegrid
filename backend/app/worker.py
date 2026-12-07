@@ -33,6 +33,7 @@ from app.core.events import publish_org_event
 from app.models import (
     AlertChannel,
     CheckResult,
+    Heartbeat,
     Incident,
     IncidentUpdate,
     MaintenanceWindow,
@@ -671,12 +672,19 @@ ALERT_EVENTS = frozenset({"incident.opened", "incident.resolved"})
 def build_slack_payload(event_name: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Format an incident event as a Slack incoming-webhook message."""
     incident = payload.get("incident", {})
-    monitor = incident.get("monitor", {})
+    monitor = incident.get("monitor") or {}
+    heartbeat = incident.get("heartbeat") or {}
     verb = "OPENED" if event_name == "incident.opened" else "RESOLVED"
+    if monitor.get("name"):
+        target = f"monitor: {monitor['name']}"
+    elif heartbeat.get("name"):
+        # V4.1: heartbeat incidents carry a heartbeat payload, not a monitor.
+        target = f"heartbeat: {heartbeat['name']}"
+    else:
+        target = "monitor: ?"
     text = (
         f"[PulseGrid] Incident {verb}: {incident.get('title', '?')} "
-        f"(severity: {incident.get('severity', '?')}, "
-        f"monitor: {monitor.get('name', '?')})"
+        f"(severity: {incident.get('severity', '?')}, {target})"
     )
     return {"text": text}
 
@@ -828,6 +836,136 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
         logger.warning("alert dispatch error (org %s): %s", org_id, exc)
 
 
+# --- V4.1: heartbeat / cron-job monitoring -------------------------------------
+
+
+def heartbeat_is_overdue(heartbeat: Heartbeat, now: datetime) -> bool:
+    """True when the heartbeat missed its expected check-in window.
+
+    The baseline is the last ping, or ``created_at`` for a heartbeat that
+    has never pinged (a cron job that never fired since creation is missed
+    too). Naive timestamps are treated as UTC (SQLite returns naive UTC).
+    """
+    baseline = heartbeat.last_ping_at or heartbeat.created_at
+    if baseline is None:
+        return False
+    if baseline.tzinfo is None:
+        baseline = baseline.replace(tzinfo=UTC)
+    deadline = baseline + timedelta(
+        seconds=heartbeat.expected_interval_seconds + heartbeat.grace_seconds
+    )
+    return deadline < now
+
+
+def heartbeat_incident_title(heartbeat: Heartbeat) -> str:
+    """Stable title so repeated scans dedupe against the same incident."""
+    return f"{heartbeat.name} missed its check-in"
+
+
+async def _org_wide_maintenance_active(db, org_id: int) -> bool:
+    """True when an active org-wide maintenance window covers the org (V4.1).
+
+    Only org-wide windows (``monitor_id`` NULL) apply — window rows target
+    monitors by FK and cannot reference heartbeats.
+    """
+    now = datetime.now(UTC)
+    window_id = await db.scalar(
+        select(MaintenanceWindow.id)
+        .where(
+            MaintenanceWindow.org_id == org_id,
+            MaintenanceWindow.monitor_id.is_(None),
+            MaintenanceWindow.starts_at <= now,
+            MaintenanceWindow.ends_at >= now,
+        )
+        .limit(1)
+    )
+    return window_id is not None
+
+
+async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
+    """Scan active heartbeats for missed check-ins (V4.1).
+
+    Marks overdue heartbeats ``down`` and opens one incident per heartbeat
+    (deduped on the open incident). While an active org-wide maintenance
+    window covers the org, the state still flips to ``down`` but the
+    incident lifecycle and derived alerts are suppressed — mirroring the
+    monitor path. Returns ``(org_id, events)`` per org with activity and
+    commits; callers dispatch webhooks/alerts/live events in fresh sessions
+    like ``_process_monitor``.
+    """
+    now = datetime.now(UTC)
+    heartbeats = (
+        await db.scalars(select(Heartbeat).where(Heartbeat.is_active.is_(True)))
+    ).all()
+    overdue = [hb for hb in heartbeats if heartbeat_is_overdue(hb, now)]
+    results: list[tuple[int, CheckEvents]] = []
+    for heartbeat in overdue:
+        open_incident_id = await db.scalar(
+            select(Incident.id).where(
+                Incident.heartbeat_id == heartbeat.id,
+                Incident.status != "resolved",
+            )
+        )
+        if open_incident_id is not None:
+            continue  # already down with an open incident — don't duplicate
+        heartbeat.status = "down"
+        heartbeat_payload = {"id": heartbeat.id, "name": heartbeat.name}
+        events = CheckEvents()
+        events.live_events.append(
+            (
+                "heartbeat.down",
+                {
+                    "event": "heartbeat.down",
+                    "heartbeat": heartbeat_payload,
+                    "timestamp": now.isoformat(),
+                },
+            )
+        )
+        if not await _org_wide_maintenance_active(db, heartbeat.org_id):
+            incident = Incident(
+                org_id=heartbeat.org_id,
+                heartbeat_id=heartbeat.id,
+                title=heartbeat_incident_title(heartbeat),
+                severity="major",
+                status="investigating",
+                started_at=now,
+            )
+            db.add(incident)
+            await db.flush()
+            db.add(
+                IncidentUpdate(
+                    incident_id=incident.id,
+                    message=(
+                        "Missed check-in window: expected a ping every "
+                        f"{heartbeat.expected_interval_seconds}s "
+                        f"(+{heartbeat.grace_seconds}s grace)."
+                    ),
+                    status="investigating",
+                )
+            )
+            opened: WorkerEvent = (
+                "incident.opened",
+                {
+                    "event": "incident.opened",
+                    "incident": {
+                        "id": incident.id,
+                        "title": incident.title,
+                        "severity": incident.severity,
+                        "status": incident.status,
+                        "monitor": None,
+                        "heartbeat": heartbeat_payload,
+                    },
+                    "timestamp": now.isoformat(),
+                },
+            )
+            events.webhook_events.append(opened)
+            events.live_events.append(opened)
+        results.append((heartbeat.org_id, events))
+    if results:
+        await db.commit()
+    return results
+
+
 async def _process_monitor(
     client: httpx.AsyncClient, monitor_id: int, semaphore: asyncio.Semaphore
 ) -> None:
@@ -849,7 +987,7 @@ async def _process_monitor(
 
 
 async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> int:
-    """One polling cycle: find due monitors and check them concurrently."""
+    """One polling cycle: check due monitors, then scan overdue heartbeats."""
     now = datetime.now(UTC)
     async with AsyncSessionLocal() as db:
         monitors = (
@@ -863,14 +1001,24 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
         ]
         due_ids = [m.id for m in due]
 
-    if not due_ids:
-        return 0
+    if due_ids:
+        logger.info("checking %d due monitor(s)", len(due_ids))
+        await asyncio.gather(
+            *(_process_monitor(client, mid, semaphore) for mid in due_ids),
+            return_exceptions=True,
+        )
 
-    logger.info("checking %d due monitor(s)", len(due_ids))
-    await asyncio.gather(
-        *(_process_monitor(client, mid, semaphore) for mid in due_ids),
-        return_exceptions=True,
-    )
+    # V4.1: the heartbeat scan runs every cycle, independent of monitors.
+    async with AsyncSessionLocal() as db:
+        heartbeat_results = await check_heartbeats(db)
+    for org_id, events in heartbeat_results:
+        for event_name, payload in events.webhook_events:
+            async with AsyncSessionLocal() as db:
+                await fire_webhook(db, org_id, event_name, payload)
+        async with AsyncSessionLocal() as db:
+            await dispatch_alerts(db, org_id, events)
+        for event_name, payload in events.live_events:
+            await publish_org_event(org_id, event_name, payload)
     return len(due_ids)
 
 

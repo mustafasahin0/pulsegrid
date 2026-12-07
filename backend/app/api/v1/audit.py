@@ -36,6 +36,8 @@ AUDIT_ACTIONS = (
     "maintenance_window.create",
     "maintenance_window.delete",
     "org.update",
+    "heartbeat.create",
+    "heartbeat.delete",
 )
 
 

@@ -74,6 +74,8 @@ const AUDIT_ACTIONS = [
   "maintenance_window.create",
   "maintenance_window.delete",
   "org.update",
+  "heartbeat.create",
+  "heartbeat.delete",
 ] as const;
 
 const AUDIT_PAGE_SIZE = 25;

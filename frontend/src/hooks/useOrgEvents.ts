@@ -21,6 +21,12 @@ export interface EventMonitor {
   method: string;
 }
 
+/** V4.1: heartbeat incidents carry this instead of a monitor. */
+export interface EventHeartbeat {
+  id: number;
+  name: string;
+}
+
 export interface ConnectedEvent {
   event: "connected";
   org_id: number;
@@ -41,7 +47,9 @@ export interface IncidentEventBody {
   title: string;
   severity: IncidentSeverity;
   status: IncidentStatus;
-  monitor: EventMonitor;
+  /** Null for V4.1 heartbeat incidents (those carry ``heartbeat``). */
+  monitor: EventMonitor | null;
+  heartbeat?: EventHeartbeat | null;
 }
 
 export interface IncidentOpenedEvent {
@@ -66,12 +74,28 @@ export interface IncidentUpdatedEvent {
   timestamp: string;
 }
 
+/** V4.1: a heartbeat missed its check-in window. */
+export interface HeartbeatDownEvent {
+  event: "heartbeat.down";
+  heartbeat: EventHeartbeat;
+  timestamp: string;
+}
+
+/** V4.1: a heartbeat checked in again (down/pending → up transition). */
+export interface HeartbeatUpEvent {
+  event: "heartbeat.up";
+  heartbeat: EventHeartbeat;
+  timestamp: string;
+}
+
 export type OrgEvent =
   | ConnectedEvent
   | CheckCompletedEvent
   | IncidentOpenedEvent
   | IncidentResolvedEvent
-  | IncidentUpdatedEvent;
+  | IncidentUpdatedEvent
+  | HeartbeatDownEvent
+  | HeartbeatUpEvent;
 
 export interface UseOrgEventsOptions {
   /** Invoked for every frame received (including the initial "connected"). */

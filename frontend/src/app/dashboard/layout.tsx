@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   CalendarClock,
   ExternalLink,
+  HeartPulse,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -21,6 +22,7 @@ import type { MeResponse } from "@/lib/types";
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/dashboard/incidents", label: "Incidents", icon: AlertTriangle },
+  { href: "/dashboard/heartbeats", label: "Heartbeats", icon: HeartPulse },
   { href: "/dashboard/maintenance", label: "Maintenance", icon: CalendarClock },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];

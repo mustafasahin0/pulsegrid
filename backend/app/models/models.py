@@ -53,6 +53,9 @@ class Organization(Base):
     status_subscribers: Mapped[list["StatusSubscriber"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"
     )
+    heartbeats: Mapped[list["Heartbeat"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan"
+    )
 
 
 class User(Base):
@@ -165,6 +168,53 @@ class CheckResult(Base):
     monitor: Mapped["Monitor"] = relationship(back_populates="check_results")
 
 
+class Heartbeat(Base):
+    """Cron-job / heartbeat monitor (V4.1).
+
+    The job pings ``GET|POST /api/v1/ping/{token}`` on its own schedule; the
+    worker marks the heartbeat ``down`` and opens an incident when the
+    expected check-in window (``expected_interval_seconds`` +
+    ``grace_seconds``) passes without a ping. A ping flips it back ``up``
+    and auto-resolves any open heartbeat incident.
+    """
+
+    __tablename__ = "heartbeats"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    # Shareable secret carried in the ping URL — returned to the owner on
+    # create (like an invite token, not hashed: it must be copy-pastable).
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expected_interval_seconds: Mapped[int] = mapped_column(
+        Integer, default=3600, server_default="3600"
+    )
+    grace_seconds: Mapped[int] = mapped_column(
+        Integer, default=60, server_default="60"
+    )
+    status: Mapped[str] = mapped_column(
+        String(10), default="pending", server_default="pending"
+    )  # pending | up | down
+    last_ping_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_ping_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_payload: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    organization: Mapped["Organization"] = relationship(back_populates="heartbeats")
+    incidents: Mapped[list["Incident"]] = relationship(
+        back_populates="heartbeat", cascade="all, delete-orphan"
+    )
+
+
 class Incident(Base):
     __tablename__ = "incidents"
 
@@ -172,8 +222,13 @@ class Incident(Base):
     org_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
-    monitor_id: Mapped[int] = mapped_column(
-        ForeignKey("monitors.id", ondelete="CASCADE"), index=True
+    # Exactly one of monitor_id / heartbeat_id is set: monitor incidents
+    # keep monitor_id; V4.1 heartbeat incidents use heartbeat_id instead.
+    monitor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    heartbeat_id: Mapped[int | None] = mapped_column(
+        ForeignKey("heartbeats.id", ondelete="CASCADE"), nullable=True, index=True
     )
     title: Mapped[str] = mapped_column(String(255))
     severity: Mapped[str] = mapped_column(
@@ -199,7 +254,8 @@ class Incident(Base):
         DateTime(timezone=True), server_default=func.now()
     )
 
-    monitor: Mapped["Monitor"] = relationship(back_populates="incidents")
+    monitor: Mapped["Monitor | None"] = relationship(back_populates="incidents")
+    heartbeat: Mapped["Heartbeat | None"] = relationship(back_populates="incidents")
     updates: Mapped[list["IncidentUpdate"]] = relationship(
         back_populates="incident", cascade="all, delete-orphan",
         order_by="IncidentUpdate.created_at",

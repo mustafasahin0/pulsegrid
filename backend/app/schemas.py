@@ -355,7 +355,9 @@ class IncidentRead(BaseModel):
     model_config = ORM
     id: int
     org_id: int
-    monitor_id: int
+    # Null for heartbeat incidents (V4.1) — those carry heartbeat_id instead.
+    monitor_id: int | None
+    heartbeat_id: int | None = None
     title: str
     severity: Severity
     status: IncidentStatus
@@ -583,3 +585,43 @@ class SlaReport(BaseModel):
     generated_at: datetime
     monitors: list[SlaMonitorRow]
     summary: SlaSummary
+
+
+# --- Heartbeats / cron-job monitoring (V4.1) ---------------------------------------
+class HeartbeatCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    expected_interval_seconds: int = Field(default=3600, ge=30, le=31_536_000)
+    grace_seconds: int = Field(default=60, ge=0, le=86_400)
+
+
+class HeartbeatUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    expected_interval_seconds: int | None = Field(default=None, ge=30, le=31_536_000)
+    grace_seconds: int | None = Field(default=None, ge=0, le=86_400)
+    is_active: bool | None = None
+
+
+class HeartbeatRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    # The ping URL secret — returned to the owner so they can build the curl
+    # snippet. Unlike API keys this is stored in the clear because it must be
+    # copy-pastable into a cron job.
+    token: str
+    expected_interval_seconds: int
+    grace_seconds: int
+    status: str  # pending | up | down
+    last_ping_at: datetime | None
+    last_ping_ip: str | None
+    last_payload: str | None
+    is_active: bool
+    created_at: datetime
+
+
+class HeartbeatPingResponse(BaseModel):
+    """Response to GET|POST /ping/{token} — kept tiny so it's safe to log."""
+
+    status: Literal["ok"] = "ok"
+    name: str
