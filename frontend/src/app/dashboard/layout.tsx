@@ -10,6 +10,7 @@ import {
   Boxes,
   CalendarClock,
   ExternalLink,
+  FileText,
   Gauge,
   HeartPulse,
   Layers,
@@ -56,6 +57,7 @@ const NAV = [
   { href: "/dashboard/anomalies", label: "Anomalies", icon: Radar },
   { href: "/dashboard/dependencies", label: "Dependencies", icon: Network },
   { href: "/dashboard/integrations", label: "Integrations", icon: Plug },
+  { href: "/dashboard/templates", label: "Templates", icon: FileText },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

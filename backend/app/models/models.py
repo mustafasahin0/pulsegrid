@@ -1620,3 +1620,42 @@ class InboundEvent(Base):
     )
 
     integration: Mapped["InboundIntegration"] = relationship(back_populates="events")
+
+
+class IncidentTemplate(Base):
+    """Reusable incident declaration blueprint (V8.4).
+
+    ``default_title``/``default_severity``/``default_message`` are what a
+    quick-declare opens an incident with (the declare endpoint accepts
+    per-call overrides); ``is_public`` decides whether the initial
+    incident update is public. ``default_runbook_id`` — when set — is
+    attached automatically (as an ``IncidentRunbookRun``) when an incident
+    is declared from the template. ``slug`` is unique within the org
+    (enforced at the API layer, same convention as runbooks in V7.1).
+    """
+
+    __tablename__ = "incident_templates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    slug: Mapped[str] = mapped_column(String(120))
+    default_title: Mapped[str] = mapped_column(String(255))
+    default_severity: Mapped[str] = mapped_column(
+        String(20), default="major", server_default="major"
+    )  # critical | major | minor
+    default_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    # SET NULL — deleting a runbook keeps the template, it just clears the
+    # default. Mirrors Runbook.trigger_monitor_id.
+    default_runbook_id: Mapped[int | None] = mapped_column(
+        ForeignKey("runbooks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

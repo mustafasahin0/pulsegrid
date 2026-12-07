@@ -14,6 +14,7 @@ from app.api.v1 import (
     heartbeats,
     inbound,
     incident_roles,
+    incident_templates,
     incidents,
     maintenance,
     monitor_groups,
@@ -68,3 +69,4 @@ api_router.include_router(anomalies.router)
 api_router.include_router(external_dependencies.router)
 api_router.include_router(inbound.router)
 api_router.include_router(inbound.ingest_router)
+api_router.include_router(incident_templates.router)

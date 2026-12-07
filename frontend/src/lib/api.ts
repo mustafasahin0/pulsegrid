@@ -38,6 +38,8 @@ import type {
   IncidentRoleName,
   IncidentRunbookRun,
   IncidentSeverity,
+  IncidentTemplate,
+  IncidentTemplateDeclareResult,
   IncidentUpdate,
   MaintenanceWindow,
   MeResponse,
@@ -1056,6 +1058,55 @@ export const api = {
     request<void>(`/inbound-integrations/${id}`, { method: "DELETE" }),
   listInboundEvents: (id: number) =>
     request<InboundEvent[]>(`/inbound-integrations/${id}/events`),
+
+  // Incident templates & quick-declare workflows (V8.4)
+  listIncidentTemplates: () =>
+    request<IncidentTemplate[]>("/incident-templates"),
+  createIncidentTemplate: (payload: {
+    name: string;
+    slug?: string;
+    default_title: string;
+    default_severity?: IncidentSeverity;
+    default_message?: string | null;
+    is_public?: boolean;
+    default_runbook_id?: number | null;
+  }) =>
+    request<IncidentTemplate>("/incident-templates", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchIncidentTemplate: (
+    id: number,
+    payload: {
+      name?: string;
+      slug?: string;
+      default_title?: string;
+      default_severity?: IncidentSeverity;
+      default_message?: string | null;
+      is_public?: boolean;
+      default_runbook_id?: number | null;
+    }
+  ) =>
+    request<IncidentTemplate>(`/incident-templates/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteIncidentTemplate: (id: number) =>
+    request<void>(`/incident-templates/${id}`, { method: "DELETE" }),
+  declareIncidentFromTemplate: (
+    id: number,
+    payload: {
+      title?: string;
+      message?: string | null;
+      severity?: IncidentSeverity;
+      is_public?: boolean;
+      monitor_id?: number | null;
+    } = {}
+  ) =>
+    request<IncidentTemplateDeclareResult>(
+      `/incident-templates/${id}/declare`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {
