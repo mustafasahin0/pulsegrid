@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org, get_current_user
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.api.v1.runbooks import auto_attach_runbooks
 from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.models import (
@@ -173,6 +174,8 @@ async def create_incident(
         )
     )
     await db.commit()
+    # V7.1: runbooks triggered by this monitor (auto_attach) start a run.
+    await auto_attach_runbooks(db, org, incident)
     await _dispatch_incident_event(db, org, incident, "incident.opened")
     return incident
 

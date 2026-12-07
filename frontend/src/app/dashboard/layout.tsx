@@ -13,6 +13,7 @@ import {
   Layers,
   LayoutDashboard,
   LayoutGrid,
+  ListChecks,
   Loader2,
   LogOut,
   Settings,
@@ -31,6 +32,7 @@ import type { MeResponse } from "@/lib/types";
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/dashboard/incidents", label: "Incidents", icon: AlertTriangle },
+  { href: "/dashboard/runbooks", label: "Runbooks", icon: ListChecks },
   { href: "/dashboard/heartbeats", label: "Heartbeats", icon: HeartPulse },
   { href: "/dashboard/workflows", label: "Workflows", icon: Workflow },
   { href: "/dashboard/slos", label: "SLOs", icon: Target },

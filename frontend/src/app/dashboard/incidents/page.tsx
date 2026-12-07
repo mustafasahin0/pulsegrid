@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   CheckCheck,
   Download,
   FileText,
+  ListChecks,
   Loader2,
   Lock,
   Plus,
@@ -30,10 +32,13 @@ import type {
   ActionItem,
   Heartbeat,
   Incident,
+  IncidentRunbookRun,
   IncidentStatus,
   IncidentUpdate,
   Monitor,
   Postmortem,
+  Runbook,
+  RunbookRunStatus,
 } from "@/lib/types";
 
 const STATUS_FLOW: IncidentStatus[] = [
@@ -42,6 +47,13 @@ const STATUS_FLOW: IncidentStatus[] = [
   "monitoring",
   "resolved",
 ];
+
+/** Pill colors for a runbook run's execution status (V7.1). */
+const RUN_STATUS_CLS: Record<RunbookRunStatus, string> = {
+  in_progress: "border-sky-500/30 bg-sky-500/10 text-sky-400",
+  completed: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
+  abandoned: "border-rose-500/30 bg-rose-500/10 text-rose-400",
+};
 
 function fmtDateTime(iso: string): string {
   return new Date(iso).toLocaleString([], {
@@ -72,6 +84,12 @@ export default function IncidentsPage() {
   const [newUpdate, setNewUpdate] = useState("");
   const [newUpdatePublic, setNewUpdatePublic] = useState(true);
 
+  // V7.1: runbook checklists attached to the selected incident.
+  const [runbooks, setRunbooks] = useState<Runbook[]>([]);
+  const [runbookRuns, setRunbookRuns] = useState<IncidentRunbookRun[]>([]);
+  const [showAttach, setShowAttach] = useState(false);
+  const [runBusy, setRunBusy] = useState(false);
+
   // V4.4: postmortem editor (resolved incidents only).
   const [postmortem, setPostmortem] = useState<Postmortem | null>(null);
   const [pmModal, setPmModal] = useState(false);
@@ -89,14 +107,16 @@ export default function IncidentsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [inc, mons, hbs] = await Promise.all([
+      const [inc, mons, hbs, rbs] = await Promise.all([
         api.listIncidents(),
         api.listMonitors(),
         api.listHeartbeats(),
+        api.listRunbooks(),
       ]);
       setIncidents(inc);
       setMonitors(mons);
       setHeartbeats(hbs);
+      setRunbooks(rbs);
       setSelectedId((prev) =>
         prev !== null && inc.some((i) => i.id === prev) ? prev : inc[0]?.id ?? null
       );
@@ -121,6 +141,28 @@ export default function IncidentsPage() {
       .listIncidentUpdates(selectedId)
       .then((u) => {
         if (!cancelled) setUpdates(u);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, incidents]);
+
+  // V7.1: runbook runs attached to the selected incident. Keyed on
+  // `incidents` like the timeline effect so runs auto-attached at incident
+  // creation (trigger monitors) show up without a manual reload.
+  useEffect(() => {
+    if (selectedId === null) {
+      setRunbookRuns([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listIncidentRunbooks(selectedId)
+      .then((runs) => {
+        if (!cancelled) setRunbookRuns(runs);
       })
       .catch((err) => {
         if (!cancelled) setError(errorMessage(err));
@@ -274,6 +316,62 @@ export default function IncidentsPage() {
       setError(errorMessage(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  // --- V7.1: runbook checklists -------------------------------------------------
+
+  /** Check/uncheck a step; the backend auto-completes the run when all are done. */
+  async function toggleRunStep(run: IncidentRunbookRun, index: number) {
+    if (!selected || runBusy) return;
+    const next = run.completed_steps.includes(index)
+      ? run.completed_steps.filter((i) => i !== index)
+      : [...run.completed_steps, index].sort((a, b) => a - b);
+    setRunBusy(true);
+    setError(null);
+    try {
+      const updated = await api.patchIncidentRunbookRun(selected.id, run.id, {
+        completed_steps: next,
+      });
+      setRunbookRuns((prev) => prev.map((r) => (r.id === run.id ? updated : r)));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRunBusy(false);
+    }
+  }
+
+  /** Explicitly complete or abandon an in-progress run. */
+  async function setRunStatus(run: IncidentRunbookRun, status: RunbookRunStatus) {
+    if (!selected) return;
+    setRunBusy(true);
+    setError(null);
+    try {
+      const updated = await api.patchIncidentRunbookRun(selected.id, run.id, {
+        status,
+      });
+      setRunbookRuns((prev) => prev.map((r) => (r.id === run.id ? updated : r)));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRunBusy(false);
+    }
+  }
+
+  /** Attach an org runbook to the selected incident, then refresh the runs. */
+  async function attachRunbook(runbook: Runbook) {
+    if (!selected) return;
+    setRunBusy(true);
+    setError(null);
+    try {
+      await api.attachIncidentRunbook(selected.id, runbook.id);
+      const runs = await api.listIncidentRunbooks(selected.id);
+      setRunbookRuns(runs);
+      setShowAttach(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRunBusy(false);
     }
   }
 
@@ -509,6 +607,124 @@ export default function IncidentsPage() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                {/* Runbooks (V7.1) — attached checklists with step execution. */}
+                <div>
+                  <div className="mb-3 flex items-center justify-between">
+                    <p className="text-xs font-medium uppercase tracking-wider text-zinc-500">
+                      Runbooks
+                    </p>
+                    <button
+                      onClick={() => setShowAttach(true)}
+                      disabled={runBusy}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Attach runbook
+                    </button>
+                  </div>
+                  {runbookRuns.length === 0 ? (
+                    <p className="text-sm text-zinc-600">
+                      No runbooks attached. Attach one to walk the incident
+                      through a response checklist.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {runbookRuns.map((run) => (
+                        <div
+                          key={run.id}
+                          className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-medium text-zinc-200">
+                              {run.runbook_name}
+                            </p>
+                            <div className="flex items-center gap-1.5">
+                              {run.status === "in_progress" ? (
+                                <>
+                                  <button
+                                    onClick={() => void setRunStatus(run, "completed")}
+                                    disabled={runBusy}
+                                    className="rounded border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium text-emerald-400 transition hover:bg-emerald-500/10 disabled:opacity-50"
+                                    title="Mark the run completed"
+                                  >
+                                    Complete
+                                  </button>
+                                  <button
+                                    onClick={() => void setRunStatus(run, "abandoned")}
+                                    disabled={runBusy}
+                                    className="rounded border border-rose-500/30 px-2 py-0.5 text-[10px] font-medium text-rose-400 transition hover:bg-rose-500/10 disabled:opacity-50"
+                                    title="Abandon the run"
+                                  >
+                                    Abandon
+                                  </button>
+                                </>
+                              ) : null}
+                              <span
+                                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium capitalize ${RUN_STATUS_CLS[run.status]}`}
+                              >
+                                {run.status.replace("_", " ")}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="mt-1 text-[11px] text-zinc-600">
+                            {run.completed_steps.length}/{run.steps.length} steps ·
+                            Started {fmtDateTime(run.started_at)}
+                            {run.completed_at
+                              ? ` · Completed ${fmtDateTime(run.completed_at)}`
+                              : ""}
+                          </p>
+                          {run.steps.length === 0 ? (
+                            <p className="mt-2 text-xs text-zinc-600">
+                              This runbook has no checklist steps.
+                            </p>
+                          ) : (
+                            <ol className="mt-2.5 space-y-1.5">
+                              {run.steps.map((step, index) => {
+                                const done = run.completed_steps.includes(index);
+                                return (
+                                  <li key={index}>
+                                    <label
+                                      className={`flex items-start gap-2 text-xs ${
+                                        run.status === "in_progress"
+                                          ? "cursor-pointer"
+                                          : "cursor-not-allowed"
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={done}
+                                        disabled={
+                                          runBusy || run.status !== "in_progress"
+                                        }
+                                        onChange={() => void toggleRunStep(run, index)}
+                                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-emerald-500"
+                                      />
+                                      <span
+                                        className={
+                                          done
+                                            ? "text-zinc-600 line-through"
+                                            : "text-zinc-300"
+                                        }
+                                      >
+                                        {index + 1}. {step.title}
+                                        {step.description ? (
+                                          <span className="mt-0.5 block text-[11px] text-zinc-600 no-underline">
+                                            {step.description}
+                                          </span>
+                                        ) : null}
+                                      </span>
+                                    </label>
+                                  </li>
+                                );
+                              })}
+                            </ol>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Timeline */}
@@ -850,6 +1066,67 @@ export default function IncidentsPage() {
               </button>
             </div>
           </div>
+        </Modal>
+      ) : null}
+
+      {/* Attach runbook modal (V7.1) */}
+      {showAttach && selected ? (
+        <Modal title="Attach runbook" onClose={() => setShowAttach(false)}>
+          {(() => {
+            const attached = new Set(runbookRuns.map((r) => r.runbook_id));
+            const available = runbooks.filter((rb) => !attached.has(rb.id));
+            if (available.length === 0) {
+              return (
+                <div className="py-4 text-center">
+                  <ListChecks className="mx-auto h-6 w-6 text-zinc-700" />
+                  <p className="mt-2 text-sm text-zinc-400">
+                    {runbooks.length === 0
+                      ? "No runbooks yet."
+                      : "All runbooks are already attached to this incident."}
+                  </p>
+                  <Link
+                    href="/dashboard/runbooks"
+                    className={`${secondaryBtnCls} mt-3 inline-flex`}
+                  >
+                    Manage runbooks
+                  </Link>
+                </div>
+              );
+            }
+            return (
+              <div className="space-y-2">
+                {available.map((runbook) => (
+                  <div
+                    key={runbook.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-zinc-200">
+                        {runbook.name}
+                      </p>
+                      <p className="text-[11px] text-zinc-600">
+                        {runbook.steps.length} step
+                        {runbook.steps.length === 1 ? "" : "s"}
+                        {runbook.description ? ` · ${runbook.description}` : ""}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => void attachRunbook(runbook)}
+                      disabled={runBusy}
+                      className={secondaryBtnCls}
+                    >
+                      {runBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Plus className="h-4 w-4" />
+                      )}
+                      Attach
+                    </button>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </Modal>
       ) : null}
     </div>
