@@ -2248,3 +2248,91 @@ class CertificateRead(BaseModel):
     status: CertificateStatus
     last_checked_at: datetime | None
     created_at: datetime
+
+
+# --- V9.3: notification routing rules & route simulator -------------------------
+
+
+class RoutingRuleCreateRequest(BaseModel):
+    """Register a routing rule.
+
+    ``target_config`` is the channel-specific config object (``{"emails":
+    [...]}`` for email, ``{"webhook_url": ...}`` for a hook). The two
+    match filters narrow the rule: a filter left NULL matches anything,
+    so a rule with neither set is the catch-all.
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    # Lower fires first.
+    priority: int = Field(default=100, ge=0, le=1000)
+    match_severity: str | None = Field(default=None, min_length=1, max_length=20)
+    match_tag: str | None = Field(default=None, min_length=1, max_length=120)
+    target_channel: str = Field(default="email", min_length=1, max_length=40)
+    target_config: dict[str, Any] = Field(default_factory=dict)
+    is_active: bool = True
+
+
+class RoutingRulePatchRequest(BaseModel):
+    """Partial update — only the provided fields change.
+
+    The NOT NULL columns reject an explicit ``null``; the two match
+    filters are nullable, so an explicit ``null`` there *clears* the
+    filter (the rule then matches any severity / any tag set).
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    priority: int | None = Field(default=None, ge=0, le=1000)
+    match_severity: str | None = Field(default=None, min_length=1, max_length=20)
+    match_tag: str | None = Field(default=None, min_length=1, max_length=120)
+    target_channel: str | None = Field(default=None, min_length=1, max_length=40)
+    target_config: dict[str, Any] | None = None
+    is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "RoutingRulePatchRequest":
+        for field_name in (
+            "name",
+            "priority",
+            "target_channel",
+            "target_config",
+            "is_active",
+        ):
+            if (
+                getattr(self, field_name) is None
+                and field_name in self.model_fields_set
+            ):
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class RoutingRuleRead(BaseModel):
+    """A rule as returned by the API.
+
+    ``target_config`` comes from the model's parsing property, so invalid
+    stored JSON degrades to ``{}`` instead of breaking a listing.
+    """
+
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    priority: int
+    match_severity: str | None
+    match_tag: str | None
+    target_channel: str
+    target_config: dict[str, Any]
+    is_active: bool
+    created_at: datetime
+
+
+class RouteSimulateRequest(BaseModel):
+    """A candidate alert payload to match against the org's active rules.
+
+    ``severity`` is optional (a rule with a ``match_severity`` filter
+    only matches when it equals this), and ``tags`` defaults to an empty
+    list. Neither is required — an empty payload matches exactly the
+    rules whose filters are all unset.
+    """
+
+    severity: str | None = Field(default=None, max_length=20)
+    tags: list[str] = Field(default_factory=list, max_length=50)

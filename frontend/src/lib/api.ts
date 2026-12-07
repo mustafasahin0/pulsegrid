@@ -65,6 +65,7 @@ import type {
   ReportCadence,
   ReportRun,
   ReportType,
+  RoutingRule,
   Runbook,
   RunbookRunStatus,
   RunbookStep,
@@ -1210,6 +1211,52 @@ export const api = {
   /** Expired or expiring-soon certificates, soonest expiry first. */
   listExpiringCertificates: () =>
     request<TrackedCertificate[]>("/certificates/expiring"),
+
+  // Notification routing rules & route simulator (V9.3)
+  listRoutingRules: () => request<RoutingRule[]>("/routing-rules"),
+  createRoutingRule: (payload: {
+    name: string;
+    priority?: number;
+    match_severity?: string | null;
+    match_tag?: string | null;
+    target_channel?: string;
+    target_config?: Record<string, unknown>;
+    is_active?: boolean;
+  }) =>
+    request<RoutingRule>("/routing-rules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchRoutingRule: (
+    id: number,
+    payload: {
+      name?: string;
+      priority?: number;
+      match_severity?: string | null;
+      match_tag?: string | null;
+      target_channel?: string;
+      target_config?: Record<string, unknown> | null;
+      is_active?: boolean;
+    }
+  ) =>
+    request<RoutingRule>(`/routing-rules/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteRoutingRule: (id: number) =>
+    request<void>(`/routing-rules/${id}`, { method: "DELETE" }),
+  /**
+   * Route simulator — the rules that would fire for a candidate alert
+   * payload, in dispatch order (priority ascending).
+   */
+  simulateRouting: (payload: {
+    severity?: string | null;
+    tags?: string[];
+  }) =>
+    request<RoutingRule[]>("/routing-rules/simulate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

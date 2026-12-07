@@ -24,6 +24,7 @@ import {
   Plug,
   Radar,
   Rocket,
+  Route,
   Settings,
   ShieldCheck,
   Siren,
@@ -62,6 +63,7 @@ const NAV = [
   { href: "/dashboard/templates", label: "Templates", icon: FileText },
   { href: "/dashboard/deployments", label: "Deployments", icon: Rocket },
   { href: "/dashboard/certificates", label: "Certificates", icon: ShieldCheck },
+  { href: "/dashboard/routing", label: "Routing", icon: Route },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 
