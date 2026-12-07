@@ -1114,3 +1114,28 @@ export interface InboundEvent {
   incident_id?: number | null;
   received_at: string;
 }
+
+// --- Incident templates & quick-declare workflows (V8.4) ---------------------------
+
+/** A reusable incident declaration blueprint (quick-declare). */
+export interface IncidentTemplate {
+  id: number;
+  org_id: number;
+  name: string;
+  slug: string;
+  default_title: string;
+  default_severity: IncidentSeverity;
+  default_message?: string | null;
+  /** Whether the initial incident update is public (declare can override). */
+  is_public: boolean;
+  /** Runbook attached automatically when an incident is declared. */
+  default_runbook_id?: number | null;
+  created_by_id?: number | null;
+  created_at: string;
+}
+
+/** Result of a quick-declare: the incident plus the attached run run. */
+export interface IncidentTemplateDeclareResult {
+  incident: Incident;
+  runbook_run_id?: number | null;
+}

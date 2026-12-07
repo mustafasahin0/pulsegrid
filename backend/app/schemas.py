@@ -2014,3 +2014,92 @@ class IngestResponse(BaseModel):
     received: bool
     event_id: int
     incident_id: int | None
+
+
+# --- V8.4: incident templates & quick-declare workflows ------------------------------
+
+
+class IncidentTemplateCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    # URL-safe handle; when omitted the router derives one from ``name``.
+    # Unique within the org — the router 409s on collision.
+    slug: str | None = Field(default=None, max_length=120, pattern=_SLUG_PATTERN)
+    default_title: str = Field(min_length=1, max_length=255)
+    # Fallback severity when a quick-declare omits one.
+    default_severity: Severity = "major"
+    # Optional opening message for the initial incident update.
+    default_message: str | None = Field(default=None, max_length=4000)
+    # Whether the initial incident update is public (declare can override).
+    is_public: bool = True
+    # Runbook attached automatically on declare; must belong to the org.
+    default_runbook_id: int | None = None
+
+
+class IncidentTemplatePatchRequest(BaseModel):
+    """Partial update — only the provided fields change.
+
+    ``default_message`` and ``default_runbook_id`` are nullable columns,
+    so an explicit ``null`` clears them. Every other column is NOT NULL,
+    so an explicit ``null`` is rejected (toggling means sending
+    ``false``/``true``).
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    slug: str | None = Field(default=None, max_length=120, pattern=_SLUG_PATTERN)
+    default_title: str | None = Field(default=None, min_length=1, max_length=255)
+    default_severity: Severity | None = None
+    default_message: str | None = Field(default=None, max_length=4000)
+    is_public: bool | None = None
+    default_runbook_id: int | None = None
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "IncidentTemplatePatchRequest":
+        for field_name in (
+            "name",
+            "slug",
+            "default_title",
+            "default_severity",
+            "is_public",
+        ):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class IncidentTemplateRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    slug: str
+    default_title: str
+    default_severity: str
+    default_message: str | None
+    is_public: bool
+    default_runbook_id: int | None
+    created_by_id: int | None
+    created_at: datetime
+
+
+class IncidentTemplateDeclareRequest(BaseModel):
+    """Per-call overrides for a quick-declare; anything omitted falls
+    back to the template's defaults."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    # Overrides the template's default_message when set (even to null,
+    # which declares without an initial update).
+    message: str | None = Field(default=None, max_length=4000)
+    severity: Severity | None = None
+    # Applies to the initial incident update — the incident itself has
+    # no public flag.
+    is_public: bool | None = None
+    # When set, the monitor must belong to the same org (404 otherwise).
+    monitor_id: int | None = None
+
+
+class IncidentTemplateDeclareResponse(BaseModel):
+    """Result of a quick-declare: the incident, plus the attached run
+    run (when the template had a default runbook)."""
+
+    incident: IncidentRead
+    runbook_run_id: int | None
