@@ -2678,3 +2678,95 @@ class ConfigSnapshotRead(BaseModel):
     slos_count: int
     created_by_id: int | None
     created_at: datetime
+
+
+# --- V10.3: downtime cost & business impact calculator ------------------------------
+
+
+class ServiceCostProfileCreateRequest(BaseModel):
+    """Register what a slice of the estate costs when it's down.
+
+    ``service_id`` optionally links the profile to a service (validated
+    to exist within the org); an org-wide profile leaves it null and
+    acts as the fallback for incidents no service profile covers.
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    service_id: int | None = None
+    # $ per minute of downtime — the headline number (default $100/min).
+    cost_per_minute_usd: float = Field(default=100.0, ge=0.0, le=1_000_000.0)
+    # Extra $ per downtime hour on top of the minute cost (0 = none).
+    sla_penalty_per_hour_usd: float = Field(default=0.0, ge=0.0, le=1_000_000.0)
+    affected_users_estimate: int = Field(default=0, ge=0, le=1_000_000_000)
+
+
+class ServiceCostProfilePatchRequest(BaseModel):
+    """Partial update — only the provided fields change.
+
+    An explicit ``null`` for ``service_id`` detaches the profile (it
+    becomes org-wide); every other column is NOT NULL, so nulling it
+    is rejected.
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    service_id: int | None = None
+    cost_per_minute_usd: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
+    sla_penalty_per_hour_usd: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
+    affected_users_estimate: int | None = Field(default=None, ge=0, le=1_000_000_000)
+
+    @model_validator(mode="after")
+    def _no_null_fields(self) -> "ServiceCostProfilePatchRequest":
+        for field_name in (
+            "name",
+            "cost_per_minute_usd",
+            "sla_penalty_per_hour_usd",
+            "affected_users_estimate",
+        ):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class ServiceCostProfileRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    service_id: int | None
+    name: str
+    cost_per_minute_usd: float
+    sla_penalty_per_hour_usd: float
+    affected_users_estimate: int
+    created_at: datetime
+
+
+class ImpactSeverityBreakdown(BaseModel):
+    """One severity row of the impact report (fixed critical/major/minor
+    order; zero rows are included so the shape is always complete)."""
+
+    severity: str
+    incident_count: int
+    downtime_minutes: float
+    cost_usd: float
+    sla_penalty_usd: float
+    total_usd: float
+
+
+class DowntimeImpactReport(BaseModel):
+    """GET /cost-profiles/impact — estimated downtime cost for a window.
+
+    Minutes come from incident lifespans (``started_at`` →
+    ``resolved_at``, or → now while still open); USD figures come from
+    the matching cost profile (service-specific first, org-wide as
+    fallback). Incidents without any matching profile still count
+    toward ``incident_count`` / ``total_downtime_minutes`` but add
+    $0.
+    """
+
+    days: int
+    window_start: datetime
+    incident_count: int
+    total_downtime_minutes: float
+    total_cost_usd: float
+    total_sla_penalty_usd: float
+    total_impact_usd: float
+    by_severity: list[ImpactSeverityBreakdown]

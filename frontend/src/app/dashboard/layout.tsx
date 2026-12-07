@@ -10,6 +10,7 @@ import {
   BellOff,
   Boxes,
   CalendarClock,
+  CircleDollarSign,
   ExternalLink,
   FileJson,
   FileText,
@@ -70,6 +71,7 @@ const NAV = [
   { href: "/dashboard/usage", label: "Usage", icon: BarChart3 },
   { href: "/dashboard/chaos", label: "Chaos Drills", icon: Zap },
   { href: "/dashboard/config", label: "Config as Code", icon: FileJson },
+  { href: "/dashboard/impact", label: "Downtime Impact", icon: CircleDollarSign },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

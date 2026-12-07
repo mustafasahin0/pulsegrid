@@ -1417,3 +1417,42 @@ export interface ConfigSnapshot {
   created_by_id: number | null;
   created_at: string;
 }
+
+// --- Downtime cost & business impact calculator (V10.3) ------------------------
+
+/** What a slice of the estate costs when it's down. */
+export interface ServiceCostProfile {
+  id: number;
+  org_id: number;
+  /** Linked service; null = org-wide fallback profile. */
+  service_id: number | null;
+  name: string;
+  /** USD per minute of downtime — the headline rate. */
+  cost_per_minute_usd: number;
+  /** Extra USD per downtime hour (0 = no penalty unless configured). */
+  sla_penalty_per_hour_usd: number;
+  affected_users_estimate: number;
+  created_at: string;
+}
+
+/** One severity row of the impact report (always critical/major/minor). */
+export interface ImpactSeverityBreakdown {
+  severity: string;
+  incident_count: number;
+  downtime_minutes: number;
+  cost_usd: number;
+  sla_penalty_usd: number;
+  total_usd: number;
+}
+
+/** GET /cost-profiles/impact — estimated downtime cost for a window. */
+export interface DowntimeImpactReport {
+  days: number;
+  window_start: string;
+  incident_count: number;
+  total_downtime_minutes: number;
+  total_cost_usd: number;
+  total_sla_penalty_usd: number;
+  total_impact_usd: number;
+  by_severity: ImpactSeverityBreakdown[];
+}
