@@ -2499,3 +2499,182 @@ class ChaosDrillSummary(BaseModel):
     passed: int
     failed: int
     pass_rate: float | None
+
+
+# --- V10.2: config-as-code (JSON export, import & snapshots) -------------------------
+
+class ConfigMonitorExport(BaseModel):
+    """One monitor in portable form — configuration only.
+
+    Org-local references (``escalation_policy_id`` / ``group_id``) and
+    runtime state (ids, last check results, timestamps) are deliberately
+    excluded: they cannot travel across orgs or environments, so the
+    export round-trips every field that defines *how* the monitor
+    checks. ``request_headers`` is the parsed ``request_headers_json``
+    column (null when unset).
+    """
+
+    name: str
+    url: str
+    method: str
+    interval_seconds: int
+    timeout_ms: int
+    expected_status: int
+    keyword: str | None
+    monitor_type: str
+    ssl_expiry_warn_days: int | None
+    request_headers: dict[str, str] | None
+    request_body: str | None
+    json_path_assertion: str | None
+    degraded_threshold_ms: int | None
+    regions: list[str]
+    failure_threshold: int
+    tags: list[str]
+    is_active: bool
+
+
+class ConfigSloExport(BaseModel):
+    """One SLO in portable form — references its monitor by name."""
+
+    monitor: str
+    name: str
+    target_pct: float
+    window_days: int
+    burn_rate_threshold: float
+
+
+class ConfigExport(BaseModel):
+    """GET /config/export — the org's full monitor + SLO configuration."""
+
+    version: int
+    exported_at: datetime
+    monitors: list[ConfigMonitorExport]
+    slos: list[ConfigSloExport]
+
+
+class ConfigMonitorImport(BaseModel):
+    """One monitor in an import payload — same bounds as MonitorCreateRequest.
+
+    Defaults match the regular monitor API so a hand-written payload and
+    an exported one behave identically on import (and diff cleanly
+    against monitors created either way).
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    url: str = Field(min_length=8, max_length=2048)  # URL (http) or host:port (tcp)
+    method: Method = "GET"
+    interval_seconds: int = Field(default=60, ge=30, le=86400)
+    timeout_ms: int = Field(default=10000, ge=100, le=60000)
+    expected_status: int = Field(default=200, ge=100, le=599)
+    keyword: str | None = Field(default=None, max_length=255)
+    monitor_type: MonitorType = "http"
+    ssl_expiry_warn_days: int | None = Field(default=14, ge=0, le=365)
+    # Serialized back to the request_headers_json column on import; an
+    # empty dict means "no headers" (same as null).
+    request_headers: dict[str, str] | None = None
+    request_body: str | None = None
+    json_path_assertion: str | None = Field(default=None, max_length=255)
+    degraded_threshold_ms: int | None = Field(default=None, ge=1, le=300000)
+    regions: list[str] = Field(default_factory=lambda: ["us-east"])
+    failure_threshold: int = Field(default=1, ge=1, le=100)
+    tags: list[str] = Field(default_factory=list)
+    is_active: bool = True
+
+    @model_validator(mode="after")
+    def _check_tcp_target(self) -> "ConfigMonitorImport":
+        if self.monitor_type == "tcp" and not _valid_tcp_target(self.url):
+            raise ValueError(
+                "TCP monitors require a host:port target (e.g. db.example.com:5432)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_regions(self) -> "ConfigMonitorImport":
+        if not self.regions:
+            raise ValueError("regions must contain at least one region")
+        unknown = _unknown_regions(self.regions)
+        if unknown:
+            raise _region_error(unknown)
+        # Dedupe while preserving order.
+        self.regions = list(dict.fromkeys(self.regions))
+        return self
+
+    @model_validator(mode="after")
+    def _check_tags(self) -> "ConfigMonitorImport":
+        self.tags = _clean_tags(self.tags)
+        return self
+
+
+class ConfigSloImport(BaseModel):
+    """One SLO in an import payload — ``monitor`` names the monitor to attach to.
+
+    Same bounds as SloTargetCreateRequest; the monitor is resolved by
+    name within the org (payload monitors first, then existing rows).
+    """
+
+    monitor: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=120)
+    target_pct: float = Field(ge=90.0, le=99.999)
+    window_days: int = Field(default=30, ge=1, le=365)
+    burn_rate_threshold: float = Field(default=2.0, ge=1.0, le=100.0)
+
+
+class ConfigImportRequest(BaseModel):
+    """POST /config/import body.
+
+    ``dry_run`` defaults to true — the safe default: a payload is only
+    previewed unless the caller explicitly asks for the apply. Monitors
+    upsert by name within the org; SLOs upsert by (monitor name, SLO
+    name). Org-local references (groups, escalation policies) are not
+    part of the payload and are never touched.
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    dry_run: bool = True
+    monitors: list[ConfigMonitorImport] = Field(default_factory=list)
+    slos: list[ConfigSloImport] = Field(default_factory=list)
+
+
+ConfigImportAction = Literal["create", "update", "unchanged", "error"]
+
+
+class ConfigImportItem(BaseModel):
+    """Per-item outcome of an import — one per payload monitor/SLO, in order.
+
+    ``error`` items are skipped (they never block the rest of the
+    payload); ``detail`` explains why.
+    """
+
+    kind: Literal["monitor", "slo"]
+    name: str
+    action: ConfigImportAction
+    detail: str | None = None
+
+
+class ConfigImportResult(BaseModel):
+    """POST /config/import response (preview or apply).
+
+    ``snapshot_id`` is set only on a real apply — dry runs write
+    nothing, not even a snapshot row.
+    """
+
+    dry_run: bool
+    snapshot_id: int | None = None
+    monitors_created: int
+    monitors_updated: int
+    slos_created: int
+    slos_updated: int
+    items: list[ConfigImportItem]
+
+
+class ConfigSnapshotRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    format: str
+    payload_json: str
+    monitors_count: int
+    slos_count: int
+    created_by_id: int | None
+    created_at: datetime

@@ -21,6 +21,11 @@ import type {
   ChaosDrill,
   ChaosDrillSummary,
   CheckResult,
+  ConfigExport,
+  ConfigImportResult,
+  ConfigMonitor,
+  ConfigSlo,
+  ConfigSnapshot,
   CustomDashboard,
   DashboardDataResponse,
   DashboardStats,
@@ -1332,6 +1337,24 @@ export const api = {
   /** Totals, counts by status, and the pass rate over completed drills. */
   getChaosDrillSummary: () =>
     request<ChaosDrillSummary>("/chaos-drills/summary"),
+
+  // Config-as-Code: JSON export, import & snapshots (V10.2)
+  /** The org's monitors + SLOs as a portable JSON document. */
+  exportConfig: () => request<ConfigExport>("/config/export"),
+  /** Upsert a config document — idempotent; dry_run (the default) previews
+   *  without writing, an apply records a snapshot. Owner/admin only. */
+  importConfig: (payload: {
+    name: string;
+    dry_run?: boolean;
+    monitors?: Partial<ConfigMonitor>[];
+    slos?: Partial<ConfigSlo>[];
+  }) =>
+    request<ConfigImportResult>("/config/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  /** Applied-import history, newest first (payload included). */
+  listConfigSnapshots: () => request<ConfigSnapshot[]>("/config/snapshots"),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

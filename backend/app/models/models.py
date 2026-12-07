@@ -1898,3 +1898,40 @@ class ChaosDrill(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class ConfigSnapshot(Base):
+    """A config-as-code snapshot — one applied JSON import (V10.2).
+
+    Rows are written by ``POST /config/import`` only on a real apply
+    (``dry_run`` previews record nothing): ``payload_json`` holds the
+    applied document (version + monitors + slos, re-importable as-is),
+    ``monitors_count`` / ``slos_count`` the payload sizes, and
+    ``created_by_id`` the user who applied it (SET NULL — deleting the
+    user keeps the history, it just clears the attribution). Snapshots
+    are append-only history; deleting the org deletes them (CASCADE).
+    """
+
+    __tablename__ = "config_snapshots"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    # json | (future formats — yaml, terraform, ... — get a new value)
+    format: Mapped[str] = mapped_column(
+        String(20), default="json", server_default="json"
+    )
+    # The applied document (version + monitors + slos) as JSON text.
+    payload_json: Mapped[str] = mapped_column(Text)
+    monitors_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    slos_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
