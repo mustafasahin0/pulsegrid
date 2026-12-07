@@ -36,12 +36,14 @@ import type {
   Deployment,
   DeploymentCorrelation,
   DeploymentStatus,
+  DowntimeImpactReport,
   DrillStatus,
   DrillType,
   EscalationPolicy,
   ExternalDependency,
   ExternalDependencyEvent,
   Heartbeat,
+  ImpactSeverityBreakdown,
   InboundEvent,
   InboundIntegration,
   InboundSeverity,
@@ -80,6 +82,7 @@ import type {
   RunbookRunStatus,
   RunbookStep,
   Service,
+  ServiceCostProfile,
   ServiceDependency,
   ServiceGraph,
   ServiceMonitorInfo,
@@ -1355,6 +1358,45 @@ export const api = {
     }),
   /** Applied-import history, newest first (payload included). */
   listConfigSnapshots: () => request<ConfigSnapshot[]>("/config/snapshots"),
+
+  // Downtime cost & business impact (V10.3)
+  /** The org's cost profiles, alphabetical by name. */
+  listCostProfiles: () => request<ServiceCostProfile[]>("/cost-profiles"),
+  /** Register a cost profile — ``service_id`` null/omitted = org-wide
+   *  fallback. Owner/admin only. */
+  createCostProfile: (payload: {
+    name: string;
+    service_id?: number | null;
+    cost_per_minute_usd?: number;
+    sla_penalty_per_hour_usd?: number;
+    affected_users_estimate?: number;
+  }) =>
+    request<ServiceCostProfile>("/cost-profiles", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  /** Partial update — an explicit ``service_id: null`` detaches the
+   *  profile (org-wide). Owner/admin only. */
+  updateCostProfile: (
+    id: number,
+    payload: {
+      name?: string;
+      service_id?: number | null;
+      cost_per_minute_usd?: number;
+      sla_penalty_per_hour_usd?: number;
+      affected_users_estimate?: number;
+    }
+  ) =>
+    request<ServiceCostProfile>(`/cost-profiles/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteCostProfile: (id: number) =>
+    request<void>(`/cost-profiles/${id}`, { method: "DELETE" }),
+  /** Estimated downtime minutes + USD impact (cost & SLA penalty) for
+   *  incidents started in the window, broken down by severity. */
+  getDowntimeImpact: (days = 30) =>
+    request<DowntimeImpactReport>(`/cost-profiles/impact?days=${days}`),
 
   // Audit logs (V3.4 — owner/admin only)
   listAuditLogs: (params: {

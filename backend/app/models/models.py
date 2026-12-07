@@ -1935,3 +1935,42 @@ class ConfigSnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class ServiceCostProfile(Base):
+    """What downtime costs this org — one cost profile (V10.3).
+
+    ``cost_per_minute_usd`` prices each minute of incident downtime,
+    ``sla_penalty_per_hour_usd`` adds an SLA penalty per downtime hour
+    (0 by default — no penalty unless configured), and
+    ``affected_users_estimate`` records the blast radius. ``service_id``
+    is optional: a profile linked to a service prices incidents on that
+    service's monitors, while an org-wide profile (``service_id`` NULL)
+    is the fallback for everything else. Rows die with their org
+    (CASCADE); deleting a service deletes its profiles too (mirrors the
+    DB-level ON DELETE CASCADE — matters for SQLite tests, which don't
+    enforce FKs).
+    """
+
+    __tablename__ = "service_cost_profiles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    service_id: Mapped[int | None] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    cost_per_minute_usd: Mapped[float] = mapped_column(
+        Float, default=100.0, server_default="100.0"
+    )
+    sla_penalty_per_hour_usd: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default="0.0"
+    )
+    affected_users_estimate: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
