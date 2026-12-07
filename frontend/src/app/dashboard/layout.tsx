@@ -11,6 +11,7 @@ import {
   Boxes,
   CalendarClock,
   ExternalLink,
+  FileJson,
   FileText,
   Gauge,
   HeartPulse,
@@ -68,6 +69,7 @@ const NAV = [
   { href: "/dashboard/routing", label: "Routing", icon: Route },
   { href: "/dashboard/usage", label: "Usage", icon: BarChart3 },
   { href: "/dashboard/chaos", label: "Chaos Drills", icon: Zap },
+  { href: "/dashboard/config", label: "Config as Code", icon: FileJson },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

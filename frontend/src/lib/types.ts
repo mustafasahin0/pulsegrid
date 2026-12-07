@@ -1341,3 +1341,79 @@ export interface ChaosDrillSummary {
    *  nothing has completed yet. */
   pass_rate: number | null;
 }
+
+// --- Config-as-Code: JSON export, import & snapshots (V10.2) --------------------
+
+/** One monitor in an export/import document — portable config only
+ *  (no ids, no org-local references, no runtime state). */
+export interface ConfigMonitor {
+  name: string;
+  url: string;
+  method: string;
+  interval_seconds: number;
+  timeout_ms: number;
+  expected_status: number;
+  keyword: string | null;
+  monitor_type: string;
+  ssl_expiry_warn_days: number | null;
+  request_headers: Record<string, string> | null;
+  request_body: string | null;
+  json_path_assertion: string | null;
+  degraded_threshold_ms: number | null;
+  regions: string[];
+  failure_threshold: number;
+  tags: string[];
+  is_active: boolean;
+}
+
+/** One SLO in an export/import document — references its monitor by name. */
+export interface ConfigSlo {
+  monitor: string;
+  name: string;
+  target_pct: number;
+  window_days: number;
+  burn_rate_threshold: number;
+}
+
+/** GET /config/export — the org's full monitor + SLO configuration. */
+export interface ConfigExport {
+  version: number;
+  exported_at: string;
+  monitors: ConfigMonitor[];
+  slos: ConfigSlo[];
+}
+
+/** Per-item import outcome — one per payload monitor/SLO, in order. */
+export interface ConfigImportItem {
+  kind: "monitor" | "slo";
+  name: string;
+  action: "create" | "update" | "unchanged" | "error";
+  /** Why an item was skipped (quota, unknown monitor); null otherwise. */
+  detail: string | null;
+}
+
+/** POST /config/import response — preview (dry_run) or applied result. */
+export interface ConfigImportResult {
+  dry_run: boolean;
+  /** Set only on a real apply; null for dry runs. */
+  snapshot_id: number | null;
+  monitors_created: number;
+  monitors_updated: number;
+  slos_created: number;
+  slos_updated: number;
+  items: ConfigImportItem[];
+}
+
+/** One applied import — every apply is recorded as re-importable history. */
+export interface ConfigSnapshot {
+  id: number;
+  org_id: number;
+  name: string;
+  format: string;
+  /** The full payload document (JSON string), re-importable as-is. */
+  payload_json: string;
+  monitors_count: number;
+  slos_count: number;
+  created_by_id: number | null;
+  created_at: string;
+}
