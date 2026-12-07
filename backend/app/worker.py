@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import smtplib
 import socket
 import ssl
@@ -42,6 +43,8 @@ from app.models import (
     Monitor,
     Organization,
     StatusSubscriber,
+    SyntheticRun,
+    SyntheticWorkflow,
     WebhookEndpoint,
 )
 
@@ -1260,6 +1263,208 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
     return results
 
 
+# --- V5.1: synthetic multi-step API workflows --------------------------------------
+
+# Matches ``{{var}}`` placeholders (tolerates surrounding whitespace).
+WORKFLOW_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+
+# Per-step request timeout. Workflows carry no timeout field of their own;
+# this keeps a hung target from stalling the whole worker cycle.
+WORKFLOW_STEP_TIMEOUT_S = 10.0
+
+
+def _stringify_workflow_var(value: Any) -> str:
+    """Render an extracted JSON value for ``{{var}}`` substitution."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return str(value)
+
+
+def extract_json_path(body: str, path: str) -> Any:
+    """Follow a dotted path (dict keys / list indices) through a JSON body.
+
+    Mirrors the traversal in :func:`evaluate_json_assertion` (``data.token``,
+    ``items.0.id``). Raises ``ValueError`` when the body isn't valid JSON or
+    the path doesn't resolve — callers turn that into a failed step.
+    """
+    try:
+        data = json.loads(body)
+    except ValueError as exc:
+        raise ValueError("response body is not valid JSON") from exc
+    current: Any = data
+    for segment in path.split("."):
+        if isinstance(current, dict) and segment in current:
+            current = current[segment]
+        elif (
+            isinstance(current, list)
+            and segment.isdigit()
+            and int(segment) < len(current)
+        ):
+            current = current[int(segment)]
+        else:
+            raise ValueError(f"path '{path}' not found in response")
+    return current
+
+
+def substitute_workflow_vars(text: str, variables: dict[str, Any]) -> str:
+    """Replace every ``{{var}}`` in *text* with its extracted value.
+
+    Raises ``KeyError`` naming the first unknown variable — the step runner
+    turns that into a failed step ("not extracted by an earlier step").
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in variables:
+            raise KeyError(name)
+        return _stringify_workflow_var(variables[name])
+
+    return WORKFLOW_VAR_RE.sub(_replace, text)
+
+
+async def _run_workflow_step(
+    client: httpx.AsyncClient, step: dict[str, Any], variables: dict[str, Any]
+) -> dict[str, Any]:
+    """Execute one workflow step against *client*; never raises.
+
+    Substitutes ``{{var}}`` placeholders in the URL, header values, and body
+    from *variables* — a dict populated in place by ``extract_var`` /
+    ``extract_path`` on passing steps. Returns the step's result entry
+    (name, status pass/fail, duration_ms, status_code, error) for the run's
+    ``step_results`` list.
+    """
+    name = str(step.get("name") or "step")
+    result: dict[str, Any] = {
+        "name": name,
+        "status": "pass",
+        "duration_ms": 0,
+        "status_code": None,
+        "error": None,
+    }
+    started = time.perf_counter()
+
+    def _fail(error: str) -> dict[str, Any]:
+        result["status"] = "fail"
+        result["error"] = error
+        result["duration_ms"] = int((time.perf_counter() - started) * 1000)
+        return result
+
+    try:
+        url = substitute_workflow_vars(str(step.get("url", "")), variables)
+        headers = {
+            str(key): substitute_workflow_vars(str(value), variables)
+            for key, value in (step.get("headers") or {}).items()
+        }
+        raw_body = step.get("body")
+        body = (
+            substitute_workflow_vars(str(raw_body), variables)
+            if raw_body is not None
+            else None
+        )
+    except KeyError as exc:
+        return _fail(f"Variable '{exc.args[0]}' was not extracted by an earlier step")
+
+    method = str(step.get("method") or "GET").upper()
+    expected_status = int(step.get("expected_status") or 200)
+    try:
+        resp = await client.request(
+            method,
+            url,
+            timeout=WORKFLOW_STEP_TIMEOUT_S,
+            follow_redirects=True,
+            headers=headers or None,
+            content=body,
+        )
+    except Exception as exc:  # noqa: BLE001 — a workflow run must survive any target error
+        return _fail(f"{type(exc).__name__}: {exc}")
+    result["status_code"] = resp.status_code
+    result["duration_ms"] = int((time.perf_counter() - started) * 1000)
+
+    if resp.status_code != expected_status:
+        return _fail(f"Expected status {expected_status}, got {resp.status_code}")
+    assert_contains = step.get("assert_contains")
+    if assert_contains and str(assert_contains) not in resp.text:
+        return _fail(f"Expected body to contain '{assert_contains}'")
+    extract_var = step.get("extract_var")
+    extract_path = step.get("extract_path")
+    if extract_var and extract_path:
+        try:
+            variables[str(extract_var)] = extract_json_path(
+                resp.text, str(extract_path)
+            )
+        except ValueError as exc:
+            return _fail(f"Extract failed: {exc}")
+    return result
+
+
+async def run_synthetic_workflow(
+    client: httpx.AsyncClient, workflow: SyntheticWorkflow
+) -> SyntheticRun:
+    """Execute every step of *workflow* in order; never raises.
+
+    Steps run sequentially so later ones can use variables extracted by
+    earlier ones. The first failing step ends the run: the result is "down"
+    and ``error_message`` names that step and why. The run is returned
+    unpersisted — callers (``run_due_workflows`` and the run-now endpoint)
+    add it to their session and stamp the workflow.
+    """
+    started = time.perf_counter()
+    variables: dict[str, Any] = {}
+    step_results: list[dict[str, Any]] = []
+    error_message: str | None = None
+    for step in workflow.steps:
+        result = await _run_workflow_step(client, step, variables)
+        step_results.append(result)
+        if result["status"] != "pass":
+            error_message = f"Step '{result['name']}' failed: {result['error']}"
+            break
+    return SyntheticRun(
+        workflow_id=workflow.id,
+        status="up" if error_message is None else "down",
+        total_duration_ms=int((time.perf_counter() - started) * 1000),
+        step_results_json=json.dumps(step_results),
+        error_message=error_message,
+        ran_at=datetime.now(UTC),
+    )
+
+
+def workflow_is_due(workflow: SyntheticWorkflow, now: datetime) -> bool:
+    """True when *workflow* has never run or its interval has elapsed."""
+    if workflow.last_run_at is None:
+        return True
+    return (
+        _as_utc(workflow.last_run_at)
+        <= now - timedelta(seconds=workflow.interval_seconds)
+    )
+
+
+async def run_due_workflows(client: httpx.AsyncClient, db) -> int:
+    """Run every active workflow whose interval has elapsed (V5.1).
+
+    Persists one ``SyntheticRun`` per execution and stamps the workflow's
+    ``last_status`` / ``last_duration_ms`` / ``last_run_at``. Returns the
+    number of workflows executed.
+    """
+    now = datetime.now(UTC)
+    workflows = (
+        await db.scalars(
+            select(SyntheticWorkflow).where(SyntheticWorkflow.is_active.is_(True))
+        )
+    ).all()
+    due = [w for w in workflows if workflow_is_due(w, now)]
+    for workflow in due:
+        run = await run_synthetic_workflow(client, workflow)
+        db.add(run)
+        workflow.last_status = run.status
+        workflow.last_duration_ms = run.total_duration_ms
+        workflow.last_run_at = run.ran_at
+    if due:
+        await db.commit()
+    return len(due)
+
+
 async def _process_monitor(
     client: httpx.AsyncClient, monitor_id: int, semaphore: asyncio.Semaphore
 ) -> None:
@@ -1281,7 +1486,8 @@ async def _process_monitor(
 
 
 async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> int:
-    """One polling cycle: check due monitors, scan heartbeats, escalate."""
+    """One polling cycle: check due monitors, scan heartbeats, escalate,
+    run due synthetic workflows."""
     now = datetime.now(UTC)
     async with AsyncSessionLocal() as db:
         monitors = (
@@ -1322,6 +1528,13 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
     for org_id, events in escalation_results:
         for event_name, payload in events.live_events:
             await publish_org_event(org_id, event_name, payload)
+
+    # V5.1: synthetic multi-step workflows — run every due active workflow
+    # and persist the run for the history drawer.
+    async with AsyncSessionLocal() as db:
+        executed = await run_due_workflows(client, db)
+    if executed:
+        logger.info("ran %d due synthetic workflow(s)", executed)
     return len(due_ids)
 
 

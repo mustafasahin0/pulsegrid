@@ -61,6 +61,9 @@ class Organization(Base):
     escalation_policies: Mapped[list["EscalationPolicy"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"
     )
+    synthetic_workflows: Mapped[list["SyntheticWorkflow"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan"
+    )
 
 
 class User(Base):
@@ -631,3 +634,103 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
+
+
+class SyntheticWorkflow(Base):
+    """User-defined multi-step HTTP flow executed on a schedule (V5.1).
+
+    ``steps_json`` holds an ordered list of step objects
+    (``{name, method, url, headers, body, expected_status, extract_var,
+    extract_path, assert_contains}``). Later steps reference values
+    extracted by earlier ones through ``{{var}}`` placeholders in the URL,
+    headers, and body. The worker (``app.worker.run_due_workflows``) runs
+    due workflows and stamps ``last_status`` / ``last_duration_ms`` /
+    ``last_run_at`` after each execution.
+    """
+
+    __tablename__ = "synthetic_workflows"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    interval_seconds: Mapped[int] = mapped_column(
+        Integer, default=300, server_default="300"
+    )
+    steps_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    last_status: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    last_duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    organization: Mapped["Organization"] = relationship(back_populates="synthetic_workflows")
+    runs: Mapped[list["SyntheticRun"]] = relationship(
+        back_populates="workflow", cascade="all, delete-orphan"
+    )
+
+    @property
+    def steps(self) -> list[dict[str, Any]]:
+        """Workflow steps parsed from ``steps_json``.
+
+        Defensive fallback to ``[]`` so hand-edited or legacy rows (NULL /
+        empty / invalid JSON / non-list) can never break a worker cycle.
+        """
+        if not self.steps_json:
+            return []
+        try:
+            parsed = json.loads(self.steps_json)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [step for step in parsed if isinstance(step, dict)]
+
+
+class SyntheticRun(Base):
+    """One execution of a synthetic workflow (V5.1).
+
+    ``step_results_json`` holds the ordered per-step result objects
+    (``{name, status, duration_ms, status_code, error}``) captured up to —
+    and including — the first failing step. ``status`` is "up" only when
+    every step passed; when the run is "down", ``error_message`` names the
+    failing step and why.
+    """
+
+    __tablename__ = "synthetic_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    workflow_id: Mapped[int] = mapped_column(
+        ForeignKey("synthetic_workflows.id", ondelete="CASCADE"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(10))
+    total_duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    step_results_json: Mapped[str] = mapped_column(
+        Text, default="[]", server_default="[]"
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ran_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    workflow: Mapped["SyntheticWorkflow"] = relationship(back_populates="runs")
+
+    @property
+    def step_results(self) -> list[dict[str, Any]]:
+        """Per-step results parsed from ``step_results_json`` (defensive)."""
+        if not self.step_results_json:
+            return []
+        try:
+            parsed = json.loads(self.step_results_json)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [step for step in parsed if isinstance(step, dict)]

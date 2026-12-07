@@ -43,6 +43,8 @@ AUDIT_ACTIONS = (
     "escalation_policy.delete",
     "postmortem.create",
     "postmortem.update",
+    "workflow.create",
+    "workflow.delete",
 )
 
 

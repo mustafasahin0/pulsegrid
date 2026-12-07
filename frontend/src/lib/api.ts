@@ -28,9 +28,12 @@ import type {
   Postmortem,
   StatusPage,
   SubscribeResponse,
+  SyntheticRun,
+  SyntheticWorkflow,
   TokenPair,
   WebhookEndpoint,
   WebhookTestResult,
+  WorkflowStep,
 } from "./types";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
@@ -237,6 +240,39 @@ export const api = {
     }),
   deleteHeartbeat: (id: number) =>
     request<void>(`/heartbeats/${id}`, { method: "DELETE" }),
+
+  // Synthetic multi-step workflows (V5.1)
+  listWorkflows: () => request<SyntheticWorkflow[]>("/workflows"),
+  createWorkflow: (payload: {
+    name: string;
+    interval_seconds?: number;
+    steps: WorkflowStep[];
+    is_active?: boolean;
+  }) =>
+    request<SyntheticWorkflow>("/workflows", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchWorkflow: (
+    id: number,
+    payload: Partial<{
+      name: string;
+      interval_seconds: number;
+      steps: WorkflowStep[];
+      is_active: boolean;
+    }>
+  ) =>
+    request<SyntheticWorkflow>(`/workflows/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteWorkflow: (id: number) =>
+    request<void>(`/workflows/${id}`, { method: "DELETE" }),
+  /** Execute immediately; the response carries per-step results. */
+  runWorkflow: (id: number) =>
+    request<SyntheticRun>(`/workflows/${id}/run-now`, { method: "POST" }),
+  listWorkflowRuns: (id: number, limit = 20) =>
+    request<SyntheticRun[]>(`/workflows/${id}/runs?limit=${limit}`),
 
   // Incidents
   listIncidents: (params?: { status?: string; monitor_id?: number }) => {
