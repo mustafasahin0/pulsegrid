@@ -217,6 +217,21 @@ class AlertChannelRead(BaseModel):
 
 
 # --- Monitors -------------------------------------------------------------------
+# V4.3: probe regions a monitor can be checked from.
+VALID_REGIONS: tuple[str, ...] = ("us-east", "eu-west", "ap-south")
+
+
+def _unknown_regions(regions: list[str]) -> list[str]:
+    return [r for r in regions if r not in VALID_REGIONS]
+
+
+def _region_error(unknown: list[str]) -> ValueError:
+    return ValueError(
+        f"Unknown region(s): {', '.join(unknown)}. "
+        f"Allowed regions: {', '.join(VALID_REGIONS)}"
+    )
+
+
 class MonitorCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     url: str = Field(min_length=8, max_length=2048)  # URL (http) or host:port (tcp)
@@ -234,6 +249,9 @@ class MonitorCreateRequest(BaseModel):
     degraded_threshold_ms: int | None = Field(default=None, ge=1, le=300000)
     # V4.2: on-call escalation policy applied to this monitor's incidents.
     escalation_policy_id: int | None = None
+    # V4.3: multi-region probing & failure confirmation.
+    regions: list[str] = Field(default_factory=lambda: ["us-east"])
+    failure_threshold: int = Field(default=1, ge=1, le=100)
     is_active: bool = True
 
     @model_validator(mode="after")
@@ -247,6 +265,17 @@ class MonitorCreateRequest(BaseModel):
                 "request_headers_json must be a JSON object of string "
                 'headers (e.g. {"X-API-Key": "secret"})'
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_regions(self) -> "MonitorCreateRequest":
+        if not self.regions:
+            raise ValueError("regions must contain at least one region")
+        unknown = _unknown_regions(self.regions)
+        if unknown:
+            raise _region_error(unknown)
+        # Dedupe while preserving order.
+        self.regions = list(dict.fromkeys(self.regions))
         return self
 
 
@@ -267,7 +296,26 @@ class MonitorUpdateRequest(BaseModel):
     degraded_threshold_ms: int | None = Field(default=None, ge=1, le=300000)
     # V4.2: on-call escalation policy applied to this monitor's incidents.
     escalation_policy_id: int | None = None
+    # V4.3: multi-region probing & failure confirmation.
+    regions: list[str] | None = None
+    failure_threshold: int | None = Field(default=None, ge=1, le=100)
     is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _check_regions(self) -> "MonitorUpdateRequest":
+        if "regions" in self.model_fields_set:
+            if not self.regions:
+                raise ValueError("regions must contain at least one region")
+            unknown = _unknown_regions(self.regions)
+            if unknown:
+                raise _region_error(unknown)
+            self.regions = list(dict.fromkeys(self.regions))
+        if (
+            "failure_threshold" in self.model_fields_set
+            and self.failure_threshold is None
+        ):
+            raise ValueError("failure_threshold must be an integer >= 1")
+        return self
 
     @model_validator(mode="after")
     def _check_tcp_target(self) -> "MonitorUpdateRequest":
@@ -310,6 +358,9 @@ class MonitorRead(BaseModel):
     json_path_assertion: str | None
     degraded_threshold_ms: int | None
     escalation_policy_id: int | None
+    # V4.3: parsed from regions_json by the ORM property.
+    regions: list[str]
+    failure_threshold: int
     is_active: bool
     last_status: str | None
     last_latency_ms: int | None
@@ -324,6 +375,8 @@ class CheckResultRead(BaseModel):
     id: int
     monitor_id: int
     status: str
+    # V4.3: which probe region produced this result.
+    region: str
     latency_ms: int | None
     status_code: int | None
     error_message: str | None
@@ -342,6 +395,24 @@ class MonitorStats(BaseModel):
     uptime_percent: float
     avg_latency_ms: float | None
     last_status: str | None
+
+
+# --- V4.3: latency percentiles & per-region metrics ------------------------------
+class LatencyMetrics(BaseModel):
+    p50_ms: float | None
+    p95_ms: float | None
+    p99_ms: float | None
+    avg_ms: float | None
+    uptime_pct: float | None
+    total_checks: int
+
+
+class MonitorMetrics(BaseModel):
+    monitor_id: int
+    days: int
+    generated_at: datetime
+    overall: LatencyMetrics
+    regions: dict[str, LatencyMetrics]
 
 
 # --- Incidents -------------------------------------------------------------------

@@ -54,6 +54,10 @@ export interface Monitor {
   degraded_threshold_ms: number | null;
   /** V4.2: on-call escalation policy applied to this monitor's incidents. */
   escalation_policy_id: number | null;
+  /** V4.3: probe regions, e.g. ["us-east", "eu-west"]. */
+  regions: string[];
+  /** V4.3: consecutive failed checks required before an incident opens. */
+  failure_threshold: number;
   is_active: boolean;
   last_status: string | null;
   last_latency_ms: number | null;
@@ -67,6 +71,8 @@ export interface CheckResult {
   id: number;
   monitor_id: number;
   status: string;
+  /** V4.3: which probe region produced this check. */
+  region: string;
   latency_ms: number | null;
   status_code: number | null;
   error_message: string | null;
@@ -86,6 +92,27 @@ export interface MonitorStats {
   uptime_percent: number;
   avg_latency_ms: number | null;
   last_status: string | null;
+}
+
+// --- V4.3: multi-region probes & latency percentiles ----------------------------
+/** Valid probe regions (mirrors backend VALID_REGIONS). */
+export const REGIONS = ["us-east", "eu-west", "ap-south"] as const;
+
+export interface LatencyMetrics {
+  p50_ms: number | null;
+  p95_ms: number | null;
+  p99_ms: number | null;
+  avg_ms: number | null;
+  uptime_pct: number | null;
+  total_checks: number;
+}
+
+export interface MonitorMetrics {
+  monitor_id: number;
+  days: number;
+  generated_at: string;
+  overall: LatencyMetrics;
+  regions: Record<string, LatencyMetrics>;
 }
 
 export type IncidentSeverity = "critical" | "major" | "minor";

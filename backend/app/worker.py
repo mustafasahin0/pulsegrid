@@ -329,6 +329,91 @@ async def execute_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckRes
     return await _http_check(client, monitor)
 
 
+async def run_monitor_checks(
+    client: httpx.AsyncClient, monitor: Monitor
+) -> list[CheckResult]:
+    """Run one check per configured region (V4.3); never raises.
+
+    Every result in a cycle shares the same ``checked_at`` stamp so the
+    consecutive-failure counter can group rows back into cycles. Regions
+    are probed concurrently; ``execute_check`` already swallows probe
+    errors into ``down`` results.
+    """
+    regions = monitor.regions
+    cycle_time = datetime.now(UTC)
+    raw = await asyncio.gather(*(execute_check(client, monitor) for _ in regions))
+    results: list[CheckResult] = []
+    for region, result in zip(regions, raw, strict=True):
+        result.region = region
+        result.checked_at = cycle_time
+        results.append(result)
+    return results
+
+
+# Worst-status ordering used to collapse per-region results (V4.3).
+_STATUS_RANK = {"up": 0, "degraded": 1, "down": 2}
+
+
+def _aggregate_results(results: list[CheckResult]) -> CheckResult:
+    """Collapse one cycle's per-region results into a single representative.
+
+    Worst status wins (ties resolve to the first region); latency is the
+    max across regions; ``ssl_expiry_days`` the min; status/error details
+    come from the worst-status region. For single-region monitors this is
+    equivalent to the historical single-result behaviour.
+    """
+    worst = max(results, key=lambda r: _STATUS_RANK.get(r.status, 0))
+    latencies = [r.latency_ms for r in results if r.latency_ms is not None]
+    ssl_days = [r.ssl_expiry_days for r in results if r.ssl_expiry_days is not None]
+    return CheckResult(
+        monitor_id=worst.monitor_id,
+        status=worst.status,
+        region=worst.region,
+        latency_ms=max(latencies) if latencies else None,
+        status_code=worst.status_code,
+        error_message=worst.error_message,
+        assertion_error=worst.assertion_error,
+        ssl_expiry_days=min(ssl_days) if ssl_days else None,
+        checked_at=max(r.checked_at for r in results),
+    )
+
+
+async def _consecutive_down_cycles(db, monitor: Monitor) -> int:
+    """Number of trailing check cycles in which the monitor was down (V4.3).
+
+    All per-region results of one cycle share a ``checked_at`` stamp, so
+    consecutive down cycles can be derived by grouping recent rows on
+    distinct stamps — no extra counter column needed. The current cycle's
+    rows are included because SQLAlchemy autoflushes pending adds before
+    the query runs.
+    """
+    rows = (
+        await db.execute(
+            select(CheckResult.checked_at, CheckResult.status)
+            .where(CheckResult.monitor_id == monitor.id)
+            .order_by(CheckResult.checked_at.desc(), CheckResult.id.desc())
+            .limit(1000)
+        )
+    ).all()
+    count = 0
+    stamp = None
+    cycle_down = False
+    for row in rows:
+        if stamp is None:
+            stamp = row.checked_at
+        elif row.checked_at != stamp:
+            if not cycle_down:
+                break
+            count += 1
+            stamp = row.checked_at
+            cycle_down = False
+        if row.status == "down":
+            cycle_down = True
+    if cycle_down:
+        count += 1
+    return count
+
+
 def ssl_incident_title(monitor: Monitor) -> str:
     """Stable title so repeated checks dedupe against the same incident."""
     return f"{monitor.name}: SSL certificate expiring soon"
@@ -359,10 +444,16 @@ async def _maintenance_suppresses(db, monitor: Monitor) -> bool:
     return window_id is not None
 
 
-async def apply_check_result(
-    db, monitor: Monitor, result: CheckResult
+async def apply_check_results(
+    db, monitor: Monitor, results: list[CheckResult]
 ) -> CheckEvents:
-    """Persist a check result, update monitor state, open/resolve incidents.
+    """Persist one cycle's per-region results; react to the aggregate (V4.3).
+
+    Every configured region produces its own ``CheckResult`` row (tagged
+    with ``region``); monitor state, incidents and events are driven by the
+    aggregated worst-region outcome. An incident opens only once the number
+    of trailing consecutive down cycles reaches ``monitor.failure_threshold``
+    (default 1 — the historical immediate behaviour).
 
     Returns the events triggered by this check: webhook events (status
     transitions and incident lifecycle changes) plus live events streamed
@@ -373,10 +464,12 @@ async def apply_check_result(
     # Incident lifecycle only reacts to up/down transitions: "degraded"
     # (V3.1) neither opens an incident nor resolves an open one.
 
-    monitor.last_status = result.status
-    monitor.last_latency_ms = result.latency_ms
-    monitor.last_checked_at = result.checked_at
-    db.add(result)
+    aggregate = _aggregate_results(results)
+    monitor.last_status = aggregate.status
+    monitor.last_latency_ms = aggregate.latency_ms
+    monitor.last_checked_at = aggregate.checked_at
+    for result in results:
+        db.add(result)
 
     monitor_payload = {
         "id": monitor.id,
@@ -392,12 +485,12 @@ async def apply_check_result(
             {
                 "event": "check.completed",
                 "monitor": monitor_payload,
-                "status": result.status,
-                "latency_ms": result.latency_ms,
-                "status_code": result.status_code,
-                "error": result.error_message,
-                "assertion_error": result.assertion_error,
-                "timestamp": result.checked_at.isoformat(),
+                "status": aggregate.status,
+                "latency_ms": aggregate.latency_ms,
+                "status_code": aggregate.status_code,
+                "error": aggregate.error_message,
+                "assertion_error": aggregate.assertion_error,
+                "timestamp": aggregate.checked_at.isoformat(),
             },
         )
     )
@@ -407,61 +500,82 @@ async def apply_check_result(
     # or auto-resolved — and neither are the alerts derived from them.
     suppressed = await _maintenance_suppresses(db, monitor)
 
-    if not suppressed and result.status == "down" and previous_status != "down":
-        incident = Incident(
-            org_id=monitor.org_id,
-            monitor_id=monitor.id,
-            title=f"{monitor.name} is down",
-            severity="major",
-            status="investigating",
-            started_at=result.checked_at,
+    if not suppressed and aggregate.status == "down":
+        # V4.3: open only when no incident is already open for this monitor
+        # AND the configured number of consecutive down cycles is reached.
+        threshold = max(monitor.failure_threshold or 1, 1)
+        open_incident_id = await db.scalar(
+            select(Incident.id)
+            .where(
+                Incident.monitor_id == monitor.id,
+                Incident.status != "resolved",
+                Incident.title != ssl_incident_title(monitor),
+            )
+            .limit(1)
         )
-        db.add(incident)
-        await db.flush()
-        db.add(
-            IncidentUpdate(
-                incident_id=incident.id,
-                message=(
+        if open_incident_id is None:
+            failures = await _consecutive_down_cycles(db, monitor)
+            if failures >= threshold:
+                incident = Incident(
+                    org_id=monitor.org_id,
+                    monitor_id=monitor.id,
+                    title=f"{monitor.name} is down",
+                    severity="major",
+                    status="investigating",
+                    started_at=aggregate.checked_at,
+                )
+                db.add(incident)
+                await db.flush()
+                message = (
                     "Automated check detected DOWN: "
-                    f"{result.error_message or 'unhealthy response'}"
-                ),
-                status="investigating",
-            )
-        )
-        events.webhook_events.append(
-            (
-                "check.status_changed",
-                {
-                    "event": "check.status_changed",
-                    "monitor": monitor_payload,
-                    "previous_status": previous_status,
-                    "status": "down",
-                    "latency_ms": result.latency_ms,
-                    "status_code": result.status_code,
-                    "error": result.error_message,
-                    "incident_id": incident.id,
-                    "timestamp": result.checked_at.isoformat(),
-                },
-            )
-        )
-        opened: WorkerEvent = (
-            "incident.opened",
-            {
-                "event": "incident.opened",
-                "incident": {
-                    "id": incident.id,
-                    "title": incident.title,
-                    "severity": incident.severity,
-                    "status": incident.status,
-                    "monitor": monitor_payload,
-                },
-                "timestamp": result.checked_at.isoformat(),
-            },
-        )
-        events.webhook_events.append(opened)
-        events.live_events.append(opened)
+                    f"{aggregate.error_message or 'unhealthy response'}"
+                )
+                if threshold > 1:
+                    message += (
+                        f" (confirmed after {failures} consecutive"
+                        " failed checks)"
+                    )
+                db.add(
+                    IncidentUpdate(
+                        incident_id=incident.id,
+                        message=message,
+                        status="investigating",
+                    )
+                )
+                events.webhook_events.append(
+                    (
+                        "check.status_changed",
+                        {
+                            "event": "check.status_changed",
+                            "monitor": monitor_payload,
+                            "previous_status": previous_status,
+                            "status": "down",
+                            "latency_ms": aggregate.latency_ms,
+                            "status_code": aggregate.status_code,
+                            "error": aggregate.error_message,
+                            "incident_id": incident.id,
+                            "timestamp": aggregate.checked_at.isoformat(),
+                        },
+                    )
+                )
+                opened: WorkerEvent = (
+                    "incident.opened",
+                    {
+                        "event": "incident.opened",
+                        "incident": {
+                            "id": incident.id,
+                            "title": incident.title,
+                            "severity": incident.severity,
+                            "status": incident.status,
+                            "monitor": monitor_payload,
+                        },
+                        "timestamp": aggregate.checked_at.isoformat(),
+                    },
+                )
+                events.webhook_events.append(opened)
+                events.live_events.append(opened)
 
-    elif not suppressed and result.status == "up" and previous_status == "down":
+    elif not suppressed and aggregate.status == "up" and previous_status == "down":
         # SSL expiry incidents are managed separately below — resolving them
         # here would cause resolve/reopen churn within a single cycle.
         open_incidents = (
@@ -475,7 +589,7 @@ async def apply_check_result(
         ).all()
         for incident in open_incidents:
             incident.status = "resolved"
-            incident.resolved_at = result.checked_at
+            incident.resolved_at = aggregate.checked_at
             db.add(
                 IncidentUpdate(
                     incident_id=incident.id,
@@ -494,7 +608,7 @@ async def apply_check_result(
                         "status": "resolved",
                         "monitor": monitor_payload,
                     },
-                    "timestamp": result.checked_at.isoformat(),
+                    "timestamp": aggregate.checked_at.isoformat(),
                 },
             )
             events.webhook_events.append(resolved)
@@ -507,17 +621,24 @@ async def apply_check_result(
                     "monitor": monitor_payload,
                     "previous_status": previous_status,
                     "status": "up",
-                    "latency_ms": result.latency_ms,
-                    "status_code": result.status_code,
+                    "latency_ms": aggregate.latency_ms,
+                    "status_code": aggregate.status_code,
                     "error": None,
-                    "timestamp": result.checked_at.isoformat(),
+                    "timestamp": aggregate.checked_at.isoformat(),
                 },
             )
         )
 
     if not suppressed:
-        await _apply_ssl_warning(db, monitor, result, monitor_payload, events)
+        await _apply_ssl_warning(db, monitor, aggregate, monitor_payload, events)
     return events
+
+
+async def apply_check_result(
+    db, monitor: Monitor, result: CheckResult
+) -> CheckEvents:
+    """Back-compat wrapper: apply a single (single-region) check result."""
+    return await apply_check_results(db, monitor, [result])
 
 
 async def _apply_ssl_warning(
@@ -1147,8 +1268,8 @@ async def _process_monitor(
             monitor = await db.get(Monitor, monitor_id)
             if monitor is None or not monitor.is_active:
                 return
-            result = await execute_check(client, monitor)
-            events = await apply_check_result(db, monitor, result)
+            results = await run_monitor_checks(client, monitor)
+            events = await apply_check_results(db, monitor, results)
             await db.commit()
         for event_name, payload in events.webhook_events:
             async with AsyncSessionLocal() as db:

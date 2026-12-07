@@ -20,6 +20,7 @@ import type {
   MaintenanceWindow,
   MeResponse,
   Monitor,
+  MonitorMetrics,
   MonitorStats,
   OrgMembersResponse,
   Organization,
@@ -166,6 +167,8 @@ export const api = {
     json_path_assertion?: string | null;
     degraded_threshold_ms?: number | null;
     escalation_policy_id?: number | null;
+    regions?: string[];
+    failure_threshold?: number;
     is_active?: boolean;
   }) =>
     request<Monitor>("/monitors", {
@@ -187,6 +190,8 @@ export const api = {
       json_path_assertion: string | null;
       degraded_threshold_ms: number | null;
       escalation_policy_id: number | null;
+      regions: string[];
+      failure_threshold: number;
       is_active: boolean;
     }>
   ) =>
@@ -201,6 +206,9 @@ export const api = {
   monitorHistory: (id: number, limit = 100) =>
     request<CheckResult[]>(`/monitors/${id}/history?limit=${limit}`),
   monitorStats: (id: number) => request<MonitorStats>(`/monitors/${id}/stats`),
+  /** V4.3: p50/p95/p99 latency & uptime over the last N days. */
+  monitorMetrics: (id: number, days = 7) =>
+    request<MonitorMetrics>(`/monitors/${id}/metrics?days=${days}`),
 
   // Heartbeats / cron jobs (V4.1)
   listHeartbeats: () => request<Heartbeat[]>("/heartbeats"),

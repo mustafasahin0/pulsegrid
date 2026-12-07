@@ -6,7 +6,11 @@ import { Loader2 } from "lucide-react";
 import { LatencyChart, type LatencyPoint } from "@/components/latency-chart";
 import { StatusBadge } from "@/components/badges";
 import { api, errorMessage } from "@/lib/api";
-import type { CheckResult, Monitor } from "@/lib/types";
+import type { CheckResult, Monitor, MonitorMetrics } from "@/lib/types";
+
+function fmtMs(value: number | null): string {
+  return value !== null ? `${value} ms` : "—";
+}
 
 function fmtTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], {
@@ -27,6 +31,8 @@ function fmtDateTime(iso: string): string {
 export function MonitorDetail({ monitor }: { monitor: Monitor }) {
   const [history, setHistory] = useState<CheckResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // V4.3: p50/p95/p99 latency metrics (best-effort — never blanks the view).
+  const [metrics, setMetrics] = useState<MonitorMetrics | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -37,6 +43,21 @@ export function MonitorDetail({ monitor }: { monitor: Monitor }) {
       })
       .catch((err) => {
         if (!cancelled) setError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [monitor.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .monitorMetrics(monitor.id)
+      .then((m) => {
+        if (!cancelled) setMetrics(m);
+      })
+      .catch(() => {
+        // Metrics are supplementary — ignore failures.
       });
     return () => {
       cancelled = true;
@@ -98,6 +119,80 @@ export function MonitorDetail({ monitor }: { monitor: Monitor }) {
         </div>
       </div>
 
+      {metrics ? (
+        <div className="space-y-3">
+          <h4 className="text-xs font-medium uppercase tracking-wider text-zinc-500">
+            Latency percentiles (last {metrics.days} days ·{" "}
+            {metrics.overall.total_checks} checks)
+          </h4>
+          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {(
+              [
+                ["p50", metrics.overall.p50_ms],
+                ["p95", metrics.overall.p95_ms],
+                ["p99", metrics.overall.p99_ms],
+                ["Average", metrics.overall.avg_ms],
+              ] as [string, number | null][]
+            ).map(([label, value]) => (
+              <div
+                key={label}
+                className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3"
+              >
+                <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
+                  {label} latency
+                </span>
+                <span className="text-lg font-semibold tabular-nums text-zinc-100">
+                  {fmtMs(value)}
+                </span>
+              </div>
+            ))}
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3">
+              <span className="block text-[11px] uppercase tracking-wider text-zinc-500">
+                Uptime
+              </span>
+              <span className="text-lg font-semibold tabular-nums text-zinc-100">
+                {metrics.overall.uptime_pct !== null
+                  ? `${metrics.overall.uptime_pct}%`
+                  : "—"}
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-lg border border-zinc-800">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-zinc-900 text-zinc-500">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Region</th>
+                  <th className="px-3 py-2 font-medium">Checks</th>
+                  <th className="px-3 py-2 font-medium">Uptime</th>
+                  <th className="px-3 py-2 font-medium">Avg</th>
+                  <th className="px-3 py-2 font-medium">p50</th>
+                  <th className="px-3 py-2 font-medium">p95</th>
+                  <th className="px-3 py-2 font-medium">p99</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {Object.entries(metrics.regions).map(([region, m]) => (
+                  <tr key={region} className="text-zinc-300">
+                    <td className="px-3 py-2 font-medium text-zinc-200">
+                      {region}
+                    </td>
+                    <td className="px-3 py-2 tabular-nums">{m.total_checks}</td>
+                    <td className="px-3 py-2 tabular-nums">
+                      {m.uptime_pct !== null ? `${m.uptime_pct}%` : "—"}
+                    </td>
+                    <td className="px-3 py-2 tabular-nums">{fmtMs(m.avg_ms)}</td>
+                    <td className="px-3 py-2 tabular-nums">{fmtMs(m.p50_ms)}</td>
+                    <td className="px-3 py-2 tabular-nums">{fmtMs(m.p95_ms)}</td>
+                    <td className="px-3 py-2 tabular-nums">{fmtMs(m.p99_ms)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
       <div>
         <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
           Latency (last {history.length} checks)
@@ -114,6 +209,7 @@ export function MonitorDetail({ monitor }: { monitor: Monitor }) {
             <thead className="bg-zinc-900 text-zinc-500">
               <tr>
                 <th className="px-3 py-2 font-medium">Status</th>
+                <th className="px-3 py-2 font-medium">Region</th>
                 <th className="px-3 py-2 font-medium">Code</th>
                 <th className="px-3 py-2 font-medium">Latency</th>
                 <th className="px-3 py-2 font-medium">Checked at</th>
@@ -126,6 +222,7 @@ export function MonitorDetail({ monitor }: { monitor: Monitor }) {
                   <td className="px-3 py-2">
                     <StatusBadge status={r.status} />
                   </td>
+                  <td className="px-3 py-2 text-zinc-400">{r.region}</td>
                   <td className="px-3 py-2 tabular-nums">
                     {r.status_code ?? "—"}
                   </td>
@@ -142,7 +239,7 @@ export function MonitorDetail({ monitor }: { monitor: Monitor }) {
               ))}
               {history.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-3 py-4 text-center text-zinc-600">
+                  <td colSpan={6} className="px-3 py-4 text-center text-zinc-600">
                     No checks recorded yet — use “Check now” to run one.
                   </td>
                 </tr>
