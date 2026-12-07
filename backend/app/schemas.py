@@ -2336,3 +2336,67 @@ class RouteSimulateRequest(BaseModel):
 
     severity: str | None = Field(default=None, max_length=20)
     tags: list[str] = Field(default_factory=list, max_length=50)
+
+
+# --- V9.4: organization quotas & usage metering ---------------------------------
+
+
+class OrgQuotaPatchRequest(BaseModel):
+    """Partial update of the org's quota row (``PATCH /usage/quotas``).
+
+    Every field is optional; an omitted field is left untouched. The
+    columns are all NOT NULL, so an *explicit* null is rejected — there
+    is no &ldquo;clear a limit&rdquo; semantics here (unlike the V9.3
+    routing-rule filters, which are nullable by design).
+    """
+
+    plan_tier: str | None = Field(default=None, min_length=1, max_length=20)
+    max_monitors: int | None = Field(default=None, ge=0, le=100000)
+    max_members: int | None = Field(default=None, ge=0, le=100000)
+    max_webhooks: int | None = Field(default=None, ge=0, le=100000)
+    max_status_subscribers: int | None = Field(default=None, ge=0, le=1000000)
+
+    @model_validator(mode="after")
+    def _no_null_fields(self) -> "OrgQuotaPatchRequest":
+        for field_name in (
+            "plan_tier",
+            "max_monitors",
+            "max_members",
+            "max_webhooks",
+            "max_status_subscribers",
+        ):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class OrgQuotaRead(BaseModel):
+    """The org's quota row as stored (response of ``PATCH /usage/quotas``)."""
+
+    model_config = ORM
+
+    id: int
+    org_id: int
+    plan_tier: str
+    max_monitors: int
+    max_members: int
+    max_webhooks: int
+    max_status_subscribers: int
+    updated_at: datetime
+
+
+class UsageResource(BaseModel):
+    """One metered resource: live count against the org's limit."""
+
+    resource: str
+    used: int
+    limit: int
+    utilization_pct: float
+
+
+class UsageSummary(BaseModel):
+    """The org's plan tier plus every metered resource's utilization."""
+
+    plan_tier: str
+    updated_at: datetime
+    resources: list[UsageResource]

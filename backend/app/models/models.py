@@ -1804,3 +1804,43 @@ class RoutingRule(Base):
     @target_config.setter
     def target_config(self, value: dict[str, Any]) -> None:
         self.target_config_json = json.dumps(dict(value))
+
+
+class OrgQuota(Base):
+    """An org's plan tier and resource limits (V9.4).
+
+    One row per org (``org_id`` is UNIQUE) — auto-provisioned with the
+    default &ldquo;pro&rdquo; limits the first time ``GET /usage/summary``
+    reads it. ``GET /usage/summary`` reports live counts against these
+    limits; ``PATCH /usage/quotas`` (writer/admin) adjusts them.
+    """
+
+    __tablename__ = "org_quotas"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # unique=True already creates a unique index — that doubles as the
+    # lookup index, so no separate index=True here.
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), unique=True
+    )
+    plan_tier: Mapped[str] = mapped_column(
+        String(20), default="pro", server_default="pro"
+    )
+    max_monitors: Mapped[int] = mapped_column(
+        Integer, default=50, server_default="50"
+    )
+    max_members: Mapped[int] = mapped_column(
+        Integer, default=20, server_default="20"
+    )
+    max_webhooks: Mapped[int] = mapped_column(
+        Integer, default=25, server_default="25"
+    )
+    max_status_subscribers: Mapped[int] = mapped_column(
+        Integer, default=500, server_default="500"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=func.now(),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )

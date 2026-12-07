@@ -1244,3 +1244,34 @@ export interface RoutingRule {
   is_active: boolean;
   created_at: string;
 }
+
+// --- Organization quotas & usage metering (V9.4) ------------------------------------
+
+/** An org's plan tier and resource limits (one row per org). */
+export interface OrgQuota {
+  id: number;
+  org_id: number;
+  plan_tier: string;
+  max_monitors: number;
+  max_members: number;
+  max_webhooks: number;
+  max_status_subscribers: number;
+  updated_at: string;
+}
+
+/** One metered resource's live count vs. its limit. */
+export interface UsageResource {
+  resource: string;
+  used: number;
+  limit: number;
+  /** Percent of the limit consumed (1 decimal); a zero limit with any
+   *  usage reports a saturated 100. */
+  utilization_pct: number;
+}
+
+/** GET /usage/summary — plan tier plus every metered resource. */
+export interface UsageSummary {
+  plan_tier: string;
+  updated_at: string;
+  resources: UsageResource[];
+}
