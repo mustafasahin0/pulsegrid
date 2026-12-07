@@ -32,6 +32,7 @@ import type {
   SyntheticRun,
   SyntheticWorkflow,
   TokenPair,
+  WebhookDelivery,
   WebhookEndpoint,
   WebhookTestResult,
   WorkflowStep,
@@ -413,12 +414,25 @@ export const api = {
 
   // Webhooks
   listWebhooks: () => request<WebhookEndpoint[]>("/webhooks"),
-  createWebhook: (url: string) =>
+  createWebhook: (payload: {
+    url: string;
+    name?: string | null;
+    events?: string[] | null;
+    is_active?: boolean;
+  }) =>
     request<WebhookEndpoint>("/webhooks", {
       method: "POST",
-      body: JSON.stringify({ url }),
+      body: JSON.stringify(payload),
     }),
-  patchWebhook: (id: number, payload: { is_active?: boolean; url?: string }) =>
+  patchWebhook: (
+    id: number,
+    payload: {
+      is_active?: boolean;
+      url?: string;
+      name?: string | null;
+      events?: string[] | null;
+    }
+  ) =>
     request<WebhookEndpoint>(`/webhooks/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
@@ -427,6 +441,11 @@ export const api = {
     request<void>(`/webhooks/${id}`, { method: "DELETE" }),
   testWebhook: (id: number) =>
     request<WebhookTestResult>(`/webhooks/${id}/test`, { method: "POST" }),
+  /** Full signing secret, fetched on demand (CRUD responses only carry a hint). */
+  getWebhookSecret: (id: number) =>
+    request<{ secret: string }>(`/webhooks/${id}/secret`),
+  listWebhookDeliveries: (id: number, limit = 50) =>
+    request<WebhookDelivery[]>(`/webhooks/${id}/deliveries?limit=${limit}`),
 
   // Team: invites & members (V2.3)
   listMembers: () => request<OrgMembersResponse>("/orgs/members"),

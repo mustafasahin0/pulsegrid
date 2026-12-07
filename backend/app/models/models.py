@@ -406,20 +406,75 @@ class Postmortem(Base):
 
 
 class WebhookEndpoint(Base):
+    """Outbound webhook endpoint.
+
+    V5.3 adds ``name`` and ``events_json`` (a JSON list of subscribed event
+    types). ``events_json`` NULL means "receive every event" — the pre-V5.3
+    dispatch behaviour, kept for endpoints created before subscriptions.
+    """
+
     __tablename__ = "webhook_endpoints"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
+    name: Mapped[str | None] = mapped_column(String(120))
     url: Mapped[str] = mapped_column(String(2048))
     secret: Mapped[str] = mapped_column(String(128))
+    events_json: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    deliveries: Mapped[list["WebhookDelivery"]] = relationship(
+        back_populates="endpoint", cascade="all, delete-orphan"
+    )
+
+    @property
+    def events(self) -> list[str] | None:
+        """Parsed subscription list; None means "all events" (V5.3)."""
+        if not self.events_json:
+            return None
+        try:
+            parsed = json.loads(self.events_json)
+        except ValueError:
+            return None
+        if not isinstance(parsed, list):
+            return None
+        return [item for item in parsed if isinstance(item, str)]
+
+    @events.setter
+    def events(self, value: list[str] | None) -> None:
+        self.events_json = json.dumps(list(value)) if value is not None else None
+
+
+class WebhookDelivery(Base):
+    """One signed outbound delivery attempt (V5.3 delivery log).
+
+    Written by the worker dispatcher for every event fired at an endpoint
+    and by the manual "test fire" endpoint. ``success`` is true for 2xx
+    responses; transport failures leave ``response_status`` null and put
+    the exception summary in ``error_message``.
+    """
+
+    __tablename__ = "webhook_deliveries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    endpoint_id: Mapped[int] = mapped_column(
+        ForeignKey("webhook_endpoints.id", ondelete="CASCADE"), index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(64), index=True)
+    payload_json: Mapped[str] = mapped_column(Text)
+    response_status: Mapped[int | None] = mapped_column(Integer)
+    success: Mapped[bool] = mapped_column(Boolean)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    delivered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    endpoint: Mapped["WebhookEndpoint"] = relationship(back_populates="deliveries")
 
 
 class OrgInvite(Base):

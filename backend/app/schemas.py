@@ -537,15 +537,52 @@ class DashboardStats(BaseModel):
 
 
 # --- Webhooks ---------------------------------------------------------------------
+#: Event types an endpoint can subscribe to (V5.3). ``heartbeat.missed`` is
+#: emitted by the worker heartbeat scan; ``webhook.test`` only ever fires
+#: from the manual test endpoint (which bypasses filtering by design).
+WEBHOOK_EVENT_TYPES = (
+    "incident.opened",
+    "incident.resolved",
+    "heartbeat.missed",
+    "check.status_changed",
+    "webhook.test",
+)
+
+
+def _validate_events(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    unknown = sorted(set(value) - set(WEBHOOK_EVENT_TYPES))
+    if unknown:
+        raise ValueError(f"unknown webhook event types: {', '.join(unknown)}")
+    return value
+
+
 class WebhookCreateRequest(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
     secret: str | None = Field(default=None, max_length=128)
+    name: str | None = Field(default=None, max_length=120)
+    #: Subscribed event types; None (the default) subscribes to every event.
+    events: list[str] | None = None
     is_active: bool = True
+
+    @model_validator(mode="after")
+    def _check_events(self) -> "WebhookCreateRequest":
+        _validate_events(self.events)
+        return self
 
 
 class WebhookPatchRequest(BaseModel):
     url: str | None = Field(default=None, min_length=8, max_length=2048)
+    name: str | None = Field(default=None, max_length=120)
+    #: Replaces the subscription list wholesale; None subscribes to every event.
+    events: list[str] | None = None
     is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _check_events(self) -> "WebhookPatchRequest":
+        _validate_events(self.events)
+        return self
 
 
 class WebhookRead(BaseModel):
@@ -553,9 +590,30 @@ class WebhookRead(BaseModel):
     id: int
     org_id: int
     url: str
+    name: str | None = None
     secret_hint: str
+    #: Null means "all events" (legacy endpoint or explicit unsubscribe-all).
+    events: list[str] | None = None
     is_active: bool
     created_at: datetime
+
+
+class WebhookSecret(BaseModel):
+    """Full signing secret, fetched on demand for the copy button (V5.3)."""
+
+    secret: str
+
+
+class WebhookDeliveryRead(BaseModel):
+    model_config = ORM
+    id: int
+    endpoint_id: int
+    event_type: str
+    payload_json: str
+    response_status: int | None = None
+    success: bool
+    error_message: str | None = None
+    delivered_at: datetime
 
 
 class WebhookTestResult(BaseModel):

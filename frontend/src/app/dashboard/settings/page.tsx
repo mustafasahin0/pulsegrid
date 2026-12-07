@@ -296,11 +296,11 @@ export default function SettingsPage() {
     setWebhookBusy(true);
     setError(null);
     try {
-      await api.createWebhook(webhookUrl);
+      await api.createWebhook({ url: webhookUrl });
       setShowAddWebhook(false);
       setWebhookUrl("");
       setWebhooks(await api.listWebhooks());
-      setNotice("Webhook created. Store the secret securely — it is shown once at creation.");
+      setNotice("Webhook created. Manage events, secrets & delivery logs on the Webhooks page.");
     } catch (err) {
       setError(errorMessage(err));
     } finally {

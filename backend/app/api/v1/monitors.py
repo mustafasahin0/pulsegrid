@@ -27,6 +27,7 @@ from app.worker import (
     _aggregate_results,
     apply_check_results,
     dispatch_alerts,
+    fire_webhook,
     run_monitor_checks,
 )
 
@@ -243,6 +244,9 @@ async def check_now(
     await db.commit()
     # Notify alert channels (Slack/email) on incident open/resolve transitions.
     await dispatch_alerts(db, org.id, events)
+    # Deliver signed webhooks for any transitions this check caused (V5.3).
+    for event_name, payload in events.webhook_events:
+        await fire_webhook(db, org.id, event_name, payload)
     # Stream the outcome to connected dashboards (no-op when Redis is down).
     for event_name, payload in events.live_events:
         await publish_org_event(org.id, event_name, payload)

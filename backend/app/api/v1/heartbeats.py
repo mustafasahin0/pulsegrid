@@ -26,7 +26,7 @@ from app.schemas import (
     HeartbeatRead,
     HeartbeatUpdateRequest,
 )
-from app.worker import CheckEvents, dispatch_alerts
+from app.worker import CheckEvents, dispatch_alerts, fire_webhook
 
 router = APIRouter(prefix="/heartbeats", tags=["heartbeats"])
 ping_router = APIRouter(tags=["heartbeats"])
@@ -130,8 +130,11 @@ async def heartbeat_ping(
         )
     await db.commit()
     # Notify alert channels / status subscribers on auto-resolve transitions,
-    # then stream to connected dashboards (no-op when Redis is down).
+    # deliver signed webhooks (V5.3), then stream to connected dashboards
+    # (no-op when Redis is down).
     await dispatch_alerts(db, heartbeat.org_id, events)
+    for event_name, payload in events.webhook_events:
+        await fire_webhook(db, heartbeat.org_id, event_name, payload)
     for event_name, payload in events.live_events:
         await publish_org_event(heartbeat.org_id, event_name, payload)
     return HeartbeatPingResponse(status="ok", name=heartbeat.name)

@@ -287,13 +287,36 @@ export interface EscalationPolicy {
   created_at: string;
 }
 
+/** Event types an endpoint can subscribe to (mirrors backend WEBHOOK_EVENT_TYPES). */
+export const WEBHOOK_EVENT_TYPES = [
+  "incident.opened",
+  "incident.resolved",
+  "heartbeat.missed",
+  "check.status_changed",
+  "webhook.test",
+] as const;
+
 export interface WebhookEndpoint {
   id: number;
   org_id: number;
   url: string;
+  name: string | null;
   secret_hint: string;
+  /** Subscribed events; null means "every event" (pre-V5.3 endpoints). */
+  events: string[] | null;
   is_active: boolean;
   created_at: string;
+}
+
+export interface WebhookDelivery {
+  id: number;
+  endpoint_id: number;
+  event_type: string;
+  payload_json: string;
+  response_status: number | null;
+  success: boolean;
+  error_message: string | null;
+  delivered_at: string;
 }
 
 export interface WebhookTestResult {
