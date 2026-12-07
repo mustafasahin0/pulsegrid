@@ -21,6 +21,9 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
   `check-now` runs
 - Monitor **groups, tags and bulk operations**; per-org **quotas & usage
   metering** (monitors, members, webhooks, status subscribers)
+- **Monitor configuration revisions** — every effective update is
+  snapshotted; browse the history, **diff** any two versions field by
+  field and one-click **restore**
 
 **Incidents & response**
 
@@ -30,6 +33,9 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 - **Incident roles**, **runbooks with checklist execution** and **incident
   templates** for quick-declare workflows
 - **Postmortems** with Markdown export
+- **Incident recurrence detection** — fingerprint + title-similarity lookup
+  of similar past incidents, and automatic **recurrence clusters** that group
+  repeat patterns
 - **Maintenance windows**, **alert silences** and notification suppression
 - **On-call schedules** with rotation overrides and **escalation policies**
 - **Deployment & release tracking** with incident correlation, and **chaos /
@@ -43,6 +49,10 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 - **Downtime cost & business impact calculator** — per-service cost profiles,
   severity breakdown and SLA penalties
 - **Anomaly detection** with per-monitor latency baselines (z-score alerts)
+- **Team health / alert-fatigue analytics** — pages received per user
+  (including off-hours load), noisiest monitors with flap counts and tuning
+  suggestions, fast-auto-resolve ratio and ack-latency percentiles, with
+  JSON + CSV export
 - **Audit logs** for organization mutations
 
 **Alerting & integrations**
@@ -60,6 +70,9 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 
 - Public **status page** per organization (`/status/{slug}`) with branding,
   announcement banner, **SVG badge** and **RSS feed**
+- **Status history page** (`/status/{slug}/history`) — month-grouped incident
+  archive and a per-monitor 90-day **uptime calendar**, plus a
+  machine-readable `/status/{slug}/history.json` feed
 - Status page **subscribers** with email notifications and incident broadcasts
 - **Custom dashboards** with shareable public views (`/d/{token}`)
 - Live dashboard updates over **WebSockets** (`/api/ws`, JWT via `?token=`,
@@ -83,6 +96,26 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 - CI on every push/PR to `main`: ruff + pytest, frontend build, and
   `docker compose` validation/build — see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 - Security model & vulnerability reporting: [SECURITY.md](SECURITY.md)
+
+## New in V11 — API endpoints
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/v1/monitors/{id}/revisions` | Monitor configuration revision history (newest first) |
+| `GET /api/v1/monitors/{id}/revisions/diff?from=&to=` | Field-level diff between two revisions |
+| `GET /api/v1/monitors/{id}/revisions/{revision_id}` | One revision snapshot |
+| `POST /api/v1/monitors/{id}/revisions/{revision_id}/restore` | Restore a monitor to a past revision |
+| `GET /api/v1/incidents/{id}/similar` | Top-5 similar incidents (fingerprint match first, then title similarity) |
+| `GET /api/v1/incident-clusters` | Recurring-incident clusters, sorted by occurrence (optional `?days=` window) |
+| `GET /api/v1/incident-clusters/{cluster_id}` | Single cluster detail |
+| `GET /api/v1/analytics/alert-fatigue?days=30` | Team health report: pages per user, off-hours load, noisiest monitors, ack latency (1–365 days) |
+| `GET /api/v1/analytics/alert-fatigue/export.csv?days=30` | Same report as a CSV download |
+| `GET /api/v1/public/status/{slug}/history?months=3` | Public incident archive grouped by month (1–12) |
+| `GET /api/v1/public/status/{slug}/calendar?days=90` | Public per-day uptime calendar per monitor (1–365) |
+| `GET /status/{slug}/history.json` | Pretty public JSON feed — nginx rewrites it to the backend endpoint; supports `?months=` |
+
+Frontend: the status **history page** lives at `/status/{slug}/history`
+(linked from the status page header).
 
 ## Architecture
 
@@ -188,6 +221,7 @@ with ~8h of check history and one resolved incident). Set
 ## Routing (nginx)
 
 - `/api/*` → FastAPI backend (incl. WebSocket endpoints under `/api/ws/*` with extended timeouts)
+- `/status/{slug}/history.json` → backend public status-history JSON (regex rewrite, query string preserved)
 - `/_next/webpack-hmr` → frontend dev-mode HMR websocket
 - `/*` → Next.js frontend
 - `/nginx/healthz` → nginx self-health endpoint used by the container healthcheck
@@ -211,7 +245,7 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V10.4**.
+Current release: **V11.4**.
 
 | Series | Highlights |
 |---|---|
@@ -224,3 +258,4 @@ Current release: **V10.4**.
 | **V8** | Anomaly detection, external dependencies, inbound alert integrations, incident templates |
 | **V9** | Deployment tracking & incident correlation, certificate inventory, routing rules & simulator, quotas & usage metering |
 | **V10** | Chaos/GameDay drills, config-as-code, downtime cost calculator, unified global search & saved queries |
+| **V11** | Monitor configuration revisions (history, diff & restore), incident recurrence (fingerprints, clusters & similarity), team health / alert-fatigue analytics, public status history & uptime calendar |
