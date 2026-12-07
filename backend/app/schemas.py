@@ -977,3 +977,92 @@ class SloTargetRead(BaseModel):
     error_budget_remaining_pct: float
     burn_rate: float
     status: str  # healthy | warning | exhausted
+
+
+# --- On-call schedules & rotation overrides (V5.4) --------------------------------
+class OnCallParticipant(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=255)
+
+
+class OnCallScheduleCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    # Display timezone only — rotation math is anchored in UTC.
+    timezone: str = Field(default="UTC", min_length=1, max_length=64)
+    rotation_type: Literal["daily", "weekly"] = "weekly"
+    handoff_hour_utc: int = Field(default=9, ge=0, le=23)
+    participants: list[OnCallParticipant] = Field(min_length=1, max_length=20)
+
+
+class OnCallSchedulePatchRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    rotation_type: Literal["daily", "weekly"] | None = None
+    handoff_hour_utc: int | None = Field(default=None, ge=0, le=23)
+    participants: list[OnCallParticipant] | None = Field(
+        default=None, min_length=1, max_length=20
+    )
+
+
+class OnCallScheduleRead(BaseModel):
+    # participants parsed from the model's participants_json column via
+    # from_attributes (same pattern as PostmortemRead.action_items).
+    model_config = ORM
+
+    id: int
+    org_id: int
+    name: str
+    timezone: str
+    rotation_type: str
+    handoff_hour_utc: int
+    participants: list[OnCallParticipant] = []
+    created_at: datetime
+
+
+class OnCallOverrideCreateRequest(BaseModel):
+    responder_name: str = Field(min_length=1, max_length=120)
+    responder_email: str = Field(min_length=3, max_length=255)
+    starts_at: datetime
+    ends_at: datetime
+    reason: str | None = Field(default=None, max_length=255)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "OnCallOverrideCreateRequest":
+        if self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be after starts_at")
+        return self
+
+
+class OnCallOverrideRead(BaseModel):
+    model_config = ORM
+
+    id: int
+    schedule_id: int
+    responder_name: str
+    responder_email: str
+    starts_at: datetime
+    ends_at: datetime
+    reason: str | None
+    created_at: datetime
+
+
+class OnCallResponder(BaseModel):
+    name: str
+    email: str
+
+
+class OnCallCurrent(BaseModel):
+    """Who is on call right now for one schedule.
+
+    ``source`` says where the responder came from: an active override
+    (``starts_at <= now < ends_at``, latest wins) takes precedence over
+    the computed rotation slot. ``next_handoff_at`` is the override's end
+    while an override is active, otherwise the next rotation boundary —
+    and None when the schedule has no usable participants.
+    """
+
+    schedule_id: int
+    responder: OnCallResponder | None
+    source: Literal["override", "rotation", "none"]
+    active_override: OnCallOverrideRead | None
+    next_handoff_at: datetime | None

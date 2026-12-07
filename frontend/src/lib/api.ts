@@ -22,6 +22,10 @@ import type {
   Monitor,
   MonitorMetrics,
   MonitorStats,
+  OnCallCurrent,
+  OnCallOverride,
+  OnCallParticipant,
+  OnCallSchedule,
   OrgMembersResponse,
   Organization,
   OrgInvite,
@@ -304,6 +308,60 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   deleteSlo: (id: number) => request<void>(`/slos/${id}`, { method: "DELETE" }),
+
+  // On-call schedules & rotation overrides (V5.4)
+  listOncallSchedules: () => request<OnCallSchedule[]>("/oncall-schedules"),
+  createOncallSchedule: (payload: {
+    name: string;
+    timezone?: string;
+    rotation_type?: "daily" | "weekly";
+    handoff_hour_utc?: number;
+    participants: OnCallParticipant[];
+  }) =>
+    request<OnCallSchedule>("/oncall-schedules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchOncallSchedule: (
+    id: number,
+    payload: Partial<{
+      name: string;
+      timezone: string;
+      rotation_type: "daily" | "weekly";
+      handoff_hour_utc: number;
+      participants: OnCallParticipant[];
+    }>
+  ) =>
+    request<OnCallSchedule>(`/oncall-schedules/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteOncallSchedule: (id: number) =>
+    request<void>(`/oncall-schedules/${id}`, { method: "DELETE" }),
+  /** Who is on call right now — an active override beats the rotation slot. */
+  getOncallCurrent: (id: number) =>
+    request<OnCallCurrent>(`/oncall-schedules/${id}/current`),
+  listOncallOverrides: (id: number) =>
+    request<OnCallOverride[]>(`/oncall-schedules/${id}/overrides`),
+  createOncallOverride: (
+    id: number,
+    payload: {
+      responder_name: string;
+      responder_email: string;
+      starts_at: string;
+      ends_at: string;
+      reason?: string | null;
+    }
+  ) =>
+    request<OnCallOverride>(`/oncall-schedules/${id}/overrides`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteOncallOverride: (scheduleId: number, overrideId: number) =>
+    request<void>(
+      `/oncall-schedules/${scheduleId}/overrides/${overrideId}`,
+      { method: "DELETE" }
+    ),
 
   // Incidents
   listIncidents: (params?: { status?: string; monitor_id?: number }) => {

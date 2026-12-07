@@ -834,3 +834,86 @@ class SloTarget(Base):
 
     organization: Mapped["Organization"] = relationship(back_populates="slo_targets")
     monitor: Mapped["Monitor"] = relationship(back_populates="slo_targets")
+
+
+class OnCallSchedule(Base):
+    """Ordered on-call participant rotation (V5.4).
+
+    ``participants_json`` holds an ordered JSON list of ``{name, email}``
+    dicts. ``rotation_type`` is ``daily`` or ``weekly``; at every handoff
+    boundary (``handoff_hour_utc`` on each day / each week, anchored to the
+    schedule's creation timestamp) the active responder advances by one.
+    """
+
+    __tablename__ = "oncall_schedules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    # IANA-style display timezone; rotation math itself is UTC-based.
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", server_default="UTC")
+    rotation_type: Mapped[str] = mapped_column(
+        String(16), default="weekly", server_default="weekly"
+    )
+    handoff_hour_utc: Mapped[int] = mapped_column(
+        Integer, default=9, server_default="9"
+    )
+    participants_json: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    overrides: Mapped[list["OnCallOverride"]] = relationship(
+        back_populates="schedule", cascade="all, delete-orphan"
+    )
+
+    @property
+    def participants(self) -> list[dict[str, Any]]:
+        """Participants parsed from ``participants_json`` (V5.4).
+
+        Defensive fallback to ``[]`` so hand-edited or legacy rows
+        (NULL / empty / invalid JSON) render as "nobody on call" instead
+        of breaking the schedule views.
+        """
+        if not self.participants_json:
+            return []
+        try:
+            parsed = json.loads(self.participants_json)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [item for item in parsed if isinstance(item, dict)]
+
+    @participants.setter
+    def participants(self, value: list[dict[str, Any]]) -> None:
+        self.participants_json = json.dumps(list(value))
+
+
+class OnCallOverride(Base):
+    """Ad-hoc responder swap covering a time window (V5.4).
+
+    While ``starts_at <= now < ends_at``, the override's responder takes
+    precedence over the rotation slot computation. Deleting the schedule
+    cascades (ORM-level, so it works on SQLite too; the FK carries
+    ``ondelete="CASCADE"`` for PostgreSQL).
+    """
+
+    __tablename__ = "oncall_overrides"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    schedule_id: Mapped[int] = mapped_column(
+        ForeignKey("oncall_schedules.id", ondelete="CASCADE"), index=True
+    )
+    responder_name: Mapped[str] = mapped_column(String(120))
+    responder_email: Mapped[str] = mapped_column(String(255))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    schedule: Mapped["OnCallSchedule"] = relationship(back_populates="overrides")
