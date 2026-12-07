@@ -3033,3 +3033,94 @@ class AlertFatigueReport(BaseModel):
     ack_latency: AckLatencyStats
     users: list[AlertFatigueUserStats]
     noisiest_monitors: list[NoisiestMonitorStats]
+
+
+# --- V11.4: Public status history & uptime calendar ---------------------------------
+
+class StatusArchiveIncident(BaseModel):
+    """One incident in the public history archive.
+
+    Only ``is_public`` timeline updates travel with it — internal notes
+    never leave the API. ``monitor_id``/``monitor_name`` are null for
+    heartbeat incidents (V4.1), which carry a heartbeat instead.
+    """
+
+    id: int
+    monitor_id: int | None = None
+    monitor_name: str | None = None
+    title: str
+    severity: str
+    status: str
+    started_at: datetime
+    resolved_at: datetime | None = None
+    updates: list[StatusIncidentUpdate] = []
+
+
+class StatusArchiveMonth(BaseModel):
+    """One calendar month of the incident archive (incidents newest first)."""
+
+    #: ``YYYY-MM`` in UTC.
+    month: str
+    incidents: list[StatusArchiveIncident] = []
+
+
+class StatusHistoryResponse(BaseModel):
+    """GET /public/status/{slug}/history — incidents grouped by month.
+
+    Only months with at least one incident are returned, newest month
+    first. ``window_start`` is the first day of the oldest month in the
+    requested window (incidents older than that are excluded).
+    """
+
+    org_slug: str
+    org_name: str
+    #: Org brand color, for page chrome on the public history view.
+    brand_color: str | None = None
+    #: How many calendar months were requested (the ``?months=`` value).
+    months_returned: int
+    #: ``YYYY-MM-DD`` — first day of the oldest month in the window.
+    window_start: str
+    generated_at: datetime
+    months: list[StatusArchiveMonth] = []
+
+
+class StatusCalendarDay(BaseModel):
+    """One day of a component's uptime calendar.
+
+    ``status`` is the worst-of-day aggregate (down > degraded > up);
+    ``"none"`` means no checks were recorded that day. ``uptime_percent``
+    follows the house convention: degraded checks count as good, so it is
+    ``100 * (checks - downs) / checks`` (null with no checks).
+    """
+
+    date: str  # YYYY-MM-DD
+    status: str  # up | degraded | down | none
+    checks: int
+    downs: int
+    uptime_percent: float | None = None
+
+
+class StatusCalendarComponent(BaseModel):
+    """One public component (monitor) with its daily uptime calendar."""
+
+    monitor_id: int
+    name: str
+    is_active: bool
+    #: Uptime across the whole window (same convention as per-day).
+    uptime_percent: float | None = None
+    #: Oldest first, always exactly ``days`` entries ending today.
+    days: list[StatusCalendarDay] = []
+
+
+class StatusCalendarResponse(BaseModel):
+    """GET /public/status/{slug}/calendar — per-day uptime per component."""
+
+    org_slug: str
+    org_name: str
+    brand_color: str | None = None
+    days: int
+    #: ``YYYY-MM-DD`` window bounds, inclusive.
+    window_start: str
+    window_end: str
+    generated_at: datetime
+    components: list[StatusCalendarComponent] = []

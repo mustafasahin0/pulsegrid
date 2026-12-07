@@ -9,13 +9,21 @@ V4.4 additions:
 - GET /status/{slug}/feed.xml — RSS 2.0 feed of recent incidents and
   published postmortems
 - Published postmortems surfaced on the status page payload
+
+V11.4 additions (public, unauthenticated):
+- GET /public/status/{slug}/history?months=3 — incident archive grouped
+  by calendar month (public timeline updates only)
+- GET /public/status/{slug}/calendar?days=90 — per-day uptime percent and
+  worst status per component
+- GET /status/{slug}/history.json — JSON mirror of the history endpoint
+  (nginx maps the pretty URL onto it)
 """
 import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,8 +38,14 @@ from app.models import (
     StatusSubscriber,
 )
 from app.schemas import (
+    StatusArchiveIncident,
+    StatusArchiveMonth,
+    StatusCalendarComponent,
+    StatusCalendarDay,
+    StatusCalendarResponse,
     StatusCheck,
     StatusDailyBucket,
+    StatusHistoryResponse,
     StatusIncident,
     StatusIncidentUpdate,
     StatusMonitor,
@@ -43,6 +57,8 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/status", tags=["status"])
+# V11.4: public, unauthenticated incident-history & uptime-calendar endpoints.
+public_router = APIRouter(prefix="/public/status", tags=["status"])
 
 DAILY_BUCKET_DAYS = 90
 _WORST_RANK = {"up": 0, "degraded": 1, "down": 2}
@@ -570,3 +586,237 @@ async def status_feed(
         media_type="application/rss+xml",
         headers={"Cache-Control": "max-age=60"},
     )
+
+
+# --- V11.4: Incident history archive & uptime calendar --------------------------------
+
+HISTORY_MONTHS_DEFAULT = 3
+HISTORY_MONTHS_MAX = 12
+CALENDAR_DAYS_DEFAULT = 90
+CALENDAR_DAYS_MAX = 365
+
+
+def _month_floor(months: int, today: date) -> date:
+    """First day of the oldest month in a window of ``months`` calendar months.
+
+    The current month counts as one, so ``months=3`` spans the current month
+    plus the two before it.
+    """
+    total = today.year * 12 + (today.month - 1) - (months - 1)
+    year, month0 = divmod(total, 12)
+    return date(year, month0 + 1, 1)
+
+
+async def _history_payload(
+    db: AsyncSession, org: Organization, months: int
+) -> StatusHistoryResponse:
+    """Incidents grouped by calendar month, newest month first.
+
+    Public surface: every org incident inside the window travels with only
+    its ``is_public`` timeline updates — internal notes never leave the API.
+    Months without incidents are omitted from ``months``.
+    """
+    today = datetime.now(UTC).date()
+    window_start = _month_floor(months, today)
+    cutoff = datetime.combine(window_start, datetime.min.time()).replace(tzinfo=UTC)
+
+    # Outer join: heartbeat incidents (null monitor_id) stay in the archive,
+    # they just have no monitor name.
+    rows = (
+        await db.execute(
+            select(Incident, Monitor.name)
+            .outerjoin(Monitor, Monitor.id == Incident.monitor_id)
+            .where(Incident.org_id == org.id, Incident.started_at >= cutoff)
+            .order_by(Incident.started_at.desc())
+        )
+    ).unique().all()
+
+    # Public timeline updates for every incident in the window, one query.
+    updates_by_incident: dict[int, list[IncidentUpdate]] = {}
+    if rows:
+        update_rows = (
+            await db.scalars(
+                select(IncidentUpdate)
+                .where(
+                    IncidentUpdate.incident_id.in_([inc.id for inc, _ in rows]),
+                    IncidentUpdate.is_public.is_(True),
+                )
+                .order_by(IncidentUpdate.created_at)
+            )
+        ).all()
+        for u in update_rows:
+            updates_by_incident.setdefault(u.incident_id, []).append(u)
+
+    by_month: dict[str, list[StatusArchiveIncident]] = {}
+    for inc, monitor_name in rows:
+        by_month.setdefault(inc.started_at.strftime("%Y-%m"), []).append(
+            StatusArchiveIncident(
+                id=inc.id,
+                monitor_id=inc.monitor_id,
+                monitor_name=monitor_name,
+                title=inc.title,
+                severity=inc.severity,
+                status=inc.status,
+                started_at=inc.started_at,
+                resolved_at=inc.resolved_at,
+                updates=[
+                    StatusIncidentUpdate(
+                        id=u.id,
+                        message=u.message,
+                        status=u.status,
+                        created_at=u.created_at,
+                    )
+                    for u in updates_by_incident.get(inc.id, [])
+                ],
+            )
+        )
+
+    return StatusHistoryResponse(
+        org_slug=org.slug,
+        org_name=org.name,
+        brand_color=org.brand_color,
+        months_returned=months,
+        window_start=str(window_start),
+        generated_at=datetime.now(UTC),
+        months=[
+            StatusArchiveMonth(month=key, incidents=items)
+            for key, items in sorted(by_month.items(), reverse=True)
+        ],
+    )
+
+
+async def _uptime_calendar(
+    db: AsyncSession, monitors: list[Monitor], days: int
+) -> list[StatusCalendarComponent]:
+    """Per-day check aggregates for every monitor, oldest first.
+
+    Always exactly ``days`` entries per component ending today; days without
+    checks emit ``status="none"`` so the frontend renders a fixed-width grid.
+    Uptime follows the house convention (status page / SLOs): degraded
+    checks count as good, i.e. ``100 * (checks - downs) / checks``.
+    """
+    today = datetime.now(UTC).date()
+    cutoff = datetime.combine(
+        today - timedelta(days=days - 1), datetime.min.time()
+    ).replace(tzinfo=UTC)
+
+    per_monitor: dict[int, dict[str, dict[str, int]]] = {}
+    monitor_ids = [m.id for m in monitors]
+    if monitor_ids:
+        rows = (
+            await db.execute(
+                select(
+                    CheckResult.monitor_id,
+                    func.date(CheckResult.checked_at),
+                    CheckResult.status,
+                    func.count(),
+                )
+                .where(
+                    CheckResult.monitor_id.in_(monitor_ids),
+                    CheckResult.checked_at >= cutoff,
+                )
+                .group_by(
+                    CheckResult.monitor_id,
+                    func.date(CheckResult.checked_at),
+                    CheckResult.status,
+                )
+            )
+        ).unique().all()
+        for monitor_id, day, status_, count in rows:
+            # SQLite returns 'YYYY-MM-DD' strings; Postgres returns date objects.
+            per_monitor.setdefault(monitor_id, {}).setdefault(str(day), {})[status_] = count
+
+    components: list[StatusCalendarComponent] = []
+    for m in monitors:
+        by_day = per_monitor.get(m.id, {})
+        cal_days: list[StatusCalendarDay] = []
+        good_total = checks_total = 0
+        for i in range(days - 1, -1, -1):
+            day = today - timedelta(days=i)
+            counts = by_day.get(str(day), {})
+            checks = sum(counts.values())
+            downs = counts.get("down", 0)
+            good = checks - downs  # degraded counts as good
+            worst = max(counts, key=lambda s: _WORST_RANK.get(s, 0)) if checks else "none"
+            cal_days.append(
+                StatusCalendarDay(
+                    date=str(day),
+                    status=worst,
+                    checks=checks,
+                    downs=downs,
+                    uptime_percent=round(100.0 * good / checks, 2) if checks else None,
+                )
+            )
+            good_total += good
+            checks_total += checks
+        components.append(
+            StatusCalendarComponent(
+                monitor_id=m.id,
+                name=m.name,
+                is_active=m.is_active,
+                uptime_percent=(
+                    round(100.0 * good_total / checks_total, 2) if checks_total else None
+                ),
+                days=cal_days,
+            )
+        )
+    return components
+
+
+@public_router.get("/{slug}/history", response_model=StatusHistoryResponse)
+async def public_status_history(
+    slug: str,
+    months: int = Query(default=HISTORY_MONTHS_DEFAULT, ge=1, le=HISTORY_MONTHS_MAX),
+    db: AsyncSession = Depends(get_db),
+) -> StatusHistoryResponse:
+    """Incident archive grouped by calendar month (V11.4) — public, no auth."""
+    org = await _get_org(db, slug)
+    return await _history_payload(db, org, months)
+
+
+@public_router.get("/{slug}/calendar", response_model=StatusCalendarResponse)
+async def public_status_calendar(
+    slug: str,
+    days: int = Query(default=CALENDAR_DAYS_DEFAULT, ge=1, le=CALENDAR_DAYS_MAX),
+    db: AsyncSession = Depends(get_db),
+) -> StatusCalendarResponse:
+    """Per-day uptime percent & worst status per component (V11.4) — public."""
+    org = await _get_org(db, slug)
+    monitors = list(
+        (
+            await db.scalars(
+                select(Monitor).where(Monitor.org_id == org.id).order_by(Monitor.name)
+            )
+        ).all()
+    )
+    components = await _uptime_calendar(db, monitors, days)
+    today = datetime.now(UTC).date()
+    return StatusCalendarResponse(
+        org_slug=org.slug,
+        org_name=org.name,
+        brand_color=org.brand_color,
+        days=days,
+        window_start=str(today - timedelta(days=days - 1)),
+        window_end=str(today),
+        generated_at=datetime.now(UTC),
+        components=components,
+    )
+
+
+@router.get("/{slug}/history.json", include_in_schema=False)
+async def status_history_json(
+    slug: str,
+    response: Response,
+    months: int = Query(default=HISTORY_MONTHS_DEFAULT, ge=1, le=HISTORY_MONTHS_MAX),
+    db: AsyncSession = Depends(get_db),
+) -> StatusHistoryResponse:
+    """JSON mirror of the public history endpoint (V11.4).
+
+    nginx maps the pretty ``/status/{slug}/history.json`` URL onto this
+    path; external consumers get the same archive payload as
+    ``/api/v1/public/status/{slug}/history``.
+    """
+    org = await _get_org(db, slug)
+    payload = await _history_payload(db, org, months)
+    response.headers["Cache-Control"] = "max-age=60"
+    return payload

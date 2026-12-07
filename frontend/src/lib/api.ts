@@ -98,6 +98,8 @@ import type {
   SimilarIncident,
   SlaPolicy,
   SloTarget,
+  StatusCalendarResponse,
+  StatusHistoryResponse,
   StatusPage,
   StatusSubscriber,
   SubscriberNotification,
@@ -766,6 +768,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email }),
     }),
+  // Public status history & uptime calendar (V11.4, no auth)
+  statusHistory: (slug: string, months = 3) =>
+    request<StatusHistoryResponse>(`/public/status/${slug}/history?months=${months}`),
+  statusCalendar: (slug: string, days = 90) =>
+    request<StatusCalendarResponse>(`/public/status/${slug}/calendar?days=${days}`),
 
   // Status page subscribers & incident broadcasts (V6.3)
   listStatusSubscribers: () =>

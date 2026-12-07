@@ -604,6 +604,78 @@ export interface StatusPage {
   announcement_banner: string | null;
 }
 
+// --- V11.4: Public status history archive & uptime calendar ------------------------
+
+/** One incident in the public history archive (V11.4). */
+export interface StatusArchiveIncident {
+  id: number;
+  /** Null for heartbeat incidents (cron-job monitors), which have no monitor. */
+  monitor_id: number | null;
+  /** Null for heartbeat incidents. */
+  monitor_name: string | null;
+  title: string;
+  severity: string;
+  status: string;
+  started_at: string;
+  resolved_at: string | null;
+  /** Public timeline updates only — internal notes never leave the API. */
+  updates: StatusIncidentUpdate[];
+}
+
+/** Incidents that started in one calendar month (V11.4). */
+export interface StatusArchiveMonth {
+  /** YYYY-MM in UTC. */
+  month: string;
+  incidents: StatusArchiveIncident[];
+}
+
+/** Public incident archive grouped by month, newest month first (V11.4). */
+export interface StatusHistoryResponse {
+  org_slug: string;
+  org_name: string;
+  brand_color: string | null;
+  months_returned: number;
+  /** First day of the oldest month in the window (YYYY-MM-DD). */
+  window_start: string;
+  generated_at: string;
+  months: StatusArchiveMonth[];
+}
+
+/** One day of a component's check aggregates (V11.4). */
+export interface StatusCalendarDay {
+  date: string; // YYYY-MM-DD
+  /** Worst check status seen that day; "none" when there were no checks. */
+  status: "up" | "degraded" | "down" | "none";
+  checks: number;
+  downs: number;
+  /** 100 * (checks - downs) / checks (degraded counts as good); null with no checks. */
+  uptime_percent: number | null;
+}
+
+/** One component (monitor) with its full per-day calendar (V11.4). */
+export interface StatusCalendarComponent {
+  monitor_id: number;
+  name: string;
+  is_active: boolean;
+  /** Window-wide uptime percent; null when the window had no checks. */
+  uptime_percent: number | null;
+  /** Oldest first, always exactly `days` entries ending today. */
+  days: StatusCalendarDay[];
+}
+
+/** Per-day uptime calendar for every public component (V11.4). */
+export interface StatusCalendarResponse {
+  org_slug: string;
+  org_name: string;
+  brand_color: string | null;
+  days: number;
+  /** Inclusive window bounds (YYYY-MM-DD). */
+  window_start: string;
+  window_end: string;
+  generated_at: string;
+  components: StatusCalendarComponent[];
+}
+
 export interface SubscribeResponse {
   status: "subscribed" | "already_subscribed";
   message: string;
