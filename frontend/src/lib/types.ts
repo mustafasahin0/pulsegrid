@@ -488,3 +488,30 @@ export interface SyntheticRun {
   error_message: string | null;
   ran_at: string;
 }
+
+// --- V5.2: SLOs & error budgets --------------------------------------------------
+export type SloStatus = "healthy" | "warning" | "exhausted";
+
+/** SLO configuration plus live error-budget metrics computed per request.
+ *  `current_uptime_pct` is null when the window holds no checks yet. */
+export interface SloTarget {
+  id: number;
+  org_id: number;
+  monitor_id: number;
+  monitor_name: string;
+  name: string;
+  /** Availability target in percent (90–99.999). */
+  target_pct: number;
+  window_days: number;
+  /** Burn rate at/above which the SLO is "warning" (1–100). */
+  burn_rate_threshold: number;
+  created_at: string;
+  current_uptime_pct: number | null;
+  error_budget_total_minutes: number;
+  error_budget_remaining_minutes: number;
+  /** Can go negative when downtime exceeds the budget. */
+  error_budget_remaining_pct: number;
+  /** 1.0 = exactly on target; can exceed the threshold while budget remains. */
+  burn_rate: number;
+  status: SloStatus;
+}

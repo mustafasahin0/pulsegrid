@@ -873,3 +873,49 @@ class SyntheticRunRead(BaseModel):
     step_results: list[WorkflowStepResult] = []
     error_message: str | None
     ran_at: datetime
+
+
+# --- SLOs & error budgets (V5.2) -------------------------------------------------
+class SloTargetCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    monitor_id: int
+    # Realistic SLO band; the 100 - target_pct allowance stays > 0 so the
+    # burn-rate division is always well-defined.
+    target_pct: float = Field(ge=90.0, le=99.999)
+    window_days: int = Field(default=30, ge=1, le=365)
+    burn_rate_threshold: float = Field(default=2.0, ge=1.0, le=100.0)
+
+
+class SloTargetUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    monitor_id: int | None = None
+    target_pct: float | None = Field(default=None, ge=90.0, le=99.999)
+    window_days: int | None = Field(default=None, ge=1, le=365)
+    burn_rate_threshold: float | None = Field(default=None, ge=1.0, le=100.0)
+
+
+class SloTargetRead(BaseModel):
+    """SLO configuration plus live error-budget metrics.
+
+    Built explicitly in the API layer (the computed fields are not ORM
+    attributes). Uptime counts ``degraded`` checks as good and estimates
+    downtime as down checks x monitor interval — the same conventions as
+    the V3.4 SLA report. ``current_uptime_pct`` is None when the window
+    holds no checks.
+    """
+
+    id: int
+    org_id: int
+    monitor_id: int
+    monitor_name: str
+    name: str
+    target_pct: float
+    window_days: int
+    burn_rate_threshold: float
+    created_at: datetime
+    current_uptime_pct: float | None
+    error_budget_total_minutes: float
+    error_budget_remaining_minutes: float
+    error_budget_remaining_pct: float
+    burn_rate: float
+    status: str  # healthy | warning | exhausted

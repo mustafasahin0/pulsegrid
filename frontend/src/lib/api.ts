@@ -26,6 +26,7 @@ import type {
   Organization,
   OrgInvite,
   Postmortem,
+  SloTarget,
   StatusPage,
   SubscribeResponse,
   SyntheticRun,
@@ -273,6 +274,35 @@ export const api = {
     request<SyntheticRun>(`/workflows/${id}/run-now`, { method: "POST" }),
   listWorkflowRuns: (id: number, limit = 20) =>
     request<SyntheticRun[]>(`/workflows/${id}/runs?limit=${limit}`),
+
+  // SLOs & error budgets (V5.2)
+  listSlos: () => request<SloTarget[]>("/slos"),
+  createSlo: (payload: {
+    name: string;
+    monitor_id: number;
+    target_pct: number;
+    window_days?: number;
+    burn_rate_threshold?: number;
+  }) =>
+    request<SloTarget>("/slos", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchSlo: (
+    id: number,
+    payload: Partial<{
+      name: string;
+      monitor_id: number;
+      target_pct: number;
+      window_days: number;
+      burn_rate_threshold: number;
+    }>
+  ) =>
+    request<SloTarget>(`/slos/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteSlo: (id: number) => request<void>(`/slos/${id}`, { method: "DELETE" }),
 
   // Incidents
   listIncidents: (params?: { status?: string; monitor_id?: number }) => {

@@ -14,6 +14,7 @@ from app.api.v1 import (
     monitors,
     orgs,
     reports,
+    slos,
     status,
     webhooks,
     workflows,
@@ -33,6 +34,7 @@ api_router.include_router(api_keys.router)
 api_router.include_router(alert_channels.router)
 api_router.include_router(escalation_policies.router)
 api_router.include_router(workflows.router)
+api_router.include_router(slos.router)
 api_router.include_router(status.router)
 api_router.include_router(audit.router)
 api_router.include_router(reports.router)
