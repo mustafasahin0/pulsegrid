@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
+  BellOff,
   CalendarClock,
   ExternalLink,
   HeartPulse,
@@ -34,6 +35,7 @@ const NAV = [
   { href: "/dashboard/webhooks", label: "Webhooks", icon: Webhook },
   { href: "/dashboard/oncall", label: "On-call", icon: UserCheck },
   { href: "/dashboard/maintenance", label: "Maintenance", icon: CalendarClock },
+  { href: "/dashboard/silences", label: "Silences", icon: BellOff },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 

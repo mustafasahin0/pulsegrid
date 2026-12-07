@@ -1066,3 +1066,53 @@ class OnCallCurrent(BaseModel):
     source: Literal["override", "rotation", "none"]
     active_override: OnCallOverrideRead | None
     next_handoff_at: datetime | None
+
+
+# --- Alert silences & notification suppression (V6.1) ---------------------------
+class AlertSilenceCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    # None = org-wide scope (every monitor); a value scopes the silence to
+    # that one monitor.
+    monitor_id: int | None = None
+    # None = any severity; otherwise the only severity this silence covers.
+    match_severity: Severity | None = None
+    reason: str | None = Field(default=None, max_length=500)
+    starts_at: datetime
+    ends_at: datetime
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "AlertSilenceCreateRequest":
+        if self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be after starts_at")
+        return self
+
+
+class AlertSilencePatchRequest(BaseModel):
+    """Partial update — omitted fields are untouched; explicit nulls clear
+    the optional scope filters (``monitor_id`` / ``match_severity`` /
+    ``reason``). Window bounds and name cannot be nulled."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    monitor_id: int | None = None
+    match_severity: Severity | None = None
+    reason: str | None = Field(default=None, max_length=500)
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    is_active: bool | None = None
+
+
+class AlertSilenceRead(BaseModel):
+    model_config = ORM
+
+    id: int
+    org_id: int
+    name: str
+    monitor_id: int | None
+    match_severity: str | None
+    reason: str | None
+    starts_at: datetime
+    ends_at: datetime
+    is_active: bool
+    suppressed_count: int
+    created_by_id: int | None
+    created_at: datetime

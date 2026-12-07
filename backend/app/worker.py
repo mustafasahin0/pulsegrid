@@ -33,6 +33,7 @@ from app.core.database import AsyncSessionLocal
 from app.core.events import publish_org_event
 from app.models import (
     AlertChannel,
+    AlertSilence,
     CheckResult,
     EscalationPolicy,
     EscalationStep,
@@ -937,9 +938,52 @@ async def _notify_status_subscribers(
         await send_email_alert(emails, subject, body + suffix)
 
 
+async def is_alert_silenced(
+    db, org_id: int, monitor_id: int | None, severity: str | None
+) -> AlertSilence | None:
+    """The active silence suppressing an alert right now, or None (V6.1).
+
+    A silence matches when ``is_active``, its window covers ``now``
+    (``starts_at <= now <= ends_at`` — inclusive, the maintenance-window
+    convention), and both scope filters line up: a NULL ``monitor_id`` is
+    org-wide (a set value matches only that monitor — alerts with no
+    monitor, e.g. heartbeat incidents, match only org-wide silences), and
+    a NULL ``match_severity`` covers every severity (a set value matches
+    only that one). When several silences match, the lowest id wins.
+    """
+    now = datetime.now(UTC)
+    stmt = select(AlertSilence).where(
+        AlertSilence.org_id == org_id,
+        AlertSilence.is_active.is_(True),
+        AlertSilence.starts_at <= now,
+        AlertSilence.ends_at >= now,
+    )
+    if monitor_id is None:
+        stmt = stmt.where(AlertSilence.monitor_id.is_(None))
+    else:
+        stmt = stmt.where(
+            or_(
+                AlertSilence.monitor_id == monitor_id,
+                AlertSilence.monitor_id.is_(None),
+            )
+        )
+    if severity:
+        stmt = stmt.where(
+            or_(
+                AlertSilence.match_severity == severity,
+                AlertSilence.match_severity.is_(None),
+            )
+        )
+    return await db.scalar(stmt.order_by(AlertSilence.id).limit(1))
+
+
 async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
     """Deliver incident open/resolve events to the org's active alert channels
     and public status-page subscribers (V3.3).
+
+    V6.1: events matched by an active :class:`AlertSilence` are dropped —
+    the silence's ``suppressed_count`` is incremented instead of notifying
+    anyone (channels *and* subscribers).
 
     Best-effort: any channel/subscriber failure is logged and skipped, never
     raised.
@@ -952,8 +996,37 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
         ]
         if not relevant:
             return
+        # V6.1: drop silenced events before any notification goes out.
+        delivered: list[tuple[str, dict[str, Any]]] = []
+        suppressed_any = False
+        for event_name, payload in relevant:
+            incident = payload.get("incident") or {}
+            monitor = incident.get("monitor") or {}
+            monitor_id = monitor.get("id")
+            monitor_id = monitor_id if isinstance(monitor_id, int) else None
+            silence = await is_alert_silenced(
+                db, org_id, monitor_id, incident.get("severity")
+            )
+            if silence is None:
+                delivered.append((event_name, payload))
+                continue
+            suppressed_any = True
+            silence.suppressed_count += 1
+            db.add(silence)
+            logger.info(
+                "alert %s suppressed by silence %r (org %s)",
+                event_name,
+                silence.name,
+                org_id,
+            )
+        if suppressed_any:
+            # Callers commit before dispatching (routers) or hand us a fresh
+            # session (worker) — this only persists the suppressed_count bumps.
+            await db.commit()
+        if not delivered:
+            return
         try:
-            await _notify_status_subscribers(db, org_id, relevant)
+            await _notify_status_subscribers(db, org_id, delivered)
         except Exception as exc:  # noqa: BLE001 — subscribers never block alerts
             logger.warning(
                 "status subscriber notify error (org %s): %s", org_id, exc
@@ -968,7 +1041,7 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
         ).all()
         if not channels:
             return
-        for event_name, payload in relevant:
+        for event_name, payload in delivered:
             subject, body = _alert_subject_and_body(event_name, payload)
             for channel in channels:
                 try:

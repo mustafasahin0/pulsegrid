@@ -917,3 +917,43 @@ class OnCallOverride(Base):
     )
 
     schedule: Mapped["OnCallSchedule"] = relationship(back_populates="overrides")
+
+
+class AlertSilence(Base):
+    """Time-bounded alert silence / notification suppression (V6.1).
+
+    While ``is_active`` and ``starts_at <= now <= ends_at`` (inclusive, the
+    maintenance-window convention), the silence suppresses incident alert
+    dispatch — alert channels and status-page subscribers. Matching:
+    NULL ``monitor_id`` is org-wide (a set value matches only that
+    monitor); NULL ``match_severity`` covers every severity (a set value
+    matches only that one). ``suppressed_count`` tallies the alerts this
+    silence has dropped so far.
+    """
+
+    __tablename__ = "alert_silences"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    # NULL = org-wide scope (every monitor); set = that monitor only.
+    monitor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    # NULL = any severity; otherwise one of critical | major | minor.
+    match_severity: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    suppressed_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
