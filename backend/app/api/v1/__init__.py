@@ -4,12 +4,14 @@ from fastapi import APIRouter
 from app.api.v1 import (
     alert_channels,
     api_keys,
+    audit,
     auth,
     dashboard,
     incidents,
     maintenance,
     monitors,
     orgs,
+    reports,
     status,
     webhooks,
 )
@@ -25,3 +27,5 @@ api_router.include_router(webhooks.router)
 api_router.include_router(api_keys.router)
 api_router.include_router(alert_channels.router)
 api_router.include_router(status.router)
+api_router.include_router(audit.router)
+api_router.include_router(reports.router)

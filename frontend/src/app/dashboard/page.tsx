@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   CheckCheck,
   ChevronDown,
+  Download,
   Gauge,
   Loader2,
   Plus,
@@ -99,6 +100,10 @@ export default function DashboardPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // SLA report export dropdown (V3.4)
+  const [showExport, setShowExport] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -292,6 +297,26 @@ export default function DashboardPage() {
   const inMaintenance = (m: Monitor) =>
     activeWindows.some((w) => w.monitor_id === null || w.monitor_id === m.id);
 
+  async function exportSla(days: number, format: "csv" | "json") {
+    setShowExport(false);
+    setExporting(true);
+    setError(null);
+    try {
+      await api.downloadSlaReport(days, format);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const EXPORT_OPTIONS: { label: string; days: number; format: "csv" | "json" }[] = [
+    { label: "CSV — last 7 days", days: 7, format: "csv" },
+    { label: "CSV — last 30 days", days: 30, format: "csv" },
+    { label: "CSV — last 90 days", days: 90, format: "csv" },
+    { label: "JSON — last 30 days", days: 30, format: "json" },
+  ];
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -309,6 +334,45 @@ export default function DashboardPage() {
           >
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
           </button>
+
+          {/* SLA report export (V3.4) */}
+          <div className="relative">
+            <button
+              onClick={() => setShowExport((v) => !v)}
+              className={secondaryBtnCls}
+              title="Export SLA report"
+              disabled={exporting}
+            >
+              {exporting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              Export
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+            {showExport ? (
+              <>
+                {/* Click-outside catcher */}
+                <div
+                  className="fixed inset-0 z-10"
+                  onClick={() => setShowExport(false)}
+                />
+                <div className="absolute right-0 z-20 mt-1 w-48 rounded-lg border border-zinc-800 bg-zinc-900 py-1 shadow-xl">
+                  {EXPORT_OPTIONS.map((opt) => (
+                    <button
+                      key={`${opt.format}-${opt.days}`}
+                      onClick={() => void exportSla(opt.days, opt.format)}
+                      className="block w-full px-3 py-1.5 text-left text-sm text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null}
+          </div>
+
           <button
             onClick={() => setShowAdd(true)}
             className={primaryBtnCls}

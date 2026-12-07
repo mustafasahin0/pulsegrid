@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
+from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.models import AlertChannel, Organization
 from app.schemas import (
@@ -67,6 +68,8 @@ async def create_alert_channel(
     body: AlertChannelCreateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> AlertChannelRead:
     channel = AlertChannel(
@@ -75,6 +78,18 @@ async def create_alert_channel(
         config_json=json.dumps(body.config),
     )
     db.add(channel)
+    await db.flush()  # assign PK so the audit row can reference it
+    # Audit the type only — config holds webhook URLs/emails (sensitive).
+    await record_audit(
+        db,
+        org.id,
+        "alert_channel.create",
+        resource_type="alert_channel",
+        resource_id=channel.id,
+        actor_user_id=actor_id,
+        metadata={"type": channel.type},
+        ip_address=ip_addr,
+    )
     await db.commit()
     return _channel_read(channel)
 
@@ -99,8 +114,20 @@ async def delete_alert_channel(
     channel_id: int,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     channel = await _get_org_channel(db, org, channel_id)
+    await record_audit(
+        db,
+        org.id,
+        "alert_channel.delete",
+        resource_type="alert_channel",
+        resource_id=channel.id,
+        actor_user_id=actor_id,
+        metadata={"type": channel.type},
+        ip_address=ip_addr,
+    )
     await db.delete(channel)
     await db.commit()

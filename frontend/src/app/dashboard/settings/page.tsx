@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  History,
   KeyRound,
   Loader2,
   Mail,
@@ -31,6 +32,7 @@ import type {
   AlertChannel,
   AlertChannelType,
   ApiKeyCreated,
+  AuditLog,
   MeResponse,
   OrgInvite,
   OrgMembersResponse,
@@ -49,14 +51,32 @@ const PLANS = [
   },
 ] as const;
 
-type Tab = "general" | "team" | "keys" | "alerts";
+type Tab = "general" | "team" | "keys" | "alerts" | "audit";
 
-const TABS: { id: Tab; label: string }[] = [
+const TABS: { id: Tab; label: string; writerOnly?: boolean }[] = [
   { id: "general", label: "General" },
   { id: "team", label: "Team" },
   { id: "keys", label: "API Keys" },
   { id: "alerts", label: "Alert Channels" },
+  { id: "audit", label: "Audit Log", writerOnly: true },
 ];
+
+// Mirrors AUDIT_ACTIONS in backend/app/api/v1/audit.py.
+const AUDIT_ACTIONS = [
+  "monitor.create",
+  "monitor.delete",
+  "invite.create",
+  "invite.accept",
+  "api_key.create",
+  "api_key.revoke",
+  "alert_channel.create",
+  "alert_channel.delete",
+  "maintenance_window.create",
+  "maintenance_window.delete",
+  "org.update",
+] as const;
+
+const AUDIT_PAGE_SIZE = 25;
 
 function fmtDate(value: string | null): string {
   if (!value) return "—";
@@ -119,6 +139,13 @@ export default function SettingsPage() {
   const [channelEmails, setChannelEmails] = useState("");
   const [creatingChannel, setCreatingChannel] = useState(false);
 
+  // Audit log (V3.4 — owner/admin only)
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditOffset, setAuditOffset] = useState(0);
+  const [auditAction, setAuditAction] = useState("");
+  const [auditLoading, setAuditLoading] = useState(false);
+
   const isWriter = me?.role === "owner" || me?.role === "admin";
 
   // Absolute badge URL (V3.3). API_BASE may be relative ("/api/v1", proxied
@@ -160,6 +187,35 @@ export default function SettingsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Audit log is loaded lazily, only while its tab is open (V3.4).
+  const loadAuditLogs = useCallback(async (offset: number, action: string) => {
+    setAuditLoading(true);
+    try {
+      const resp = await api.listAuditLogs({
+        limit: AUDIT_PAGE_SIZE,
+        offset,
+        action: action || undefined,
+      });
+      setAuditLogs(resp.items);
+      setAuditTotal(resp.total);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAuditLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "audit" && isWriter) {
+      void loadAuditLogs(auditOffset, auditAction);
+    }
+  }, [tab, isWriter, auditOffset, auditAction, loadAuditLogs]);
+
+  // Map user id -> email so audit rows can show who acted.
+  const actorEmails = new Map<number, string>(
+    (members?.members ?? []).map((m) => [m.id, m.email])
+  );
 
   async function copyText(text: string) {
     try {
@@ -407,9 +463,9 @@ export default function SettingsPage() {
         </p>
       </div>
 
-      {/* Tabs */}
+      {/* Tabs (Audit Log is owner/admin only — mirrors the API RBAC) */}
       <div className="flex gap-1 rounded-lg border border-zinc-800 bg-zinc-900 p-1">
-        {TABS.map((t) => (
+        {TABS.filter((t) => !t.writerOnly || isWriter).map((t) => (
           <button
             key={t.id}
             onClick={() => setTab(t.id)}
@@ -1035,6 +1091,130 @@ export default function SettingsPage() {
                 </div>
               ))
             )}
+          </div>
+        </section>
+      ) : null}
+
+      {tab === "audit" ? (
+        <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                <History className="h-4 w-4 text-zinc-500" />
+                Audit Log
+              </h2>
+              <p className="mt-1 text-xs text-zinc-500">
+                Who changed what, when — monitors, keys, channels, team and org
+                settings.
+              </p>
+            </div>
+            <select
+              value={auditAction}
+              onChange={(e) => {
+                setAuditAction(e.target.value);
+                setAuditOffset(0);
+              }}
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-300 focus:border-zinc-600 focus:outline-none"
+              aria-label="Filter by action"
+            >
+              <option value="">All actions</option>
+              {AUDIT_ACTIONS.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-zinc-800 text-[11px] uppercase tracking-wide text-zinc-600">
+                  <th className="py-2 pr-3 font-medium">Action</th>
+                  <th className="py-2 pr-3 font-medium">Resource</th>
+                  <th className="py-2 pr-3 font-medium">Actor</th>
+                  <th className="py-2 pr-3 font-medium">IP</th>
+                  <th className="py-2 font-medium">When</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditLoading ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-zinc-600">
+                      <Loader2 className="mx-auto h-4 w-4 animate-spin" />
+                    </td>
+                  </tr>
+                ) : auditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-zinc-600">
+                      No audit entries yet.
+                    </td>
+                  </tr>
+                ) : (
+                  auditLogs.map((log) => (
+                    <tr
+                      key={log.id}
+                      className="border-b border-zinc-800/60 last:border-0"
+                    >
+                      <td className="py-2.5 pr-3">
+                        <span
+                          className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300"
+                          title={
+                            log.metadata
+                              ? JSON.stringify(log.metadata)
+                              : undefined
+                          }
+                        >
+                          {log.action}
+                        </span>
+                      </td>
+                      <td className="py-2.5 pr-3 text-zinc-400">
+                        {log.resource_type}
+                        {log.resource_id ? ` #${log.resource_id}` : ""}
+                      </td>
+                      <td className="py-2.5 pr-3 text-zinc-400">
+                        {log.actor_user_id
+                          ? actorEmails.get(log.actor_user_id) ??
+                            `user ${log.actor_user_id}`
+                          : "system"}
+                      </td>
+                      <td className="py-2.5 pr-3 text-zinc-500">
+                        {log.ip_address || "—"}
+                      </td>
+                      <td className="py-2.5 text-zinc-500">
+                        {fmtDate(log.created_at)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-4 flex items-center justify-between">
+            <p className="text-xs text-zinc-600">
+              {auditTotal} {auditTotal === 1 ? "entry" : "entries"}
+            </p>
+            <div className="flex gap-2">
+              <button
+                disabled={auditLoading || auditOffset === 0}
+                onClick={() =>
+                  setAuditOffset(Math.max(0, auditOffset - AUDIT_PAGE_SIZE))
+                }
+                className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                Prev
+              </button>
+              <button
+                disabled={
+                  auditLoading || auditOffset + AUDIT_PAGE_SIZE >= auditTotal
+                }
+                onClick={() => setAuditOffset(auditOffset + AUDIT_PAGE_SIZE)}
+                className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                Next
+              </button>
+            </div>
           </div>
         </section>
       ) : null}

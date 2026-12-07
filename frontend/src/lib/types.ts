@@ -280,3 +280,49 @@ export interface UnsubscribeResponse {
   status: string;
   message: string;
 }
+
+// --- V3.4: audit logs & SLA reports ---
+export interface AuditLog {
+  id: number;
+  org_id: number;
+  actor_user_id: number | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  metadata: Record<string, unknown> | null;
+  ip_address: string | null;
+  created_at: string;
+}
+
+export interface AuditLogListResponse {
+  items: AuditLog[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface SlaMonitorRow {
+  monitor_id: number;
+  name: string;
+  total_checks: number;
+  uptime_percent: number | null;
+  downtime_minutes: number;
+  incident_count: number;
+}
+
+export interface SlaSummary {
+  monitor_count: number;
+  total_checks: number;
+  avg_uptime_percent: number | null;
+  total_downtime_minutes: number;
+  total_incidents: number;
+}
+
+export interface SlaReport {
+  org_name: string;
+  org_slug: string;
+  days: number;
+  generated_at: string;
+  monitors: SlaMonitorRow[];
+  summary: SlaSummary;
+}

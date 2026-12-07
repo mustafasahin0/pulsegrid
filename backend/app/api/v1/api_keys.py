@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
+from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.security import generate_api_key, hash_api_key
 from app.models import ApiKey, Organization
@@ -48,6 +49,8 @@ async def create_api_key(
     body: ApiKeyCreateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> ApiKeyCreated:
     raw_key = generate_api_key()
@@ -59,6 +62,17 @@ async def create_api_key(
         hashed_key=hash_api_key(raw_key),
     )
     db.add(key)
+    await db.flush()  # assign PK so the audit row can reference it
+    await record_audit(
+        db,
+        org.id,
+        "api_key.create",
+        resource_type="api_key",
+        resource_id=key.id,
+        actor_user_id=actor_id,
+        metadata={"name": key.name},
+        ip_address=ip_addr,
+    )
     await db.commit()
     return ApiKeyCreated(
         id=key.id,
@@ -76,8 +90,20 @@ async def delete_api_key(
     key_id: int,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     key = await _get_org_key(db, org, key_id)
+    await record_audit(
+        db,
+        org.id,
+        "api_key.revoke",
+        resource_type="api_key",
+        resource_id=key.id,
+        actor_user_id=actor_id,
+        metadata={"name": key.name},
+        ip_address=ip_addr,
+    )
     await db.delete(key)
     await db.commit()
