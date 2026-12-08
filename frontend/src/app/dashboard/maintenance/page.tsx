@@ -1,7 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CalendarClock, Loader2, Plus, Trash2 } from "lucide-react";
+import {
+  CalendarClock,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  Plus,
+  Trash2,
+} from "lucide-react";
 
 import {
   Modal,
@@ -12,7 +19,12 @@ import {
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
-import type { MaintenanceWindow, Monitor } from "@/lib/types";
+import type {
+  MaintenanceOccurrence,
+  MaintenanceRecurrence,
+  MaintenanceWindow,
+  Monitor,
+} from "@/lib/types";
 
 function fmtDateTime(iso: string): string {
   return parseIso(iso).toLocaleString([], {
@@ -39,6 +51,63 @@ const STATUS_PILL: Record<WindowStatus, string> = {
   past: "border-zinc-700 bg-zinc-800/60 text-zinc-500",
 };
 
+const WEEKDAY_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "mon", label: "Mon" },
+  { value: "tue", label: "Tue" },
+  { value: "wed", label: "Wed" },
+  { value: "thu", label: "Thu" },
+  { value: "fri", label: "Fri" },
+  { value: "sat", label: "Sat" },
+  { value: "sun", label: "Sun" },
+];
+
+const WEEKDAY_LABEL: Record<string, string> = Object.fromEntries(
+  WEEKDAY_OPTIONS.map((d) => [d.value, d.label])
+);
+
+/** "Repeats daily" / "Repeats every 2 weeks on Mon, Wed" / null for one-offs. */
+function repeatsLabel(w: MaintenanceWindow): string | null {
+  if (w.recurrence === "none") return null;
+  const every =
+    w.recurrence_interval > 1 ? `every ${w.recurrence_interval} ` : "";
+  if (w.recurrence === "daily") {
+    return `Repeats ${every}day${w.recurrence_interval > 1 ? "s" : ""}`;
+  }
+  if (w.recurrence === "weekly") {
+    const days = (w.recurrence_days ?? "")
+      .split(",")
+      .filter(Boolean)
+      .map((d) => WEEKDAY_LABEL[d] ?? d)
+      .join(", ");
+    return `Repeats ${every}week${w.recurrence_interval > 1 ? "s" : ""}${
+      days ? ` on ${days}` : ""
+    }`;
+  }
+  return `Repeats ${every}month${w.recurrence_interval > 1 ? "s" : ""}`;
+}
+
+interface CreateFormState {
+  title: string;
+  monitor_id: string;
+  starts_at: string;
+  ends_at: string;
+  recurrence: MaintenanceRecurrence;
+  recurrence_interval: string;
+  recurrence_days: string[];
+  recurrence_until: string;
+}
+
+const EMPTY_FORM: CreateFormState = {
+  title: "",
+  monitor_id: "",
+  starts_at: "",
+  ends_at: "",
+  recurrence: "none",
+  recurrence_interval: "1",
+  recurrence_days: [],
+  recurrence_until: "",
+};
+
 export default function MaintenancePage() {
   const [windows, setWindows] = useState<MaintenanceWindow[]>([]);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
@@ -47,12 +116,13 @@ export default function MaintenancePage() {
   const [busy, setBusy] = useState(false);
 
   const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({
-    title: "",
-    monitor_id: "",
-    starts_at: "",
-    ends_at: "",
-  });
+  const [form, setForm] = useState<CreateFormState>(EMPTY_FORM);
+
+  // Expandable "Upcoming occurrences" per template row.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [occurrences, setOccurrences] = useState<
+    Record<number, MaintenanceOccurrence[] | "loading" | "error">
+  >({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -80,8 +150,30 @@ export default function MaintenancePage() {
     return monitors.find((m) => m.id === monitorId)?.name ?? `#${monitorId}`;
   }
 
+  async function toggleOccurrences(w: MaintenanceWindow) {
+    if (expandedId === w.id) {
+      setExpandedId(null);
+      return;
+    }
+    setExpandedId(w.id);
+    if (occurrences[w.id] === undefined) {
+      setOccurrences((prev) => ({ ...prev, [w.id]: "loading" }));
+      try {
+        const rows = await api.listMaintenanceOccurrences(w.id, 10);
+        setOccurrences((prev) => ({ ...prev, [w.id]: rows }));
+      } catch {
+        setOccurrences((prev) => ({ ...prev, [w.id]: "error" }));
+      }
+    }
+  }
+
   async function createWindow(e: React.FormEvent) {
     e.preventDefault();
+    const recurring = form.recurrence !== "none";
+    if (recurring && form.recurrence === "weekly" && form.recurrence_days.length === 0) {
+      setError("Pick at least one weekday for a weekly recurrence.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -90,9 +182,22 @@ export default function MaintenancePage() {
         monitor_id: form.monitor_id === "" ? null : Number(form.monitor_id),
         starts_at: new Date(form.starts_at).toISOString(),
         ends_at: new Date(form.ends_at).toISOString(),
+        ...(recurring
+          ? {
+              recurrence: form.recurrence,
+              recurrence_interval: Number(form.recurrence_interval) || 1,
+              recurrence_days:
+                form.recurrence === "weekly"
+                  ? form.recurrence_days.join(",")
+                  : null,
+              recurrence_until: form.recurrence_until
+                ? new Date(form.recurrence_until).toISOString()
+                : null,
+            }
+          : {}),
       });
       setShowCreate(false);
-      setForm({ title: "", monitor_id: "", starts_at: "", ends_at: "" });
+      setForm(EMPTY_FORM);
       await load();
     } catch (err) {
       setError(errorMessage(err));
@@ -102,7 +207,11 @@ export default function MaintenancePage() {
   }
 
   async function cancelWindow(w: MaintenanceWindow) {
-    if (!window.confirm(`Cancel maintenance window "${w.title}"?`)) return;
+    const series = w.recurrence !== "none";
+    const message = series
+      ? `Cancel the recurring window "${w.title}"? All of its future occurrences are removed too.`
+      : `Cancel maintenance window "${w.title}"?`;
+    if (!window.confirm(message)) return;
     try {
       await api.deleteMaintenanceWindow(w.id);
       await load();
@@ -151,35 +260,99 @@ export default function MaintenancePage() {
         <ul className="space-y-2">
           {windows.map((w) => {
             const status = windowStatus(w, nowMs);
+            const repeats = repeatsLabel(w);
+            const expanded = expandedId === w.id;
+            const rows = occurrences[w.id];
             return (
               <li
                 key={w.id}
-                className="flex items-center gap-4 rounded-xl border border-zinc-800 bg-zinc-900 px-5 py-4"
+                className="rounded-xl border border-zinc-800 bg-zinc-900 px-5 py-4"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <p className="truncate text-sm font-medium text-zinc-100">
-                      {w.title}
+                <div className="flex items-center gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="truncate text-sm font-medium text-zinc-100">
+                        {w.title}
+                      </p>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${STATUS_PILL[status]}`}
+                      >
+                        {status}
+                      </span>
+                      {repeats ? (
+                        <span className="rounded-full border border-violet-500/40 bg-violet-500/10 px-2 py-0.5 text-[10px] font-semibold text-violet-400">
+                          {repeats}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      {monitorName(w.monitor_id)} · {fmtDateTime(w.starts_at)} →{" "}
+                      {fmtDateTime(w.ends_at)}
+                      {w.next_occurrence_at ? (
+                        <>
+                          {" · Next: "}
+                          <span className="text-zinc-400">
+                            {fmtDateTime(w.next_occurrence_at)}
+                          </span>
+                        </>
+                      ) : null}
                     </p>
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${STATUS_PILL[status]}`}
-                    >
-                      {status}
-                    </span>
+                    {repeats ? (
+                      <button
+                        onClick={() => void toggleOccurrences(w)}
+                        className="mt-2 flex items-center gap-1 text-xs text-zinc-500 transition hover:text-zinc-300"
+                      >
+                        {expanded ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                        Upcoming occurrences
+                      </button>
+                    ) : null}
                   </div>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    {monitorName(w.monitor_id)} · {fmtDateTime(w.starts_at)} →{" "}
-                    {fmtDateTime(w.ends_at)}
-                  </p>
+                  {status !== "past" ? (
+                    <button
+                      onClick={() => void cancelWindow(w)}
+                      className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
+                      title={
+                        repeats
+                          ? "Cancel series (removes future occurrences)"
+                          : "Cancel window"
+                      }
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
                 </div>
-                {status !== "past" ? (
-                  <button
-                    onClick={() => void cancelWindow(w)}
-                    className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
-                    title="Cancel window"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                {expanded && repeats ? (
+                  <div className="mt-3 border-t border-zinc-800 pt-3">
+                    {rows === "loading" ? (
+                      <p className="flex items-center gap-2 text-xs text-zinc-500">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…
+                      </p>
+                    ) : rows === "error" ? (
+                      <p className="text-xs text-rose-400">
+                        Could not load occurrences.
+                      </p>
+                    ) : rows && rows.length > 0 ? (
+                      <ul className="space-y-1">
+                        {rows.map((occ) => (
+                          <li
+                            key={occ.starts_at}
+                            className="text-xs text-zinc-400"
+                          >
+                            {fmtDateTime(occ.starts_at)} →{" "}
+                            {fmtDateTime(occ.ends_at)}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-zinc-500">
+                        No upcoming occurrences.
+                      </p>
+                    )}
+                  </div>
                 ) : null}
               </li>
             );
@@ -249,11 +422,118 @@ export default function MaintenancePage() {
                   required
                   type="datetime-local"
                   value={form.ends_at}
-                  onChange={(e) => setForm({ ...form, ends_at: e.target.value })}
+                  onChange={(e) =>
+                    setForm({ ...form, ends_at: e.target.value })
+                  }
                   className={inputCls}
                 />
               </div>
             </div>
+
+            {/* V13.1 recurrence */}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className={labelCls} htmlFor="mw-recurrence">
+                  Repeats
+                </label>
+                <select
+                  id="mw-recurrence"
+                  value={form.recurrence}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      recurrence: e.target.value as MaintenanceRecurrence,
+                    })
+                  }
+                  className={inputCls}
+                >
+                  <option value="none">Does not repeat</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+              </div>
+              {form.recurrence !== "none" ? (
+                <div>
+                  <label className={labelCls} htmlFor="mw-interval">
+                    {form.recurrence === "daily"
+                      ? "Every N days"
+                      : form.recurrence === "weekly"
+                        ? "Every N weeks"
+                        : "Every N months"}
+                  </label>
+                  <input
+                    id="mw-interval"
+                    type="number"
+                    min={1}
+                    max={12}
+                    required
+                    value={form.recurrence_interval}
+                    onChange={(e) =>
+                      setForm({ ...form, recurrence_interval: e.target.value })
+                    }
+                    className={inputCls}
+                  />
+                </div>
+              ) : null}
+            </div>
+            {form.recurrence === "weekly" ? (
+              <div>
+                <span className={labelCls}>Weekdays</span>
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {WEEKDAY_OPTIONS.map((day) => {
+                    const checked = form.recurrence_days.includes(day.value);
+                    return (
+                      <label
+                        key={day.value}
+                        className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                          checked
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+                            : "border-zinc-800 text-zinc-500 hover:text-zinc-300"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="sr-only"
+                          checked={checked}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              recurrence_days: e.target.checked
+                                ? [...form.recurrence_days, day.value]
+                                : form.recurrence_days.filter(
+                                    (d) => d !== day.value,
+                                  ),
+                            })
+                          }
+                        />
+                        {day.label}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+            {form.recurrence !== "none" ? (
+              <div>
+                <label className={labelCls} htmlFor="mw-recurrence-until">
+                  Until (optional)
+                </label>
+                <input
+                  id="mw-recurrence-until"
+                  type="datetime-local"
+                  value={form.recurrence_until}
+                  onChange={(e) =>
+                    setForm({ ...form, recurrence_until: e.target.value })
+                  }
+                  className={inputCls}
+                />
+                <p className="mt-1 text-xs text-zinc-600">
+                  Last occurrence start; leave empty for an open-ended series.
+                </p>
+              </div>
+            ) : null}
+
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
