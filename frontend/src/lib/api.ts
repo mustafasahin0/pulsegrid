@@ -62,6 +62,8 @@ import type {
   IncidentTemplate,
   IncidentTemplateDeclareResult,
   IncidentUpdate,
+  MaintenanceOccurrence,
+  MaintenanceRecurrence,
   MaintenanceWindow,
   MeResponse,
   Monitor,
@@ -671,19 +673,33 @@ export const api = {
   listIncidentActionItems: (incidentId: number) =>
     request<ActionItem[]>(`/incidents/${incidentId}/action-items`),
 
-  // Maintenance windows (V3.2)
-  listMaintenanceWindows: () =>
-    request<MaintenanceWindow[]>("/maintenance-windows"),
+  // Maintenance windows (V3.2, recurring V13.1)
+  listMaintenanceWindows: (includeOccurrences = false) =>
+    request<MaintenanceWindow[]>(
+      `/maintenance-windows${includeOccurrences ? "?include_occurrences=true" : ""}`
+    ),
   createMaintenanceWindow: (payload: {
     title: string;
     monitor_id?: number | null;
     starts_at: string;
     ends_at: string;
+    recurrence?: MaintenanceRecurrence;
+    recurrence_interval?: number;
+    recurrence_days?: string | null;
+    recurrence_until?: string | null;
   }) =>
     request<MaintenanceWindow>("/maintenance-windows", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  /** Computed future occurrences of a recurring template (no DB writes). */
+  listMaintenanceOccurrences: (id: number, limit = 10, until?: string) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (until) params.set("until", until);
+    return request<MaintenanceOccurrence[]>(
+      `/maintenance-windows/${id}/occurrences?${params.toString()}`
+    );
+  },
   deleteMaintenanceWindow: (id: number) =>
     request<void>(`/maintenance-windows/${id}`, { method: "DELETE" }),
 

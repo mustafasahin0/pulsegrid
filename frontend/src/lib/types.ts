@@ -271,7 +271,15 @@ export interface Postmortem {
   updated_at: string;
 }
 
-// --- Maintenance windows (V3.2) -------------------------------------------------
+// --- Maintenance windows (V3.2, recurring V13.1) --------------------------------
+export type MaintenanceRecurrence = "none" | "daily" | "weekly" | "monthly";
+
+/** One computed occurrence from the recurrence-preview endpoint. */
+export interface MaintenanceOccurrence {
+  starts_at: string;
+  ends_at: string;
+}
+
 export interface MaintenanceWindow {
   id: number;
   org_id: number;
@@ -282,6 +290,18 @@ export interface MaintenanceWindow {
   ends_at: string;
   created_by: number | null;
   created_at: string;
+  /** V13.1 recurrence rule; the template row is occurrence #1. */
+  recurrence: MaintenanceRecurrence;
+  /** Rule stride: days (daily), weeks (weekly) or months (monthly), 1-12. */
+  recurrence_interval: number;
+  /** CSV of weekday tokens (mon..sun) for weekly rules; null otherwise. */
+  recurrence_days: string | null;
+  /** Inclusive last occurrence start; null = open-ended. */
+  recurrence_until: string | null;
+  /** null = template or one-off; set = materialized occurrence of a template. */
+  parent_id: number | null;
+  /** Next time the series actually runs at/after now; null for one-offs. */
+  next_occurrence_at: string | null;
 }
 
 // --- Alert silences (V6.1) ---------------------------------------------------------
