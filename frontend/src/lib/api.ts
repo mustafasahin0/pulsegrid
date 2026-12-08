@@ -94,6 +94,7 @@ import type {
   RunbookRunStatus,
   RunbookStep,
   SavedSearch,
+  ScorecardReport,
   SearchEntityType,
   Service,
   ServiceCostProfile,
@@ -358,6 +359,11 @@ export const api = {
   /** V12.2: org-wide dependency graph — monitors involved in ≥1 edge + edges. */
   getMonitorDependencyGraph: () =>
     request<MonitorDependencyGraph>("/monitor-dependencies/graph"),
+
+  // Reliability scorecards (V12.3)
+  /** V12.3: per-monitor-group weekly scores (weeks bounded 1-26, default 8). */
+  getScorecards: (weeks = 8) =>
+    request<ScorecardReport>(`/scorecards?weeks=${weeks}`),
 
   // Monitor groups (V6.2)
   listMonitorGroups: () => request<MonitorGroup[]>("/monitor-groups"),
@@ -1605,6 +1611,41 @@ export const api = {
     const disposition = res.headers.get("content-disposition") || "";
     const match = disposition.match(/filename="?([^";]+)"?/);
     const fallback = `alert-fatigue-${days}d.csv`;
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = match ? match[1] : fallback;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  // Reliability scorecards CSV export (V12.3) — blob download, same pattern.
+  downloadScorecardsCsv: async (weeks: number) => {
+    const token = getAccessToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/scorecards/export.csv?weeks=${weeks}`, {
+      headers,
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const data = await res.json();
+        if (data && typeof data === "object" && "detail" in data) {
+          detail = String((data as { detail: unknown }).detail);
+        }
+      } catch {
+        // non-JSON error body — keep the status text
+      }
+      throw new ApiError(detail, res.status);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get("content-disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const fallback = `scorecards-${weeks}w.csv`;
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
