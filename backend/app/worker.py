@@ -31,6 +31,7 @@ from sqlalchemy import or_, select, update
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.events import publish_org_event
+from app.core.maintenance import RECURRING_RECURRENCES, expand_occurrences
 from app.core.recurrence import record_incident_recurrence
 from app.core.remediation import run_remediation_from_events
 from app.models import (
@@ -451,6 +452,93 @@ async def _maintenance_suppresses(db, monitor: Monitor) -> bool:
         .limit(1)
     )
     return window_id is not None
+
+
+async def materialize_maintenance_occurrences(
+    db, now: datetime | None = None, horizon_days: int = 90
+) -> int:
+    """Materialize later occurrences of recurring maintenance templates (V13.1).
+
+    Selects the template rows (``recurrence != 'none'`` and ``parent_id``
+    NULL), expands each rule to ``now + horizon_days`` and inserts only the
+    ``(parent_id, starts_at)`` pairs that do not exist yet, as ordinary
+    ``recurrence='none'`` rows carrying the template's org / monitor / title
+    / duration / ``created_by``. The template row itself is occurrence #1
+    and is never re-inserted, so the existing suppression query keeps
+    working unchanged. Idempotent: a second run inserts 0. Invalid rules
+    (e.g. a weekly rule with no usable weekdays) expand to nothing and are
+    logged then skipped — they never abort the sweep. Returns the number of
+    rows inserted. Commits before returning (one short session, like the
+    other worker sweeps).
+    """
+    now = _as_utc(now if now is not None else datetime.now(UTC))
+    horizon = now + timedelta(days=horizon_days)
+    templates = (
+        await db.scalars(
+            select(MaintenanceWindow).where(
+                MaintenanceWindow.recurrence.in_(RECURRING_RECURRENCES),
+                MaintenanceWindow.parent_id.is_(None),
+            )
+        )
+    ).all()
+    inserted = 0
+    for template in templates:
+        occurrences = expand_occurrences(
+            template.starts_at,
+            template.ends_at,
+            template.recurrence,
+            template.recurrence_interval,
+            template.recurrence_days,
+            template.recurrence_until,
+            until=horizon,
+        )
+        if not occurrences:
+            # Either the rule is invalid (logged below) or nothing falls
+            # inside the horizon yet — nothing to do either way.
+            if template.recurrence == "weekly" and not _valid_weekly_days(
+                template.recurrence_days
+            ):
+                logger.warning(
+                    "maintenance window %s: weekly rule has no valid weekdays; skipped",
+                    template.id,
+                )
+            continue
+        existing = {
+            _as_utc(start)
+            for start in (
+                await db.scalars(
+                    select(MaintenanceWindow.starts_at).where(
+                        MaintenanceWindow.parent_id == template.id
+                    )
+                )
+            ).all()
+        }
+        for start, end in occurrences:
+            if _as_utc(start) in existing:
+                continue
+            db.add(
+                MaintenanceWindow(
+                    org_id=template.org_id,
+                    monitor_id=template.monitor_id,
+                    title=template.title,
+                    starts_at=start,
+                    ends_at=end,
+                    created_by=template.created_by,
+                    recurrence="none",
+                    recurrence_interval=1,
+                    parent_id=template.id,
+                )
+            )
+            inserted += 1
+    await db.commit()
+    return inserted
+
+
+def _valid_weekly_days(days: str | None) -> bool:
+    """True when a weekly rule's ``recurrence_days`` holds >=1 valid weekday."""
+    from app.core.maintenance import normalize_weekdays
+
+    return bool(normalize_weekdays(days))
 
 
 async def _down_dependencies(db, monitor: Monitor) -> list[str]:
@@ -1778,6 +1866,13 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
     """One polling cycle: check due monitors, scan heartbeats, escalate,
     run due synthetic workflows."""
     now = datetime.now(UTC)
+    # V13.1: keep recurring maintenance occurrences materialized before the
+    # check pass, so a window starting this cycle already suppresses alerts.
+    async with AsyncSessionLocal() as db:
+        materialized = await materialize_maintenance_occurrences(db, now=now)
+    if materialized:
+        logger.info("materialized %d maintenance occurrence(s)", materialized)
+
     async with AsyncSessionLocal() as db:
         monitors = (
             await db.scalars(select(Monitor).where(Monitor.is_active.is_(True)))

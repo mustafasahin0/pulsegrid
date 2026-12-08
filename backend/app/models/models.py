@@ -708,9 +708,23 @@ class MaintenanceWindow(Base):
     and recording results inside a window — only the incident lifecycle
     (and the alerts derived from it) is suppressed while the window is
     active (``starts_at <= now <= ends_at``).
+
+    V13.1 adds recurrence: ``recurrence`` is ``none`` (default), ``daily``,
+    ``weekly`` or ``monthly``; ``recurrence_interval`` is the stride (days /
+    weeks / months), ``recurrence_days`` a CSV of lowercase weekday tokens
+    for weekly rules and ``recurrence_until`` an inclusive last start. The
+    template row is occurrence #1; later occurrences are materialized as
+    ordinary rows whose ``parent_id`` points back at the template, so the
+    suppression query above keeps working unchanged. ``parent_id`` NULL =
+    template or one-off.
     """
 
     __tablename__ = "maintenance_windows"
+    __table_args__ = (
+        UniqueConstraint(
+            "parent_id", "starts_at", name="uq_maintenance_occurrence_parent_start"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
@@ -727,6 +741,21 @@ class MaintenanceWindow(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+    recurrence: Mapped[str] = mapped_column(
+        String(16), default="none", server_default="none"
+    )
+    recurrence_interval: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1"
+    )
+    recurrence_days: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    recurrence_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("maintenance_windows.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
     )
 
 

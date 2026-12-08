@@ -4,34 +4,96 @@ While a window is active it suppresses incident opening (and the alerts
 derived from it) for the monitors it covers — a window with ``monitor_id``
 set covers one monitor, a NULL ``monitor_id`` covers the whole org. Checks
 keep running and recording results regardless.
+
+V13.1 adds recurrence: a template row (``recurrence != 'none'``,
+``parent_id`` NULL) defines the rule and is occurrence #1; later
+occurrences are materialized as ordinary rows pointing at the template via
+``parent_id``. The list endpoint hides occurrences by default (pass
+``include_occurrences=true`` to see them), PATCH/DELETE operate on the
+series, and ``GET /{id}/occurrences`` previews the rule without touching
+the database.
 """
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from datetime import UTC, datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org, get_current_user
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.maintenance import (
+    RECURRING_RECURRENCES,
+    as_utc,
+    expand_occurrences,
+    next_occurrence_at,
+    normalize_days_csv,
+)
 from app.models import MaintenanceWindow, Monitor, Organization, User
 from app.schemas import (
+    MAX_MAINTENANCE_DURATION,
+    MaintenanceOccurrencePreview,
     MaintenanceWindowCreateRequest,
+    MaintenanceWindowPatchRequest,
     MaintenanceWindowRead,
 )
+from app.worker import materialize_maintenance_occurrences
 
 router = APIRouter(prefix="/maintenance-windows", tags=["maintenance"])
+
+#: Longest ``until`` the occurrence-preview endpoint accepts, in days.
+MAX_PREVIEW_DAYS = 365
+
+#: Fields a PATCH may change that require re-materializing the series.
+_SCHEDULE_FIELDS = (
+    "starts_at",
+    "ends_at",
+    "monitor_id",
+    "recurrence",
+    "recurrence_interval",
+    "recurrence_days",
+    "recurrence_until",
+)
+
+
+def _window_read(window: MaintenanceWindow, now: datetime) -> MaintenanceWindowRead:
+    """ORM row -> read schema, with ``next_occurrence_at`` filled in."""
+    read = MaintenanceWindowRead.model_validate(window)
+    if window.recurrence in RECURRING_RECURRENCES:
+        read.next_occurrence_at = next_occurrence_at(
+            window.starts_at,
+            window.ends_at,
+            window.recurrence,
+            window.recurrence_interval,
+            window.recurrence_days,
+            window.recurrence_until,
+            now=now,
+        )
+    return read
+
+
+async def _get_org_window(db: AsyncSession, org: Organization, window_id: int):
+    window = await db.get(MaintenanceWindow, window_id)
+    if window is None or window.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Maintenance window not found")
+    return window
 
 
 @router.get("", response_model=list[MaintenanceWindowRead])
 async def list_maintenance_windows(
     org: Organization = Depends(get_current_org),
+    include_occurrences: bool = Query(
+        default=False,
+        description="Include materialized occurrences of recurring templates",
+    ),
     db: AsyncSession = Depends(get_db),
-) -> list[MaintenanceWindow]:
-    rows = await db.scalars(
-        select(MaintenanceWindow)
-        .where(MaintenanceWindow.org_id == org.id)
-        .order_by(MaintenanceWindow.starts_at.desc())
-    )
-    return list(rows.all())
+) -> list[MaintenanceWindowRead]:
+    stmt = select(MaintenanceWindow).where(MaintenanceWindow.org_id == org.id)
+    if not include_occurrences:
+        stmt = stmt.where(MaintenanceWindow.parent_id.is_(None))
+    rows = (await db.scalars(stmt.order_by(MaintenanceWindow.starts_at.desc()))).all()
+    now = datetime.now(UTC)
+    return [_window_read(window, now) for window in rows]
 
 
 @router.post(
@@ -47,7 +109,7 @@ async def create_maintenance_window(
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
-) -> MaintenanceWindow:
+) -> MaintenanceWindowRead:
     if body.monitor_id is not None:
         monitor = await db.get(Monitor, body.monitor_id)
         if monitor is None or monitor.org_id != org.id:
@@ -59,6 +121,10 @@ async def create_maintenance_window(
         starts_at=body.starts_at,
         ends_at=body.ends_at,
         created_by=user.id,
+        recurrence=body.recurrence,
+        recurrence_interval=body.recurrence_interval,
+        recurrence_days=body.recurrence_days,
+        recurrence_until=body.recurrence_until,
     )
     db.add(window)
     await db.flush()  # assign PK so the audit row can reference it
@@ -69,12 +135,183 @@ async def create_maintenance_window(
         resource_type="maintenance_window",
         resource_id=window.id,
         actor_user_id=actor_id,
-        metadata={"title": window.title, "monitor_id": window.monitor_id},
+        metadata={
+            "title": window.title,
+            "monitor_id": window.monitor_id,
+            "recurrence": window.recurrence,
+        },
         ip_address=ip_addr,
     )
+    # Materialize the next 90 days of occurrences right away so the series
+    # suppresses alerts without waiting for the next worker cycle.
+    await materialize_maintenance_occurrences(db)
     await db.commit()
     await db.refresh(window)
-    return window
+    return _window_read(window, datetime.now(UTC))
+
+
+@router.patch(
+    "/{window_id}",
+    response_model=MaintenanceWindowRead,
+)
+async def patch_maintenance_window(
+    window_id: int,
+    body: MaintenanceWindowPatchRequest,
+    org: Organization = Depends(get_current_org),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> MaintenanceWindowRead:
+    window = await _get_org_window(db, org, window_id)
+    if window.parent_id is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="Edit the series, not an occurrence",
+        )
+    changes = body.model_dump(exclude_unset=True)
+    if not changes:
+        return _window_read(window, datetime.now(UTC))
+
+    # Merge onto the current state and validate the whole rule together.
+    merged = {
+        name: changes.get(name, getattr(window, name))
+        for name in (
+            "title",
+            "monitor_id",
+            "starts_at",
+            "ends_at",
+            "recurrence",
+            "recurrence_interval",
+            "recurrence_days",
+            "recurrence_until",
+        )
+    }
+    starts_at = as_utc(merged["starts_at"])
+    ends_at = as_utc(merged["ends_at"])
+    if ends_at <= starts_at:
+        raise HTTPException(
+            status_code=422, detail="ends_at must be after starts_at"
+        )
+    if ends_at - starts_at > MAX_MAINTENANCE_DURATION:
+        raise HTTPException(
+            status_code=422,
+            detail="maintenance window duration must be 30 days or less",
+        )
+    merged["recurrence_days"] = normalize_days_csv(merged["recurrence_days"])
+    if merged["recurrence"] == "weekly" and not merged["recurrence_days"]:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "weekly recurrence requires at least one valid weekday "
+                "(mon,tue,wed,thu,fri,sat,sun)"
+            ),
+        )
+    if merged["recurrence_until"] is not None:
+        recurrence_until = as_utc(merged["recurrence_until"])
+        if recurrence_until <= starts_at:
+            raise HTTPException(
+                status_code=422,
+                detail="recurrence_until must be after starts_at",
+            )
+        merged["recurrence_until"] = recurrence_until
+    if merged["recurrence"] == "none" and (
+        merged["recurrence_interval"] != 1
+        or merged["recurrence_days"] is not None
+        or merged["recurrence_until"] is not None
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "recurrence fields are only allowed when recurrence is "
+                "daily, weekly or monthly"
+            ),
+        )
+    if merged["monitor_id"] is not None:
+        monitor = await db.get(Monitor, merged["monitor_id"])
+        if monitor is None or monitor.org_id != org.id:
+            raise HTTPException(status_code=404, detail="Monitor not found")
+
+    def _cmp(value):
+        return as_utc(value) if isinstance(value, datetime) else value
+
+    schedule_changed = any(
+        _cmp(merged[name]) != _cmp(getattr(window, name))
+        for name in _SCHEDULE_FIELDS
+    )
+    if schedule_changed:
+        # Drop the not-yet-started occurrences of the old rule; the worker
+        # (and this request) re-materialize them from the new one. Occurrences
+        # that already started stay as historical rows.
+        await db.execute(
+            delete(MaintenanceWindow)
+            .where(
+                MaintenanceWindow.parent_id == window.id,
+                MaintenanceWindow.starts_at > datetime.now(UTC),
+            )
+            # No child rows are loaded in this session, and we commit right
+            # after — skip SQLAlchemy's Python-side criteria evaluation
+            # (it would compare naive SQLite values against the aware cutoff).
+            .execution_options(synchronize_session=False)
+        )
+
+    for name, value in changes.items():
+        setattr(window, name, value)
+    await record_audit(
+        db,
+        org.id,
+        "maintenance_window.update",
+        resource_type="maintenance_window",
+        resource_id=window.id,
+        actor_user_id=actor_id,
+        metadata={"title": window.title, "changes": sorted(changes)},
+        ip_address=ip_addr,
+    )
+    if schedule_changed:
+        await materialize_maintenance_occurrences(db)
+    await db.commit()
+    await db.refresh(window)
+    return _window_read(window, datetime.now(UTC))
+
+
+@router.get("/{window_id}/occurrences", response_model=list[MaintenanceOccurrencePreview])
+async def preview_maintenance_occurrences(
+    window_id: int,
+    until: datetime | None = Query(
+        default=None,
+        description=(
+            "Only return occurrences starting at or before this time "
+            f"(at most {MAX_PREVIEW_DAYS} days ahead)"
+        ),
+    ),
+    limit: int = Query(default=50, ge=1, le=100),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[MaintenanceOccurrencePreview]:
+    window = await _get_org_window(db, org, window_id)
+    if window.recurrence not in RECURRING_RECURRENCES:
+        return []
+    now = datetime.now(UTC)
+    if until is not None:
+        until = as_utc(until)
+        if until > now + timedelta(days=MAX_PREVIEW_DAYS):
+            raise HTTPException(
+                status_code=422,
+                detail=f"until must be at most {MAX_PREVIEW_DAYS} days ahead",
+            )
+    occurrences = expand_occurrences(
+        window.starts_at,
+        window.ends_at,
+        window.recurrence,
+        window.recurrence_interval,
+        window.recurrence_days,
+        window.recurrence_until,
+        until=until,
+        limit=limit,
+    )
+    return [
+        MaintenanceOccurrencePreview(starts_at=start, ends_at=end)
+        for start, end in occurrences
+    ]
 
 
 @router.delete("/{window_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -86,11 +323,12 @@ async def delete_maintenance_window(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    window = await db.get(MaintenanceWindow, window_id)
-    if window is None or window.org_id != org.id:
-        raise HTTPException(
-            status_code=404, detail="Maintenance window not found"
-        )
+    window = await _get_org_window(db, org, window_id)
+    # Delete the whole series: materialized occurrences first (SQLite does
+    # not enforce the FK CASCADE unless the pragma is enabled).
+    await db.execute(
+        delete(MaintenanceWindow).where(MaintenanceWindow.parent_id == window.id)
+    )
     await record_audit(
         db,
         org.id,
@@ -98,7 +336,7 @@ async def delete_maintenance_window(
         resource_type="maintenance_window",
         resource_id=window.id,
         actor_user_id=actor_id,
-        metadata={"title": window.title},
+        metadata={"title": window.title, "series": window.recurrence != "none"},
         ip_address=ip_addr,
     )
     await db.delete(window)

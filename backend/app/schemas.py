@@ -1,10 +1,19 @@
 """Pydantic v2 request/response schemas."""
 import json
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+from app.core.maintenance import normalize_days_csv
 
 ORM = ConfigDict(from_attributes=True)
 
@@ -565,19 +574,86 @@ class PostmortemRead(BaseModel):
     updated_at: datetime
 
 
-# --- Maintenance windows (V3.2) ------------------------------------------------------
+# --- Maintenance windows (V3.2, recurring V13.1) --------------------------------------
+#: Longest a single maintenance window may last.
+MAX_MAINTENANCE_DURATION = timedelta(days=30)
+
+
+def _as_utc_dt(value: datetime) -> datetime:
+    """Treat naive datetimes as UTC so mixed-offset inputs stay comparable."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
 class MaintenanceWindowCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     # None = org-wide window covering every monitor in the organization.
     monitor_id: int | None = None
     starts_at: datetime
     ends_at: datetime
+    # V13.1 recurrence: the template row is occurrence #1; later
+    # occurrences are materialized by the worker/API (see
+    # app.core.maintenance). ``recurrence_days`` is a CSV of lowercase
+    # weekday tokens for weekly rules; ``recurrence_until`` is the
+    # inclusive last occurrence start.
+    recurrence: Literal["none", "daily", "weekly", "monthly"] = "none"
+    recurrence_interval: int = Field(default=1, ge=1, le=12)
+    recurrence_days: str | None = None
+    recurrence_until: datetime | None = None
 
     @model_validator(mode="after")
-    def _check_range(self) -> "MaintenanceWindowCreateRequest":
-        if self.ends_at <= self.starts_at:
+    def _check_rules(self) -> "MaintenanceWindowCreateRequest":
+        starts_at = _as_utc_dt(self.starts_at)
+        ends_at = _as_utc_dt(self.ends_at)
+        if ends_at <= starts_at:
             raise ValueError("ends_at must be after starts_at")
+        if ends_at - starts_at > MAX_MAINTENANCE_DURATION:
+            raise ValueError("maintenance window duration must be 30 days or less")
+        # Store the normalized weekday CSV (lowercase, deduped, Mon-first).
+        self.recurrence_days = normalize_days_csv(self.recurrence_days)
+        if self.recurrence == "weekly" and not self.recurrence_days:
+            raise ValueError(
+                "weekly recurrence requires at least one valid weekday "
+                "(mon,tue,wed,thu,fri,sat,sun)"
+            )
+        if self.recurrence_until is not None:
+            if _as_utc_dt(self.recurrence_until) <= starts_at:
+                raise ValueError("recurrence_until must be after starts_at")
+        if self.recurrence == "none" and (
+            self.recurrence_interval != 1
+            or self.recurrence_days is not None
+            or self.recurrence_until is not None
+        ):
+            raise ValueError(
+                "recurrence fields are only allowed when recurrence is "
+                "daily, weekly or monthly"
+            )
         return self
+
+
+class MaintenanceWindowPatchRequest(BaseModel):
+    """``PATCH /maintenance-windows/{id}`` body — only present fields change.
+
+    Template rows only: patching a materialized occurrence (``parent_id``
+    set) is rejected by the endpoint with 400 — edit the series, not an
+    occurrence. Explicit nulls clear ``recurrence_days`` /
+    ``recurrence_until``; the merged state is validated by the endpoint
+    (weekly needs weekdays, ``recurrence_until`` after ``starts_at``,
+    no recurrence fields on ``none``, duration <= 30 days).
+    """
+
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    monitor_id: int | None = None
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    recurrence: Literal["none", "daily", "weekly", "monthly"] | None = None
+    recurrence_interval: int | None = Field(default=None, ge=1, le=12)
+    recurrence_days: str | None = None
+    recurrence_until: datetime | None = None
+
+    @field_validator("recurrence_days")
+    @classmethod
+    def _normalize_days(cls, value: str | None) -> str | None:
+        return normalize_days_csv(value)
 
 
 class MaintenanceWindowRead(BaseModel):
@@ -590,6 +666,23 @@ class MaintenanceWindowRead(BaseModel):
     ends_at: datetime
     created_by: int | None
     created_at: datetime
+    # V13.1 recurrence rule + series membership. ``next_occurrence_at``
+    # is computed per request (the next time the series actually runs at
+    # or after now — the template's own start when still future, else the
+    # first expanded occurrence); null for one-off windows.
+    recurrence: Literal["none", "daily", "weekly", "monthly"]
+    recurrence_interval: int
+    recurrence_days: str | None
+    recurrence_until: datetime | None
+    parent_id: int | None
+    next_occurrence_at: datetime | None = None
+
+
+class MaintenanceOccurrencePreview(BaseModel):
+    """One computed occurrence from :func:`GET /maintenance-windows/{id}/occurrences`."""
+
+    starts_at: datetime
+    ends_at: datetime
 
 
 # --- Dashboard stats (V3.2) -------------------------------------------------------------
