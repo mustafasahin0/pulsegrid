@@ -717,6 +717,11 @@ class MaintenanceWindow(Base):
     ordinary rows whose ``parent_id`` points back at the template, so the
     suppression query above keeps working unchanged. ``parent_id`` NULL =
     template or one-off.
+
+    V13.2 adds ``is_public`` (surface the window on the public status
+    page, default on) and ``notify_subscribers`` (opt in to email notices
+    24 h / 1 h before the window and at its start, default off). Planned
+    notices live in :class:`MaintenanceNotice`.
     """
 
     __tablename__ = "maintenance_windows"
@@ -757,6 +762,59 @@ class MaintenanceWindow(Base):
         nullable=True,
         index=True,
     )
+    # V13.2: public status page exposure + opt-in subscriber notices.
+    is_public: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    notify_subscribers: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0"
+    )
+
+    # Plain relationship on purpose: no ORM cascade (it would lazy-load in
+    # async context) — Postgres enforces the FK CASCADE, and the API deletes
+    # notice rows explicitly because SQLite tests don't enforce FKs.
+    notices: Mapped[list["MaintenanceNotice"]] = relationship(back_populates="window")
+
+
+class MaintenanceNotice(Base):
+    """Planned subscriber notice for a maintenance window (V13.2).
+
+    One row per ``(window_id, kind)`` — the unique constraint
+    ``uq_maintenance_notice_kind`` is the planner's idempotency guard.
+    ``kind`` is ``reminder_24h`` / ``starting_1h`` / ``started``; the
+    worker plans the rows ahead of the window start and
+    ``send_due_maintenance_notices`` emails the org's active email
+    subscribers when ``scheduled_for`` arrives, moving ``status`` through
+    ``pending`` -> ``sent`` / ``failed`` / ``skipped`` (``sent_at`` and
+    ``error_message`` record the delivery details).
+    """
+
+    __tablename__ = "maintenance_notices"
+    __table_args__ = (
+        UniqueConstraint("window_id", "kind", name="uq_maintenance_notice_kind"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    window_id: Mapped[int] = mapped_column(
+        ForeignKey("maintenance_windows.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20))
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(
+        String(16), default="pending", server_default="pending"
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    window: Mapped["MaintenanceWindow"] = relationship(back_populates="notices")
 
 
 class StatusSubscriber(Base):
