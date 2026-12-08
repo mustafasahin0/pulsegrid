@@ -875,6 +875,9 @@ export default function DashboardPage() {
                       monitor={m}
                       canRestore={me?.role === "owner" || me?.role === "admin"}
                       onRestored={() => void load()}
+                      canManageDependencies={
+                        me?.role === "owner" || me?.role === "admin"
+                      }
                     />
                   ) : null}
                 </li>

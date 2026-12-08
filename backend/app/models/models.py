@@ -232,6 +232,42 @@ class Monitor(Base):
         self.tags_json = json.dumps(list(value))
 
 
+class MonitorDependency(Base):
+    """Directed monitor-to-monitor dependency edge (V12.2).
+
+    ``monitor_id`` depends on ``depends_on_monitor_id`` — e.g. the API
+    gateway depends on the database. When a monitor goes down while any
+    of its upstream dependencies is currently down, the worker opens its
+    incident with ``suppressed_by_dependency`` set (collateral failure:
+    alerts, webhooks and remediation are skipped). Self-dependencies and
+    cycles are prevented at the API layer (same pattern as
+    ``service_dependencies``); deleting either monitor CASCADEs the edge.
+    """
+
+    __tablename__ = "monitor_dependencies"
+    __table_args__ = (
+        UniqueConstraint(
+            "monitor_id",
+            "depends_on_monitor_id",
+            name="uq_monitor_dependencies_pair",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    monitor_id: Mapped[int] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), index=True
+    )
+    depends_on_monitor_id: Mapped[int] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class CheckResult(Base):
     __tablename__ = "check_results"
     __table_args__ = (Index("ix_check_results_monitor_checked", "monitor_id", "checked_at"),)
@@ -331,6 +367,14 @@ class Incident(Base):
     # rows created before V11.2.
     fingerprint: Mapped[str | None] = mapped_column(
         String(64), nullable=True, index=True
+    )
+    # V12.2: TRUE when the worker opened this incident while one of the
+    # monitor's upstream dependencies was already down (collateral
+    # failure). Such incidents stay visible on dashboards but are skipped
+    # by alert/webhook dispatch, subscriber notifications, and V12.1
+    # remediation actions. NULL/False otherwise (incl. pre-V12.2 rows).
+    suppressed_by_dependency: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True
     )
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { Loader2, RotateCcw } from "lucide-react";
+import { Loader2, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import { LatencyChart, type LatencyPoint } from "@/components/latency-chart";
 import { StatusBadge } from "@/components/badges";
@@ -9,6 +9,8 @@ import { api, errorMessage } from "@/lib/api";
 import type {
   CheckResult,
   Monitor,
+  MonitorDependencyEdge,
+  MonitorDependencyList,
   MonitorMetrics,
   MonitorRevision,
   RevisionDiff,
@@ -72,19 +74,23 @@ export function MonitorDetail({
   monitor,
   canRestore = false,
   onRestored,
+  canManageDependencies = false,
 }: {
   monitor: Monitor;
   /** V11.1: owners/admins may restore a revision (the server enforces this too). */
   canRestore?: boolean;
   /** V11.1: called with the updated monitor after a successful restore. */
   onRestored?: (monitor: Monitor) => void;
+  /** V12.2: owners/admins may add/remove dependency edges (the server enforces this too). */
+  canManageDependencies?: boolean;
 }) {
   const [history, setHistory] = useState<CheckResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // V4.3: p50/p95/p99 latency metrics (best-effort — never blanks the view).
   const [metrics, setMetrics] = useState<MonitorMetrics | null>(null);
   // V11.1: "checks" = the original detail view, "history" = config revisions.
-  const [tab, setTab] = useState<"checks" | "history">("checks");
+  // V12.2: "dependencies" = upstream/downstream dependency edges.
+  const [tab, setTab] = useState<"checks" | "history" | "dependencies">("checks");
 
   useEffect(() => {
     let cancelled = false;
@@ -144,6 +150,12 @@ export function MonitorDetail({
           onClick={() => setTab("history")}
         >
           History
+        </TabButton>
+        <TabButton
+          active={tab === "dependencies"}
+          onClick={() => setTab("dependencies")}
+        >
+          Dependencies
         </TabButton>
       </div>
 
@@ -328,12 +340,14 @@ export function MonitorDetail({
             </div>
           </div>
         </>
-      ) : (
+      ) : tab === "history" ? (
         <RevisionHistory
           monitorId={monitor.id}
           canRestore={canRestore}
           onRestored={onRestored}
         />
+      ) : (
+        <DependenciesPanel monitor={monitor} canManage={canManageDependencies} />
       )}
     </div>
   );
@@ -564,6 +578,221 @@ function RevisionHistory({
             </div>
           )
         ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** V12.2: monitor dependencies — upstream ("depends on") and downstream
+ *  ("used by") edges, plus the cascade-suppression explainer. Mounted
+ *  only while the tab is open, so the fetch is lazy. Edge creation and
+ *  removal are owner/admin-only (the server enforces this too); the
+ *  server rejects self-dependencies, duplicates and cycles. */
+function DependenciesPanel({
+  monitor,
+  canManage,
+}: {
+  monitor: Monitor;
+  canManage: boolean;
+}) {
+  const [deps, setDeps] = useState<MonitorDependencyList | null>(null);
+  const [monitors, setMonitors] = useState<Monitor[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [pickId, setPickId] = useState<number | "">("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      api.listMonitorDependencies(monitor.id),
+      api.listMonitors(),
+    ])
+      .then(([d, ms]) => {
+        if (cancelled) return;
+        setDeps(d);
+        setMonitors(ms);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [monitor.id]);
+
+  async function refresh() {
+    setDeps(await api.listMonitorDependencies(monitor.id));
+  }
+
+  async function add() {
+    if (pickId === "") return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createMonitorDependency(monitor.id, {
+        depends_on_monitor_id: pickId,
+      });
+      setPickId("");
+      await refresh();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(edge: MonitorDependencyEdge) {
+    if (
+      !window.confirm(
+        `Remove dependency: ${edge.monitor_name} → ${edge.depends_on_monitor_name}?`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteMonitorDependency(edge.monitor_id, edge.depends_on_monitor_id);
+      await refresh();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (error && !deps) {
+    return <p className="text-sm text-rose-400">{error}</p>;
+  }
+  if (!deps) {
+    return (
+      <div className="flex items-center gap-2 text-sm text-zinc-500">
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading dependencies…
+      </div>
+    );
+  }
+
+  // Candidates for the add form: not this monitor, not already an upstream.
+  // Transitive cycles are filtered by the server (422 with a clear message).
+  const candidates = monitors.filter(
+    (m) =>
+      m.id !== monitor.id &&
+      !deps.depends_on.some((e) => e.depends_on_monitor_id === m.id)
+  );
+
+  const removeButton = (edge: MonitorDependencyEdge) =>
+    canManage ? (
+      <button
+        type="button"
+        onClick={() => void remove(edge)}
+        disabled={busy}
+        className="ml-auto inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-2 py-1 text-zinc-400 transition hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-50"
+        title="Remove this dependency edge"
+      >
+        <Trash2 className="h-3 w-3" />
+        Remove
+      </button>
+    ) : null;
+
+  return (
+    <div className="space-y-5">
+      <p className="text-xs leading-relaxed text-zinc-500">
+        When a monitor goes down while one of its{" "}
+        <span className="text-zinc-300">upstream dependencies</span> is already
+        down, its incident is marked{" "}
+        <span className="font-semibold text-violet-400">Suppressed</span>:
+        alerts, outbound webhooks and remediation actions are skipped because
+        the failure is collateral. The incident still appears on dashboards.
+      </p>
+      {error ? <p className="text-sm text-rose-400">{error}</p> : null}
+
+      <div>
+        <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
+          Depends on ({deps.depends_on.length})
+        </h4>
+        {deps.depends_on.length === 0 ? (
+          <p className="text-xs text-zinc-600">
+            None — this monitor stands on its own.
+          </p>
+        ) : (
+          <ul className="space-y-1.5">
+            {deps.depends_on.map((edge) => (
+              <li
+                key={edge.id}
+                className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs"
+              >
+                <StatusBadge status={edge.depends_on_monitor_status} />
+                <span className="font-medium text-zinc-200">
+                  {edge.depends_on_monitor_name}
+                </span>
+                <span className="text-zinc-600">
+                  down ⇒ this incident suppressed
+                </span>
+                {removeButton(edge)}
+              </li>
+            ))}
+          </ul>
+        )}
+        {canManage ? (
+          <div className="mt-2 flex items-center gap-2">
+            <select
+              value={pickId}
+              onChange={(e) =>
+                setPickId(e.target.value === "" ? "" : Number(e.target.value))
+              }
+              className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
+            >
+              <option value="">Add dependency…</option>
+              {candidates.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => void add()}
+              disabled={busy || pickId === ""}
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 px-2 py-1 text-xs text-sky-400 transition hover:bg-sky-500/10 disabled:opacity-50"
+            >
+              {busy ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Plus className="h-3 w-3" />
+              )}
+              Add
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      <div>
+        <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
+          Used by ({deps.used_by.length})
+        </h4>
+        {deps.used_by.length === 0 ? (
+          <p className="text-xs text-zinc-600">
+            No monitor depends on this one.
+          </p>
+        ) : (
+          <ul className="space-y-1.5">
+            {deps.used_by.map((edge) => (
+              <li
+                key={edge.id}
+                className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs"
+              >
+                <span className="font-medium text-zinc-200">
+                  {edge.monitor_name}
+                </span>
+                <span className="text-zinc-600">
+                  depends on this monitor — its incidents suppress when this
+                  one is down
+                </span>
+                {removeButton(edge)}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );

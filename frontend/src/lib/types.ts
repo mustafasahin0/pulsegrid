@@ -142,6 +142,10 @@ export interface Incident {
   acknowledged_by: number | null;
   /** V11.2: recurrence fingerprint — null on incidents created before then. */
   fingerprint?: string | null;
+  /** V12.2: true when the monitor went down while an upstream dependency
+   *  was already down — alerts, webhooks and remediation were skipped.
+   *  Null on incidents created before V12.2. */
+  suppressed_by_dependency?: boolean | null;
   created_at: string;
 }
 
@@ -1721,4 +1725,52 @@ export interface RevisionDiff {
   from_revision_id: number;
   to_revision_id: number;
   changes: RevisionDiffChange[];
+}
+
+// --- V12.2: monitor dependencies & cascade suppression ---------------------------
+
+/** One directed dependency edge, enriched with both monitors' names and
+ *  the depended-on monitor's current status. */
+export interface MonitorDependencyEdge {
+  id: number;
+  monitor_id: number;
+  monitor_name: string;
+  depends_on_monitor_id: number;
+  depends_on_monitor_name: string;
+  /** The depended-on monitor's last_status ("up" | "down" | "degraded" | null). */
+  depends_on_monitor_status: string | null;
+  created_at: string;
+}
+
+/** GET /monitors/{id}/dependencies — both directions for one monitor. */
+export interface MonitorDependencyList {
+  /** Upstream: monitors this one depends on. */
+  depends_on: MonitorDependencyEdge[];
+  /** Downstream: monitors that depend on this one. */
+  used_by: MonitorDependencyEdge[];
+}
+
+/** POST /monitors/{id}/dependencies body. */
+export interface MonitorDependencyCreate {
+  depends_on_monitor_id: number;
+}
+
+/** A node in the org dependency graph (only monitors with ≥1 edge). */
+export interface MonitorDependencyGraphNode {
+  id: number;
+  name: string;
+  last_status: string | null;
+  is_active: boolean;
+}
+
+/** A raw directed edge: ``monitor_id`` depends on ``depends_on_monitor_id``. */
+export interface MonitorDependencyGraphEdge {
+  monitor_id: number;
+  depends_on_monitor_id: number;
+}
+
+/** GET /monitor-dependencies/graph — nodes + edges for the whole org. */
+export interface MonitorDependencyGraph {
+  nodes: MonitorDependencyGraphNode[];
+  edges: MonitorDependencyGraphEdge[];
 }

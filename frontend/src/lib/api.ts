@@ -64,6 +64,10 @@ import type {
   Monitor,
   MonitorBulkAction,
   MonitorBulkResult,
+  MonitorDependencyCreate,
+  MonitorDependencyEdge,
+  MonitorDependencyGraph,
+  MonitorDependencyList,
   MonitorGroup,
   MonitorMetrics,
   MonitorRevision,
@@ -333,6 +337,27 @@ export const api = {
     request<Monitor>(`/monitors/${id}/revisions/${revisionId}/restore`, {
       method: "POST",
     }),
+
+  // Monitor dependencies (V12.2)
+  /** V12.2: upstream (depends_on) + downstream (used_by) edges for a monitor. */
+  listMonitorDependencies: (id: number) =>
+    request<MonitorDependencyList>(`/monitors/${id}/dependencies`),
+  /** V12.2: record that ``id`` depends on ``dependsOnMonitorId``.
+   *  422 on self-dependency or cycle, 409 on duplicate, 404 on foreign monitor. */
+  createMonitorDependency: (id: number, payload: MonitorDependencyCreate) =>
+    request<MonitorDependencyEdge>(`/monitors/${id}/dependencies`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  /** V12.2: remove one edge (204; 404 when the edge doesn't exist). */
+  deleteMonitorDependency: (id: number, dependsOnMonitorId: number) =>
+    request<void>(
+      `/monitors/${id}/dependencies?depends_on_monitor_id=${dependsOnMonitorId}`,
+      { method: "DELETE" }
+    ),
+  /** V12.2: org-wide dependency graph — monitors involved in ≥1 edge + edges. */
+  getMonitorDependencyGraph: () =>
+    request<MonitorDependencyGraph>("/monitor-dependencies/graph"),
 
   // Monitor groups (V6.2)
   listMonitorGroups: () => request<MonitorGroup[]>("/monitor-groups"),
