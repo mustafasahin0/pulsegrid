@@ -3,6 +3,7 @@
 Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & Incident Management** platform — monitors, SLOs, on-call, incident response, public status pages and executive reporting in a single Docker Compose stack.
 
 [![CI](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml/badge.svg)](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml)
+[![Release: V12.4](https://img.shields.io/badge/release-V12.4-emerald)](#release-history)
 
 ## Features
 
@@ -40,11 +41,22 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 - **On-call schedules** with rotation overrides and **escalation policies**
 - **Deployment & release tracking** with incident correlation, and **chaos /
   GameDay drills** for planned resilience exercises
+- **Auto-remediation actions** — webhook calls fired automatically when an
+  incident opens: org-wide or per-monitor, with cooldowns, body templates,
+  test fire & a run log
+- **Monitor dependencies & cascade suppression** — when an upstream dependency
+  is already down, the downstream incident opens suppressed and skips alerts,
+  webhooks, subscriber notifications & remediation
+- **Action items** — structured incident follow-up tracker with owners,
+  priorities, due dates, overdue detection and incident/postmortem links
 
 **SLOs & reporting**
 
 - **SLOs with error budgets** and burn-rate alerts
 - SLA policies with **CSV/JSON report export**
+- **Weekly reliability scorecards** — 0–100 letter-graded scores per monitor
+  group (uptime, error budget, MTTR, incident volume) with trend sparklines
+  and CSV export
 - **Scheduled reports** / executive digests
 - **Downtime cost & business impact calculator** — per-service cost profiles,
   severity breakdown and SLA penalties
@@ -117,7 +129,7 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 Frontend: the status **history page** lives at `/status/{slug}/history`
 (linked from the status page header).
 
-## New in V12 — Auto-remediation
+## New in V12.1 — Auto-remediation actions
 
 When an incident opens, the worker fires any matching **enabled remediation
 actions**: org-wide or scoped to a single monitor, with per-action cooldowns,
@@ -348,7 +360,8 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V12.4**.
+Current release: **V12.4** — database schema at Alembic head `0041`, backend
+test suite at 427 passing tests.
 
 | Series | Highlights |
 |---|---|
