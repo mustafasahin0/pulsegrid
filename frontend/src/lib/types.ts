@@ -1774,3 +1774,46 @@ export interface MonitorDependencyGraph {
   nodes: MonitorDependencyGraphNode[];
   edges: MonitorDependencyGraphEdge[];
 }
+
+// --- V12.3: reliability scorecards -------------------------------------------------
+
+/** One 7-day bucket inside a scorecard. A week with no checks and no
+ *  incidents is "no data": every computed field is null (counts stay 0). */
+export interface ScorecardWeek {
+  week_start: string;
+  week_end: string;
+  score: number | null;
+  grade: string | null;
+  uptime_pct: number | null;
+  checks_total: number;
+  checks_down: number;
+  incident_count: number;
+  mttr_minutes: number | null;
+  error_budget_remaining_pct: number | null;
+}
+
+/** Weekly scorecard for one monitor group — or the synthetic "Ungrouped"
+ *  row (group_id null, color null) for monitors without a group. */
+export interface ServiceScorecard {
+  group_id: number | null;
+  name: string;
+  color: string | null;
+  monitor_count: number;
+  /** Trailing N weeks, oldest -> newest. */
+  weeks: ScorecardWeek[];
+  current_score: number | null;
+  current_grade: string | null;
+  /** current - previous week; null when either is missing. */
+  trend_delta: number | null;
+}
+
+/** GET /scorecards — per-service weekly scores. ``weights`` echoes the
+ *  component weighting (uptime 40, error_budget 25, mttr 20,
+ *  incident_count 15) so the UI never hardcodes the formula. */
+export interface ScorecardReport {
+  weeks: number;
+  window_start: string;
+  generated_at: string;
+  weights: Record<string, number>;
+  scorecards: ServiceScorecard[];
+}

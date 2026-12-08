@@ -35,6 +35,7 @@ from app.api.v1 import (
     routing_rules,
     runbooks,
     scheduled_reports,
+    scorecards,
     search,
     services,
     silences,
@@ -84,6 +85,7 @@ api_router.include_router(status_subscribers.public_router)
 api_router.include_router(audit.router)
 api_router.include_router(reports.router)
 api_router.include_router(scheduled_reports.router)
+api_router.include_router(scorecards.router)
 api_router.include_router(anomalies.router)
 api_router.include_router(external_dependencies.router)
 api_router.include_router(inbound.router)

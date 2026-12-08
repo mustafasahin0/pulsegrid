@@ -162,6 +162,36 @@ actions (restarts, rollbacks) risk acting on the wrong target.
 Frontend: a **Dependencies** tab on the monitor detail panel (list, add,
 remove edges) and a **Suppressed** badge on the incidents list & detail.
 
+## New in V12.3 — Reliability scorecards
+
+Every monitor group (and an **Ungrouped** catch-all row for loose monitors)
+gets a weekly **reliability scorecard**: a 0–100 score per 7-day bucket
+with a letter grade and a trend delta vs the previous week. The score is a
+weighted mean of four components, and components with no data that week
+are dropped — the remaining weights renormalize, so the score always
+reflects what the week actually observed:
+
+| Component | Weight | Definition |
+|---|---|---|
+| Uptime | 40% | % of good checks (`up` + `degraded` count as good — the V3.4 convention) |
+| Error budget | 25% | Mean remaining weekly error budget % across the group's SLO-covered monitors (strictest target per monitor) |
+| MTTR | 20% | Linear 100 → 0 over the mean resolution time of incidents resolved that week, hitting 0 at 4 h |
+| Incidents | 15% | 100 − 25 per incident that started that week (floor 0) |
+
+Grades: **A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, else F** (evaluated on the
+rounded score). V12.2 suppressed (cascade) incidents never count against a
+downstream service. A week with no checks and no incidents scores nothing
+(shown as a gap, not a zero).
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/v1/scorecards?weeks=8` | Per-group weekly scores, grades & trend (weeks bounded 1–26, default 8; any member can read) |
+| `GET /api/v1/scorecards/export.csv?weeks=8` | The same data as a flat CSV (meta rows include the component weights) |
+
+Frontend: the **Scorecards** page lives at `/dashboard/scorecards` —
+grade table with per-row trend sparklines, 4/8/12/26-week selector,
+current-week uptime/incidents/MTTR columns and a CSV export button.
+
 ## Architecture
 
 ```
@@ -290,7 +320,7 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V12.2**.
+Current release: **V12.3**.
 
 | Series | Highlights |
 |---|---|
@@ -304,4 +334,4 @@ Current release: **V12.2**.
 | **V9** | Deployment tracking & incident correlation, certificate inventory, routing rules & simulator, quotas & usage metering |
 | **V10** | Chaos/GameDay drills, config-as-code, downtime cost calculator, unified global search & saved queries |
 | **V11** | Monitor configuration revisions (history, diff & restore), incident recurrence (fingerprints, clusters & similarity), team health / alert-fatigue analytics, public status history & uptime calendar |
-| **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log. Monitor dependencies & cascade suppression: dependency graph, suppressed incidents skip alerts/webhooks/remediation |
+| **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log. Monitor dependencies & cascade suppression: dependency graph, suppressed incidents skip alerts/webhooks/remediation. Reliability scorecards: weekly 0–100 grades per monitor group from uptime, error budget, MTTR & incident volume, with trend sparklines & CSV export |

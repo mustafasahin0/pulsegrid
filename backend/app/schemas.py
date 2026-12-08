@@ -3278,3 +3278,59 @@ class MonitorDependencyGraph(BaseModel):
 
     nodes: list[MonitorDependencyGraphNode]
     edges: list[MonitorDependencyEdge]
+
+
+# --- Reliability scorecards (V12.3) -------------------------------------------------
+class ScorecardWeekRead(BaseModel):
+    """One 7-day bucket inside a scorecard (oldest -> newest order).
+
+    A week with no checks and no incidents is "no data": every computed
+    field is None while the counts stay at 0, so the weeks array always
+    has exactly ``weeks`` entries and the sparkline can show the gap.
+    """
+
+    week_start: datetime
+    week_end: datetime
+    score: float | None
+    grade: str | None
+    uptime_pct: float | None
+    checks_total: int
+    checks_down: int
+    incident_count: int
+    mttr_minutes: float | None
+    error_budget_remaining_pct: float | None
+
+
+class ServiceScorecardRead(BaseModel):
+    """Weekly scorecard for one monitor group (or the Ungrouped bucket).
+
+    ``group_id`` is None for the synthetic Ungrouped row; ``color`` is the
+    group's display color (None for Ungrouped). ``current_*`` mirror the
+    newest week; ``trend_delta`` is current - previous week (None when
+    either is missing, e.g. weeks=1 or a no-data previous week).
+    """
+
+    group_id: int | None
+    name: str
+    color: str | None
+    monitor_count: int
+    weeks: list[ScorecardWeekRead]
+    current_score: float | None
+    current_grade: str | None
+    trend_delta: float | None
+
+
+class ScorecardReport(BaseModel):
+    """``GET /scorecards`` — per-service weekly scores for an org.
+
+    ``weights`` echoes the component weighting (uptime 40, error budget 25,
+    MTTR 20, incident count 15) so clients can display the formula without
+    hardcoding it. ``scorecards`` is ordered by group name, Ungrouped last;
+    groups without monitors are omitted entirely.
+    """
+
+    weeks: int
+    window_start: datetime
+    generated_at: datetime
+    weights: dict[str, int]
+    scorecards: list[ServiceScorecardRead]
