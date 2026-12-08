@@ -6,6 +6,9 @@
  * automatically as Bearer tokens.
  */
 import type {
+  ActionItem,
+  ActionItemCreatePayload,
+  ActionItemSummary,
   AlertChannel,
   AlertChannelType,
   AlertFatigueReport,
@@ -632,6 +635,41 @@ export const api = {
     anchor.remove();
     URL.revokeObjectURL(url);
   },
+
+  // Action items (V12.4)
+  listActionItems: (params?: {
+    status?: string;
+    owner?: number;
+    overdue?: boolean;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.status) query.set("status", params.status);
+    if (params?.owner !== undefined) query.set("owner", String(params.owner));
+    if (params?.overdue !== undefined) {
+      query.set("overdue", String(params.overdue));
+    }
+    const qs = query.toString();
+    return request<ActionItem[]>(`/action-items${qs ? `?${qs}` : ""}`);
+  },
+  getActionItemSummary: () =>
+    request<ActionItemSummary>("/action-items/summary"),
+  createActionItem: (payload: ActionItemCreatePayload) =>
+    request<ActionItem>("/action-items", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchActionItem: (
+    id: number,
+    payload: Partial<ActionItemCreatePayload>
+  ) =>
+    request<ActionItem>(`/action-items/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteActionItem: (id: number) =>
+    request<void>(`/action-items/${id}`, { method: "DELETE" }),
+  listIncidentActionItems: (incidentId: number) =>
+    request<ActionItem[]>(`/incidents/${incidentId}/action-items`),
 
   // Maintenance windows (V3.2)
   listMaintenanceWindows: () =>

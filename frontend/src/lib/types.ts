@@ -247,7 +247,10 @@ export interface IncidentUpdate {
 }
 
 // --- Postmortems (V4.4) -------------------------------------------------------------
-export interface ActionItem {
+/** Legacy free-form action item stored as JSON inside a postmortem.
+ *  The structured, queryable action items live in the V12.4 section
+ *  below under the name ``ActionItem``. */
+export interface PostmortemActionItem {
   title: string;
   owner: string | null;
   done: boolean;
@@ -260,7 +263,7 @@ export interface Postmortem {
   summary: string | null;
   root_cause: string | null;
   impact: string | null;
-  action_items: ActionItem[];
+  action_items: PostmortemActionItem[];
   is_public: boolean;
   /** Stamped the first time is_public flips to true; null while internal. */
   published_at: string | null;
@@ -629,7 +632,7 @@ export interface StatusPostmortem {
   summary: string | null;
   root_cause: string | null;
   impact: string | null;
-  action_items: ActionItem[];
+  action_items: PostmortemActionItem[];
   published_at: string | null;
 }
 
@@ -1816,4 +1819,43 @@ export interface ScorecardReport {
   generated_at: string;
   weights: Record<string, number>;
   scorecards: ServiceScorecard[];
+}
+
+// --- V12.4: structured action items ------------------------------------------------
+
+export interface ActionItem {
+  id: number;
+  org_id: number;
+  incident_id: number | null;
+  postmortem_id: number | null;
+  owner_user_id: number | null;
+  /** Resolved server-side (full name, else email); null when unassigned. */
+  owner_name: string | null;
+  title: string;
+  description: string | null;
+  priority: "low" | "medium" | "high";
+  status: "open" | "in_progress" | "done";
+  /** Calendar date (YYYY-MM-DD); null when unset. */
+  due_date: string | null;
+  created_at: string;
+  /** Stamped when status becomes done; null while open/in_progress. */
+  completed_at: string | null;
+}
+
+export interface ActionItemSummary {
+  open: number;
+  in_progress: number;
+  done: number;
+  overdue: number;
+}
+
+export interface ActionItemCreatePayload {
+  title: string;
+  description?: string | null;
+  incident_id?: number | null;
+  postmortem_id?: number | null;
+  owner_user_id?: number | null;
+  priority?: "low" | "medium" | "high";
+  status?: "open" | "in_progress" | "done";
+  due_date?: string | null;
 }

@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 
+import { ActionItemsPanel } from "@/components/action-items-panel";
 import {
   IncidentStatusBadge,
   SeverityBadge,
@@ -34,7 +35,6 @@ import {
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
 import type {
-  ActionItem,
   Heartbeat,
   Incident,
   IncidentRole,
@@ -46,6 +46,7 @@ import type {
   Monitor,
   OrgMember,
   Postmortem,
+  PostmortemActionItem,
   Runbook,
   RunbookRunStatus,
   SimilarIncident,
@@ -154,7 +155,7 @@ export default function IncidentsPage() {
     summary: "",
     root_cause: "",
     impact: "",
-    action_items: [] as ActionItem[],
+    action_items: [] as PostmortemActionItem[],
     is_public: false,
   });
 
@@ -815,6 +816,14 @@ export default function IncidentsPage() {
                   )}
                 </div>
 
+                {/* V12.4: structured action items linked to this incident. */}
+                <div>
+                  <ActionItemsPanel
+                    incidentId={selected.id}
+                    canWrite={isWriter}
+                  />
+                </div>
+
                 {/* Incident roles (V7.3) — who is running the response. */}
                 <div>
                   <div className="mb-3 flex items-center justify-between">
@@ -1285,6 +1294,10 @@ export default function IncidentsPage() {
                 </button>
               </div>
             </div>
+
+            {/* V12.4: structured action items — the postmortem is 1:1 with
+                its incident, so this panel keys off the incident id. */}
+            <ActionItemsPanel incidentId={selected.id} canWrite={isWriter} />
 
             {/* Public toggle — first flip to public stamps published_at. */}
             <button

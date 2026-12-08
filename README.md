@@ -192,6 +192,34 @@ Frontend: the **Scorecards** page lives at `/dashboard/scorecards` —
 grade table with per-row trend sparklines, 4/8/12/26-week selector,
 current-week uptime/incidents/MTTR columns and a CSV export button.
 
+## New in V12.4 — Action items
+
+Structured follow-up tracker: turn incident & postmortem lessons into
+assignable, trackable items. Each item has a **priority** (low/medium/high),
+a **status** (open → in_progress → done), an optional **owner** (any org
+member) and an optional calendar **due date**; items can link to an incident
+and/or a postmortem. The links are `SET NULL` on delete — follow-ups survive
+the source going away. `completed_at` is API-managed: stamped when an item
+transitions to done, cleared when it is reopened. **Overdue** = due date
+strictly before today and status not done (due today is not overdue).
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/v1/action-items` | List with filters: `status`, `owner` (user id), `overdue` (true/false) |
+| `POST /api/v1/action-items` | Create — validates linked incident/postmortem/owner belong to the org (foreign or missing → 404) |
+| `GET /api/v1/action-items/{id}` | Single item |
+| `PATCH /api/v1/action-items/{id}` | Partial update; explicit nulls clear the incident/postmortem/owner/due-date fields |
+| `DELETE /api/v1/action-items/{id}` | Delete |
+| `GET /api/v1/action-items/summary` | open / in_progress / done / overdue counts for the org |
+| `GET /api/v1/incidents/{id}/action-items` | Items linked to one incident |
+
+RBAC matches incidents: any member can read, owner/admin can mutate.
+
+Frontend: a new **Action Items** page at `/dashboard/action-items` — summary
+tiles, status/owner/overdue filters, a table with inline status cycling and
+a create/edit modal — plus an action-items panel on the incident detail view
+and inside the postmortem editor.
+
 ## Architecture
 
 ```
@@ -320,7 +348,7 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V12.3**.
+Current release: **V12.4**.
 
 | Series | Highlights |
 |---|---|
@@ -334,4 +362,4 @@ Current release: **V12.3**.
 | **V9** | Deployment tracking & incident correlation, certificate inventory, routing rules & simulator, quotas & usage metering |
 | **V10** | Chaos/GameDay drills, config-as-code, downtime cost calculator, unified global search & saved queries |
 | **V11** | Monitor configuration revisions (history, diff & restore), incident recurrence (fingerprints, clusters & similarity), team health / alert-fatigue analytics, public status history & uptime calendar |
-| **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log. Monitor dependencies & cascade suppression: dependency graph, suppressed incidents skip alerts/webhooks/remediation. Reliability scorecards: weekly 0–100 grades per monitor group from uptime, error budget, MTTR & incident volume, with trend sparklines & CSV export |
+| **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log. Monitor dependencies & cascade suppression: dependency graph, suppressed incidents skip alerts/webhooks/remediation. Reliability scorecards: weekly 0–100 grades per monitor group from uptime, error budget, MTTR & incident volume, with trend sparklines & CSV export. Action items: structured follow-up tracker with owners, priorities, due dates & overdue detection, linked to incidents/postmortems, with a dedicated page and incident-detail panel |
