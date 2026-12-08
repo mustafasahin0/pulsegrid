@@ -36,3 +36,8 @@ The CI `docker` job runs `docker compose config --quiet` and `docker compose bui
 ## Stack
 
 Monorepo: `backend/` (FastAPI, SQLAlchemy async, Alembic, check worker), `frontend/` (Next.js + Tailwind), `nginx/` (reverse proxy), `docker-compose.yml` (db, redis, backend, worker, frontend, nginx).
+
+## Orchestration skills
+
+- Use `hc-local-llm-orchestrator` for greenfield app builds and projects started from scratch.
+- Use `hc-pr-milestone-orchestrator` for existing protected-`main` repositories. Work must remain PR-gated, follow this file's quality gates, merge one milestone at a time, and sync `main` before starting the next milestone.
