@@ -1,7 +1,7 @@
 """Pydantic v2 request/response schemas."""
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
@@ -3334,3 +3334,84 @@ class ScorecardReport(BaseModel):
     generated_at: datetime
     weights: dict[str, int]
     scorecards: list[ServiceScorecardRead]
+
+
+# --- Structured action items (V12.4) ------------------------------------------------
+
+
+class ActionItemCreateRequest(BaseModel):
+    """``POST /action-items`` body.
+
+    ``incident_id`` / ``postmortem_id`` must reference rows in the
+    caller's org (404 otherwise) and ``owner_user_id`` must be an org
+    member. A body arriving with ``status="done"`` is stamped
+    ``completed_at`` immediately — the column is never accepted from
+    the client.
+    """
+
+    title: str = Field(min_length=1, max_length=255)
+    description: str | None = None
+    incident_id: int | None = None
+    postmortem_id: int | None = None
+    owner_user_id: int | None = None
+    priority: Literal["low", "medium", "high"] = "medium"
+    status: Literal["open", "in_progress", "done"] = "open"
+    due_date: date | None = None
+
+
+class ActionItemPatchRequest(BaseModel):
+    """``PATCH /action-items/{id}`` body — only the fields present change.
+
+    Moving ``status`` to ``done`` stamps ``completed_at``; moving away
+    from ``done`` clears it. Explicit nulls clear the optional links,
+    owner and due date.
+    """
+
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    incident_id: int | None = None
+    postmortem_id: int | None = None
+    owner_user_id: int | None = None
+    priority: Literal["low", "medium", "high"] | None = None
+    status: Literal["open", "in_progress", "done"] | None = None
+    due_date: date | None = None
+
+
+class ActionItemRead(BaseModel):
+    """One structured action item.
+
+    ``owner_name`` is resolved server-side (full name, falling back to
+    email) so list views render without a second fetch; null when the
+    item is unassigned or the user row is gone.
+    """
+
+    model_config = ORM
+
+    id: int
+    org_id: int
+    incident_id: int | None
+    postmortem_id: int | None
+    owner_user_id: int | None
+    owner_name: str | None
+    title: str
+    description: str | None
+    priority: str
+    status: str
+    due_date: date | None
+    created_at: datetime
+    completed_at: datetime | None
+
+
+class ActionItemSummary(BaseModel):
+    """``GET /action-items/summary`` — org-wide counters.
+
+    ``overdue`` counts items whose ``due_date`` is before today and
+    whose status is not ``done``; buckets are not mutually exclusive
+    (an open item past its due date counts in both ``open`` and
+    ``overdue``), but done items are never overdue.
+    """
+
+    open: int
+    in_progress: int
+    done: int
+    overdue: int

@@ -2,6 +2,7 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    action_items,
     alert_channels,
     analytics,
     anomalies,
@@ -61,6 +62,8 @@ api_router.include_router(incidents.router)
 api_router.include_router(incident_recurrence.similar_router)
 api_router.include_router(incident_recurrence.router)
 api_router.include_router(incident_roles.router)
+api_router.include_router(action_items.router)
+api_router.include_router(action_items.incident_router)
 api_router.include_router(runbooks.router)
 api_router.include_router(runbooks.incident_router)
 api_router.include_router(services.router)

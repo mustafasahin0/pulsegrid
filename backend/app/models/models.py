@@ -5,11 +5,12 @@ status) are stored as short strings for portability between PostgreSQL and
 SQLite (tests); allowed values are validated in the Pydantic schemas.
 """
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -2285,4 +2286,53 @@ class RemediationRun(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+
+
+# --- V12.4: structured action items ------------------------------------------------
+
+
+class ActionItem(Base):
+    """Follow-up task tracked per organization (V12.4).
+
+    Optionally linked to an incident and/or a postmortem and assignable
+    to an org member. All three links are SET NULL at the DB level so an
+    item survives the deletion of its source rows (or of the assignee);
+    ``org_id`` CASCADEs. The API stamps ``completed_at`` when ``status``
+    flips to ``done`` and clears it when an item is reopened — the column
+    is never set from a request body. ``due_date`` is a calendar date
+    (no time component); an item is overdue when its due date is before
+    today and its status is not ``done``.
+    """
+
+    __tablename__ = "action_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    # NULL for standalone items and for incidents deleted since.
+    incident_id: Mapped[int | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    postmortem_id: Mapped[int | None] = mapped_column(
+        ForeignKey("postmortems.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(255))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    owner_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    priority: Mapped[str] = mapped_column(
+        String(20), default="medium", server_default="medium"
+    )  # low | medium | high
+    status: Mapped[str] = mapped_column(
+        String(20), default="open", server_default="open"
+    )  # open | in_progress | done
+    due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )

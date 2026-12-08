@@ -1,6 +1,7 @@
 """ORM model registry — importing this package registers all tables."""
 from app.models.base import Base
 from app.models.models import (
+    ActionItem,
     AlertChannel,
     AlertSilence,
     AnomalyEvent,
@@ -61,6 +62,7 @@ from app.models.models import (
 )
 
 __all__ = [
+    "ActionItem",
     "AlertChannel",
     "AlertSilence",
     "AnomalyEvent",

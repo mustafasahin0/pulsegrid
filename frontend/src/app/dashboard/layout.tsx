@@ -21,6 +21,7 @@ import {
   LayoutDashboard,
   LayoutGrid,
   ListChecks,
+  ListTodo,
   Loader2,
   LogOut,
   Network,
@@ -51,6 +52,7 @@ import type { MeResponse } from "@/lib/types";
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/dashboard/incidents", label: "Incidents", icon: AlertTriangle },
+  { href: "/dashboard/action-items", label: "Action Items", icon: ListTodo },
   { href: "/dashboard/recurring-incidents", label: "Recurring", icon: Repeat },
   { href: "/dashboard/sla", label: "SLA", icon: Gauge },
   { href: "/dashboard/scorecards", label: "Scorecards", icon: Award },
