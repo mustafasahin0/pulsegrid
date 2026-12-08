@@ -64,3 +64,16 @@ export function IncidentStatusBadge({ status }: { status: IncidentStatus }) {
     </span>
   );
 }
+
+/** V12.2: marks an incident opened while an upstream dependency was down —
+ *  alerts, webhooks and remediation were skipped for it (collateral failure). */
+export function SuppressedBadge() {
+  return (
+    <span
+      title="Opened while an upstream dependency was down — alerts, webhooks and remediation were skipped (cascade suppression)."
+      className="inline-flex items-center rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-violet-400"
+    >
+      Suppressed
+    </span>
+  );
+}

@@ -486,6 +486,10 @@ class IncidentRead(BaseModel):
     acknowledged_by: int | None = None
     # V11.2: recurrence fingerprint — null on incidents created before then.
     fingerprint: str | None = None
+    # V12.2: true when the worker opened this incident while an upstream
+    # dependency was already down — alerts, webhooks, subscriber
+    # notifications and remediation were skipped for it.
+    suppressed_by_dependency: bool | None = None
     created_at: datetime
 
 
@@ -3206,3 +3210,71 @@ class RemediationTestResult(BaseModel):
     status_code: int | None = None
     error: str | None = None
     duration_ms: int
+
+
+# --- Monitor dependencies & cascade suppression (V12.2) ----------------------------
+class MonitorDependencyCreateRequest(BaseModel):
+    """Body of ``POST /monitors/{id}/dependencies``.
+
+    Self-dependencies, duplicate edges and edges that would close a cycle
+    are rejected (422 / 409 / 422 — same contract as service dependencies).
+    """
+
+    depends_on_monitor_id: int = Field(ge=1)
+
+
+class MonitorDependencyRead(BaseModel):
+    """One dependency edge with both endpoints resolved.
+
+    ``depends_on_monitor_status`` is the *depended-on* monitor's current
+    ``last_status`` ("up" | "down" | "degraded" | None) — the same signal
+    the worker consults for cascade suppression. Built manually by the
+    router (names come from a batched monitor lookup, not the edge row).
+    """
+
+    id: int
+    monitor_id: int
+    monitor_name: str
+    depends_on_monitor_id: int
+    depends_on_monitor_name: str
+    depends_on_monitor_status: str | None
+    created_at: datetime
+
+
+class MonitorDependencyList(BaseModel):
+    """``GET /monitors/{id}/dependencies`` — both directions.
+
+    ``depends_on``: monitors this one depends on (upstream).
+    ``used_by``: monitors that depend on this one (downstream).
+    """
+
+    depends_on: list[MonitorDependencyRead]
+    used_by: list[MonitorDependencyRead]
+
+
+class MonitorDependencyGraphNode(BaseModel):
+    """One monitor in the org-wide dependency graph."""
+
+    id: int
+    name: str
+    last_status: str | None
+    is_active: bool
+
+
+class MonitorDependencyEdge(BaseModel):
+    """One directed edge: ``monitor_id`` depends on ``depends_on_monitor_id``."""
+
+    monitor_id: int
+    depends_on_monitor_id: int
+
+
+class MonitorDependencyGraph(BaseModel):
+    """``GET /monitor-dependencies/graph`` — org-scoped nodes + edges.
+
+    Nodes cover every monitor referenced by at least one edge (monitors
+    with no dependencies are omitted — the graph shows the dependency
+    structure, not the full monitor inventory).
+    """
+
+    nodes: list[MonitorDependencyGraphNode]
+    edges: list[MonitorDependencyEdge]

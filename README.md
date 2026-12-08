@@ -138,6 +138,30 @@ JSON headers, and a body template supporting `{{monitor.name}}` and
 Frontend: the **Remediation** page lives at `/dashboard/remediation` —
 list/create/edit actions, enable/disable, test fire, and a per-action run log.
 
+## New in V12.2 — Monitor dependencies & cascade suppression
+
+Declare which monitors **depend on** which. When a monitor goes down while
+one of its upstream dependencies is already down, its incident opens with
+`suppressed_by_dependency = true`: the failure is collateral, so **alerts,
+outbound webhooks, subscriber notifications and remediation actions are all
+skipped** (the incident still appears on dashboards, wearing a Suppressed
+badge). Resolution is symmetric — a suppressed incident resolves silently.
+Paused monitors never suppress (their cached status goes stale).
+
+Remediation is skipped for suppressed incidents deliberately: a down
+downstream monitor usually points at the upstream failure, and automated
+actions (restarts, rollbacks) risk acting on the wrong target.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/v1/monitors/{id}/dependencies` | Both directions (`depends_on` + `used_by`), enriched with names & the target's status |
+| `POST /api/v1/monitors/{id}/dependencies` | Add an edge (owner/admin; 422 on self/cycle, 409 on duplicate, 404 on foreign monitor) |
+| `DELETE /api/v1/monitors/{id}/dependencies?depends_on_monitor_id=` | Remove one edge (owner/admin) |
+| `GET /api/v1/monitor-dependencies/graph` | Org graph: monitors involved in ≥1 edge (nodes) + directed edges |
+
+Frontend: a **Dependencies** tab on the monitor detail panel (list, add,
+remove edges) and a **Suppressed** badge on the incidents list & detail.
+
 ## Architecture
 
 ```
@@ -266,7 +290,7 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V12.1**.
+Current release: **V12.2**.
 
 | Series | Highlights |
 |---|---|
@@ -280,4 +304,4 @@ Current release: **V12.1**.
 | **V9** | Deployment tracking & incident correlation, certificate inventory, routing rules & simulator, quotas & usage metering |
 | **V10** | Chaos/GameDay drills, config-as-code, downtime cost calculator, unified global search & saved queries |
 | **V11** | Monitor configuration revisions (history, diff & restore), incident recurrence (fingerprints, clusters & similarity), team health / alert-fatigue analytics, public status history & uptime calendar |
-| **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log |
+| **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log. Monitor dependencies & cascade suppression: dependency graph, suppressed incidents skip alerts/webhooks/remediation |

@@ -22,6 +22,7 @@ import {
 import {
   IncidentStatusBadge,
   SeverityBadge,
+  SuppressedBadge,
 } from "@/components/badges";
 import {
   Modal,
@@ -670,7 +671,10 @@ export default function IncidentsPage() {
                   {targetLabel(inc)}
                 </p>
                 <div className="mt-2.5 flex items-center justify-between">
-                  <IncidentStatusBadge status={inc.status} />
+                  <span className="flex items-center gap-1.5">
+                    <IncidentStatusBadge status={inc.status} />
+                    {inc.suppressed_by_dependency ? <SuppressedBadge /> : null}
+                  </span>
                   <span className="text-[11px] text-zinc-600">
                     {fmtDateTime(inc.started_at)}
                   </span>
@@ -689,6 +693,7 @@ export default function IncidentsPage() {
                       {selected.title}
                     </h2>
                     <SeverityBadge severity={selected.severity} />
+                    {selected.suppressed_by_dependency ? <SuppressedBadge /> : null}
                   </div>
                   <p className="mt-1 text-xs text-zinc-500">
                     {targetLabel(selected)} · Started{" "}

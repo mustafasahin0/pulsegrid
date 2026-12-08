@@ -44,6 +44,7 @@ from app.models import (
     IncidentUpdate,
     MaintenanceWindow,
     Monitor,
+    MonitorDependency,
     Organization,
     StatusSubscriber,
     SubscriberNotification,
@@ -452,6 +453,33 @@ async def _maintenance_suppresses(db, monitor: Monitor) -> bool:
     return window_id is not None
 
 
+async def _down_dependencies(db, monitor: Monitor) -> list[str]:
+    """Names of this monitor's upstream dependencies that are currently down
+    (V12.2).
+
+    One entry per monitor that ``monitor`` depends on whose
+    ``last_status`` is ``"down"``. Paused monitors (``is_active`` false)
+    are excluded: their ``last_status`` is stale (checks no longer run),
+    and counting it would suppress the downstream monitor forever.
+    """
+    rows = (
+        await db.execute(
+            select(Monitor.name)
+            .join(
+                MonitorDependency,
+                MonitorDependency.depends_on_monitor_id == Monitor.id,
+            )
+            .where(
+                MonitorDependency.org_id == monitor.org_id,
+                MonitorDependency.monitor_id == monitor.id,
+                Monitor.last_status == "down",
+                Monitor.is_active.is_(True),
+            )
+        )
+    ).all()
+    return [row[0] for row in rows]
+
+
 async def apply_check_results(
     db, monitor: Monitor, results: list[CheckResult]
 ) -> CheckEvents:
@@ -462,6 +490,11 @@ async def apply_check_results(
     aggregated worst-region outcome. An incident opens only once the number
     of trailing consecutive down cycles reaches ``monitor.failure_threshold``
     (default 1 — the historical immediate behaviour).
+
+    V12.2: an incident opened while one of the monitor's upstream
+    dependencies is down is flagged ``suppressed_by_dependency`` and emits
+    no webhook events, which skips alert dispatch, outbound webhooks,
+    subscriber fan-out and remediation for it (see ``_down_dependencies``).
 
     Returns the events triggered by this check: webhook events (status
     transitions and incident lifecycle changes) plus live events streamed
@@ -524,6 +557,19 @@ async def apply_check_results(
         if open_incident_id is None:
             failures = await _consecutive_down_cycles(db, monitor)
             if failures >= threshold:
+                # V12.2 cascade suppression: when an upstream dependency
+                # is currently down, this failure is collateral. The
+                # incident still opens (dashboards must show the truth)
+                # but is flagged ``suppressed_by_dependency`` and emits
+                # no webhook events — alerts, outbound webhooks,
+                # subscriber fan-out and remediation all consume the
+                # webhook event stream, so they are skipped in one
+                # stroke. Remediation is skipped deliberately: a down
+                # downstream monitor usually points at the upstream
+                # failure, and automated actions risk acting on the
+                # wrong target. Live events still flow either way.
+                down_dependencies = await _down_dependencies(db, monitor)
+                suppressed_by_dependency = bool(down_dependencies)
                 incident = Incident(
                     org_id=monitor.org_id,
                     monitor_id=monitor.id,
@@ -531,6 +577,7 @@ async def apply_check_results(
                     severity="major",
                     status="investigating",
                     started_at=aggregate.checked_at,
+                    suppressed_by_dependency=True if down_dependencies else None,
                 )
                 db.add(incident)
                 await db.flush()
@@ -545,27 +592,17 @@ async def apply_check_results(
                         f" (confirmed after {failures} consecutive"
                         " failed checks)"
                     )
+                if down_dependencies:
+                    message += (
+                        " (suppressed: upstream dependency"
+                        f" {', '.join(sorted(down_dependencies))} is down —"
+                        " alerts, webhooks and remediation skipped)"
+                    )
                 db.add(
                     IncidentUpdate(
                         incident_id=incident.id,
                         message=message,
                         status="investigating",
-                    )
-                )
-                events.webhook_events.append(
-                    (
-                        "check.status_changed",
-                        {
-                            "event": "check.status_changed",
-                            "monitor": monitor_payload,
-                            "previous_status": previous_status,
-                            "status": "down",
-                            "latency_ms": aggregate.latency_ms,
-                            "status_code": aggregate.status_code,
-                            "error": aggregate.error_message,
-                            "incident_id": incident.id,
-                            "timestamp": aggregate.checked_at.isoformat(),
-                        },
                     )
                 )
                 opened: WorkerEvent = (
@@ -582,7 +619,24 @@ async def apply_check_results(
                         "timestamp": aggregate.checked_at.isoformat(),
                     },
                 )
-                events.webhook_events.append(opened)
+                if not suppressed_by_dependency:
+                    events.webhook_events.append(
+                        (
+                            "check.status_changed",
+                            {
+                                "event": "check.status_changed",
+                                "monitor": monitor_payload,
+                                "previous_status": previous_status,
+                                "status": "down",
+                                "latency_ms": aggregate.latency_ms,
+                                "status_code": aggregate.status_code,
+                                "error": aggregate.error_message,
+                                "incident_id": incident.id,
+                                "timestamp": aggregate.checked_at.isoformat(),
+                            },
+                        )
+                    )
+                    events.webhook_events.append(opened)
                 events.live_events.append(opened)
 
     elif not suppressed and aggregate.status == "up" and previous_status == "down":
@@ -597,6 +651,12 @@ async def apply_check_results(
                 )
             )
         ).all()
+        # V12.2 resolution symmetry: an incident that opened suppressed
+        # also resolves silently — consumers never saw it open, so they
+        # must not see it resolve either. Live events still flow.
+        suppressed_resolve = any(
+            incident.suppressed_by_dependency for incident in open_incidents
+        )
         for incident in open_incidents:
             incident.status = "resolved"
             incident.resolved_at = aggregate.checked_at
@@ -621,23 +681,25 @@ async def apply_check_results(
                     "timestamp": aggregate.checked_at.isoformat(),
                 },
             )
-            events.webhook_events.append(resolved)
+            if not suppressed_resolve:
+                events.webhook_events.append(resolved)
             events.live_events.append(resolved)
-        events.webhook_events.append(
-            (
-                "check.status_changed",
-                {
-                    "event": "check.status_changed",
-                    "monitor": monitor_payload,
-                    "previous_status": previous_status,
-                    "status": "up",
-                    "latency_ms": aggregate.latency_ms,
-                    "status_code": aggregate.status_code,
-                    "error": None,
-                    "timestamp": aggregate.checked_at.isoformat(),
-                },
+        if not suppressed_resolve:
+            events.webhook_events.append(
+                (
+                    "check.status_changed",
+                    {
+                        "event": "check.status_changed",
+                        "monitor": monitor_payload,
+                        "previous_status": previous_status,
+                        "status": "up",
+                        "latency_ms": aggregate.latency_ms,
+                        "status_code": aggregate.status_code,
+                        "error": None,
+                        "timestamp": aggregate.checked_at.isoformat(),
+                    },
+                )
             )
-        )
 
     if not suppressed:
         await _apply_ssl_warning(db, monitor, aggregate, monitor_payload, events)
