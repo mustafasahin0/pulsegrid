@@ -42,7 +42,7 @@ from app.schemas import (
     MaintenanceWindowPatchRequest,
     MaintenanceWindowRead,
 )
-from app.worker import materialize_maintenance_occurrences
+from app.worker import materialize_maintenance_occurrences, plan_maintenance_notices
 
 router = APIRouter(prefix="/maintenance-windows", tags=["maintenance"])
 
@@ -178,8 +178,10 @@ async def create_maintenance_window(
         ip_address=ip_addr,
     )
     # Materialize the next 90 days of occurrences right away so the series
-    # suppresses alerts without waiting for the next worker cycle.
+    # suppresses alerts without waiting for the next worker cycle. Plan the
+    # subscriber notices for the same horizon immediately (V13.2).
     await materialize_maintenance_occurrences(db)
+    await plan_maintenance_notices(db)
     await db.commit()
     await db.refresh(window)
     return _window_read(window, datetime.now(UTC))
@@ -277,14 +279,21 @@ async def patch_maintenance_window(
         # Drop the not-yet-started occurrences of the old rule; the worker
         # (and this request) re-materialize them from the new one. Occurrences
         # that already started stay as historical rows. Their planned notices
-        # go too — SQLite has no FK cascade to do it for us.
+        # go too — SQLite has no FK cascade to do it for us. The template's
+        # own notices are scheduled against the old start, so they go as
+        # well; the planner below recreates them from the new schedule (the
+        # ``(window_id, kind)`` existence check would otherwise keep the
+        # stale rows forever).
         await db.execute(
             delete(MaintenanceNotice).where(
-                MaintenanceNotice.window_id.in_(
-                    select(MaintenanceWindow.id).where(
-                        MaintenanceWindow.parent_id == window.id,
-                        MaintenanceWindow.starts_at > datetime.now(UTC),
-                    )
+                or_(
+                    MaintenanceNotice.window_id == window.id,
+                    MaintenanceNotice.window_id.in_(
+                        select(MaintenanceWindow.id).where(
+                            MaintenanceWindow.parent_id == window.id,
+                            MaintenanceWindow.starts_at > datetime.now(UTC),
+                        )
+                    ),
                 )
             )
         )
@@ -314,6 +323,8 @@ async def patch_maintenance_window(
     )
     if schedule_changed:
         await materialize_maintenance_occurrences(db)
+        # Re-plan the subscriber notices against the new schedule (V13.2).
+        await plan_maintenance_notices(db)
     await db.commit()
     await db.refresh(window)
     return _window_read(window, datetime.now(UTC))

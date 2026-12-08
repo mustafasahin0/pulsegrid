@@ -464,7 +464,10 @@ async def materialize_maintenance_occurrences(
     NULL), expands each rule to ``now + horizon_days`` and inserts only the
     ``(parent_id, starts_at)`` pairs that do not exist yet, as ordinary
     ``recurrence='none'`` rows carrying the template's org / monitor / title
-    / duration / ``created_by``. The template row itself is occurrence #1
+    / duration / ``created_by`` and its V13.2 flags (``is_public`` /
+    ``notify_subscribers`` — a private series must not leak public
+    occurrences, and an opted-in series notifies for every occurrence). The
+    template row itself is occurrence #1
     and is never re-inserted, so the existing suppression query keeps
     working unchanged. Idempotent: a second run inserts 0. Invalid rules
     (e.g. a weekly rule with no usable weekdays) expand to nothing and are
@@ -528,6 +531,8 @@ async def materialize_maintenance_occurrences(
                     recurrence="none",
                     recurrence_interval=1,
                     parent_id=template.id,
+                    is_public=template.is_public,
+                    notify_subscribers=template.notify_subscribers,
                 )
             )
             inserted += 1
