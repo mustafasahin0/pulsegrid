@@ -26,6 +26,13 @@ class Settings(BaseSettings):
     rate_limit_auth_per_minute: int = 20
     rate_limit_window_seconds: int = 60
 
+    # SSRF guard (app.core.ssrf): tenant-supplied URLs/hosts must resolve
+    # to public IPs. The opt-in below is for self-hosted deployments whose
+    # tenants are trusted to point monitors at internal targets; the
+    # per-host allowlist is the narrower alternative.
+    ssrf_allow_private_targets: bool = False
+    ssrf_allowed_hosts: str = ""
+
     # Worker
     worker_concurrency: int = 10
     check_interval_seconds: int = 30

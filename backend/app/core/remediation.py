@@ -32,6 +32,7 @@ import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.ssrf import SSRFBlocked, pin_http_url
 from app.models import Incident, Monitor, RemediationAction, RemediationRun
 
 logger = logging.getLogger("pulsegrid.remediation")
@@ -106,8 +107,22 @@ async def execute_remediation_action(
     run = RemediationRun(action_id=action.id, incident_id=incident_id)
     started = time.monotonic()
     try:
+        # Issue #62: pin the action URL to a validated public IP before
+        # any request is made (stored pre-fix rows included).
+        pinned_url, host_header, sni = await pin_http_url(action.url)
+        if host_header is not None:
+            headers = {**headers, "Host": host_header}
+        request_kwargs: dict[str, Any] = {}
+        if sni:
+            request_kwargs["extensions"] = {"sni_hostname": sni}
         async with _make_client() as client:
-            resp = await client.request(action.method, action.url, content=body, headers=headers)
+            resp = await client.request(
+                action.method,
+                pinned_url,
+                content=body,
+                headers=headers,
+                **request_kwargs,
+            )
         run.duration_ms = int((time.monotonic() - started) * 1000)
         run.response_code = resp.status_code
         if 200 <= resp.status_code < 300:
@@ -115,6 +130,11 @@ async def execute_remediation_action(
         else:
             run.status = RUN_FAILED
             run.error = f"HTTP {resp.status_code}"
+    except SSRFBlocked as exc:
+        run.duration_ms = int((time.monotonic() - started) * 1000)
+        run.status = RUN_FAILED
+        run.response_code = None
+        run.error = f"SSRFBlocked: {exc}"
     except httpx.HTTPError as exc:
         run.duration_ms = int((time.monotonic() - started) * 1000)
         run.status = RUN_FAILED
