@@ -908,7 +908,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ type, config }),
     }),
-  patchAlertChannel: (id: number, payload: { is_active?: boolean }) =>
+  patchAlertChannel: (
+    id: number,
+    payload: { is_active?: boolean; config?: Record<string, unknown> }
+  ) =>
     request<AlertChannel>(`/alert-channels/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),

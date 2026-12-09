@@ -524,6 +524,15 @@ def _channel_label(channel: AlertChannel) -> str:
     if channel.type == "slack":
         url = config.get("webhook_url")
         return url if isinstance(url, str) and url else "Slack"
+    if channel.type == "telegram":
+        # Never label with the bot token — the chat id is the
+        # human-meaningful, non-secret identifier (V15.2).
+        chat_id = config.get("chat_id")
+        return f"Telegram chat {chat_id}" if chat_id else "Telegram"
+    if channel.type in ("discord", "teams"):
+        # Webhook URLs are secrets; unlike the legacy Slack label
+        # above, new-type labels stay generic.
+        return "Discord" if channel.type == "discord" else "Microsoft Teams"
     emails = config.get("emails")
     if isinstance(emails, list) and emails:
         return ", ".join(str(e) for e in emails)

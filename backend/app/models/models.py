@@ -673,10 +673,11 @@ class ApiKey(Base):
 
 
 class AlertChannel(Base):
-    """Outbound alert destination (Slack incoming webhook or email).
+    """Outbound alert destination (webhook chat services or email).
 
     ``config_json`` holds the type-specific config as a JSON object:
-    slack -> {"webhook_url": ...}; email -> {"emails": [...]}.
+    slack/discord/teams -> {"webhook_url": ...}; telegram ->
+    {"bot_token": ..., "chat_id": ...}; email -> {"emails": [...]}.
     """
 
     __tablename__ = "alert_channels"
@@ -685,7 +686,8 @@ class AlertChannel(Base):
     org_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
-    type: Mapped[str] = mapped_column(String(10))  # slack | email
+    # slack | email | telegram | discord | teams (String(10) fits all)
+    type: Mapped[str] = mapped_column(String(10))
     config_json: Mapped[str] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
@@ -725,6 +727,11 @@ class NotificationDelivery(Base):
     "body": ...}`` as sent. ``response_status`` holds the Slack HTTP
     status (null for email and transport failures); ``error_message``
     holds a generic failure summary that never embeds the Slack URL.
+
+    V15.2: telegram/discord/teams channels ledger identically — the
+    stored payload is ``{"text": ...}`` only; the Telegram bot token /
+    chat id and the Discord/Teams webhook URLs are re-read from the
+    channel config on every attempt and never enter the ledger.
     """
 
     __tablename__ = "notification_deliveries"
@@ -741,7 +748,8 @@ class NotificationDelivery(Base):
     incident_id: Mapped[int | None] = mapped_column(
         ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    channel_type: Mapped[str] = mapped_column(String(10))  # slack | email
+    # slack | email | telegram | discord | teams
+    channel_type: Mapped[str] = mapped_column(String(10))
     event_type: Mapped[str] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(
         String(16), default="failed", server_default="failed", nullable=False
