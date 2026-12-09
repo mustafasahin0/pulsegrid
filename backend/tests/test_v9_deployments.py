@@ -358,16 +358,25 @@ async def test_correlate_window(auth_client):
     monitor = await _create_monitor(auth_client, "API")
     incident = await _create_incident(auth_client, monitor["id"], "API is down")
 
-    # Three deployments around the incident start (~now): one well
-    # outside the default window, one inside, one after the incident.
+    # Anchor to the incident's actual start (fresh now), not the
+    # module-import NOW: on slow CI the import-to-test gap can exceed
+    # the +5min "after" offset below, flipping that deployment from
+    # after-incident to before-incident (pre-existing flake, hit on
+    # PR #85 CI). NOW stays for the tolerant ±offset uses elsewhere.
+    anchor = datetime.fromisoformat(incident["started_at"])
+    if anchor.tzinfo is None:
+        anchor = anchor.replace(tzinfo=UTC)
+
+    # Three deployments around the incident start: one well outside
+    # the default window, one inside, one after the incident.
     outside = await _create_deployment(
-        auth_client, "v1", deployed_at=(NOW - timedelta(minutes=120)).isoformat()
+        auth_client, "v1", deployed_at=(anchor - timedelta(minutes=120)).isoformat()
     )
     inside = await _create_deployment(
-        auth_client, "v2", deployed_at=(NOW - timedelta(minutes=30)).isoformat()
+        auth_client, "v2", deployed_at=(anchor - timedelta(minutes=30)).isoformat()
     )
     after = await _create_deployment(
-        auth_client, "v3", deployed_at=(NOW + timedelta(minutes=5)).isoformat()
+        auth_client, "v3", deployed_at=(anchor + timedelta(minutes=5)).isoformat()
     )
 
     # Default window (60 min): only the -30min deployment correlates.
