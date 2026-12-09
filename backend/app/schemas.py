@@ -1537,6 +1537,12 @@ class SubscriberNotificationRead(BaseModel):
     subscriber_endpoint: str
     channel: str
     incident_title: str
+    #: V14.3 webhook-delivery bookkeeping (additive; email rows keep 0).
+    event_type: str = "incident.opened"
+    attempts: int = 0
+    next_attempt_at: datetime | None = None
+    last_error: str | None = None
+    delivered_at: datetime | None = None
 
 
 # --- V6.4: custom dashboards & shareable views -----------------------------------

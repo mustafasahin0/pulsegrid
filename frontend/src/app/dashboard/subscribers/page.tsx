@@ -20,6 +20,7 @@ const NOTIF_STATUS_CLS: Record<SubscriberNotification["status"], string> = {
   queued: "border-zinc-700 bg-zinc-800/60 text-zinc-400",
   sent: "border-emerald-500/40 bg-emerald-500/10 text-emerald-400",
   failed: "border-rose-500/40 bg-rose-500/10 text-rose-400",
+  retry_scheduled: "border-amber-500/40 bg-amber-500/10 text-amber-400",
 };
 
 export default function SubscribersPage() {
@@ -174,7 +175,21 @@ export default function SubscribersPage() {
                   <p className="mt-0.5 truncate text-xs capitalize text-zinc-500">
                     {n.subscriber_endpoint} · {n.channel} ·{" "}
                     {fmtDateTime(n.created_at)}
+                    {n.channel === "webhook"
+                      ? ` · ${n.attempts} attempt${n.attempts === 1 ? "" : "s"}`
+                      : ""}
+                    {n.next_attempt_at
+                      ? ` · next retry ${fmtDateTime(n.next_attempt_at)}`
+                      : ""}
+                    {n.delivered_at
+                      ? ` · delivered ${fmtDateTime(n.delivered_at)}`
+                      : ""}
                   </p>
+                  {n.last_error ? (
+                    <p className="mt-0.5 truncate text-xs text-rose-400">
+                      {n.last_error}
+                    </p>
+                  ) : null}
                 </div>
               </li>
             ))}

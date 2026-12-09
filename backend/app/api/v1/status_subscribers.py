@@ -204,6 +204,11 @@ async def list_notifications(
             "subscriber_endpoint": endpoint,
             "channel": channel,
             "incident_title": title,
+            "event_type": n.event_type or "incident.opened",
+            "attempts": n.attempts or 0,
+            "next_attempt_at": n.next_attempt_at,
+            "last_error": n.last_error,
+            "delivered_at": n.delivered_at,
         }
         for n, endpoint, channel, title in rows
     ]
