@@ -260,6 +260,43 @@ class ProbeAgentRead(BaseModel):
     created_at: datetime
 
 
+# V16.3: check-result statuses an agent may report (the check pipeline's
+# vocabulary — anything else is rejected with 422).
+AgentResultStatus = Literal["up", "down", "degraded"]
+
+
+class ProbeAgentResultCreate(BaseModel):
+    """One executed check posted back by a probe agent (V16.3).
+
+    ``checked_at`` must be timezone-aware; the endpoint additionally
+    bounds it to [now-24h, now+5min] (422 outside). Ingestion is
+    at-least-once in V16: replays create additional result rows.
+    """
+
+    monitor_id: int
+    status: AgentResultStatus
+    latency_ms: int | None = Field(default=None, ge=0)
+    status_code: int | None = Field(default=None, ge=100, le=599)
+    error_message: str | None = Field(default=None, max_length=2000)
+    assertion_error: str | None = Field(default=None, max_length=500)
+    checked_at: datetime
+
+    @field_validator("checked_at")
+    @classmethod
+    def _checked_at_must_be_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("checked_at must include a timezone offset")
+        return value
+
+
+class ProbeAgentResultCreated(BaseModel):
+    """Ingestion response — the persisted result's identity."""
+
+    id: int
+    status: str
+    checked_at: datetime
+
+
 class ProbeAgentJobRead(BaseModel):
     """One due monitor handed to a probe agent (V16.2 polling).
 

@@ -308,6 +308,15 @@ class CheckResult(Base):
     checked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
+    # V16.3: probe agent that executed this check (agent-ingested
+    # results only; NULL for cloud-worker checks). ``region`` stores
+    # ``agent:<agent_id>`` for these rows. SET NULL: deleting an agent
+    # keeps its historical results, unattributed.
+    probe_agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("probe_agents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
 
     monitor: Mapped["Monitor"] = relationship(back_populates="check_results")
 

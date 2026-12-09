@@ -354,7 +354,12 @@ export function MonitorDetail({
                       <td className="px-3 py-2">
                         <StatusBadge status={r.status} />
                       </td>
-                      <td className="px-3 py-2 text-zinc-400">{r.region}</td>
+                      <td className="px-3 py-2 text-zinc-400">
+                        {/* V16.3: agent results carry region "agent:<id>". */}
+                        {r.region.startsWith("agent:")
+                          ? `agent #${r.region.slice("agent:".length)}`
+                          : r.region}
+                      </td>
                       <td className="px-3 py-2 tabular-nums">
                         {r.status_code ?? "—"}
                       </td>
