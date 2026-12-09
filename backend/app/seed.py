@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 
+from app.core.config import PRODUCTION_ENVIRONMENTS, settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
 from app.models import (
@@ -69,8 +70,12 @@ def _demo_monitors() -> list[dict]:
 async def seed_demo_data() -> bool:
     """Seed the demo tenant if the database has no organizations.
 
-    Returns True if seeding happened.
+    Returns True if seeding happened. Never seeds in production: the demo
+    tenant is a known owner login (demo@pulsegrid.io / demo1234).
     """
+    if settings.environment.strip().lower() in PRODUCTION_ENVIRONMENTS:
+        logger.warning("demo seeding skipped in production")
+        return False
     async with AsyncSessionLocal() as db:
         org_count = await db.scalar(
             select(func.count()).select_from(Organization)
