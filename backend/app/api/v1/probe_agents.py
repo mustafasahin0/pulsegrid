@@ -7,9 +7,18 @@ in the creation response.
 
 User-auth CRUD mirrors ``api_keys``: any member may list, only
 owner/admin (``WriterRole``) may create, rename/disable, or delete.
-Agent-auth lives under the ``/me/`` segment (heartbeat and job
-polling here in V16.1/V16.2; results in V16.3) so it never collides
+Agent-auth lives under the ``/me/`` segment (heartbeat, job polling
+and result ingestion here in V16.1–V16.3) so it never collides
 with ``/{agent_id}``.
+
+V16.3 result ingestion: a posted result becomes a ``CheckResult``
+(``region = agent:<agent_id>``, ``probe_agent_id`` set) fed through
+the worker's single-result apply path — incidents, failure
+thresholds, maintenance and cascade suppression, alerts, webhooks
+and remediation behave exactly as for cloud checks. Ingestion is
+at-least-once in V16: there is no dedupe, so an agent retrying a
+post creates an additional row (and replays the state transition
+logic against the current monitor state).
 
 V16.2 assignment semantics: a monitor with ``probe_agent_id`` set is
 executed by that agent — the cloud worker skips it, even while the
@@ -20,7 +29,7 @@ agent. Deleting an agent unassigns its monitors (FK SET NULL, plus
 an explicit UPDATE below) — they return to the cloud worker and are
 never deleted.
 """
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select, update
@@ -29,17 +38,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import WriterRole, get_current_org, get_current_probe_agent
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.events import publish_org_event
+from app.core.remediation import run_remediation_from_events
 from app.core.security import generate_probe_agent_token, hash_probe_agent_token
-from app.models import Monitor, Organization, ProbeAgent
+from app.models import CheckResult, Monitor, Organization, ProbeAgent
 from app.schemas import (
     ProbeAgentCreated,
     ProbeAgentCreateRequest,
     ProbeAgentHeartbeatResponse,
     ProbeAgentJobRead,
     ProbeAgentRead,
+    ProbeAgentResultCreate,
+    ProbeAgentResultCreated,
     ProbeAgentUpdateRequest,
 )
-from app.worker import monitor_is_due
+from app.worker import (
+    apply_check_result,
+    dispatch_alerts,
+    fire_webhook,
+    monitor_is_due,
+)
 
 router = APIRouter(prefix="/probe-agents", tags=["probe-agents"])
 
@@ -153,6 +171,82 @@ async def list_probe_agent_jobs(
         )
         for m in due[:limit]
     ]
+
+
+# V16.3: accepted checked_at window for agent-posted results. The
+# 24h floor bounds replay of ancient results; the +5min allowance
+# absorbs agent clock skew. Both bounds are inclusive.
+RESULT_MAX_AGE = timedelta(hours=24)
+RESULT_MAX_FUTURE_SKEW = timedelta(minutes=5)
+
+
+@router.post(
+    "/me/results",
+    response_model=ProbeAgentResultCreated,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_probe_agent_result(
+    body: ProbeAgentResultCreate,
+    agent: ProbeAgent = Depends(get_current_probe_agent),
+    db: AsyncSession = Depends(get_db),
+) -> ProbeAgentResultCreated:
+    """Agent-auth result ingestion (V16.3).
+
+    The monitor must exist in the agent's org (404) and be assigned
+    to *this* agent (403). The result is persisted as a
+    ``CheckResult`` with ``region = agent:<agent_id>`` and fed
+    through the worker's single-result apply path, so incidents,
+    failure thresholds, maintenance/cascade suppression, alerts,
+    webhooks and remediation behave identically to cloud checks;
+    events are then dispatched exactly like the worker's
+    ``_process_monitor`` does. At-least-once semantics: no dedupe
+    in V16 — a retried post creates another row.
+    """
+    monitor = await db.get(Monitor, body.monitor_id)
+    if monitor is None or monitor.org_id != agent.org_id:
+        raise HTTPException(status_code=404, detail="Monitor not found")
+    if monitor.probe_agent_id != agent.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Monitor is not assigned to this probe agent",
+        )
+    now = datetime.now(UTC)
+    if not (now - RESULT_MAX_AGE <= body.checked_at <= now + RESULT_MAX_FUTURE_SKEW):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "checked_at must be within the last 24 hours "
+                "(and no more than 5 minutes in the future)"
+            ),
+        )
+    result = CheckResult(
+        monitor_id=monitor.id,
+        status=body.status,
+        region=f"agent:{agent.id}",
+        latency_ms=body.latency_ms,
+        status_code=body.status_code,
+        error_message=body.error_message,
+        assertion_error=body.assertion_error,
+        ssl_expiry_days=None,
+        probe_agent_id=agent.id,
+        checked_at=body.checked_at,
+    )
+    events = await apply_check_result(db, monitor, result)
+    await db.commit()
+    await db.refresh(result)
+    # Event dispatch parity with the cloud worker's _process_monitor:
+    # webhooks, alert channels, remediation, then live dashboard events.
+    for event_name, payload in events.webhook_events:
+        await fire_webhook(db, agent.org_id, event_name, payload)
+    await dispatch_alerts(db, agent.org_id, events)
+    await run_remediation_from_events(db, agent.org_id, events.webhook_events)
+    for event_name, payload in events.live_events:
+        await publish_org_event(agent.org_id, event_name, payload)
+    return ProbeAgentResultCreated(
+        id=result.id,
+        status=result.status,
+        checked_at=result.checked_at,
+    )
 
 
 @router.get("", response_model=list[ProbeAgentRead])
