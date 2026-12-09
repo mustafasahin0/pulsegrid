@@ -302,6 +302,25 @@ export interface MaintenanceWindow {
   parent_id: number | null;
   /** Next time the series actually runs at/after now; null for one-offs. */
   next_occurrence_at: string | null;
+  /** V13.2: shown on the org's public status page (default on). */
+  is_public: boolean;
+  /** V13.2: opt in to email notices for status subscribers (default off). */
+  notify_subscribers: boolean;
+}
+
+/** V13.2: a planned subscriber notice for a maintenance window. */
+export interface MaintenanceNotice {
+  id: number;
+  org_id: number;
+  window_id: number;
+  /** 24 h reminder, 1 h heads-up or start-time notice. */
+  kind: "reminder_24h" | "starting_1h" | "started";
+  scheduled_for: string;
+  /** Delivery lifecycle state. */
+  status: "pending" | "sent" | "failed" | "skipped";
+  sent_at: string | null;
+  error_message: string | null;
+  created_at: string;
 }
 
 // --- Alert silences (V6.1) ---------------------------------------------------------
@@ -656,6 +675,18 @@ export interface StatusPostmortem {
   published_at: string | null;
 }
 
+/** V13.2: a public maintenance window on the status page. */
+export interface StatusUpcomingMaintenance {
+  id: number;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  /** Null = org-wide window covering every monitor. */
+  monitor_name: string | null;
+  /** True for recurring templates and their materialized occurrences. */
+  is_recurring: boolean;
+}
+
 export interface StatusPage {
   org_name: string;
   org_slug: string;
@@ -670,6 +701,8 @@ export interface StatusPage {
   brand_color: string | null;
   logo_url: string | null;
   announcement_banner: string | null;
+  // V13.2: public maintenance windows starting within 14 days (or active).
+  upcoming_maintenance: StatusUpcomingMaintenance[];
 }
 
 // --- V11.4: Public status history archive & uptime calendar ------------------------

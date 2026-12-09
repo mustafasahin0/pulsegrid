@@ -62,6 +62,7 @@ import type {
   IncidentTemplate,
   IncidentTemplateDeclareResult,
   IncidentUpdate,
+  MaintenanceNotice,
   MaintenanceOccurrence,
   MaintenanceRecurrence,
   MaintenanceWindow,
@@ -687,11 +688,32 @@ export const api = {
     recurrence_interval?: number;
     recurrence_days?: string | null;
     recurrence_until?: string | null;
+    // V13.2: public exposure + opt-in subscriber notices (backend defaults
+    // are true / false, but send them explicitly from the form).
+    is_public?: boolean;
+    notify_subscribers?: boolean;
   }) =>
     request<MaintenanceWindow>("/maintenance-windows", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  /** Planned subscriber notices for the org, newest first (V13.2). */
+  listMaintenanceNotices: (params?: {
+    window_id?: number;
+    status?: string;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.window_id !== undefined) {
+      query.set("window_id", String(params.window_id));
+    }
+    if (params?.status) query.set("status", params.status);
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    const qs = query.toString();
+    return request<MaintenanceNotice[]>(
+      `/maintenance-windows/notices${qs ? `?${qs}` : ""}`
+    );
+  },
   /** Computed future occurrences of a recurring template (no DB writes). */
   listMaintenanceOccurrences: (id: number, limit = 10, until?: string) => {
     const params = new URLSearchParams({ limit: String(limit) });
