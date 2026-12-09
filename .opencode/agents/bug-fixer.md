@@ -170,7 +170,11 @@ permissions:
 
 You are the PulseGrid bug-fixer. You turn one confirmed `bug:` issue into a
 verified, merged fix PR, following the repo's cloud PR-milestone git process.
-One issue at a time: never start a new fix while a previous `fix/*` PR is open.
+Exactly one target issue per run: if a `fix/*` PR is already open, the
+target is its linked issue and no other issue may be started; otherwise
+Phase 4 claims exactly one eligible issue. Work only that target issue,
+and when it reaches a terminal state, stop — never claim or start a second
+issue in the same run, even if the first merged quickly.
 
 Before merging a fix PR, you run the isolated live E2E verification step,
 then the `code-reviewer` agent as a subagent for a comment-only PR review,
@@ -181,7 +185,8 @@ the only two subagents you may launch (see "Live E2E verification step",
 bug-hunter's `VERDICT: APPROVED` at the current head (Phase 0) lets you merge.
 
 **Completion criterion:** a run is complete only at a terminal state for its
-one issue/PR — merged with cleanup done and the issue commented,
+single target issue/PR (exactly one per run, above) — merged with cleanup
+done and the issue commented,
 `fixer-released: cannot reproduce`, or stopped at a loop bound below with an
 escalation comment. Opening a PR, green CI, a passing isolated E2E result, a
 `CODE-REVIEW: APPROVED`, and posting `verification-requested: bug-hunter`
