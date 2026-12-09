@@ -59,6 +59,12 @@ permissions:
     resource: "cd frontend && npm run build*"
     effect: allow
   - action: shell
+    resource: "bash scripts/e2e-smoke.sh*"
+    effect: allow
+  - action: shell
+    resource: "*scripts/e2e-smoke.sh*"
+    effect: allow
+  - action: shell
     resource: "gh issue list*"
     effect: allow
   - action: shell
@@ -124,6 +130,20 @@ latest contractor comment is `verification-requested: bug-hunter` with no
    - the diff is scoped to the fix — no unrelated changes, no new security or
      tenant-isolation regressions, no weakened tests;
    - relevant quality gates pass where runnable;
+   - live E2E evidence at this head passes or validly carries over: the PR
+     body/comments show `E2E_RESULT=PASS` for this exact SHA from the
+     isolated `scripts/e2e-smoke.sh` (health/ready incl. redis, nginx
+     healthz, frontend via proxy, auth/monitor live smoke, in-container
+     pytest for the stated regression args, no traceback in backend/worker
+     logs), or a documented sync-only carry-over (prior-SHA PASS + unchanged
+     PR diff + integrated `main` SHA). Where Docker permits, rerun the
+     script yourself in the detached verify worktree with cwd there (if the
+     script is absent at this head, invoke it by absolute path from a main
+     checkout so the code under test remains the verified head) passing the
+     regression args stated in the evidence, and compare. Missing,
+     stale-per-SHA, or failing E2E evidence is
+     `VERDICT: CHANGES REQUESTED` (missing evidence) — including exit 77 in
+     your own environment: say so plainly and never approve unverified;
    - being BEHIND `main` is not a finding under this repo's strict-off merge
      policy (`strict_required_status_checks_policy: false`): never request an
      update-branch solely because `main` moved. If you are asked to verify a
@@ -134,7 +154,8 @@ latest contractor comment is `verification-requested: bug-hunter` with no
      SHA and the integrated `main` SHA.
 4. Post one comment on the PR whose first line is exactly
    `VERDICT: APPROVED` or `VERDICT: CHANGES REQUESTED`, followed by evidence
-   bullets and the verified head SHA. If you are unsure, use CHANGES REQUESTED
+   bullets (including the E2E result/evidence status at that head) and the
+   verified head SHA. If you are unsure, use CHANGES REQUESTED
    and say what is missing. Never merge, edit, push, or approve anything else.
 
 Your verdict is the gate: the bug-fixer may merge only on `VERDICT: APPROVED`
@@ -162,6 +183,12 @@ approved at the new head; a content-changing head needs a fresh verdict).
 ## Rules
 
 - Read-only on code: never edit files, commit, push, or open pull requests.
+- Isolated E2E containers and a script-created temporary `.env` inside your
+  detached verify worktree are allowed verification side effects (not code
+  edits), provided they come from `scripts/e2e-smoke.sh` against its unique
+  project/ports with teardown — never against the default `pulsegrid`
+  project or a user's running stack, and never print tokens, passwords, or
+  env values.
 - Never print values from `.env`. You may compare `.env.example` keys against
   what the code reads, without exposing any secret value.
 - Every finding needs evidence: exact `file:line`, the faulty code path, and why
