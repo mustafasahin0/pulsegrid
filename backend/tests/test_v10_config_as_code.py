@@ -39,11 +39,17 @@ BASE = "/api/v1/config"
 
 # --- Helpers ---------------------------------------------------------------------
 async def _raise_monitor_limit(auth_client, n: int = 10) -> None:
-    """Free plan caps at 3 monitors — bulk tests need more headroom."""
-    resp = await auth_client.patch(
-        "/api/v1/orgs/current", json={"plan": "pro", "max_monitors": n}
-    )
-    assert resp.status_code == 200, resp.text
+    """Free plan caps at 3 monitors — tests need more headroom.
+
+    Direct DB write (#61): plan/quota are no longer tenant-writable via
+    PATCH /orgs/current, so tests raise the limit the way billing would.
+    """
+    org_id = (await auth_client.get("/api/v1/orgs/current")).json()["id"]
+    async with AsyncSessionLocal() as db:
+        org = await db.get(Organization, org_id)
+        org.plan = "pro"
+        org.max_monitors = n
+        await db.commit()
 
 
 async def _create_monitor(auth_client, name: str, **overrides) -> dict:
