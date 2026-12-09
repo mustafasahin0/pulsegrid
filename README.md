@@ -408,8 +408,12 @@ is a stdlib-only runner (urllib/socket/json/argparse) with worker-parity
 HTTP/TCP semantics:
 
 ```bash
-python3 tools/pulsegrid_agent.py --server http://localhost --token pg_agent_...
-# --once runs a single cycle; --poll-interval 10 (seconds) is the loop default
+# Prefer the env var or a token file over argv (process listings/shell history):
+export PULSEGRID_AGENT_TOKEN=pg_agent_...
+python3 tools/pulsegrid_agent.py --server http://localhost   # or --token-file /run/secrets/pg_agent
+# --once runs a single cycle (exit 1 on failure); loop mode retries
+# indefinitely — including 401s, so re-enabling the agent recovers
+# without a restart; Ctrl-C stops. --poll-interval 10 is the loop default.
 ```
 
 > **Trusted-runner warning.** Probe agents can reach internal targets
@@ -417,11 +421,18 @@ python3 tools/pulsegrid_agent.py --server http://localhost --token pg_agent_...
 > headers in order to execute authenticated checks. **Enrol only machines
 > you trust**, keep tokens in your secret manager, and rotate by
 > disabling/deleting the agent. Logs never print tokens or header values.
+> Cross-host redirects strip sensitive headers (Authorization, X-API-Key,
+> Cookie). Note: agent checks do **not** report TLS expiry
+> (`ssl_expiry_days` stays null; certificate inventory/warnings remain
+> cloud-only).
 >
 > **Offline agents:** assigned monitors go stale while their agent is
 > offline — the cloud worker does not fall back, and V16 raises **no
-> auto-incident for agent-offline**. Deleting or disabling an agent
-> unassigns its monitors (SET NULL), returning them to PulseGrid cloud.
+> auto-incident for agent-offline**. **Deleting** an agent (or clearing a
+> monitor's `probe_agent_id`) returns its monitors to PulseGrid cloud
+> (SET NULL). **Disabling** an agent only revokes its token — assignments
+> remain in place and go stale until the agent is re-enabled, deleted,
+> or the monitors are unassigned.
 
 | Endpoint | What it does |
 |---|---|

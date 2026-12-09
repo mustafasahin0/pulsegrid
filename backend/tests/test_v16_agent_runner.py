@@ -39,8 +39,8 @@ class FakeResponse:
         self._body = body
         self.closed = False
 
-    def read(self):
-        return self._body
+    def read(self, size: int = -1):
+        return self._body if size is None or size < 0 else self._body[:size]
 
     def getcode(self):
         return self.status
@@ -320,7 +320,7 @@ class _RoutingOpener:
 
     def __call__(self, request, timeout=None):
         url = request.full_url
-        self.calls.append((request.get_method(), url, request.data))
+        self.calls.append((request.get_method(), url, request.data, request))
         if url.endswith("/api/v1/probe-agents/me/heartbeat"):
             return FakeResponse(200, b'{"agent_id": 3, "ok": true}')
         if "/api/v1/probe-agents/me/jobs" in url:
@@ -354,13 +354,13 @@ def test_run_cycle_heartbeats_polls_executes_posts():
         log=logs.append,
     )
     assert posted == 2
-    methods_urls = [(m, u) for m, u, _ in opener.calls]
+    methods_urls = [(m, u) for m, u, _, _ in opener.calls]
     assert methods_urls[0][1].endswith("/me/heartbeat")
     assert "/me/jobs?limit=20" in methods_urls[1][1]
 
     results = [
         json.loads(data)
-        for _, url, data in opener.calls
+        for _, url, data, _ in opener.calls
         if url.endswith("/probe-agents/me/results")
     ]
     assert [r["monitor_id"] for r in results] == [11, 12]
@@ -399,6 +399,244 @@ def test_main_once_auth_failure_returns_one_without_token(capsys):
     assert "401" in captured.err
 
 
-def test_main_requires_token():
+def test_main_requires_token(monkeypatch):
+    monkeypatch.delenv("PULSEGRID_AGENT_TOKEN", raising=False)
     with pytest.raises(SystemExit):
         agent.main(["--server", "http://pulsegrid.test", "--once"])
+
+
+# --- Review regressions: never-raises, caps, heartbeat cadence -------------------------
+
+
+def test_malformed_url_job_is_down_and_cycle_continues():
+    # Scheme-less and invalid-IPv6 URLs raise ValueError at Request
+    # construction; both must become down results, never raise.
+    for bad_url in ("target.test/health", "http://[::1/health"):
+        outcome = agent.execute_http(_job(url=bad_url))
+        assert outcome["status"] == "down", bad_url
+        assert outcome["status_code"] is None
+        assert "ValueError" in outcome["error_message"]
+
+    jobs = [
+        _job(monitor_id=21, name="Broken", url="target.test/health"),
+        _job(monitor_id=22, name="Fine", url="http://target.test/health"),
+    ]
+    opener = _RoutingOpener(jobs)
+    client = agent.AgentClient("http://pulsegrid.test", "pg_agent_tok", opener=opener)
+    posted = agent.run_cycle(client, opener=opener, log=lambda msg: None)
+    assert posted == 2
+    results = [
+        json.loads(data)
+        for _, url, data, _ in opener.calls
+        if url.endswith("/probe-agents/me/results")
+    ]
+    assert [(r["monitor_id"], r["status"]) for r in results] == [
+        (21, "down"),
+        (22, "up"),
+    ]
+
+
+def test_oversized_response_is_capped(monkeypatch):
+    monkeypatch.setattr(agent, "MAX_RESPONSE_BYTES", 16)
+    # Keyword beyond the cap -> not found in the truncated prefix.
+    opener = _fixed_opener(FakeResponse(200, b"x" * 64 + b"healthy"))
+    outcome = agent.execute_http(_job(keyword="healthy"), opener=opener)
+    assert outcome["status"] == "down"
+    assert "not found" in outcome["error_message"]
+    # Keyword inside the cap still matches (semantics preserved).
+    opener = _fixed_opener(FakeResponse(200, b"healthy" + b"x" * 64))
+    outcome = agent.execute_http(_job(keyword="healthy"), opener=opener)
+    assert outcome["status"] == "up"
+
+
+def test_heartbeat_between_jobs():
+    jobs = [
+        _job(monitor_id=31, url="http://target.test/a"),
+        _job(monitor_id=32, url="http://target.test/b"),
+        _job(monitor_id=33, url="http://target.test/c"),
+    ]
+    opener = _RoutingOpener(jobs)
+    client = agent.AgentClient("http://pulsegrid.test", "pg_agent_tok", opener=opener)
+    agent.run_cycle(client, opener=opener, log=lambda msg: None)
+    server_paths = [
+        url.split("/probe-agents/")[-1].split("?")[0]
+        for _, url, _, _ in opener.calls
+        if "/probe-agents/" in url
+    ]
+    assert server_paths == [
+        "me/heartbeat",
+        "me/jobs",
+        "me/results",
+        "me/heartbeat",
+        "me/results",
+        "me/heartbeat",
+        "me/results",
+    ]
+
+
+def test_cross_host_redirect_strips_sensitive_headers():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, dict(self.headers)))
+            if self.path == "/redir":
+                self.send_response(302)
+                self.send_header("Location", landing_url)
+                self.end_headers()
+                return
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    landing_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    redirect_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    landing_url = (
+        f"http://127.0.0.1:{landing_server.server_address[1]}/landing"
+    )
+    for server in (landing_server, redirect_server):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        job = _job(
+            url=f"http://127.0.0.1:{redirect_server.server_address[1]}/redir",
+            request_headers_json=json.dumps(
+                {
+                    "Authorization": "Bearer secret",
+                    "X-API-Key": "s3cret",
+                    "X-Trace": "keep-me",
+                }
+            ),
+        )
+        outcome = agent.execute_http(job)  # default opener (redirect guard)
+    finally:
+        redirect_server.shutdown()
+        landing_server.shutdown()
+    assert outcome["status"] == "up"
+    landing_headers = {
+        k.lower(): v for k, v in dict(seen)["/landing"].items()
+    }
+    assert "authorization" not in landing_headers
+    assert "x-api-key" not in landing_headers
+    assert landing_headers["x-trace"] == "keep-me"
+
+
+# --- Token sources, insecure-server warning, poll validation ------------------------------
+
+
+def _heartbeat_token(opener) -> str:
+    for _, url, _, request in opener.calls:
+        if url.endswith("/me/heartbeat"):
+            headers = {k.lower(): v for k, v in request.headers.items()}
+            return headers["x-agent-token"]
+    raise AssertionError("no heartbeat call recorded")
+
+
+def test_main_token_from_env(monkeypatch, capsys):
+    monkeypatch.setenv("PULSEGRID_AGENT_TOKEN", "pg_agent_envtoken")
+    opener = _RoutingOpener([_job(monitor_id=5, url="http://target.test/health")])
+    code = agent.main(
+        ["--server", "http://pulsegrid.test", "--once"], opener=opener
+    )
+    assert code == 0
+    assert _heartbeat_token(opener) == "pg_agent_envtoken"
+    assert "pg_agent_envtoken" not in capsys.readouterr().err
+
+
+def test_main_token_from_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("PULSEGRID_AGENT_TOKEN", raising=False)
+    token_file = tmp_path / "pg_agent_token"
+    token_file.write_text("pg_agent_filetoken\n")
+    opener = _RoutingOpener([])
+    code = agent.main(
+        [
+            "--server",
+            "http://pulsegrid.test",
+            "--token-file",
+            str(token_file),
+            "--once",
+        ],
+        opener=opener,
+    )
+    assert code == 0
+    assert _heartbeat_token(opener) == "pg_agent_filetoken"
+
+
+def test_main_argv_token_takes_precedence_over_env(monkeypatch):
+    monkeypatch.setenv("PULSEGRID_AGENT_TOKEN", "pg_agent_envtoken")
+    opener = _RoutingOpener([])
+    code = agent.main(
+        [
+            "--server",
+            "http://pulsegrid.test",
+            "--token",
+            "pg_agent_argvtoken",
+            "--once",
+        ],
+        opener=opener,
+    )
+    assert code == 0
+    assert _heartbeat_token(opener) == "pg_agent_argvtoken"
+
+
+def test_main_warns_on_nonloopback_http(capsys):
+    opener = _RoutingOpener([])
+    code = agent.main(
+        [
+            "--server",
+            "http://example.com",
+            "--token",
+            "pg_agent_tok",
+            "--once",
+        ],
+        opener=opener,
+    )
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "WARNING" in err and "plaintext HTTP" in err
+    assert "pg_agent_tok" not in err
+
+
+@pytest.mark.parametrize(
+    "server",
+    ["http://localhost", "http://127.0.0.1:8080", "https://example.com"],
+)
+def test_main_no_warning_for_loopback_or_https(server, capsys):
+    opener = _RoutingOpener([])
+    code = agent.main(
+        ["--server", server, "--token", "pg_agent_tok", "--once"],
+        opener=opener,
+    )
+    assert code == 0
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_main_allow_insecure_http_silences_warning(capsys):
+    opener = _RoutingOpener([])
+    code = agent.main(
+        [
+            "--server",
+            "http://example.com",
+            "--token",
+            "pg_agent_tok",
+            "--allow-insecure-http",
+            "--once",
+        ],
+        opener=opener,
+    )
+    assert code == 0
+    assert "WARNING" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ["0", "-5", "abc"])
+def test_main_poll_interval_must_be_positive(bad):
+    with pytest.raises(SystemExit):
+        agent.main(
+            ["--token", "pg_agent_tok", f"--poll-interval={bad}", "--once"]
+        )
