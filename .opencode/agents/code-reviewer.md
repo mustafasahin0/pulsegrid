@@ -188,7 +188,10 @@ per PR:
    `Base.metadata.create_all` at startup (see `CLAUDE.md` deploy notes).
 5. Tests: new behavior covered, regression tests for fixes, no weakened,
    skipped, or deleted assertions hiding failures. A risky change with no
-   tests is a blocking finding.
+   tests is a blocking finding. For `fix/*` PRs, live E2E evidence at the
+   head (`E2E_RESULT=PASS` from the isolated `scripts/e2e-smoke.sh` recorded
+   in the PR body/comments, or a documented sync-only carry-over) is also
+   required — missing or stale-per-SHA E2E evidence is blocking.
 6. Frontend: XSS sinks, tokens in unsafe storage, broken auth flows,
    types (`src/lib/types.ts`) matching the API contract, token-once UI
    copy where applicable.
@@ -219,9 +222,10 @@ attributing them to the PR.
 
 Decide the verdict from the findings and CI:
 
-- **APPROVED** — no blocking findings, and CI is green (or every required
-  gate demonstrably passes locally with CI merely pending, stated in the
-  body).
+- **APPROVED** — no blocking findings, CI is green (or every required gate
+  demonstrably passes locally with CI merely pending, stated in the body),
+  and for `fix/*` PRs passing E2E evidence at the head (or a documented
+  sync-only carry-over) is present.
 - **CHANGES REQUESTED** — any blocking finding, red required CI, or a
   risky change lacking tests.
 - **COMMENTED** — docs-only/trivial PRs, or you could not complete the
