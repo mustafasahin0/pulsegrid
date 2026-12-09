@@ -3256,6 +3256,90 @@ class AlertFatigueReport(BaseModel):
     noisiest_monitors: list[NoisiestMonitorStats]
 
 
+# --- V14.4: Delivery health & dead-letter console -----------------------------------
+
+
+class DeliveryHealthTotals(BaseModel):
+    """Org-wide logical-delivery totals for the window (all sources)."""
+
+    attempts: int
+    delivered: int
+    #: Logical deliveries whose latest attempt is terminal failed/dead.
+    failed: int
+    #: ``delivered / attempts``; null when there were no logical deliveries.
+    success_rate: float | None
+    #: Most recent error seen in the window; null when nothing errored.
+    last_error: str | None = None
+    last_delivered_at: datetime | None = None
+
+
+class DeliveryHealthTarget(BaseModel):
+    """Per-target delivery health for one window."""
+
+    #: webhook | notification | subscriber_webhook
+    source: str
+    target_id: int | None = None
+    target_label: str
+    attempts: int
+    delivered: int
+    #: Logical deliveries whose latest attempt is terminal failed/dead.
+    failed: int
+    #: ``delivered / attempts``; null when the target had no attempts.
+    success_rate: float | None
+    last_error: str | None = None
+    last_delivered_at: datetime | None = None
+
+
+class DeliveryHealthReport(BaseModel):
+    """Delivery health over a trailing window (V14.4).
+
+    Counting rule (precise): for webhook and notification deliveries,
+    attempts are grouped by ``group_id`` (a null group is a singleton
+    group per row). A logical delivery is counted in the window when
+    it has at least one attempt row inside the window, and its outcome
+    is its *latest attempt inside the window* (max attempt number,
+    then id): ``delivered`` → delivered, ``failed``/``dead`` →
+    failed, ``retry_scheduled`` → in-flight (counted in ``attempts``
+    only). Subscriber-webhook rows have no groups and count directly
+    (``sent`` → delivered, ``failed`` → failed, ``queued``/
+    ``retry_scheduled`` → in-flight). ``attempts`` therefore counts
+    logical deliveries, not raw attempt rows. Org totals aggregate
+    every logical delivery in the org (including notification groups
+    whose channel was since deleted — those appear in totals but in
+    no per-target row); per-target rows additionally include targets
+    with zero activity in the window (success rate null).
+    """
+
+    days: int
+    window_start: datetime
+    totals: DeliveryHealthTotals
+    targets: list[DeliveryHealthTarget]
+
+
+class DeadLetterItem(BaseModel):
+    """One dead-lettered logical delivery across all sources (V14.4)."""
+
+    #: webhook | notification | subscriber_webhook
+    source: str
+    #: Webhook/notification delivery id, or subscriber notification id.
+    delivery_id: int
+    #: Webhook endpoint id (source=webhook only) — replay needs both ids.
+    endpoint_id: int | None = None
+    #: Alert channel id (source=notification; null if channel deleted).
+    channel_id: int | None = None
+    subscriber_id: int | None = None
+    target_label: str | None = None
+    event_type: str
+    #: failed | dead (subscriber rows are always failed — see V14.3).
+    status: str
+    #: Latest attempt number (webhook/notification) or attempts made
+    #: (subscriber_webhook).
+    attempt: int
+    error_message: str | None = None
+    #: Timestamp of the latest attempt (subscriber rows: row created_at).
+    occurred_at: datetime
+
+
 # --- V11.4: Public status history & uptime calendar ---------------------------------
 
 class StatusArchiveIncident(BaseModel):

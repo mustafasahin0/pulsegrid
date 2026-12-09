@@ -219,6 +219,52 @@ export interface AlertFatigueReport {
   noisiest_monitors: NoisiestMonitorStats[];
 }
 
+/** V14.4: org-wide logical-delivery totals for the window (all sources). */
+export interface DeliveryHealthTotals {
+  attempts: number;
+  delivered: number;
+  failed: number;
+  success_rate: number | null;
+  last_error: string | null;
+  last_delivered_at: string | null;
+}
+
+/** V14.4: per-target delivery health row for the window. */
+export interface DeliveryHealthTarget {
+  source: "webhook" | "notification" | "subscriber_webhook" | string;
+  target_id: number | null;
+  target_label: string;
+  attempts: number;
+  delivered: number;
+  failed: number;
+  success_rate: number | null;
+  last_error: string | null;
+  last_delivered_at: string | null;
+}
+
+/** V14.4: delivery-health report (logical deliveries, see backend). */
+export interface DeliveryHealthReport {
+  days: number;
+  window_start: string;
+  totals: DeliveryHealthTotals;
+  targets: DeliveryHealthTarget[];
+}
+
+/** V14.4: one dead-lettered logical delivery across all sources. */
+export interface DeadLetterItem {
+  source: "webhook" | "notification" | "subscriber_webhook" | string;
+  delivery_id: number;
+  endpoint_id: number | null;
+  channel_id: number | null;
+  subscriber_id: number | null;
+  target_label: string | null;
+  event_type: string;
+  status: string;
+  attempt: number;
+  error_message: string | null;
+  occurred_at: string;
+}
+
 // --- Heartbeats / cron-job monitoring (V4.1) -----------------------------------
 export interface Heartbeat {
   id: number;
