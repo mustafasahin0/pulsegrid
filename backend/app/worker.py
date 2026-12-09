@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import dns.exception
@@ -41,6 +41,7 @@ from app.core.events import publish_org_event
 from app.core.maintenance import RECURRING_RECURRENCES, expand_occurrences
 from app.core.recurrence import record_incident_recurrence
 from app.core.remediation import run_remediation_from_events
+from app.core.ssrf import SSRFBlocked, pin_http_url, validated_tcp_ip
 from app.models import (
     AlertChannel,
     AlertSilence,
@@ -92,10 +93,15 @@ def ssl_days_remaining(not_after: datetime) -> int:
     return int(delta_seconds / 86400)
 
 
-def tls_cert_expiry_days(host: str, port: int, timeout: float) -> int | None:
+def tls_cert_expiry_days(
+    host: str, port: int, timeout: float, server_hostname: str | None = None
+) -> int | None:
     """Return days until the peer TLS certificate expires, or None.
 
-    Blocking (DNS + TCP + TLS handshake) — run via ``asyncio.to_thread``.
+    Blocking (TCP + TLS handshake; DNS only when *host* is a name) —
+    run via ``asyncio.to_thread``. *host* is what to dial (a validated
+    IP when the SSRF guard is active, so a rebinding answer cannot
+    re-aim this probe); *server_hostname* is the SNI name presented.
     Certificate *validation* is deliberately disabled: we only need the
     notAfter date, not trust, so self-signed and expired certs still yield
     a reading instead of failing the probe.
@@ -105,7 +111,9 @@ def tls_cert_expiry_days(host: str, port: int, timeout: float) -> int | None:
     context.verify_mode = ssl.CERT_NONE
     try:
         with socket.create_connection((host, port), timeout=timeout) as raw:
-            with context.wrap_socket(raw, server_hostname=host) as tls:
+            with context.wrap_socket(
+                raw, server_hostname=server_hostname or host
+            ) as tls:
                 cert = tls.getpeercert(binary_form=False)
     except Exception:  # noqa: BLE001 — best-effort probe; never fails a check
         return None
@@ -118,6 +126,16 @@ def tls_cert_expiry_days(host: str, port: int, timeout: float) -> int | None:
             continue
         return ssl_days_remaining(not_after)
     return None
+
+
+def _call_tls_probe(
+    host: str, port: int, timeout: float, server_hostname: str
+) -> int | None:
+    """Call the TLS probe, tolerating legacy 3-arg test doubles."""
+    try:
+        return tls_cert_expiry_days(host, port, timeout, server_hostname)
+    except TypeError:
+        return tls_cert_expiry_days(host, port, timeout)  # type: ignore[call-arg]
 
 
 def _https_target(url: str) -> tuple[str, int] | None:
@@ -133,6 +151,98 @@ def _https_target(url: str) -> tuple[str, int] | None:
     except ValueError:  # malformed port in the URL
         return None
     return parsed.hostname, port
+
+
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 10
+
+
+async def _ssrf_guarded_request(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    timeout: float,
+    headers: dict[str, str] | None = None,
+    content: str | None = None,
+) -> httpx.Response:
+    """HTTP request with connect-time SSRF pinning (issue #62).
+
+    When the operator opt-in is off, every hop (including redirects) is
+    resolved, validated as public, and pinned to the validated IP with
+    the original Host/SNI preserved; a redirect to a non-public target
+    raises :class:`SSRFBlocked` instead of being followed. With the
+    opt-in on, this is exactly the legacy single-request behaviour.
+    """
+    if settings.ssrf_allow_private_targets:
+        return await client.request(
+            method,
+            url,
+            timeout=timeout,
+            follow_redirects=True,
+            headers=headers,
+            content=content,
+        )
+    current_url = url
+    current_method = method
+    current_content = content
+    current_headers = dict(headers or {})
+    resp: httpx.Response | None = None
+    for hop in range(_MAX_REDIRECTS + 1):
+        pinned_url, host_header, sni = await pin_http_url(current_url)
+        req_headers = dict(current_headers)
+        if host_header is not None:
+            req_headers["Host"] = host_header
+        resp = await client.request(
+            current_method,
+            pinned_url,
+            timeout=timeout,
+            follow_redirects=False,
+            headers=req_headers or None,
+            content=current_content,
+            extensions={"sni_hostname": sni} if sni else None,
+        )
+        location = resp.headers.get("location")
+        if (
+            resp.status_code not in _REDIRECT_STATUSES
+            or not location
+            or hop == _MAX_REDIRECTS
+        ):
+            return resp
+        upper = current_method.upper()
+        if (resp.status_code == 303 and upper != "HEAD") or (
+            resp.status_code in (301, 302) and upper == "POST"
+        ):
+            current_method = "GET"
+            current_content = None
+            current_headers = {
+                key: value
+                for key, value in current_headers.items()
+                if key.lower() not in ("content-length", "content-type")
+            }
+        next_url = urljoin(current_url, location)
+        # Match httpx native redirect hygiene: never leak credentials to
+        # a different host, and drop Authorization on https->http
+        # downgrade even to the same host.
+        current_parsed = urlparse(current_url)
+        next_parsed = urlparse(next_url)
+        cross_host = (current_parsed.hostname or "").lower() != (
+            next_parsed.hostname or ""
+        ).lower()
+        downgrade = (
+            current_parsed.scheme.lower() == "https"
+            and next_parsed.scheme.lower() == "http"
+        )
+        if cross_host or downgrade:
+            strip = {"authorization", "cookie"} if cross_host else {"authorization"}
+            current_headers = {
+                key: value
+                for key, value in current_headers.items()
+                if key.lower() not in strip
+            }
+        current_url = next_url
+    assert resp is not None  # loop always returns or raises
+    return resp
 
 
 async def _tcp_check(monitor: Monitor) -> CheckResult:
@@ -153,6 +263,29 @@ async def _tcp_check(monitor: Monitor) -> CheckResult:
             error_message=(
                 f"Invalid TCP target '{monitor.url}' (expected host:port)"
             ),
+            checked_at=datetime.now(UTC),
+        )
+    try:
+        # Connect-time SSRF guard (issue #62): dial the validated IP,
+        # never the tenant-supplied name.
+        host = await validated_tcp_ip(host, port)
+    except SSRFBlocked as exc:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=None,
+            status_code=None,
+            error_message=f"SSRFBlocked: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    except Exception as exc:  # noqa: BLE001 — worker must survive any target error
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"{type(exc).__name__}: {exc}",
             checked_at=datetime.now(UTC),
         )
     try:
@@ -443,12 +576,13 @@ async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResul
         logger.debug(
             "monitor %s: request headers %s", monitor.id, _redact_headers(headers)
         )
+    ssrf_blocked = False
     try:
-        resp = await client.request(
+        resp = await _ssrf_guarded_request(
+            client,
             monitor.method,
             monitor.url,
             timeout=timeout,
-            follow_redirects=True,
             headers=headers or None,
             content=monitor.request_body,
         )
@@ -484,6 +618,19 @@ async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResul
             assertion_error=assertion_error,
             checked_at=datetime.now(UTC),
         )
+    except SSRFBlocked as exc:
+        # Issue #62: blocked targets never reach the network — and must
+        # not be re-contacted by the TLS probe below either.
+        ssrf_blocked = True
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        result = CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"SSRFBlocked: {exc}",
+            checked_at=datetime.now(UTC),
+        )
     except Exception as exc:  # noqa: BLE001 — worker must survive any target error
         latency_ms = int((time.perf_counter() - started) * 1000)
         result = CheckResult(
@@ -497,13 +644,24 @@ async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResul
 
     # TLS certificate expiry probe (https only): best-effort and independent
     # of the request outcome; offloaded to a thread so the handshake never
-    # blocks the event loop.
+    # blocks the event loop. With the SSRF guard active the probe dials a
+    # freshly validated IP (hostname only as SNI) — a DNS answer that flips
+    # private between the check and the probe skips the probe entirely,
+    # so the pinned invariant covers this second connection too.
     target = _https_target(monitor.url)
-    if target is not None:
+    if target is not None and not ssrf_blocked:
         host, port = target
-        result.ssl_expiry_days = await asyncio.to_thread(
-            tls_cert_expiry_days, host, port, timeout
-        )
+        probe_host = host
+        skip_probe = False
+        if not settings.ssrf_allow_private_targets:
+            try:
+                probe_host = await validated_tcp_ip(host, port)
+            except Exception:  # noqa: BLE001 — probe is best-effort
+                skip_probe = True
+        if not skip_probe:
+            result.ssl_expiry_days = await asyncio.to_thread(
+                _call_tls_probe, probe_host, port, timeout, host
+            )
     return result
 
 
@@ -1350,17 +1508,26 @@ async def deliver_webhook(
         success=False,
     )
     response_status: int | None = None
+    ssrf_blocked = False
     started_at = time.monotonic()
     try:
+        # Issue #62: pin the endpoint to a validated public IP (the
+        # original Host/SNI is preserved) so stored pre-fix rows pointing
+        # at internal targets are never POSTed to.
+        pinned_url, host_header, sni = await pin_http_url(hook.url)
+        post_headers = {
+            "Content-Type": "application/json",
+            "X-PulseGrid-Event": event,
+            "X-PulseGrid-Signature": f"sha256={signature}",
+        }
+        if host_header is not None:
+            post_headers["Host"] = host_header
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.post(
-                hook.url,
+                pinned_url,
                 content=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-PulseGrid-Event": event,
-                    "X-PulseGrid-Signature": f"sha256={signature}",
-                },
+                headers=post_headers,
+                extensions={"sni_hostname": sni} if sni else None,
             )
         response_status = resp.status_code
         delivery.response_status = resp.status_code
@@ -1375,6 +1542,13 @@ async def deliver_webhook(
             logger.warning(
                 "webhook %s rejected %s (%s)", hook.url, event, resp.status_code
             )
+    except SSRFBlocked as exc:
+        ssrf_blocked = True
+        delivery.success = False
+        delivery.error_message = f"SSRFBlocked: {exc}"
+        logger.warning(
+            "webhook delivery to endpoint %s blocked by SSRF guard", hook.id
+        )
     except httpx.HTTPError as exc:
         delivery.success = False
         delivery.error_message = f"{type(exc).__name__}: {exc}"
@@ -1383,7 +1557,11 @@ async def deliver_webhook(
     if delivery.status != "delivered":
         # Recompute the terminal/scheduled state from the outcome. The
         # placeholder above is always overwritten here.
-        if is_retryable(response_status) and attempt < max_attempts and schedule_retry:
+        if ssrf_blocked:
+            # Terminal: retrying would just re-aim at the same blocked
+            # internal target.
+            delivery.status = "dead"
+        elif is_retryable(response_status) and attempt < max_attempts and schedule_retry:
             delivery.status = "retry_scheduled"
             delivery.next_attempt_at = datetime.now(UTC) + timedelta(
                 seconds=compute_backoff_seconds(attempt)
@@ -1562,9 +1740,21 @@ async def send_slack_alert(
     delivered/failed for back-compat.
     """
     try:
+        # Issue #62: never POST a (possibly pre-fix) channel URL to a
+        # non-public target.
+        pinned_url, host_header, sni = await pin_http_url(webhook_url)
+        alert_headers = {"Host": host_header} if host_header is not None else None
         async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.post(webhook_url, json=payload)
+            resp = await client.post(
+                pinned_url,
+                json=payload,
+                headers=alert_headers,
+                extensions={"sni_hostname": sni} if sni else None,
+            )
         return resp.status_code
+    except SSRFBlocked:
+        logger.warning("slack alert blocked by SSRF guard")
+        return None
     except httpx.HTTPError as exc:
         logger.warning("slack alert failed (%s): %s", webhook_url, exc)
         return None
@@ -1582,9 +1772,19 @@ async def _post_json_alert(
     can embed the request URL).
     """
     try:
+        pinned_url, host_header, sni = await pin_http_url(url)
+        alert_headers = {"Host": host_header} if host_header is not None else None
         async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.post(url, json=payload)
+            resp = await client.post(
+                pinned_url,
+                json=payload,
+                headers=alert_headers,
+                extensions={"sni_hostname": sni} if sni else None,
+            )
         return resp.status_code
+    except SSRFBlocked:
+        logger.warning("%s alert blocked by SSRF guard", label)
+        return None
     except httpx.HTTPError as exc:
         logger.warning("%s alert failed (%s)", label, type(exc).__name__)
         return None
@@ -2272,19 +2472,32 @@ async def deliver_subscriber_webhooks(
             row.attempts = int(row.attempts or 0) + 1
             response_status: int | None = None
             error_message: str | None = None
+            ssrf_blocked = False
             try:
+                # Issue #62: subscriber endpoints are unauthenticated
+                # input — pin to a validated public IP like webhooks.
+                pinned_url, host_header, sni = await pin_http_url(
+                    subscriber.endpoint
+                )
+                sub_headers = {
+                    "X-PulseGrid-Event": event_type,
+                    "X-PulseGrid-Source": "status-subscription",
+                }
+                if host_header is not None:
+                    sub_headers["Host"] = host_header
                 async with httpx.AsyncClient(timeout=10) as client:
                     resp = await client.post(
-                        subscriber.endpoint,
+                        pinned_url,
                         json=payload,
-                        headers={
-                            "X-PulseGrid-Event": event_type,
-                            "X-PulseGrid-Source": "status-subscription",
-                        },
+                        headers=sub_headers,
+                        extensions={"sni_hostname": sni} if sni else None,
                     )
                 response_status = resp.status_code
                 if not (200 <= resp.status_code < 300):
                     error_message = f"HTTP {resp.status_code}"
+            except SSRFBlocked as exc:
+                ssrf_blocked = True
+                error_message = f"SSRFBlocked: {exc}"[:500]
             except httpx.HTTPError as exc:
                 error_message = f"{type(exc).__name__}: {exc}"[:500]
             if response_status is not None and 200 <= response_status < 300:
@@ -2297,6 +2510,16 @@ async def deliver_subscriber_webhooks(
                     subscriber.endpoint,
                     event_type,
                     response_status,
+                )
+            elif ssrf_blocked:
+                # Terminal: retrying would re-aim at the blocked target.
+                row.status = "failed"
+                row.last_error = error_message
+                row.next_attempt_at = None
+                logger.warning(
+                    "subscriber webhook %s blocked by SSRF guard (%s)",
+                    subscriber.endpoint,
+                    error_message,
                 )
             elif is_retryable(response_status) and (
                 row.attempts < SUBSCRIBER_WEBHOOK_MAX_ATTEMPTS
@@ -3067,14 +3290,16 @@ async def _run_workflow_step(
     method = str(step.get("method") or "GET").upper()
     expected_status = int(step.get("expected_status") or 200)
     try:
-        resp = await client.request(
+        resp = await _ssrf_guarded_request(
+            client,
             method,
             url,
             timeout=WORKFLOW_STEP_TIMEOUT_S,
-            follow_redirects=True,
             headers=headers or None,
             content=body,
         )
+    except SSRFBlocked as exc:
+        return _fail(f"SSRFBlocked: {exc}")
     except Exception as exc:  # noqa: BLE001 — a workflow run must survive any target error
         return _fail(f"{type(exc).__name__}: {exc}")
     result["status_code"] = resp.status_code
