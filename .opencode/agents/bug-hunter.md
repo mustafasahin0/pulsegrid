@@ -123,14 +123,23 @@ latest contractor comment is `verification-requested: bug-hunter` with no
      the environment permits);
    - the diff is scoped to the fix — no unrelated changes, no new security or
      tenant-isolation regressions, no weakened tests;
-   - relevant quality gates pass where runnable.
+   - relevant quality gates pass where runnable;
+   - being BEHIND `main` is not a finding under this repo's strict-off merge
+     policy (`strict_required_status_checks_policy: false`): never request an
+     update-branch solely because `main` moved. If you are asked to verify a
+     sync-only carry-over head (a previous `VERDICT:` at an older SHA plus a
+     documented main integration), confirm the PR's own diff vs its base is
+     unchanged from the previously verified diff and the integration touched
+     none of the PR's files; if so, approve by reference to the prior verdict
+     SHA and the integrated `main` SHA.
 4. Post one comment on the PR whose first line is exactly
    `VERDICT: APPROVED` or `VERDICT: CHANGES REQUESTED`, followed by evidence
    bullets and the verified head SHA. If you are unsure, use CHANGES REQUESTED
    and say what is missing. Never merge, edit, push, or approve anything else.
 
 Your verdict is the gate: the bug-fixer may merge only on `VERDICT: APPROVED`
-plus green CI.
+plus green CI (a documented sync-only carry-over of your verdict counts as
+approved at the new head; a content-changing head needs a fresh verdict).
 
 ## Scope
 

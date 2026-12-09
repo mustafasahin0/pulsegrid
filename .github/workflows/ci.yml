@@ -5,9 +5,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # Required so the merge queue's temporary gh-readonly-queue/* merge-group
+  # Required so a merge queue's temporary gh-readonly-queue/* merge-group
   # branches report the required status checks below. Without this trigger
-  # the queue times out and removes every PR. Do not remove.
+  # the queue times out and removes every PR. Do not remove. (Merge queues
+  # are currently unavailable on this personal-account-owned repo; the
+  # trigger is retained so the queue can be enabled unchanged if the repo
+  # moves to an organization. See CLAUDE.md merge policy.)
   merge_group:
 
 jobs:

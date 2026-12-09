@@ -163,6 +163,14 @@ per PR:
   spamming a duplicate comment. If there are new commits since your last
   review, review the delta (`git diff <last-reviewed-sha>..<head>`) plus
   whether prior findings were addressed, and post a fresh review.
+  Exception — sync-only updates: if the only new commits are a merge/update
+  of `main` and the PR's own diff vs its base is unchanged, post one brief
+  carry-over comment (`CODE-REVIEW: APPROVED` by carry-over, naming the prior
+  reviewed SHA, the new head SHA, and the integrated `main` SHA) after
+  confirming `gh pr checks` on the new head; do not re-run the full review
+  or local gates. Being BEHIND `main` alone is never a finding and never by
+  itself grounds for `CHANGES REQUESTED` — this repo's `Protect main` ruleset
+  intentionally has `strict_required_status_checks_policy: false`.
 
 ## Review checklist (priorities in order)
 
