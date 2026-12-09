@@ -225,6 +225,33 @@ class AlertChannelRead(BaseModel):
     created_at: datetime
 
 
+class NotificationDeliveryRead(BaseModel):
+    """One alert-channel notification attempt from the V14.2 ledger."""
+
+    model_config = ORM
+    id: int
+    org_id: int
+    #: Null once the channel has been deleted (ledger survives, SET NULL).
+    channel_id: int | None = None
+    incident_id: int | None = None
+    channel_type: str
+    event_type: str
+    #: delivered | retry_scheduled | failed | dead (V14.1 vocabulary).
+    status: str
+    #: 1-based attempt number within the logical notification.
+    attempt: int = 1
+    #: UUID shared by every attempt of one logical notification.
+    group_id: str | None = None
+    #: When the worker sweep will retry this attempt; null when terminal.
+    next_attempt_at: datetime | None = None
+    error_message: str | None = None
+    #: Slack HTTP status; null for email and transport failures.
+    response_status: int | None = None
+    #: Sanitized retry payload (never holds a Slack webhook URL/secret).
+    payload_json: str
+    created_at: datetime
+
+
 # --- Monitors -------------------------------------------------------------------
 # V4.3: probe regions a monitor can be checked from.
 VALID_REGIONS: tuple[str, ...] = ("us-east", "eu-west", "ap-south")

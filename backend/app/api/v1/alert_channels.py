@@ -5,19 +5,21 @@ Channels are consumed by the worker's alert dispatcher
 """
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.models import AlertChannel, Organization
+from app.models import AlertChannel, NotificationDelivery, Organization
 from app.schemas import (
     AlertChannelCreateRequest,
     AlertChannelPatchRequest,
     AlertChannelRead,
+    NotificationDeliveryRead,
 )
+from app.worker import deliver_alert_notification
 
 router = APIRouter(prefix="/alert-channels", tags=["alert-channels"])
 
@@ -92,6 +94,114 @@ async def create_alert_channel(
     )
     await db.commit()
     return _channel_read(channel)
+
+
+@router.get(
+    "/{channel_id}/deliveries", response_model=list[NotificationDeliveryRead]
+)
+async def list_channel_deliveries(
+    channel_id: int,
+    limit: int = Query(default=50, ge=1, le=200),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[NotificationDelivery]:
+    """V14.2 notification ledger for one channel, newest first (any member)."""
+    channel = await _get_org_channel(db, org, channel_id)
+    rows = (
+        await db.scalars(
+            select(NotificationDelivery)
+            .where(NotificationDelivery.channel_id == channel.id)
+            .order_by(NotificationDelivery.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    return list(rows)
+
+
+@router.post(
+    "/deliveries/{delivery_id}/retry", response_model=NotificationDeliveryRead
+)
+async def retry_notification_delivery(
+    delivery_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    db: AsyncSession = Depends(get_db),
+) -> NotificationDelivery:
+    """Manually replay a terminal (``failed``/``dead``) notification (V14.2).
+
+    Re-sends the stored sanitized payload as a fresh attempt
+    (``attempt = max attempt in group + 1``, same ``group_id``; the
+    Slack URL is re-read from the channel's current config). Only
+    terminal rows may be replayed — 409 for ``retry_scheduled`` (the
+    sweep will fire it) and for already-``delivered`` rows; foreign
+    deliveries are 404. When the channel no longer exists, is
+    inactive, or its config became invalid, the replay dead-letters
+    immediately (a fresh ``dead`` attempt row, no send), mirroring
+    the worker sweep.
+    """
+    delivery = await db.get(NotificationDelivery, delivery_id)
+    if delivery is None or delivery.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Delivery not found")
+    if delivery.status not in ("failed", "dead"):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Delivery in status {delivery.status!r} cannot be replayed"
+            ),
+        )
+    if delivery.group_id is not None:
+        max_attempt = await db.scalar(
+            select(func.max(NotificationDelivery.attempt)).where(
+                NotificationDelivery.org_id == org.id,
+                NotificationDelivery.group_id == delivery.group_id,
+            )
+        )
+    else:
+        max_attempt = None
+    next_attempt = max(int(max_attempt or delivery.attempt or 1), 1) + 1
+    group_id = delivery.group_id
+
+    async def _dead(error_message: str, channel_id: int | None) -> NotificationDelivery:
+        row = NotificationDelivery(
+            org_id=delivery.org_id,
+            channel_id=channel_id,
+            incident_id=delivery.incident_id,
+            channel_type=delivery.channel_type,
+            event_type=delivery.event_type,
+            status="dead",
+            attempt=next_attempt,
+            group_id=group_id,
+            error_message=error_message,
+            payload_json=delivery.payload_json,
+        )
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
+        return row
+
+    if delivery.channel_id is None:
+        return await _dead("channel deleted", None)
+    channel = await db.get(AlertChannel, delivery.channel_id)
+    if channel is None or channel.org_id != org.id:
+        return await _dead("channel deleted", None)
+    if not channel.is_active:
+        return await _dead("channel inactive", channel.id)
+    try:
+        stored = json.loads(delivery.payload_json)
+    except (TypeError, ValueError):
+        stored = {}
+    result = await deliver_alert_notification(
+        db,
+        channel,
+        delivery.event_type,
+        stored if isinstance(stored, dict) else {},
+        incident_id=delivery.incident_id,
+        attempt=next_attempt,
+        group_id=group_id,
+    )
+    if result is None:
+        return await _dead("channel configuration invalid", channel.id)
+    return result
 
 
 @router.patch("/{channel_id}", response_model=AlertChannelRead)

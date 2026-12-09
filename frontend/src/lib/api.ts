@@ -79,6 +79,7 @@ import type {
   MonitorMetrics,
   MonitorRevision,
   MonitorStats,
+  NotificationDelivery,
   OnCallCurrent,
   OnCallOverride,
   OnCallParticipant,
@@ -907,6 +908,16 @@ export const api = {
     }),
   deleteAlertChannel: (id: number) =>
     request<void>(`/alert-channels/${id}`, { method: "DELETE" }),
+  listAlertChannelDeliveries: (channelId: number, limit = 50) =>
+    request<NotificationDelivery[]>(
+      `/alert-channels/${channelId}/deliveries?limit=${limit}`
+    ),
+  /** Manual replay of a terminal failed/dead notification (V14.2). */
+  retryNotificationDelivery: (deliveryId: number) =>
+    request<NotificationDelivery>(
+      `/alert-channels/deliveries/${deliveryId}/retry`,
+      { method: "POST" }
+    ),
 
   // Escalation policies (V4.2)
   listEscalationPolicies: () =>

@@ -687,6 +687,72 @@ class AlertChannel(Base):
     )
 
 
+class NotificationDelivery(Base):
+    """One alert-channel notification attempt (V14.2 delivery ledger).
+
+    Written by the worker's ``deliver_alert_notification`` helper for every
+    Slack/email send to an :class:`AlertChannel` (incident lifecycle
+    dispatch and escalation-step notifications). Each attempt is an
+    immutable log row; all attempts of one logical notification share
+    ``group_id`` and carry a 1-based ``attempt`` number. ``status`` uses
+    the V14.1 vocabulary — ``delivered`` / ``retry_scheduled`` (the sweep
+    re-sends as the next attempt row) / ``failed`` (terminal
+    non-retryable, e.g. a Slack 4xx other than 429) / ``dead`` (retryable
+    failure at the attempt cap, or a scheduled retry whose channel was
+    deleted/inactive/invalid when it came due). The cap is the constant
+    ``NOTIFICATION_MAX_ATTEMPTS`` (4) in the worker — channels carry no
+    per-row attempt config.
+
+    ``org_id`` CASCADEs with the organization. ``channel_id`` and
+    ``incident_id`` are SET NULL at the DB level so the ledger survives
+    channel/incident deletion (like ``RemediationRun.incident_id``);
+    rows die only with their org. A row whose channel was deleted
+    (``channel_id`` NULL) can be listed in the org log but cannot be
+    replayed to a live channel.
+
+    ``payload_json`` is the *sanitized retry payload* — for Slack the
+    message payload only (``{"text": ...}``), **never the webhook URL or
+    any secret**: the URL is re-read from the channel's current config
+    at (re)send time. For email it is ``{"to": [...], "subject": ...,
+    "body": ...}`` as sent. ``response_status`` holds the Slack HTTP
+    status (null for email and transport failures); ``error_message``
+    holds a generic failure summary that never embeds the Slack URL.
+    """
+
+    __tablename__ = "notification_deliveries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    channel_id: Mapped[int | None] = mapped_column(
+        ForeignKey("alert_channels.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    incident_id: Mapped[int | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    channel_type: Mapped[str] = mapped_column(String(10))  # slack | email
+    event_type: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="failed", server_default="failed", nullable=False
+    )
+    attempt: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    group_id: Mapped[str | None] = mapped_column(
+        String(36), index=True, default=lambda: str(uuid.uuid4())
+    )
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    response_status: Mapped[int | None] = mapped_column(Integer)
+    payload_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class EscalationPolicy(Base):
     """On-call escalation policy (V4.2).
 
