@@ -15,7 +15,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.core.database import AsyncSessionLocal
 from app.main import app
-from app.models import Monitor
+from app.models import Monitor, Organization
 from app.worker import cloud_monitor_is_due, monitor_is_due
 
 AGENTS = "/api/v1/probe-agents"
@@ -47,10 +47,13 @@ async def _register_extra_client(email: str, org_name: str) -> AsyncClient:
 
 
 async def _raise_quota(auth_client) -> None:
-    resp = await auth_client.patch(
-        "/api/v1/orgs/current", json={"max_monitors": 100}
-    )
-    assert resp.status_code == 200, resp.text
+    """Direct DB write (#61): plan/quota are billing-owned, no longer
+    tenant-writable via PATCH /orgs/current (422 extra_forbidden)."""
+    org_id = (await auth_client.get("/api/v1/orgs/current")).json()["id"]
+    async with AsyncSessionLocal() as db:
+        org = await db.get(Organization, org_id)
+        org.max_monitors = 100
+        await db.commit()
 
 
 async def _create_agent(auth_client, name: str = "Office runner") -> dict:

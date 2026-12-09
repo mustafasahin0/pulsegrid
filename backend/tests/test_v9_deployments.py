@@ -358,25 +358,21 @@ async def test_correlate_window(auth_client):
     monitor = await _create_monitor(auth_client, "API")
     incident = await _create_incident(auth_client, monitor["id"], "API is down")
 
-    # Anchor to the incident's actual start (fresh now), not the
-    # module-import NOW: on slow CI the import-to-test gap can exceed
-    # the +5min "after" offset below, flipping that deployment from
-    # after-incident to before-incident (pre-existing flake, hit on
-    # PR #85 CI). NOW stays for the tolerant ±offset uses elsewhere.
-    anchor = datetime.fromisoformat(incident["started_at"])
-    if anchor.tzinfo is None:
-        anchor = anchor.replace(tzinfo=UTC)
-
-    # Three deployments around the incident start: one well outside
-    # the default window, one inside, one after the incident.
+    # Three deployments around the incident start (~now): one well
+    # outside the default window, one inside, one after the incident.
+    # Anchor to execution time, not the module-level NOW frozen at
+    # collection: in a full-suite run minutes elapse before this test
+    # executes, so NOW + 5min can precede the incident start and the
+    # "after" deployment would wrongly correlate.
+    now = datetime.now(UTC)
     outside = await _create_deployment(
-        auth_client, "v1", deployed_at=(anchor - timedelta(minutes=120)).isoformat()
+        auth_client, "v1", deployed_at=(now - timedelta(minutes=120)).isoformat()
     )
     inside = await _create_deployment(
-        auth_client, "v2", deployed_at=(anchor - timedelta(minutes=30)).isoformat()
+        auth_client, "v2", deployed_at=(now - timedelta(minutes=30)).isoformat()
     )
     after = await _create_deployment(
-        auth_client, "v3", deployed_at=(anchor + timedelta(minutes=5)).isoformat()
+        auth_client, "v3", deployed_at=(now + timedelta(minutes=5)).isoformat()
     )
 
     # Default window (60 min): only the -30min deployment correlates.
@@ -427,7 +423,9 @@ async def test_correlate_service_matching(auth_client):
 
     incident = await _create_incident(auth_client, api_monitor["id"], "API outage")
 
-    when = (NOW - timedelta(minutes=20)).isoformat()
+    # Execution-time anchor (see test_correlate_window): the module-level
+    # NOW is frozen at collection and drifts from the incident start.
+    when = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
     api_dep = await _create_deployment(auth_client, "api-v1", service_id=api["id"], deployed_at=when)
     web_dep = await _create_deployment(auth_client, "web-v1", service_id=web["id"], deployed_at=when)
     org_wide = await _create_deployment(auth_client, "infra-v1", deployed_at=when)

@@ -342,23 +342,6 @@ export default function SettingsPage() {
     }
   }
 
-  async function changePlan(plan: "free" | "pro" | "enterprise") {
-    if (!me || me.organization.plan === plan) return;
-    const quota = PLANS.find((p) => p.id === plan)!.quota;
-    setError(null);
-    try {
-      const updated = await api.updateOrg({ plan, max_monitors: quota });
-      setMe((prev) =>
-        prev
-          ? { ...prev, organization: { ...prev.organization, ...updated } }
-          : prev
-      );
-      setNotice(`Plan changed to ${plan} (${quota} monitors).`);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
-
   async function addWebhook(e: React.FormEvent) {
     e.preventDefault();
     setWebhookBusy(true);
@@ -714,23 +697,24 @@ export default function SettingsPage() {
             </form>
           </section>
 
-          {/* Plan */}
+          {/* Plan — display-only: plan/quota are billing-owned (#61) and
+              cannot be changed from tenant settings. */}
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
             <h2 className="text-sm font-semibold">Plan</h2>
             <p className="mt-1 text-xs text-zinc-500">
-              Changing your plan updates your monitor quota.
+              Your current plan. Plan changes are handled outside tenant
+              settings.
             </p>
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
               {PLANS.map((p) => {
                 const active = me?.organization.plan === p.id;
                 return (
-                  <button
+                  <div
                     key={p.id}
-                    onClick={() => void changePlan(p.id)}
-                    className={`rounded-lg border p-4 text-left transition ${
+                    className={`rounded-lg border p-4 text-left ${
                       active
                         ? "border-emerald-500/50 bg-emerald-500/5"
-                        : "border-zinc-800 hover:border-zinc-700"
+                        : "border-zinc-800"
                     }`}
                   >
                     <div className="flex items-center justify-between">
@@ -745,7 +729,7 @@ export default function SettingsPage() {
                     <p className="mt-2 text-xs text-zinc-400">
                       {p.quota} monitors max
                     </p>
-                  </button>
+                  </div>
                 );
               })}
             </div>
