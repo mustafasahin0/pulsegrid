@@ -15,13 +15,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import decode_token, hash_api_key
-from app.models import ApiKey, Membership, Organization, User
+from app.core.security import decode_token, hash_api_key, hash_probe_agent_token
+from app.models import ApiKey, Membership, Organization, ProbeAgent, User
 
 oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl="/api/v1/auth/login", auto_error=False
 )
 api_key_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
+agent_token_scheme = APIKeyHeader(name="X-Agent-Token", auto_error=False)
 
 CredentialsException = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -97,6 +98,34 @@ async def get_current_user_optional(
         return await _user_for_jwt(token, db)
     except HTTPException:
         return None
+
+
+async def get_current_probe_agent(
+    agent_token: str | None = Depends(agent_token_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> ProbeAgent:
+    """Resolve an X-Agent-Token header to its probe agent (V16.1).
+
+    Mirrors ``_user_for_api_key``: hash lookup, 401 on unknown or
+    inactive agents, and a best-effort ``last_seen_at`` stamp that
+    never blocks the request.
+    """
+    if not agent_token:
+        raise CredentialsException
+    agent = await db.scalar(
+        select(ProbeAgent).where(
+            ProbeAgent.hashed_token == hash_probe_agent_token(agent_token)
+        )
+    )
+    if agent is None or not agent.is_active:
+        raise CredentialsException
+    try:
+        agent.last_seen_at = datetime.now(UTC)
+        await db.commit()
+        await db.refresh(agent)
+    except Exception:
+        await db.rollback()
+    return agent
 
 
 async def get_current_membership(

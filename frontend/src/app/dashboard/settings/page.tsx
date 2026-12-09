@@ -99,6 +99,9 @@ const AUDIT_ACTIONS = [
   "scheduled_report.update",
   "scheduled_report.delete",
   "scheduled_report.run",
+  "probe_agent.create",
+  "probe_agent.update",
+  "probe_agent.delete",
 ] as const;
 
 const AUDIT_PAGE_SIZE = 25;
