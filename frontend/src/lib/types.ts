@@ -535,6 +535,30 @@ export interface AlertChannel {
   created_at: string;
 }
 
+/** One alert-channel notification attempt from the V14.2 ledger. */
+export interface NotificationDelivery {
+  id: number;
+  org_id: number;
+  /** Null once the channel has been deleted (ledger survives, SET NULL). */
+  channel_id: number | null;
+  incident_id: number | null;
+  channel_type: string;
+  event_type: string;
+  /** delivered | retry_scheduled | failed | dead. */
+  status: string;
+  /** 1-based attempt number within the logical notification. */
+  attempt: number;
+  group_id: string | null;
+  /** When the worker will retry this attempt; null when terminal. */
+  next_attempt_at: string | null;
+  error_message: string | null;
+  /** Slack HTTP status; null for email and transport failures. */
+  response_status: number | null;
+  /** Sanitized retry payload (never holds a Slack webhook URL/secret). */
+  payload_json: string;
+  created_at: string;
+}
+
 // --- Escalation policies (V4.2) ----------------------------------------------------
 export interface EscalationStep {
   id: number;

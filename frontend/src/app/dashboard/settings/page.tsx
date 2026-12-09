@@ -13,6 +13,7 @@ import {
   Mail,
   MessageSquare,
   Plus,
+  RotateCcw,
   Send,
   Trash2,
   UserPlus,
@@ -34,6 +35,7 @@ import type {
   ApiKeyCreated,
   AuditLog,
   MeResponse,
+  NotificationDelivery,
   OrgInvite,
   OrgMembersResponse,
   WebhookEndpoint,
@@ -108,6 +110,34 @@ function fmtDate(value: string | null): string {
   }
 }
 
+/** Badge classes per V14.2 notification status (V14.1 vocabulary). */
+function notificationStatusCls(status: string): string {
+  switch (status) {
+    case "delivered":
+      return "bg-emerald-500/10 text-emerald-400";
+    case "retry_scheduled":
+      return "bg-amber-500/10 text-amber-400";
+    case "dead":
+      return "bg-rose-500/20 text-rose-300";
+    default:
+      return "bg-rose-500/10 text-rose-400";
+  }
+}
+
+/** Human label per V14.2 notification status. */
+function notificationStatusLabel(status: string): string {
+  switch (status) {
+    case "delivered":
+      return "delivered";
+    case "retry_scheduled":
+      return "retry scheduled";
+    case "dead":
+      return "dead";
+    default:
+      return status || "failed";
+  }
+}
+
 export default function SettingsPage() {
   const [tab, setTab] = useState<Tab>("general");
   const [me, setMe] = useState<MeResponse | null>(null);
@@ -117,6 +147,19 @@ export default function SettingsPage() {
     { id: number; name: string; key_prefix: string; last_used_at: string | null; created_at: string }[]
   >([]);
   const [channels, setChannels] = useState<AlertChannel[]>([]);
+  // V14.2 delivery ledger (per expanded channel)
+  const [expandedChannelId, setExpandedChannelId] = useState<number | null>(
+    null
+  );
+  const [channelDeliveries, setChannelDeliveries] = useState<
+    Record<number, NotificationDelivery[]>
+  >({});
+  const [deliveriesLoadingId, setDeliveriesLoadingId] = useState<number | null>(
+    null
+  );
+  const [retryingDeliveryId, setRetryingDeliveryId] = useState<number | null>(
+    null
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -465,6 +508,45 @@ export default function SettingsPage() {
     }
     const emails = channel.config.emails;
     return Array.isArray(emails) ? emails.join(", ") : "";
+  }
+
+  // --- V14.2 delivery ledger -----------------------------------------------------
+  async function loadChannelDeliveries(channelId: number) {
+    setDeliveriesLoadingId(channelId);
+    try {
+      const rows = await api.listAlertChannelDeliveries(channelId);
+      setChannelDeliveries((prev) => ({ ...prev, [channelId]: rows }));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDeliveriesLoadingId(null);
+    }
+  }
+
+  async function toggleChannelDeliveries(channel: AlertChannel) {
+    if (expandedChannelId === channel.id) {
+      setExpandedChannelId(null);
+      return;
+    }
+    setExpandedChannelId(channel.id);
+    await loadChannelDeliveries(channel.id);
+  }
+
+  async function retryNotificationDelivery(
+    channelId: number,
+    delivery: NotificationDelivery
+  ) {
+    setRetryingDeliveryId(delivery.id);
+    setError(null);
+    try {
+      await api.retryNotificationDelivery(delivery.id);
+      setNotice("Notification replayed.");
+      await loadChannelDeliveries(channelId);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRetryingDeliveryId(null);
+    }
   }
 
   if (loading && !me) {
@@ -1073,8 +1155,9 @@ export default function SettingsPage() {
               channels.map((ch) => (
                 <div
                   key={ch.id}
-                  className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4"
+                  className="rounded-lg border border-zinc-800 bg-zinc-950/60"
                 >
+                  <div className="flex items-center gap-3 p-4">
                   {ch.type === "slack" ? (
                     <MessageSquare className="h-4 w-4 shrink-0 text-zinc-500" />
                   ) : (
@@ -1088,6 +1171,12 @@ export default function SettingsPage() {
                       {ch.type}
                     </p>
                   </div>
+                  <button
+                    onClick={() => void toggleChannelDeliveries(ch)}
+                    className={secondaryBtnCls}
+                  >
+                    Deliveries
+                  </button>
                   {isWriter ? (
                     <>
                       <button
@@ -1108,6 +1197,104 @@ export default function SettingsPage() {
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </>
+                  ) : null}
+                  </div>
+                  {expandedChannelId === ch.id ? (
+                    <div className="border-t border-zinc-800 px-4 py-3">
+                      {deliveriesLoadingId === ch.id ? (
+                        <p className="text-sm text-zinc-500">
+                          Loading deliveries…
+                        </p>
+                      ) : (channelDeliveries[ch.id]?.length ?? 0) === 0 ? (
+                        <p className="text-sm text-zinc-500">
+                          No notifications sent yet.
+                        </p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-sm">
+                            <thead>
+                              <tr className="border-b border-zinc-800 text-[11px] uppercase tracking-wider text-zinc-500">
+                                <th className="px-3 py-2 font-medium">Event</th>
+                                <th className="px-3 py-2 font-medium">Time</th>
+                                <th className="px-3 py-2 font-medium">Attempt</th>
+                                <th className="px-3 py-2 font-medium">Status</th>
+                                <th className="px-3 py-2 font-medium">Next retry</th>
+                                <th className="px-3 py-2 font-medium">Error</th>
+                                <th className="px-3 py-2 font-medium">Action</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(channelDeliveries[ch.id] ?? []).map((row) => (
+                                <tr
+                                  key={row.id}
+                                  className="border-b border-zinc-800/60"
+                                >
+                                  <td className="px-3 py-2 font-mono text-xs text-zinc-300">
+                                    {row.event_type}
+                                  </td>
+                                  <td className="px-3 py-2 text-xs text-zinc-500">
+                                    {fmtDate(row.created_at)}
+                                  </td>
+                                  <td className="px-3 py-2 text-xs text-zinc-400">
+                                    #{row.attempt}
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    <span
+                                      className={`rounded-full px-2 py-0.5 text-[11px] ${notificationStatusCls(
+                                        row.status
+                                      )}`}
+                                    >
+                                      {notificationStatusLabel(row.status)}
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-2 text-xs text-zinc-500">
+                                    {row.next_attempt_at
+                                      ? fmtDate(row.next_attempt_at)
+                                      : "—"}
+                                  </td>
+                                  <td className="max-w-48 truncate px-3 py-2 text-xs text-zinc-500">
+                                    {row.error_message ??
+                                      (row.response_status
+                                        ? `HTTP ${row.response_status}`
+                                        : "—")}
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    {isWriter &&
+                                    (row.status === "failed" ||
+                                      row.status === "dead") ? (
+                                      <button
+                                        onClick={() =>
+                                          void retryNotificationDelivery(
+                                            ch.id,
+                                            row
+                                          )
+                                        }
+                                        disabled={
+                                          retryingDeliveryId === row.id
+                                        }
+                                        className={secondaryBtnCls}
+                                        title="Replay this notification as a fresh attempt"
+                                      >
+                                        {retryingDeliveryId === row.id ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <RotateCcw className="h-3.5 w-3.5" />
+                                        )}
+                                        Retry
+                                      </button>
+                                    ) : (
+                                      <span className="text-xs text-zinc-600">
+                                        —
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
                   ) : null}
                 </div>
               ))

@@ -50,6 +50,7 @@ from app.models import (
     MaintenanceWindow,
     Monitor,
     MonitorDependency,
+    NotificationDelivery,
     Organization,
     StatusSubscriber,
     SubscriberNotification,
@@ -1368,15 +1369,26 @@ def build_slack_payload(event_name: str, payload: dict[str, Any]) -> dict[str, A
     return {"text": text}
 
 
-async def send_slack_alert(webhook_url: str, payload: dict[str, Any]) -> bool:
-    """Post a message to a Slack incoming webhook; True on 2xx."""
+async def send_slack_alert(
+    webhook_url: str, payload: dict[str, Any]
+) -> int | None:
+    """Post a message to a Slack incoming webhook.
+
+    Returns the HTTP status code, or ``None`` on a transport error
+    (V14.2: the notification ledger needs the exact status to tell a
+    retryable 5xx/429 from a terminal 4xx; historically this returned
+    a bare bool). Callers that only care about success should treat
+    ``200 <= status < 300`` as delivered; test doubles may still
+    return a bool, which ``deliver_alert_notification`` maps back to
+    delivered/failed for back-compat.
+    """
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.post(webhook_url, json=payload)
-        return 200 <= resp.status_code < 300
+        return resp.status_code
     except httpx.HTTPError as exc:
         logger.warning("slack alert failed (%s): %s", webhook_url, exc)
-        return False
+        return None
 
 
 def _send_smtp_email(to_addrs: list[str], subject: str, body: str) -> bool:
@@ -1422,6 +1434,308 @@ def _alert_subject_and_body(
     )
     body = build_slack_payload(event_name, payload)["text"]
     return subject, body
+
+
+#: Total attempts per logical alert notification before dead-lettering
+#: (V14.2). Channels have no per-row attempt config, hence a constant.
+NOTIFICATION_MAX_ATTEMPTS = 4
+
+
+def _parse_channel_config(channel: AlertChannel) -> dict[str, Any] | None:
+    """Parsed channel config, or None when unusable (logged + skipped)."""
+    try:
+        config = json.loads(channel.config_json)
+    except (TypeError, ValueError):
+        logger.warning(
+            "alert channel %s has invalid config_json — skipped", channel.id
+        )
+        return None
+    return config if isinstance(config, dict) else None
+
+
+async def deliver_alert_notification(
+    db,
+    channel: AlertChannel,
+    event_type: str,
+    payload: dict[str, Any],
+    *,
+    incident_id: int | None = None,
+    attempt: int = 1,
+    group_id: str | None = None,
+    schedule_retry: bool = True,
+) -> NotificationDelivery | None:
+    """Send one notification attempt to a channel and ledger it (V14.2).
+
+    Mirrors :func:`deliver_webhook`: writes exactly one
+    ``NotificationDelivery`` row per attempt (committed) and returns it.
+    *payload* is channel-shaped:
+
+    * slack — the message payload (``{"text": ...}``). Stored verbatim
+      as the sanitized retry payload; the webhook URL is **never**
+      stored — it is re-read from ``channel.config_json`` on every
+      attempt (initial send, sweep retry, manual replay).
+    * email — ``{"subject": ..., "body": ...}`` plus optional ``"to"``
+      (defaults to the channel's configured recipients). The stored
+      payload is the full ``{"to", "subject", "body"}`` as sent.
+
+    Outcomes use the V14.1 status vocabulary: 2xx (or a True return
+    from a legacy test double) → ``delivered``; a retryable failure
+    (Slack transport error / 429 / 5xx, or any email send failure —
+    SMTP errors surface as exceptions inside ``send_email_alert``)
+    with attempts remaining → ``retry_scheduled`` with the shared
+    backoff; a retryable failure on the final attempt
+    (``NOTIFICATION_MAX_ATTEMPTS``) → ``dead``; a non-retryable Slack
+    4xx → ``failed``. The dev-fallback email path (no SMTP host)
+    counts as delivered, exactly as before.
+
+    Invalid channel configuration (unparseable ``config_json``, a
+    Slack channel without a webhook URL, an email channel without
+    recipients, an unknown channel type) preserves the pre-V14.2 skip
+    behaviour: nothing is sent, **no ledger row is created**, and
+    ``None`` is returned — a channel that cannot be addressed was
+    never attempted, so there is nothing to retry or replay. (The
+    sweep/replay paths turn that ``None`` into a terminal ``dead``
+    attempt when a previously-scheduled delivery loses its config.)
+    """
+    config = _parse_channel_config(channel)
+    if config is None:
+        return None
+    attempt = max(int(attempt or 1), 1)
+    response_status: int | None = None
+    success = False
+    retryable = False
+    error_message: str | None = None
+    if channel.type == "slack":
+        url = config.get("webhook_url")
+        if not isinstance(url, str) or not url:
+            logger.warning(
+                "alert channel %s has no slack webhook_url — skipped", channel.id
+            )
+            return None
+        stored_payload = payload
+        outcome = await send_slack_alert(url, payload)
+        if isinstance(outcome, bool):
+            # Legacy test doubles return a bare bool.
+            success = outcome
+            retryable = not outcome
+            if not outcome:
+                error_message = "slack alert delivery failed"
+        else:
+            response_status = outcome  # int, or None on transport error
+            success = outcome is not None and 200 <= outcome < 300
+            retryable = is_retryable(outcome)
+            if not success:
+                error_message = (
+                    f"HTTP {outcome}" if outcome is not None else "transport error"
+                )
+    elif channel.type == "email":
+        to_addrs = payload.get("to") or config.get("emails") or []
+        if not isinstance(to_addrs, list) or not to_addrs:
+            logger.warning(
+                "alert channel %s has no email recipients — skipped", channel.id
+            )
+            return None
+        subject = str(payload.get("subject") or "")
+        body = str(payload.get("body") or "")
+        stored_payload = {"to": list(to_addrs), "subject": subject, "body": body}
+        success = bool(await send_email_alert(list(to_addrs), subject, body))
+        retryable = not success
+        if not success:
+            error_message = "email delivery failed"
+    else:
+        logger.warning(
+            "alert channel %s has unknown type %r — skipped",
+            channel.id,
+            channel.type,
+        )
+        return None
+    if success:
+        status_value = "delivered"
+    elif retryable and attempt < NOTIFICATION_MAX_ATTEMPTS and schedule_retry:
+        status_value = "retry_scheduled"
+    elif retryable and attempt >= NOTIFICATION_MAX_ATTEMPTS:
+        status_value = "dead"
+    else:
+        status_value = "failed"
+    delivery = NotificationDelivery(
+        org_id=channel.org_id,
+        channel_id=channel.id,
+        incident_id=incident_id,
+        channel_type=channel.type,
+        event_type=event_type,
+        status=status_value,
+        attempt=attempt,
+        group_id=group_id or str(uuid.uuid4()),
+        next_attempt_at=(
+            datetime.now(UTC) + timedelta(seconds=compute_backoff_seconds(attempt))
+            if status_value == "retry_scheduled"
+            else None
+        ),
+        error_message=error_message if not success else None,
+        response_status=response_status,
+        payload_json=json.dumps(stored_payload, separators=(",", ":"), default=str),
+    )
+    db.add(delivery)
+    await db.commit()
+    log = logger.info if success else logger.warning
+    log(
+        "alert notification channel %s (%s) %s -> %s",
+        channel.id,
+        channel.type,
+        event_type,
+        status_value,
+    )
+    return delivery
+
+
+async def _dead_notification_attempt(
+    db,
+    scheduled: NotificationDelivery,
+    *,
+    attempt: int,
+    group_id: str,
+    error_message: str,
+) -> NotificationDelivery:
+    """Write a terminal ``dead`` attempt for a scheduled row (V14.2).
+
+    Used when a due/replayed delivery can no longer be sent (channel
+    deleted, inactive, or its config became invalid): the new dead row
+    is the group's latest attempt, so the logical notification is
+    dead-lettered and manual replay is the way out.
+    """
+    delivery = NotificationDelivery(
+        org_id=scheduled.org_id,
+        channel_id=scheduled.channel_id,
+        incident_id=scheduled.incident_id,
+        channel_type=scheduled.channel_type,
+        event_type=scheduled.event_type,
+        status="dead",
+        attempt=attempt,
+        group_id=group_id,
+        error_message=error_message,
+        payload_json=scheduled.payload_json,
+    )
+    db.add(delivery)
+    await db.commit()
+    return delivery
+
+
+async def retry_due_notifications(
+    db, now: datetime | None = None, limit: int = 50
+) -> int:
+    """Re-send due ``retry_scheduled`` alert notifications (V14.2 sweep).
+
+    Picks rows whose ``next_attempt_at`` has come due (oldest first,
+    bounded to *limit* per cycle) and re-sends each stored sanitized
+    payload as a new attempt row (``attempt + 1``, same ``group_id``)
+    via :func:`deliver_alert_notification` — for Slack the webhook URL
+    is re-read from the channel's current config at send time. Rows
+    already superseded by a higher attempt in their group are skipped.
+    A channel that was deleted (``channel_id`` NULL) or is inactive at
+    retry time dead-letters the notification (terminal ``dead`` row,
+    no send), as does a channel whose config became invalid. Safe to
+    run every cycle and never raises. Returns deliveries processed.
+    """
+    now_utc = _as_utc(now if now is not None else datetime.now(UTC))
+    try:
+        later = aliased(NotificationDelivery)
+        superseded = exists(
+            select(1).where(
+                later.group_id == NotificationDelivery.group_id,
+                NotificationDelivery.group_id.is_not(None),
+                later.attempt > NotificationDelivery.attempt,
+            )
+        )
+        due = (
+            await db.scalars(
+                select(NotificationDelivery)
+                .where(
+                    NotificationDelivery.next_attempt_at.is_not(None),
+                    NotificationDelivery.next_attempt_at <= now_utc,
+                    NotificationDelivery.status.notin_(["delivered", "dead"]),
+                    ~superseded,
+                )
+                .order_by(NotificationDelivery.next_attempt_at, NotificationDelivery.id)
+                .limit(limit)
+            )
+        ).all()
+    except Exception as exc:  # noqa: BLE001 — the sweep must never raise
+        logger.warning("notification retry sweep query failed: %s", exc)
+        return 0
+    processed = 0
+    for scheduled in due:
+        try:
+            if scheduled.next_attempt_at is None or _as_utc(
+                scheduled.next_attempt_at
+            ) > now_utc:
+                continue
+            attempt = max(int(scheduled.attempt or 1), 1)
+            group_id = scheduled.group_id or str(uuid.uuid4())
+            if scheduled.group_id is None:
+                scheduled.group_id = group_id
+            if scheduled.channel_id is None:
+                await _dead_notification_attempt(
+                    db,
+                    scheduled,
+                    attempt=attempt + 1,
+                    group_id=group_id,
+                    error_message="channel deleted",
+                )
+                processed += 1
+                continue
+            channel = await db.get(AlertChannel, scheduled.channel_id)
+            if channel is None:
+                scheduled.channel_id = None
+                await _dead_notification_attempt(
+                    db,
+                    scheduled,
+                    attempt=attempt + 1,
+                    group_id=group_id,
+                    error_message="channel deleted",
+                )
+                processed += 1
+                continue
+            if not channel.is_active:
+                await _dead_notification_attempt(
+                    db,
+                    scheduled,
+                    attempt=attempt + 1,
+                    group_id=group_id,
+                    error_message="channel inactive",
+                )
+                processed += 1
+                continue
+            try:
+                stored = json.loads(scheduled.payload_json)
+            except (TypeError, ValueError):
+                stored = {}
+            result = await deliver_alert_notification(
+                db,
+                channel,
+                scheduled.event_type,
+                stored if isinstance(stored, dict) else {},
+                incident_id=scheduled.incident_id,
+                attempt=attempt + 1,
+                group_id=group_id,
+            )
+            if result is None:
+                await _dead_notification_attempt(
+                    db,
+                    scheduled,
+                    attempt=attempt + 1,
+                    group_id=group_id,
+                    error_message="channel configuration invalid",
+                )
+            processed += 1
+        except Exception as exc:  # noqa: BLE001 — never fail the sweep
+            logger.warning(
+                "notification retry for delivery %s failed: %s", scheduled.id, exc
+            )
+            try:
+                await db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+    return processed
 
 
 async def fan_out_incident_notifications(
@@ -1647,26 +1961,33 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
             return
         for event_name, payload in delivered:
             subject, body = _alert_subject_and_body(event_name, payload)
+            # V14.2: every send goes through the ledger helper. Silences
+            # above (and routing, which does not gate dispatch today)
+            # already filtered `delivered`, so silenced events create
+            # no ledger rows. Invalid channel configs keep the old skip
+            # behaviour inside the helper (no row, nothing sent).
+            raw_incident_id = (payload.get("incident") or {}).get("id")
+            event_incident_id = (
+                raw_incident_id if isinstance(raw_incident_id, int) else None
+            )
             for channel in channels:
                 try:
-                    config = json.loads(channel.config_json)
-                except (TypeError, ValueError):
-                    logger.warning(
-                        "alert channel %s has invalid config_json — skipped",
-                        channel.id,
-                    )
-                    continue
-                try:
                     if channel.type == "slack":
-                        url = config.get("webhook_url")
-                        if url:
-                            await send_slack_alert(
-                                url, build_slack_payload(event_name, payload)
-                            )
+                        await deliver_alert_notification(
+                            db,
+                            channel,
+                            event_name,
+                            build_slack_payload(event_name, payload),
+                            incident_id=event_incident_id,
+                        )
                     elif channel.type == "email":
-                        emails = config.get("emails") or []
-                        if emails:
-                            await send_email_alert(emails, subject, body)
+                        await deliver_alert_notification(
+                            db,
+                            channel,
+                            event_name,
+                            {"subject": subject, "body": body},
+                            incident_id=event_incident_id,
+                        )
                 except Exception as exc:  # noqa: BLE001 — one bad channel
                     logger.warning(
                         "alert dispatch failed (channel %s, %s): %s",
@@ -1859,25 +2180,38 @@ def escalation_step_due(
 
 
 async def _send_channel_message(
-    channel: AlertChannel, subject: str, body: str
+    db,
+    channel: AlertChannel,
+    subject: str,
+    body: str,
+    incident_id: int | None = None,
 ) -> None:
-    """Deliver one message through a single alert channel; best-effort."""
-    try:
-        config = json.loads(channel.config_json)
-    except (TypeError, ValueError):
-        logger.warning(
-            "escalation channel %s has invalid config_json — skipped", channel.id
-        )
-        return
+    """Deliver one escalation message through a single channel (V14.2).
+
+    Shares :func:`deliver_alert_notification` without distortion — the
+    escalation subject/body map onto the helper's slack ``{"text": ...}``
+    / email ``{subject, body}`` payloads exactly as the old direct
+    ``send_slack_alert``/``send_email_alert`` calls sent them, so
+    escalation-step notifications are ledgered and retried like
+    incident alerts. Best-effort: never raises into the sweep.
+    """
     try:
         if channel.type == "slack":
-            url = config.get("webhook_url")
-            if url:
-                await send_slack_alert(url, {"text": body})
+            await deliver_alert_notification(
+                db,
+                channel,
+                "incident.escalated",
+                {"text": body},
+                incident_id=incident_id,
+            )
         elif channel.type == "email":
-            emails = config.get("emails") or []
-            if emails:
-                await send_email_alert(emails, subject, body)
+            await deliver_alert_notification(
+                db,
+                channel,
+                "incident.escalated",
+                {"subject": subject, "body": body},
+                incident_id=incident_id,
+            )
     except Exception as exc:  # noqa: BLE001 — one bad channel never blocks
         logger.warning(
             "escalation alert delivery failed (channel %s): %s", channel.id, exc
@@ -1910,7 +2244,7 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
         )
     ).all()
     results: list[tuple[int, CheckEvents]] = []
-    dispatches: list[tuple[AlertChannel, str, str]] = []
+    dispatches: list[tuple[AlertChannel, str, str, int]] = []
     for incident in incidents:
         # Never touch incident.monitor (lazy load) — fetch explicitly.
         monitor = await db.get(Monitor, incident.monitor_id)
@@ -1963,7 +2297,7 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
             f"and unacknowledged (monitor: {monitor.name}, "
             f"severity: {incident.severity})."
         )
-        dispatches.append((channel, subject, body))
+        dispatches.append((channel, subject, body, incident.id))
         events = CheckEvents()
         events.live_events.append(
             (
@@ -1988,8 +2322,10 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
         await db.commit()
     # Deliver after commit so a slow or failing channel can never leave the
     # escalation state half-written.
-    for channel, subject, body in dispatches:
-        await _send_channel_message(channel, subject, body)
+    for channel, subject, body, dispatch_incident_id in dispatches:
+        await _send_channel_message(
+            db, channel, subject, body, incident_id=dispatch_incident_id
+        )
     return results
 
 
@@ -2244,6 +2580,13 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
         retried = await retry_due_webhook_deliveries(db, now=now)
     if retried:
         logger.info("retried %d webhook delivery attempt(s)", retried)
+    # V14.2: retry any alert notifications whose backoff has elapsed.
+    async with AsyncSessionLocal() as db:
+        retried_notifications = await retry_due_notifications(db, now=now)
+    if retried_notifications:
+        logger.info(
+            "retried %d alert notification attempt(s)", retried_notifications
+        )
 
     async with AsyncSessionLocal() as db:
         monitors = (
