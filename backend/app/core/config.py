@@ -1,7 +1,25 @@
 """Application settings loaded from environment / .env (pydantic-settings)."""
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Environments where the public .env.example placeholders and the demo seed
+# are acceptable (local development / tests only).
+DEVELOPMENT_ENVIRONMENTS = frozenset(
+    {"development", "dev", "local", "test", "testing"}
+)
+# Environments that must never receive demo credentials, even on request.
+PRODUCTION_ENVIRONMENTS = frozenset({"production", "prod"})
+
+# Known-public placeholder values shipped in .env.example / compose. Anyone
+# can forge a JWT with the default SECRET_KEY, and the default DB password
+# is public too, so startup outside development must refuse both.
+KNOWN_INSECURE_SECRET_KEYS = frozenset({
+    "",
+    "change-me-generate-with-openssl-rand-hex-32",
+})
+KNOWN_INSECURE_DB_PASSWORDS = frozenset({"change-me-strong-password"})
 
 
 class Settings(BaseSettings):
@@ -12,13 +30,16 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     # Database / cache
+    # Development-only fallback (compose always injects DATABASE_URL);
+    # rejected outside development by the validator below.
     database_url: str = (
         "postgresql+asyncpg://pulsegrid:change-me-strong-password@db:5432/pulsegrid"
     )
     redis_url: str = "redis://redis:6379/0"
 
-    # Security
-    secret_key: str = "change-me-generate-with-openssl-rand-hex-32"
+    # Security. No hardcoded fallback: unset/known values are rejected
+    # outside development (generate with `openssl rand -hex 32`).
+    secret_key: str = ""
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
 
@@ -46,8 +67,40 @@ class Settings(BaseSettings):
     smtp_password: str | None = None
     smtp_from: str = "alerts@pulsegrid.dev"
 
-    # Startup behaviour
-    seed_demo_data: bool = True
+    # Startup behaviour. None means "environment default": demo seeding
+    # (which creates a known demo/owner login) only in development.
+    seed_demo_data: bool | None = None
+
+    @model_validator(mode="after")
+    def _reject_known_public_defaults(self):
+        env = self.environment.strip().lower()
+        is_development = env in DEVELOPMENT_ENVIRONMENTS
+
+        if self.seed_demo_data is None:
+            self.seed_demo_data = is_development
+
+        if env in PRODUCTION_ENVIRONMENTS and self.seed_demo_data:
+            raise ValueError(
+                "seed_demo_data must be False in production "
+                "(it creates a known demo owner account)"
+            )
+
+        if not is_development:
+            if self.secret_key.strip() in KNOWN_INSECURE_SECRET_KEYS:
+                raise ValueError(
+                    "SECRET_KEY is unset or a known public default; set a "
+                    "strong generated secret outside development "
+                    "(e.g. `openssl rand -hex 32`)"
+                )
+            if any(
+                f":{password}@" in self.database_url
+                for password in KNOWN_INSECURE_DB_PASSWORDS
+            ):
+                raise ValueError(
+                    "DATABASE_URL uses a known public default password; "
+                    "set a strong POSTGRES_PASSWORD outside development"
+                )
+        return self
 
 
 @lru_cache
