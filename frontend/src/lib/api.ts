@@ -780,6 +780,7 @@ export const api = {
     name?: string | null;
     events?: string[] | null;
     is_active?: boolean;
+    max_attempts?: number;
   }) =>
     request<WebhookEndpoint>("/webhooks", {
       method: "POST",
@@ -792,6 +793,7 @@ export const api = {
       url?: string;
       name?: string | null;
       events?: string[] | null;
+      max_attempts?: number;
     }
   ) =>
     request<WebhookEndpoint>(`/webhooks/${id}`, {
@@ -805,8 +807,18 @@ export const api = {
   /** Full signing secret, fetched on demand (CRUD responses only carry a hint). */
   getWebhookSecret: (id: number) =>
     request<{ secret: string }>(`/webhooks/${id}/secret`),
-  listWebhookDeliveries: (id: number, limit = 50) =>
-    request<WebhookDelivery[]>(`/webhooks/${id}/deliveries?limit=${limit}`),
+  listWebhookDeliveries: (id: number, limit = 50, status?: string) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (status) params.set("status", status);
+    return request<WebhookDelivery[]>(
+      `/webhooks/${id}/deliveries?${params.toString()}`
+    );
+  },
+  /** Manual replay of a terminal failed/dead delivery (V14.1). */
+  replayWebhookDelivery: (id: number, deliveryId: number) =>
+    request<WebhookDelivery>(`/webhooks/${id}/deliveries/${deliveryId}/replay`, {
+      method: "POST",
+    }),
 
   // Auto-remediation (V12.1)
   listRemediationActions: () =>

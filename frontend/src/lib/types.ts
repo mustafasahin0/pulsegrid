@@ -573,8 +573,17 @@ export interface WebhookEndpoint {
   /** Subscribed events; null means "every event" (pre-V5.3 endpoints). */
   events: string[] | null;
   is_active: boolean;
+  /** Total attempts per logical delivery before dead-lettering (V14.1). */
+  max_attempts: number;
   created_at: string;
 }
+
+/** Webhook delivery status (V14.1). */
+export type WebhookDeliveryStatus =
+  | "delivered"
+  | "retry_scheduled"
+  | "failed"
+  | "dead";
 
 export interface WebhookDelivery {
   id: number;
@@ -585,6 +594,15 @@ export interface WebhookDelivery {
   success: boolean;
   error_message: string | null;
   delivered_at: string;
+  /** Round-trip duration of this attempt in milliseconds (V14.1). */
+  duration_ms: number | null;
+  /** 1-based attempt number within the logical delivery (V14.1). */
+  attempt: number;
+  status: WebhookDeliveryStatus | string;
+  /** When the worker will retry this attempt; null when terminal. */
+  next_attempt_at: string | null;
+  /** UUID shared by every attempt of one logical delivery. */
+  group_id: string | null;
 }
 
 export interface WebhookTestResult {

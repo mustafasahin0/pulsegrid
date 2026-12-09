@@ -1,7 +1,17 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { Check, Copy, Loader2, Plus, Trash2, Webhook, Zap } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Loader2,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Webhook,
+  Zap,
+} from "lucide-react";
 
 import {
   Modal,
@@ -35,6 +45,34 @@ function eventsLabel(events: string[] | null): string {
   return `${events.length} event${events.length === 1 ? "" : "s"}`;
 }
 
+/** Badge classes per V14.1 delivery status. */
+function deliveryStatusCls(status: string): string {
+  switch (status) {
+    case "delivered":
+      return "bg-emerald-500/10 text-emerald-400";
+    case "retry_scheduled":
+      return "bg-amber-500/10 text-amber-400";
+    case "dead":
+      return "bg-rose-500/20 text-rose-300";
+    default:
+      return "bg-rose-500/10 text-rose-400";
+  }
+}
+
+/** Human label per V14.1 delivery status. */
+function deliveryStatusLabel(status: string): string {
+  switch (status) {
+    case "delivered":
+      return "delivered";
+    case "retry_scheduled":
+      return "retry scheduled";
+    case "dead":
+      return "dead";
+    default:
+      return status || "failed";
+  }
+}
+
 export default function WebhooksPage() {
   const [hooks, setHooks] = useState<WebhookEndpoint[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,7 +84,16 @@ export default function WebhooksPage() {
   const [newUrl, setNewUrl] = useState("");
   const [newName, setNewName] = useState("");
   const [newEvents, setNewEvents] = useState<string[]>([...WEBHOOK_EVENT_TYPES]);
+  const [newMaxAttempts, setNewMaxAttempts] = useState(5);
   const [creating, setCreating] = useState(false);
+
+  // Edit modal (V14.1: includes max_attempts)
+  const [editing, setEditing] = useState<WebhookEndpoint | null>(null);
+  const [editUrl, setEditUrl] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editEvents, setEditEvents] = useState<string[]>([]);
+  const [editMaxAttempts, setEditMaxAttempts] = useState(5);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Per-endpoint actions
   const [testingId, setTestingId] = useState<number | null>(null);
@@ -60,6 +107,10 @@ export default function WebhooksPage() {
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([]);
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [deliveryStatusFilter, setDeliveryStatusFilter] = useState("");
+  const [retryingDeliveryId, setRetryingDeliveryId] = useState<number | null>(
+    null
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -77,18 +128,27 @@ export default function WebhooksPage() {
     void load();
   }, [load]);
 
-  const refreshDeliveries = useCallback(async (id: number) => {
-    setDeliveriesLoading(true);
-    try {
-      setDeliveries(await api.listWebhookDeliveries(id));
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setDeliveriesLoading(false);
-    }
-  }, []);
+  const refreshDeliveries = useCallback(
+    async (id: number) => {
+      setDeliveriesLoading(true);
+      try {
+        setDeliveries(
+          await api.listWebhookDeliveries(
+            id,
+            50,
+            deliveryStatusFilter || undefined
+          )
+        );
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setDeliveriesLoading(false);
+      }
+    },
+    [deliveryStatusFilter]
+  );
 
-  // Load the delivery log whenever the selection changes.
+  // Load the delivery log whenever the selection (or status filter) changes.
   useEffect(() => {
     if (selectedId === null) {
       setDeliveries([]);
@@ -97,7 +157,7 @@ export default function WebhooksPage() {
     let cancelled = false;
     setDeliveriesLoading(true);
     api
-      .listWebhookDeliveries(selectedId)
+      .listWebhookDeliveries(selectedId, 50, deliveryStatusFilter || undefined)
       .then((rows) => {
         if (!cancelled) setDeliveries(rows);
       })
@@ -110,12 +170,66 @@ export default function WebhooksPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, deliveryStatusFilter]);
 
   function toggleEvent(event: string) {
     setNewEvents((prev) =>
       prev.includes(event) ? prev.filter((e) => e !== event) : [...prev, event]
     );
+  }
+
+  function toggleEditEvent(event: string) {
+    setEditEvents((prev) =>
+      prev.includes(event) ? prev.filter((e) => e !== event) : [...prev, event]
+    );
+  }
+
+  function openEdit(hook: WebhookEndpoint) {
+    setEditing(hook);
+    setEditUrl(hook.url);
+    setEditName(hook.name ?? "");
+    // null ("all events") pre-checks every known event type.
+    setEditEvents(hook.events === null ? [...WEBHOOK_EVENT_TYPES] : [...hook.events]);
+    setEditMaxAttempts(hook.max_attempts ?? 5);
+  }
+
+  async function submitEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    setSavingEdit(true);
+    setError(null);
+    try {
+      await api.patchWebhook(editing.id, {
+        url: editUrl.trim(),
+        name: editName.trim() || null,
+        // Everything checked => null ("all events"), as on create.
+        events:
+          editEvents.length === WEBHOOK_EVENT_TYPES.length ? null : editEvents,
+        max_attempts: editMaxAttempts,
+      });
+      setEditing(null);
+      setNotice("Webhook endpoint updated.");
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function retryDelivery(row: WebhookDelivery) {
+    if (selectedId === null) return;
+    setRetryingDeliveryId(row.id);
+    setError(null);
+    try {
+      await api.replayWebhookDelivery(selectedId, row.id);
+      setNotice("Delivery replayed.");
+      await refreshDeliveries(selectedId);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRetryingDeliveryId(null);
+    }
   }
 
   async function submitCreate(e: React.FormEvent) {
@@ -130,11 +244,13 @@ export default function WebhooksPage() {
         // event types added in future releases.
         events:
           newEvents.length === WEBHOOK_EVENT_TYPES.length ? null : newEvents,
+        max_attempts: newMaxAttempts,
       });
       setShowCreate(false);
       setNewUrl("");
       setNewName("");
       setNewEvents([...WEBHOOK_EVENT_TYPES]);
+      setNewMaxAttempts(5);
       setNotice(
         "Endpoint created — verify with Test Fire, then copy the signing secret."
       );
@@ -268,6 +384,10 @@ export default function WebhooksPage() {
                       <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-400">
                         {eventsLabel(hook.events)}
                       </span>
+                      <span className="rounded-full border border-zinc-700 px-2 py-0.5 text-[11px] text-zinc-400">
+                        {hook.max_attempts ?? 5}{" "}
+                        {(hook.max_attempts ?? 5) === 1 ? "attempt" : "attempts"}
+                      </span>
                     </div>
                     <p className="mt-1 truncate font-mono text-xs text-zinc-500">
                       {hook.url}
@@ -309,6 +429,14 @@ export default function WebhooksPage() {
                       className={secondaryBtnCls}
                     >
                       Deliveries
+                    </button>
+                    <button
+                      onClick={() => openEdit(hook)}
+                      className={secondaryBtnCls}
+                      title="Edit endpoint (URL, events, max attempts)"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Edit
                     </button>
                     <button
                       onClick={() => void toggleActive(hook)}
@@ -356,16 +484,33 @@ export default function WebhooksPage() {
 
       {selectedId !== null ? (
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/60">
-          <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-3">
             <h2 className="text-sm font-semibold text-zinc-100">
               Delivery log — {selected ? selected.name || selected.url : `#${selectedId}`}
             </h2>
-            <button
-              onClick={() => setSelectedId(null)}
-              className="text-xs text-zinc-500 transition hover:text-zinc-300"
-            >
-              Hide
-            </button>
+            <div className="flex items-center gap-2">
+              <label htmlFor="wh-delivery-status" className="sr-only">
+                Filter deliveries by status
+              </label>
+              <select
+                id="wh-delivery-status"
+                value={deliveryStatusFilter}
+                onChange={(e) => setDeliveryStatusFilter(e.target.value)}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-300"
+              >
+                <option value="">All statuses</option>
+                <option value="delivered">Delivered</option>
+                <option value="retry_scheduled">Retry scheduled</option>
+                <option value="failed">Failed</option>
+                <option value="dead">Dead</option>
+              </select>
+              <button
+                onClick={() => setSelectedId(null)}
+                className="text-xs text-zinc-500 transition hover:text-zinc-300"
+              >
+                Hide
+              </button>
+            </div>
           </div>
           {deliveriesLoading ? (
             <p className="px-4 py-6 text-sm text-zinc-500">Loading deliveries…</p>
@@ -380,9 +525,13 @@ export default function WebhooksPage() {
                   <tr className="border-b border-zinc-800 text-[11px] uppercase tracking-wider text-zinc-500">
                     <th className="px-4 py-2 font-medium">Event</th>
                     <th className="px-4 py-2 font-medium">Time</th>
+                    <th className="px-4 py-2 font-medium">HTTP</th>
+                    <th className="px-4 py-2 font-medium">Duration</th>
+                    <th className="px-4 py-2 font-medium">Attempt</th>
                     <th className="px-4 py-2 font-medium">Status</th>
-                    <th className="px-4 py-2 font-medium">Result</th>
+                    <th className="px-4 py-2 font-medium">Next retry</th>
                     <th className="px-4 py-2 font-medium">Error</th>
+                    <th className="px-4 py-2 font-medium">Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -403,24 +552,55 @@ export default function WebhooksPage() {
                         <td className="px-4 py-2 text-xs text-zinc-400">
                           {row.response_status ?? "—"}
                         </td>
+                        <td className="px-4 py-2 text-xs text-zinc-400">
+                          {row.duration_ms != null ? `${row.duration_ms} ms` : "—"}
+                        </td>
+                        <td className="px-4 py-2 text-xs text-zinc-400">
+                          #{row.attempt ?? 1}
+                        </td>
                         <td className="px-4 py-2">
                           <span
-                            className={`rounded-full px-2 py-0.5 text-[11px] ${
-                              row.success
-                                ? "bg-emerald-500/10 text-emerald-400"
-                                : "bg-rose-500/10 text-rose-400"
-                            }`}
+                            className={`rounded-full px-2 py-0.5 text-[11px] ${deliveryStatusCls(
+                              row.status || (row.success ? "delivered" : "failed")
+                            )}`}
                           >
-                            {row.success ? "success" : "failed"}
+                            {deliveryStatusLabel(
+                              row.status || (row.success ? "delivered" : "failed")
+                            )}
                           </span>
+                        </td>
+                        <td className="px-4 py-2 text-xs text-zinc-500">
+                          {row.next_attempt_at ? fmtTime(row.next_attempt_at) : "—"}
                         </td>
                         <td className="max-w-48 truncate px-4 py-2 text-xs text-zinc-500">
                           {row.error_message ?? "—"}
                         </td>
+                        <td className="px-4 py-2">
+                          {row.status === "failed" || row.status === "dead" ? (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void retryDelivery(row);
+                              }}
+                              disabled={retryingDeliveryId === row.id}
+                              className={secondaryBtnCls}
+                              title="Replay this delivery as a fresh attempt"
+                            >
+                              {retryingDeliveryId === row.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              )}
+                              Retry
+                            </button>
+                          ) : (
+                            <span className="text-xs text-zinc-600">—</span>
+                          )}
+                        </td>
                       </tr>
                       {expandedId === row.id ? (
                         <tr className="border-b border-zinc-800/60 bg-zinc-950/60">
-                          <td colSpan={5} className="px-4 py-3">
+                          <td colSpan={9} className="px-4 py-3">
                             <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-zinc-400">
                               {row.payload_json}
                             </pre>
@@ -490,6 +670,26 @@ export default function WebhooksPage() {
                 added in future releases.
               </p>
             </div>
+            <div>
+              <label htmlFor="wh-new-max-attempts" className={labelCls}>
+                Max attempts (1–10)
+              </label>
+              <input
+                id="wh-new-max-attempts"
+                type="number"
+                min={1}
+                max={10}
+                required
+                value={newMaxAttempts}
+                onChange={(e) => setNewMaxAttempts(Number(e.target.value))}
+                className={inputCls}
+              />
+              <p className="mt-2 text-xs text-zinc-600">
+                Retryable failures (transport errors, 429, 5xx) are retried
+                with backoff up to this many attempts, then dead-lettered.
+                1 disables retries.
+              </p>
+            </div>
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -505,6 +705,94 @@ export default function WebhooksPage() {
               >
                 {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                 Create endpoint
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+
+      {editing ? (
+        <Modal title="Edit webhook endpoint" onClose={() => setEditing(null)}>
+          <form onSubmit={submitEdit} className="space-y-4">
+            <div>
+              <label htmlFor="wh-edit-url" className={labelCls}>
+                Payload URL
+              </label>
+              <input
+                id="wh-edit-url"
+                required
+                type="url"
+                value={editUrl}
+                onChange={(e) => setEditUrl(e.target.value)}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label htmlFor="wh-edit-name" className={labelCls}>
+                Name (optional)
+              </label>
+              <input
+                id="wh-edit-name"
+                type="text"
+                maxLength={120}
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <span className={labelCls}>Subscribed events</span>
+              <div className="space-y-1.5">
+                {WEBHOOK_EVENT_TYPES.map((event) => (
+                  <label
+                    key={event}
+                    className="flex cursor-pointer items-center gap-2 text-sm text-zinc-300"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={editEvents.includes(event)}
+                      onChange={() => toggleEditEvent(event)}
+                      className="h-3.5 w-3.5 rounded border-zinc-600 bg-zinc-950 accent-emerald-500"
+                    />
+                    <span className="font-mono text-xs">{event}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label htmlFor="wh-edit-max-attempts" className={labelCls}>
+                Max attempts (1–10)
+              </label>
+              <input
+                id="wh-edit-max-attempts"
+                type="number"
+                min={1}
+                max={10}
+                required
+                value={editMaxAttempts}
+                onChange={(e) => setEditMaxAttempts(Number(e.target.value))}
+                className={inputCls}
+              />
+              <p className="mt-2 text-xs text-zinc-600">
+                Retryable failures are retried with backoff up to this many
+                attempts, then dead-lettered. 1 disables retries.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className={secondaryBtnCls}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className={primaryBtnCls}
+              >
+                {savingEdit ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                Save changes
               </button>
             </div>
           </form>
