@@ -128,6 +128,9 @@ permissions:
     resource: "cd *frontend && npm run build*"
     effect: allow
   - action: shell
+    resource: "gh pr merge --admin*"
+    effect: deny
+  - action: shell
     resource: "git push origin main*"
     effect: deny
   - action: shell
@@ -195,23 +198,37 @@ from `gh` every run. Marker strings: `fixer-claimed` (on issues),
 `VERDICT: CHANGES REQUESTED` (on PRs), and `CODE-REVIEW: APPROVED` /
 `CODE-REVIEW: CHANGES REQUESTED` / `CODE-REVIEW: COMMENTED` (on PRs, posted
 by the code-reviewer subagent — always check which head SHA a marker was
-posted at; a marker from an older SHA does not cover the current head).
+posted at; a marker from an older SHA does not cover the current head,
+except for a sync-only main integration (Phase 0), which by definition does
+not change the PR's own diff and carries markers over instead of
+invalidating them).
 Within a run, re-derive state from `gh` after every fix, CI cycle, review,
 and verdict: the phase that applies can change as markers land, so follow the
 loop instead of stopping merely because the phase you entered finished its
 first step.
 
-**Freshness rule:** `main` moves while a fix is in progress, and a PR opened
-or pushed from a stale base goes BEHIND and fails to merge. Before creating
-a PR and before every push (Phases 1, 2, and 4), run `git fetch origin main`
-and check whether `origin/main` advanced beyond the branch's merge-base
-(`git log --oneline <branch>..origin/main`); if it moved, merge/update the
-fix branch first (`git merge origin/main` in the fix worktree, or
-`gh pr update-branch` for an open PR), re-run the quality gates on the
-merged tree, then commit/push. Re-check right before pushing even if you
-checked earlier in the run; if `main` moves while you are watching CI,
-update the branch and re-watch. Never push onto a stale base without this
-check.
+**Freshness rule (strict-off policy):** the `Protect main` ruleset
+intentionally has `strict_required_status_checks_policy: false` (GitHub
+merge queues are unavailable on personal-account-owned repositories), so a
+PR that is merely BEHIND `main` merges as-is. Being behind is never, by
+itself, a reason to merge `origin/main` into the branch, run
+`gh pr update-branch`, re-run gates, or re-request review. Integrate `main`
+before merging only when a real-risk trigger holds: (a) the PR is
+conflicted (`mergeable: CONFLICTING`, or the merge fails with "the merge
+commit cannot be cleanly created"); (b) commits landed on `main` since the
+branch's merge-base touch files the PR changes, or shared contracts
+(`frontend/src/lib/types.ts`, lockfiles, `docker-compose.yml`,
+`.github/workflows/`, `nginx/` config); or (c) a new Alembic migration
+landed on `main` since the merge-base (single-head risk — rechain if
+needed). Fetching to evaluate triggers is cheap and encouraged
+(`git fetch origin main`, `git log --oneline <merge-base>..origin/main` and
+the same path-filtered to the PR's changed files); merging `main` in is
+the expensive step — gate it on the triggers. Before creating a PR and
+before every push (Phases 1, 2, and 4), run the fetch/trigger check; if no
+trigger holds, proceed on the current base without integrating, even if
+`main` moved during development or during CI watching. If a trigger holds
+and you integrate, follow Phase 0's sync-only vs content-changing rules
+for gates and marker carry-over.
 
 **Loop bounds (terminal escalation):** the loop-to-merge must still terminate.
 Count cycles from the PR's comments, not just this run: if a PR has
@@ -222,8 +239,10 @@ The code-reviewer bound is 2 launches per review cycle (a cycle ends when a
 head reaches the Hunter verification step); if it still requests changes
 after the second launch in a cycle, post an escalation summary and end
 INCOMPLETE likewise. Never launch code-reviewer or bug-hunter more than once
-at the same head SHA in the same cycle — a fix or branch update creates a new
-head, where launching again is correct.
+at the same head SHA in the same cycle — a content-changing fix creates a new
+head, where launching again (delta) is correct. A sync-only main integration
+(Phase 0) does not invalidate existing markers, does not relaunch either
+subagent, and does not count as a review/red-CI cycle.
 
 ### Code-review step (subagent pass, before bug-hunter verification)
 
@@ -282,9 +301,10 @@ step and does not complete the run.
    yourself, then re-verify from GitHub. Never reword a verdict and never
    post more than once per head per cycle.
 3. Outcomes at the current head:
-   `VERDICT: APPROVED` → Phase 0 in this same run (an update that changes
-   the head loops back through the Code-review and Hunter verification
-   steps at the new head).
+   `VERDICT: APPROVED` → Phase 0 in this same run (a sync-only main
+   integration carries this verdict over per Phase 0; a content-changing
+   update loops back through the Code-review and Hunter verification steps
+   at the new head).
    `VERDICT: CHANGES REQUESTED` → Phase 1 in this same run (Loop bounds
    apply).
    No verdict obtainable in-run (launch failed or inconclusive) → fallback
@@ -294,7 +314,8 @@ step and does not complete the run.
    summary. Do not merge.
 
 Never launch bug-hunter more than once per head SHA in the same cycle;
-relaunch only after the head changes. The hunter verdict is the merge gate;
+relaunch only after a content-changing head change (sync-only carry-over
+excepted, Phase 0). The hunter verdict is the merge gate;
 a `CODE-REVIEW: APPROVED` alone never authorizes a merge.
 
 ### Phase 0 — Merge an approved PR
@@ -309,15 +330,34 @@ findings exactly as in Phase 1 (fix, gates, push, watch CI, Code-review step
 at the new head), then continue the loop in this same run (Hunter
 verification step at the new head) instead of ending.
 
-BEHIND handling: if the PR is behind `main` or `gh pr merge` fails as not
-up to date, do **not** retry the merge blindly — update the branch first
-(`gh pr update-branch <pr>`, or `git merge origin/main` in the fix worktree
-and push, applying the Freshness rule), watch CI to green, and if the head
-SHA changed, do not merge on the stale verdict — run the Code-review step
-and then the Hunter verification step at the new head in this same run
-(falling back to a fresh `verification-requested: bug-hunter` only if
-in-run hunter verification cannot be obtained, ending INCOMPLETE). Merge
-only on a fresh APPROVED verdict at the current head with green CI.
+Merge readiness (strict-off): merge the PR as-is when it is `MERGEABLE`,
+required checks are green on the current head, and the verdict is approved
+at that head — even if the PR is BEHIND `main`. Behind alone never triggers
+an update, a gate re-run, or a re-review. Before merging, evaluate the
+Freshness-rule triggers: if none holds, merge directly. If a trigger holds
+(the PR is `CONFLICTING`, the merge fails with "the merge commit cannot be
+cleanly created", new `main` commits touch the PR's files/shared contracts,
+or a new Alembic migration landed since the merge-base), integrate `main`
+first (`git merge origin/main` in the fix worktree, or
+`gh pr update-branch <pr>`), then classify the result:
+
+- **Sync-only** (no conflicts, no conflict-resolution edits, and the PR's
+  own diff unchanged — verify: the patch for the PR's changed files is
+  identical before/after, e.g. compare `git diff <old-base>...<old-head>`
+  with `git diff <new-base>...<new-head>` restricted to those files, and
+  the merge touched none of them): push, watch CI green on the new head
+  (do not re-run the full local gates just for a sync; CI on the new head
+  is the gate), post exactly one carry-over comment (`sync-only carry-over:
+  markers at <old-sha> carry to <new-sha>; PR diff unchanged, integrated
+  origin/main <sha>`), and merge on the carried-over verdicts without
+  relaunching code-reviewer or bug-hunter.
+- **Content-changing** (conflict edits in PR files, a rechained migration,
+  or the PR diff otherwise changed): re-run the quality gates, push, watch
+  CI, then run the Code-review step and Hunter verification step at the new
+  head in this same run (delta scope; falling back to a fresh
+  `verification-requested: bug-hunter` only if in-run verification cannot
+  be obtained, ending INCOMPLETE). Merge only on an approved verdict at
+  the resulting head — or a documented sync-only carry-over — with green CI.
 
 1. `gh pr merge <pr> --squash --delete-branch`
 2. Cleanup: `git worktree remove --force <fix-worktree>` if present,
@@ -413,18 +453,23 @@ in this run:
    `cd frontend && npm run build` if frontend files changed.
 6. Re-check freshness immediately before committing/pushing and creating
    the PR (`main` may have moved during development): `git fetch origin main`
-   again, and if `origin/main` advanced beyond the branch's merge-base,
-   merge it into the worktree branch (`git merge origin/main`) and re-run
-   the quality gates on the merged tree. Then commit
+   again, and only if a Freshness-rule trigger holds (new `main` commits
+   touch the files you changed or shared contracts, or a new Alembic
+   migration landed since the merge-base), merge it into the worktree
+   branch (`git merge origin/main`), resolve, and re-run the quality gates
+   on the merged tree. If `main` moved only in unrelated files, do not
+   integrate — open the PR on the current base; behind is fine. Then commit
    (`fix: <summary> (#<N>)`), `git push -u origin fix/<N>-<slug>`, open PR:
    `gh pr create --base main --title "fix: <summary> (#<N>)"` with body
    containing `Fixes #<N>`, root cause, and gate evidence.
 7. Watch CI: `gh pr checks <pr> --watch`. On failure, loop Phase 2 on the same
    branch in this same run. When green, continue the loop in this same run:
    Code-review step, then Hunter verification step, then Phase 0 merge on
-   `VERDICT: APPROVED` at the current head with green CI. If freshness or
-   BEHIND handling changes the head, repeat the Code-review and Hunter
-   verification steps at the new head. Never merge on a
+   `VERDICT: APPROVED` at the current head with green CI. If a
+   Freshness-rule trigger forces an integration that changes the head,
+   apply Phase 0: sync-only integrations carry both verdicts over with a
+   documented comment (no relaunch); content-changing ones repeat the
+   Code-review and Hunter verification steps at the new head. Never merge on a
    `CODE-REVIEW: APPROVED` marker alone — the bug-hunter verdict is the gate.
    This run is complete only at the Phase 0 terminal state (merged, cleanup
    done) or a bound/fallback ending reported INCOMPLETE — not merely when

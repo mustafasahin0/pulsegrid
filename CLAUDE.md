@@ -11,6 +11,13 @@ Guidance for Claude Code sessions working in this repo (PulseGrid — multi-tena
   3. `git push -u origin <branch>`
   4. Open a PR against `main` (GitHub MCP or web UI); merge only after CI is green.
 
+## Merge policy (strict-off — do not "fix" the BEHIND state)
+
+- The `Protect main` ruleset intentionally has `strict_required_status_checks_policy: false`. GitHub merge queues are only available on organization-owned repositories, and this repo is personal-account owned — the `merge_queue` ruleset rule returns 422 here. Do not re-enable strict up-to-date checks to simulate a queue. (The `merge_group` trigger in `ci.yml` is retained so a queue can be enabled unchanged if the repo ever moves to an organization.)
+- **BEHIND alone is not a blocker.** A PR that is conflict-free with all required checks green on its head merges as-is (squash), even if `main` moved since it branched. Never `update-branch`, merge `main` in, re-run gates, or re-request review solely because `main` advanced — that loop is what this policy removes.
+- Integrate `main` before merging only on a real-risk trigger: the PR is conflicted; new `main` commits since the merge-base touch the PR's files or shared contracts (API types, lockfiles, compose, CI, nginx); or a new Alembic migration landed since the merge-base (rechain to keep a single head).
+- A sync-only integration (PR's own diff unchanged) carries existing review/verdict markers over with a documented comment; a content-changing head gets a delta re-review. Never bypass branch protection (`gh pr merge --admin`).
+
 ## Quality gates (run before pushing)
 
 The three GitHub Actions checks in `.github/workflows/ci.yml` mirror these local commands — run them and get zero errors before pushing:
