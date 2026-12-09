@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 import dns.exception
 import dns.resolver
@@ -1672,6 +1673,90 @@ def _parse_channel_config(channel: AlertChannel) -> dict[str, Any] | None:
     return config if isinstance(config, dict) else None
 
 
+def _window_minutes(raw: Any) -> int | None:
+    """Parse an "HH:MM" window bound to minutes-after-midnight, or None."""
+    if not isinstance(raw, str):
+        return None
+    parts = raw.split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour * 60 + minute
+
+
+def channel_active_now(channel: AlertChannel, now: datetime | None = None) -> bool:
+    """True when *channel* may receive a **new** notification at *now* (V15.3).
+
+    No/invalid schedule (NULL, empty, unparseable, or no well-formed
+    window) means always active — the schema validates writes, so a
+    malformed stored value can only be hand-edited, and a garbled
+    schedule must fail *open* rather than silence alerts. Each
+    well-formed window is evaluated in its own ``zoneinfo`` zone:
+    the local weekday (0 = Monday) must be listed and the local time
+    must fall in ``[start, end)``; ``end <= start`` means the window
+    crosses midnight, so the early-morning side matches against the
+    *previous* listed weekday. Naive *now* values are read as UTC.
+    """
+    raw = getattr(channel, "active_hours_json", None)
+    if not raw:
+        return True
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "alert channel %s has invalid active_hours_json — treating as always active",
+            channel.id,
+        )
+        return True
+    if not isinstance(parsed, list) or not parsed:
+        return True
+    moment = _as_utc(now) if now is not None else datetime.now(UTC)
+    valid_windows = 0
+    for window in parsed:
+        if not isinstance(window, dict):
+            continue
+        days = window.get("days")
+        start = _window_minutes(window.get("start"))
+        end = _window_minutes(window.get("end"))
+        tz_name = window.get("timezone")
+        if (
+            not isinstance(days, list)
+            or not days
+            or any(
+                isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6
+                for d in days
+            )
+            or start is None
+            or end is None
+            or not isinstance(tz_name, str)
+            or not tz_name
+        ):
+            continue
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:  # noqa: BLE001 — malformed stored window: skip it
+            continue
+        valid_windows += 1
+        local = moment.astimezone(tz)
+        local_day = local.weekday()
+        local_minutes = local.hour * 60 + local.minute
+        if end > start:
+            if local_day in days and start <= local_minutes < end:
+                return True
+        elif (local_day in days and local_minutes >= start) or (
+            (local_day - 1) % 7 in days and local_minutes < end
+        ):
+            return True
+    # No well-formed window matched. A schedule with zero usable
+    # windows is malformed data → fail open (see docstring).
+    return valid_windows == 0
+
+
 async def deliver_alert_notification(
     db,
     channel: AlertChannel,
@@ -1682,6 +1767,7 @@ async def deliver_alert_notification(
     attempt: int = 1,
     group_id: str | None = None,
     schedule_retry: bool = True,
+    respect_active_hours: bool = True,
 ) -> NotificationDelivery | None:
     """Send one notification attempt to a channel and ledger it (V14.2).
 
@@ -1722,9 +1808,25 @@ async def deliver_alert_notification(
     never attempted, so there is nothing to retry or replay. (The
     sweep/replay paths turn that ``None`` into a terminal ``dead``
     attempt when a previously-scheduled delivery loses its config.)
+
+    V15.3 active hours: with ``respect_active_hours`` (the default
+    for every *new* dispatch — incident alerts and escalation steps),
+    a channel outside its receiving windows is likewise skipped
+    before any ledger row exists (info log, ``None`` returned), the
+    same gating point silences use in ``dispatch_alerts``. The retry
+    sweep and manual replay pass ``False``: a retry/replay is not a
+    new dispatch but the completion of an already-accepted,
+    already-ledgered notification (silences likewise never gate retries of
+    ledgered rows), so an in-flight delivery is never dead-lettered
+    merely because its backoff landed outside the window.
     """
     config = _parse_channel_config(channel)
     if config is None:
+        return None
+    if respect_active_hours and not channel_active_now(channel):
+        logger.info(
+            "alert channel %s outside active hours — skipped", channel.id
+        )
         return None
     attempt = max(int(attempt or 1), 1)
     response_status: int | None = None
@@ -1991,6 +2093,9 @@ async def retry_due_notifications(
                 stored = json.loads(scheduled.payload_json)
             except (TypeError, ValueError):
                 stored = {}
+            # V15.3: retries complete an already-ledgered notification —
+            # active hours gate new dispatches only, never retries
+            # (same semantics as silences), so no dead-letter here.
             result = await deliver_alert_notification(
                 db,
                 channel,
@@ -1999,6 +2104,7 @@ async def retry_due_notifications(
                 incident_id=scheduled.incident_id,
                 attempt=attempt + 1,
                 group_id=group_id,
+                respect_active_hours=False,
             )
             if result is None:
                 await _dead_notification_attempt(
@@ -2468,6 +2574,8 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
             # already filtered `delivered`, so silenced events create
             # no ledger rows. Invalid channel configs keep the old skip
             # behaviour inside the helper (no row, nothing sent).
+            # V15.3: per-channel active hours gate inside the helper
+            # the same way (outside its windows = no row, nothing sent).
             raw_incident_id = (payload.get("incident") or {}).get("id")
             event_incident_id = (
                 raw_incident_id if isinstance(raw_incident_id, int) else None

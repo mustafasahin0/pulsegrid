@@ -678,6 +678,14 @@ class AlertChannel(Base):
     ``config_json`` holds the type-specific config as a JSON object:
     slack/discord/teams -> {"webhook_url": ...}; telegram ->
     {"bot_token": ..., "chat_id": ...}; email -> {"emails": [...]}.
+
+    V15.3: ``active_hours_json`` holds an optional receiving schedule
+    — a JSON list of ``{"days": [0..6], "start": "HH:MM",
+    "end": "HH:MM", "timezone": "Area/City"}`` windows (0 = Monday;
+    ``end <= start`` means the window crosses midnight). NULL/empty
+    means the channel is always active. The worker gates *new*
+    dispatches on it; already-ledgered retries/replays are not
+    re-gated (mirroring how silences only gate dispatch).
     """
 
     __tablename__ = "alert_channels"
@@ -689,12 +697,35 @@ class AlertChannel(Base):
     # slack | email | telegram | discord | teams (String(10) fits all)
     type: Mapped[str] = mapped_column(String(10))
     config_json: Mapped[str] = mapped_column(Text)
+    active_hours_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+    @property
+    def active_hours(self) -> list[dict] | None:
+        """Parsed receiving schedule (V15.3); None = always active.
+
+        Defensive fallback to None so a hand-edited/unparseable
+        column can never break dispatch (same pattern as
+        ``Monitor.regions``).
+        """
+        if not self.active_hours_json:
+            return None
+        try:
+            parsed = json.loads(self.active_hours_json)
+        except ValueError:
+            return None
+        if not isinstance(parsed, list) or not parsed:
+            return None
+        return [w for w in parsed if isinstance(w, dict)] or None
+
+    @active_hours.setter
+    def active_hours(self, value: list[dict] | None) -> None:
+        self.active_hours_json = json.dumps(value) if value else None
 
 
 class NotificationDelivery(Base):
