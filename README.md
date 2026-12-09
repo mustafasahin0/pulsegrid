@@ -3,7 +3,7 @@
 Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & Incident Management** platform — monitors, SLOs, on-call, incident response, public status pages and executive reporting in a single Docker Compose stack.
 
 [![CI](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml/badge.svg)](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml)
-[![Release: V15.4](https://img.shields.io/badge/release-V15.4-emerald)](#release-history)
+[![Release: V16.4](https://img.shields.io/badge/release-V16.4-emerald)](#release-history)
 
 ## Features
 
@@ -18,6 +18,9 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 - **Synthetic multi-step API workflows** with variable passing between steps
 - **Multi-region probes** with per-region results and p50/p95/p99 latency
   percentiles
+- **Self-hosted probe agents** — token-authenticated trusted runners
+  (`pg_agent_…`, shown once) that execute assigned http/tcp monitors from
+  your own network and post results into the same incident pipeline
 - Latency tracking, uptime statistics and check history, plus on-demand
   `check-now` runs
 - Monitor **groups, tags and bulk operations**; per-org **quotas & usage
@@ -371,6 +374,65 @@ handoff instant — overrides applied over their ranges — with stable
 | `DELETE /oncall/schedules/{id}/calendar-token` | Revoke the feed token — owner/admin (V15.4) |
 | `GET /oncall/calendar/{token}.ics` | Public RFC 5545 on-call feed, next 90 days (V15.4; pretty URL `/status/oncall/{token}.ics`) |
 
+## New in V16 — Private probe agents (self-hosted runners)
+
+An organization can enrol **probe agents**: trusted, self-hosted runners
+that execute assigned monitors from inside your network and post results
+back into the exact same incident pipeline the cloud worker uses.
+
+**V16.1 — Agent registry & token auth.** Owners/admins create agents under
+**Probe Agents** (`/dashboard/agents`); the `pg_agent_…` token is shown
+**exactly once** — only its SHA-256 hash and a display prefix are stored.
+Agents authenticate with the `X-Agent-Token` header (heartbeat stamps
+`last_seen_at`; "online" = active and seen within 120s). Revoke access any
+time by disabling or deleting the agent.
+
+**V16.2 — Monitor assignment & job polling.** Any http/tcp monitor can be
+assigned to an agent (`probe_agent_id` on monitor create/update; explicit
+`null` clears). The cloud worker then **skips** assigned monitors — the
+agent polls `GET /probe-agents/me/jobs` for due work (never mutating
+`last_checked_at`) and executes each job once (*regions are ignored for
+agent-assigned monitors*). DNS monitors cannot be assigned in V16 (422)
+and always run on PulseGrid cloud.
+
+**V16.3 — Result ingestion.** Agents post executed checks to
+`POST /probe-agents/me/results`; results persist as check rows tagged
+`region = agent:<agent_id>` and flow through the worker's apply path —
+incidents, failure thresholds, maintenance and cascade suppression,
+alerts, webhooks and remediation behave identically to cloud checks.
+Ingestion is **at-least-once (no dedupe in V16)**: retries create extra
+rows, so agents should post promptly.
+
+**V16.4 — Agent runner script.** [`tools/pulsegrid_agent.py`](tools/pulsegrid_agent.py)
+is a stdlib-only runner (urllib/socket/json/argparse) with worker-parity
+HTTP/TCP semantics:
+
+```bash
+python3 tools/pulsegrid_agent.py --server http://localhost --token pg_agent_...
+# --once runs a single cycle; --poll-interval 10 (seconds) is the loop default
+```
+
+> **Trusted-runner warning.** Probe agents can reach internal targets
+> (that is the point) and they receive assigned monitors' custom request
+> headers in order to execute authenticated checks. **Enrol only machines
+> you trust**, keep tokens in your secret manager, and rotate by
+> disabling/deleting the agent. Logs never print tokens or header values.
+>
+> **Offline agents:** assigned monitors go stale while their agent is
+> offline — the cloud worker does not fall back, and V16 raises **no
+> auto-incident for agent-offline**. Deleting or disabling an agent
+> unassigns its monitors (SET NULL), returning them to PulseGrid cloud.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /probe-agents` | Create agent (owner/admin) — raw token returned once (V16.1) |
+| `GET /probe-agents` | List agents: online state, last seen, assigned count (V16.1/V16.2) |
+| `PATCH` / `DELETE /probe-agents/{id}` | Rename/disable; delete unassigns its monitors (V16.1) |
+| `probe_agent_id` on monitor create/update | Assign/clear an http/tcp monitor (404 foreign agent, 422 DNS) (V16.2) |
+| `POST /probe-agents/me/heartbeat` | Agent heartbeat (`X-Agent-Token`) (V16.1) |
+| `GET /probe-agents/me/jobs?limit=` | Due assigned jobs for this agent, limit 1–100 (V16.2) |
+| `POST /probe-agents/me/results` | Post one executed check result (201) (V16.3) |
+
 ## Architecture
 
 ```
@@ -418,6 +480,7 @@ handoff instant — overrides applied over their ranges — with stable
 │   └── ...
 ├── nginx/
 │   └── nginx.conf      # Reverse proxy: routing, gzip, WebSocket support
+├── tools/              # pulsegrid_agent.py — stdlib-only probe-agent runner (V16.4)
 ├── docker-compose.yml
 ├── .env.example        # Copy to .env
 ├── Makefile
@@ -500,8 +563,8 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V15.4** — database schema at Alembic head `0049`, backend
-test suite at 641 passing tests.
+Current release: **V16.4** — database schema at Alembic head `0052`, backend
+test suite at 694 passing tests.
 
 | Series | Highlights |
 |---|---|
@@ -519,3 +582,4 @@ test suite at 641 passing tests.
 | **V13** | Maintenance overhaul: recurring windows (daily/weekly/monthly rules, materialized occurrences, series cancel), planned subscriber notices (24 h / 1 h / start reminders), public upcoming maintenance on the status page, a dashboard month-calendar view, and a public RFC 5545 .ics calendar feed subscribable from any calendar app |
 | **V14** | Delivery reliability: webhook retries with backoff, dead-letter queue & manual replay (per-endpoint `max_attempts`); alert-notification ledger with sanitized retry payloads and retries (incl. escalations); status-subscriber webhook delivery (unsigned POSTs, finally leaving `queued`); delivery-health analytics (logical-group counting, CSV export) and a unified dead-letter console with replay |
 | **V15** | Expanding reach: DNS record monitors (`A`/`AAAA`/`CNAME`/`MX`/`TXT`/`NS` with optional expected-value match); Telegram, Discord & Microsoft Teams alert channels through the same ledgered/retrying dispatch (secrets never in the ledger); per-channel active-hours schedules gating new dispatches only (overnight & timezone-aware); a public on-call `.ics` calendar feed behind a mintable/revocable token, plus the nginx pretty URL `/status/oncall/{token}.ics` |
+| **V16** | Private probe agents: token-authenticated self-hosted runners (registry with shown-once `pg_agent_…` tokens, http/tcp monitor assignment, agent job polling, result ingestion through the cloud check pipeline) plus a stdlib-only runner script; assigned monitors execute on the agent (cloud worker skips them; offline agents leave them stale — no agent-offline incident in V16) |
