@@ -2,7 +2,7 @@
 description: Scans PulseGrid (FastAPI backend, Next.js frontend, nginx, Docker) for confirmed bugs and files deduplicated GitHub issues. Read-only on code — never edits, commits, pushes, or opens PRs.
 mode: all
 color: "#ff6b6b"
-steps: 90
+steps: 250
 permissions:
   - action: read
     resource: "*.env"
