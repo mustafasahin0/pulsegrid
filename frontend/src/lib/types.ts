@@ -600,6 +600,15 @@ export type AlertChannelType =
   | "discord"
   | "teams";
 
+/** V15.3: one receiving window — days 0 (Mon)..6 (Sun), HH:MM bounds
+ *  in an IANA timezone; end <= start crosses midnight. */
+export interface ActiveHoursWindow {
+  days: number[];
+  start: string;
+  end: string;
+  timezone: string;
+}
+
 export interface AlertChannel {
   id: number;
   org_id: number;
@@ -607,6 +616,8 @@ export interface AlertChannel {
   /** Slack/Discord/Teams: { webhook_url }; Telegram: { bot_token,
    *  chat_id }; Email: { emails: string[] }. */
   config: Record<string, unknown>;
+  /** V15.3: receiving schedule; null = always active. */
+  active_hours: ActiveHoursWindow[] | null;
   is_active: boolean;
   created_at: string;
 }

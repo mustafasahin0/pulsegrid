@@ -31,6 +31,7 @@ import {
 } from "@/components/modal";
 import { API_BASE, api, errorMessage } from "@/lib/api";
 import type {
+  ActiveHoursWindow,
   AlertChannel,
   AlertChannelType,
   ApiKeyCreated,
@@ -204,6 +205,8 @@ export default function SettingsPage() {
   const [channelEmails, setChannelEmails] = useState("");
   const [channelBotToken, setChannelBotToken] = useState("");
   const [channelChatId, setChannelChatId] = useState("");
+  // V15.3: active-hours windows in the create modal ([] = always).
+  const [channelWindows, setChannelWindows] = useState<ActiveHoursWindow[]>([]);
   const [creatingChannel, setCreatingChannel] = useState(false);
 
   // Audit log (V3.4 — owner/admin only)
@@ -479,12 +482,17 @@ export default function SettingsPage() {
                   .map((s) => s.trim())
                   .filter(Boolean),
               };
-      await api.createAlertChannel(channelType, config);
+      await api.createAlertChannel(
+        channelType,
+        config,
+        channelWindows.length > 0 ? channelWindows : undefined
+      );
       setShowAddChannel(false);
       setChannelWebhookUrl("");
       setChannelEmails("");
       setChannelBotToken("");
       setChannelChatId("");
+      setChannelWindows([]);
       setChannels(await api.listAlertChannels());
       setNotice("Alert channel created.");
     } catch (err) {
@@ -543,6 +551,39 @@ export default function SettingsPage() {
       default:
         return <MessageSquare className={cls} />;
     }
+  }
+
+  // --- V15.3: active-hours schedule editor --------------------------------------
+  const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+  function updateChannelWindow(index: number, patch: Partial<ActiveHoursWindow>) {
+    setChannelWindows((prev) =>
+      prev.map((w, i) => (i === index ? { ...w, ...patch } : w))
+    );
+  }
+
+  function toggleChannelWindowDay(index: number, day: number) {
+    setChannelWindows((prev) =>
+      prev.map((w, i) => {
+        if (i !== index) return w;
+        const days = w.days.includes(day)
+          ? w.days.filter((d) => d !== day)
+          : [...w.days, day].sort((a, b) => a - b);
+        return { ...w, days };
+      })
+    );
+  }
+
+  /** One-line schedule summary for the channel list; "" = always active. */
+  function scheduleSummary(channel: AlertChannel): string {
+    if (!channel.active_hours || channel.active_hours.length === 0) return "";
+    return channel.active_hours
+      .map(
+        (w) =>
+          `${w.days.map((d) => WEEKDAY_LABELS[d] ?? d).join(", ")} ` +
+          `${w.start}–${w.end} (${w.timezone})`
+      )
+      .join(" · ");
   }
 
   // --- V14.2 delivery ledger -----------------------------------------------------
@@ -1203,6 +1244,14 @@ export default function SettingsPage() {
                     <p className="mt-0.5 text-[11px] uppercase text-zinc-600">
                       {ch.type}
                     </p>
+                    {scheduleSummary(ch) ? (
+                      <p
+                        className="truncate text-[11px] text-zinc-500"
+                        title={scheduleSummary(ch)}
+                      >
+                        Active hours: {scheduleSummary(ch)}
+                      </p>
+                    ) : null}
                   </div>
                   <button
                     onClick={() => void toggleChannelDeliveries(ch)}
@@ -1643,6 +1692,145 @@ export default function SettingsPage() {
                 />
               </div>
             )}
+
+            {/* V15.3: optional active-hours schedule (empty = always) */}
+            <div>
+              <div className="flex items-center justify-between">
+                <span className={labelCls}>Active hours (optional)</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setChannelWindows((prev) => [
+                      ...prev,
+                      {
+                        days: [0, 1, 2, 3, 4],
+                        start: "09:00",
+                        end: "17:00",
+                        timezone: "UTC",
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 text-xs text-zinc-400 transition hover:text-zinc-200"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add window
+                </button>
+              </div>
+              <datalist id="ch-timezones">
+                {[
+                  "UTC",
+                  "Europe/London",
+                  "Europe/Berlin",
+                  "America/New_York",
+                  "America/Chicago",
+                  "America/Los_Angeles",
+                  "Asia/Tokyo",
+                  "Australia/Sydney",
+                ].map((tz) => (
+                  <option key={tz} value={tz} />
+                ))}
+              </datalist>
+              {channelWindows.length === 0 ? (
+                <p className="mt-1 text-[11px] text-zinc-600">
+                  No schedule — this channel receives alerts at any time.
+                </p>
+              ) : null}
+              <div className="mt-2 space-y-2">
+                {channelWindows.map((w, i) => (
+                  <div
+                    key={i}
+                    className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/40 p-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-zinc-400">
+                        Window {i + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChannelWindows((prev) =>
+                            prev.filter((_, j) => j !== i)
+                          )
+                        }
+                        className="rounded p-1 text-zinc-500 transition hover:text-rose-400"
+                        title="Remove window"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {WEEKDAY_LABELS.map((label, day) => {
+                        const active = w.days.includes(day);
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => toggleChannelWindowDay(i, day)}
+                            className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                              active
+                                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                                : "border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div>
+                        <label className={labelCls} htmlFor={`ch-win-start-${i}`}>
+                          Start
+                        </label>
+                        <input
+                          id={`ch-win-start-${i}`}
+                          required
+                          type="time"
+                          value={w.start}
+                          onChange={(e) =>
+                            updateChannelWindow(i, { start: e.target.value })
+                          }
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls} htmlFor={`ch-win-end-${i}`}>
+                          End
+                        </label>
+                        <input
+                          id={`ch-win-end-${i}`}
+                          required
+                          type="time"
+                          value={w.end}
+                          onChange={(e) =>
+                            updateChannelWindow(i, { end: e.target.value })
+                          }
+                          title="End at or before start means the window crosses midnight."
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls} htmlFor={`ch-win-tz-${i}`}>
+                          Timezone
+                        </label>
+                        <input
+                          id={`ch-win-tz-${i}`}
+                          required
+                          list="ch-timezones"
+                          value={w.timezone}
+                          onChange={(e) =>
+                            updateChannelWindow(i, {
+                              timezone: e.target.value,
+                            })
+                          }
+                          placeholder="Europe/Berlin"
+                          className={inputCls}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
 
             <p className="text-xs text-zinc-500">
               <Bell className="mr-1 inline h-3 w-3" />

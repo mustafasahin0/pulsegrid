@@ -35,6 +35,7 @@ def _channel_read(channel: AlertChannel) -> AlertChannelRead:
         org_id=channel.org_id,
         type=channel.type,
         config=config,
+        active_hours=channel.active_hours,
         is_active=channel.is_active,
         created_at=channel.created_at,
     )
@@ -80,6 +81,8 @@ async def create_alert_channel(
         type=body.type,
         config_json=json.dumps(body.config),
     )
+    # V15.3: validated/normalized by the create schema; None = always.
+    channel.active_hours = body.active_hours
     db.add(channel)
     await db.flush()  # assign PK so the audit row can reference it
     # Audit the type only — config holds webhook URLs/emails (sensitive).
@@ -192,6 +195,9 @@ async def retry_notification_delivery(
         stored = json.loads(delivery.payload_json)
     except (TypeError, ValueError):
         stored = {}
+    # V15.3: a manual replay is an operator explicitly completing an
+    # already-ledgered notification — not a new dispatch — so active
+    # hours do not gate it (mirrors silence semantics for retries).
     result = await deliver_alert_notification(
         db,
         channel,
@@ -200,6 +206,7 @@ async def retry_notification_delivery(
         incident_id=delivery.incident_id,
         attempt=next_attempt,
         group_id=group_id,
+        respect_active_hours=False,
     )
     if result is None:
         return await _dead("channel configuration invalid", channel.id)
@@ -227,6 +234,10 @@ async def update_alert_channel(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         channel.config_json = json.dumps(config)
+    # Remaining fields apply directly: is_active is a plain column and
+    # active_hours goes through the model's property setter (V15.3 —
+    # already validated/normalized by the patch schema; an explicit
+    # null clears the schedule to always-active).
     for field, value in updates.items():
         setattr(channel, field, value)
     await db.commit()

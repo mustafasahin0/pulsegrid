@@ -9,6 +9,7 @@ import type {
   ActionItem,
   ActionItemCreatePayload,
   ActionItemSummary,
+  ActiveHoursWindow,
   AlertChannel,
   AlertChannelType,
   AlertFatigueReport,
@@ -902,15 +903,24 @@ export const api = {
   listAlertChannels: () => request<AlertChannel[]>("/alert-channels"),
   createAlertChannel: (
     type: AlertChannelType,
-    config: Record<string, unknown>
+    config: Record<string, unknown>,
+    activeHours?: ActiveHoursWindow[] | null
   ) =>
     request<AlertChannel>("/alert-channels", {
       method: "POST",
-      body: JSON.stringify({ type, config }),
+      body: JSON.stringify({
+        type,
+        config,
+        ...(activeHours ? { active_hours: activeHours } : {}),
+      }),
     }),
   patchAlertChannel: (
     id: number,
-    payload: { is_active?: boolean; config?: Record<string, unknown> }
+    payload: {
+      is_active?: boolean;
+      config?: Record<string, unknown>;
+      active_hours?: ActiveHoursWindow[] | null;
+    }
   ) =>
     request<AlertChannel>(`/alert-channels/${id}`, {
       method: "PATCH",

@@ -3,6 +3,7 @@ import json
 import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import (
     BaseModel,
@@ -290,13 +291,83 @@ def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, A
     return config
 
 
+# V15.3: active-hours windows use strict HH:MM (00:00–23:59).
+_ACTIVE_HOURS_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def validate_active_hours(value: Any) -> list[dict[str, Any]] | None:
+    """Validate/normalize an ``active_hours`` schedule (V15.3).
+
+    Returns the normalized window list, or None when the value means
+    "always active" (None or an empty list). Each window must be an
+    object with ``days`` (non-empty subset of 0–6, 0 = Monday),
+    ``start``/``end`` (HH:MM) and ``timezone`` (loadable via
+    ``zoneinfo.ZoneInfo``); anything else is a ValueError (422).
+    ``end <= start`` is allowed and means the window crosses midnight.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(
+            "active_hours must be a list of windows "
+            '({"days": [0..6], "start": "HH:MM", "end": "HH:MM", '
+            '"timezone": "Area/City"}) or null'
+        )
+    if not value:
+        return None
+    windows: list[dict[str, Any]] = []
+    for i, window in enumerate(value):
+        if not isinstance(window, dict):
+            raise ValueError(f"active_hours[{i}] must be an object")
+        days = window.get("days")
+        if (
+            not isinstance(days, list)
+            or not days
+            or any(
+                isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6
+                for d in days
+            )
+        ):
+            raise ValueError(
+                f"active_hours[{i}].days must be a non-empty list of "
+                "weekdays 0 (Monday) to 6 (Sunday)"
+            )
+        for key in ("start", "end"):
+            raw = window.get(key)
+            if not isinstance(raw, str) or not _ACTIVE_HOURS_TIME_RE.match(raw):
+                raise ValueError(
+                    f"active_hours[{i}].{key} must be HH:MM (00:00–23:59)"
+                )
+        tz_name = window.get("timezone")
+        if not isinstance(tz_name, str) or not tz_name.strip():
+            raise ValueError(f"active_hours[{i}].timezone is required")
+        try:
+            ZoneInfo(tz_name)
+        except Exception as exc:  # noqa: BLE001 — any load failure is a 422
+            raise ValueError(
+                f"active_hours[{i}].timezone {tz_name!r} is not a known time zone"
+            ) from exc
+        windows.append(
+            {
+                "days": sorted(set(days)),
+                "start": window["start"],
+                "end": window["end"],
+                "timezone": tz_name,
+            }
+        )
+    return windows
+
+
 class AlertChannelCreateRequest(BaseModel):
     type: AlertChannelType
     config: dict[str, Any]
+    # V15.3: optional receiving schedule; null/omitted = always active.
+    active_hours: list[dict[str, Any]] | None = None
 
     @model_validator(mode="after")
     def _check_config(self) -> "AlertChannelCreateRequest":
         validate_alert_channel_config(self.type, self.config)
+        self.active_hours = validate_active_hours(self.active_hours)
         return self
 
 
@@ -306,6 +377,15 @@ class AlertChannelPatchRequest(BaseModel):
     # rotation), validated against the channel's immutable type by
     # the PATCH endpoint. Omitted = config untouched.
     config: dict[str, Any] | None = None
+    # V15.3: replacement receiving schedule. Omitted = untouched;
+    # explicit null (or []) clears the schedule back to always-active.
+    active_hours: list[dict[str, Any]] | None = None
+
+    @model_validator(mode="after")
+    def _check_active_hours(self) -> "AlertChannelPatchRequest":
+        if "active_hours" in self.model_fields_set:
+            self.active_hours = validate_active_hours(self.active_hours)
+        return self
 
 
 class AlertChannelRead(BaseModel):
@@ -314,6 +394,8 @@ class AlertChannelRead(BaseModel):
     org_id: int
     type: str
     config: dict[str, Any]
+    # V15.3: parsed receiving schedule; null = always active.
+    active_hours: list[dict[str, Any]] | None = None
     is_active: bool
     created_at: datetime
 
