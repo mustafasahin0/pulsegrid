@@ -230,7 +230,11 @@ export default function AgentsPage() {
                     {agent.token_prefix}… ·{" "}
                     {agent.last_seen_at
                       ? `Last seen ${fmtDateTime(agent.last_seen_at)} (${fmtRelative(agent.last_seen_at)})`
-                      : "Never seen"}
+                      : "Never seen"}{" "}
+                    · {agent.assigned_monitors}{" "}
+                    {agent.assigned_monitors === 1
+                      ? "assigned monitor"
+                      : "assigned monitors"}
                   </p>
                 </div>
                 {isWriter ? (

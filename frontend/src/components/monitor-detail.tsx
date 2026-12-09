@@ -13,6 +13,7 @@ import type {
   MonitorDependencyList,
   MonitorMetrics,
   MonitorRevision,
+  ProbeAgent,
   RevisionDiff,
 } from "@/lib/types";
 
@@ -75,6 +76,8 @@ export function MonitorDetail({
   canRestore = false,
   onRestored,
   canManageDependencies = false,
+  canManageProbeAgent = false,
+  onProbeAgentChanged,
 }: {
   monitor: Monitor;
   /** V11.1: owners/admins may restore a revision (the server enforces this too). */
@@ -83,6 +86,10 @@ export function MonitorDetail({
   onRestored?: (monitor: Monitor) => void;
   /** V12.2: owners/admins may add/remove dependency edges (the server enforces this too). */
   canManageDependencies?: boolean;
+  /** V16.2: owners/admins may (re)assign the monitor to a probe agent. */
+  canManageProbeAgent?: boolean;
+  /** V16.2: called after an assignment change so the parent can reload. */
+  onProbeAgentChanged?: (monitor: Monitor) => void;
 }) {
   const [history, setHistory] = useState<CheckResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -217,7 +224,22 @@ export function MonitorDetail({
                   : "never"}
               </span>
             </div>
+            <div>
+              <span className="block text-zinc-600">Probe agent</span>
+              <span className="text-zinc-300">
+                {monitor.probe_agent_id !== null
+                  ? `via agent ${monitor.probe_agent_name ?? "…"}`
+                  : "PulseGrid cloud"}
+              </span>
+            </div>
           </div>
+
+          {canManageProbeAgent && monitor.monitor_type !== "dns" ? (
+            <ProbeAgentAssignment
+              monitor={monitor}
+              onChanged={onProbeAgentChanged}
+            />
+          ) : null}
 
           {metrics ? (
             <div className="space-y-3">
@@ -601,6 +623,96 @@ function RevisionHistory({
           )
         ) : null}
       </div>
+    </div>
+  );
+}
+
+/** V16.2: probe-agent assignment editor — pick the self-hosted runner
+ *  that executes this monitor (or PulseGrid cloud) and save. Owners/
+ *  admins only (the server enforces WriterRole; DNS monitors never
+ *  render this — they always run on the cloud worker). Assigned
+ *  monitors go stale while their agent is offline. */
+function ProbeAgentAssignment({
+  monitor,
+  onChanged,
+}: {
+  monitor: Monitor;
+  onChanged?: (monitor: Monitor) => void;
+}) {
+  const [agents, setAgents] = useState<ProbeAgent[]>([]);
+  const [picked, setPicked] = useState<number | null>(monitor.probe_agent_id);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listProbeAgents()
+      .then((rows) => {
+        if (!cancelled) setAgents(rows);
+      })
+      .catch(() => {
+        // Best-effort: saving surfaces real errors; an empty list just
+        // means only the cloud option is offered right now.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Keep the picker in sync after the parent reloads the monitor.
+  useEffect(() => {
+    setPicked(monitor.probe_agent_id);
+  }, [monitor.probe_agent_id]);
+
+  const dirty = picked !== monitor.probe_agent_id;
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await api.updateMonitor(monitor.id, {
+        probe_agent_id: picked,
+      });
+      onChanged?.(updated);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+      <span className="font-medium uppercase tracking-wider text-zinc-500">
+        Probe agent
+      </span>
+      <select
+        aria-label="Probe agent assignment"
+        value={picked === null ? "" : picked}
+        onChange={(e) =>
+          setPicked(e.target.value === "" ? null : Number(e.target.value))
+        }
+        className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
+      >
+        <option value="">PulseGrid cloud</option>
+        {agents.map((a) => (
+          <option key={a.id} value={a.id}>
+            {a.name}
+            {a.is_active ? "" : " (disabled)"}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        onClick={() => void save()}
+        disabled={busy || !dirty}
+        className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 px-2 py-1 text-xs text-sky-400 transition hover:bg-sky-500/10 disabled:opacity-50"
+      >
+        {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+        Save assignment
+      </button>
+      {error ? <span className="text-rose-400">{error}</span> : null}
     </div>
   );
 }

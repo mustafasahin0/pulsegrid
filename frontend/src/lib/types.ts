@@ -70,6 +70,10 @@ export interface Monitor {
   degraded_threshold_ms: number | null;
   /** V4.2: on-call escalation policy applied to this monitor's incidents. */
   escalation_policy_id: number | null;
+  /** V16.2: assigned probe agent; null = PulseGrid cloud executes it. */
+  probe_agent_id: number | null;
+  /** V16.2: assigned agent's name; null on cloud monitors. */
+  probe_agent_name: string | null;
   /** V4.3: probe regions, e.g. ["us-east", "eu-west"]. */
   regions: string[];
   /** V4.3: consecutive failed checks required before an incident opens. */
@@ -603,6 +607,8 @@ export interface ProbeAgent {
   last_seen_at: string | null;
   /** Active and seen within the last 120 seconds (computed by the API). */
   is_online: boolean;
+  /** V16.2: monitors currently assigned to this agent. */
+  assigned_monitors: number;
   created_by_user_id: number | null;
   created_at: string;
 }

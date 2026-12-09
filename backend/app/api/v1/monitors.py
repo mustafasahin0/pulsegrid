@@ -30,6 +30,7 @@ from app.models import (
     Monitor,
     MonitorGroup,
     Organization,
+    ProbeAgent,
 )
 from app.schemas import (
     DNS_DEFAULT_RECORD_TYPE,
@@ -132,13 +133,31 @@ async def _check_monitor_group(
         )
 
 
-async def _attach_latest_ssl_days(
+async def _check_probe_agent(
+    db: AsyncSession, org: Organization, agent_id: int
+) -> None:
+    """404 when the referenced probe agent doesn't exist in this org (V16.2)."""
+    exists = await db.scalar(
+        select(ProbeAgent.id).where(
+            ProbeAgent.id == agent_id,
+            ProbeAgent.org_id == org.id,
+        )
+    )
+    if exists is None:
+        raise HTTPException(status_code=404, detail="Probe agent not found")
+
+
+async def _attach_monitor_read_extras(
     db: AsyncSession, monitors: list[Monitor]
 ) -> list[Monitor]:
-    """Stamp each monitor with ``ssl_expiry_days`` from its latest check.
+    """Stamp response-only MonitorRead fields onto each monitor.
 
-    The attribute is response-only (not a mapped column); MonitorRead picks
-    it up via from_attributes. One query covers the whole list.
+    ``ssl_expiry_days`` comes from its latest check; ``probe_agent_name``
+    (V16.2) is the assigned agent's name (null on cloud monitors). Both
+    are response-only attributes (not mapped columns) that MonitorRead
+    picks up via from_attributes — stamping them here avoids lazy
+    relationship loads in async serialization. One query per stamp
+    covers the whole list.
     """
     if not monitors:
         return monitors
@@ -156,8 +175,24 @@ async def _attach_latest_ssl_days(
         )
     ).all()
     latest = {monitor_id: days for monitor_id, days in rows}
+    agent_ids = {m.probe_agent_id for m in monitors if m.probe_agent_id is not None}
+    agent_names: dict[int, str] = {}
+    if agent_ids:
+        agent_rows = (
+            await db.execute(
+                select(ProbeAgent.id, ProbeAgent.name).where(
+                    ProbeAgent.id.in_(agent_ids)
+                )
+            )
+        ).all()
+        agent_names = {agent_id: name for agent_id, name in agent_rows}
     for monitor in monitors:
         monitor.ssl_expiry_days = latest.get(monitor.id)
+        monitor.probe_agent_name = (
+            agent_names.get(monitor.probe_agent_id)
+            if monitor.probe_agent_id is not None
+            else None
+        )
     return monitors
 
 
@@ -182,7 +217,7 @@ async def list_monitors(
     )
     if tag is not None:
         monitors = [m for m in monitors if tag in m.tags]
-    return await _attach_latest_ssl_days(db, monitors)
+    return await _attach_monitor_read_extras(db, monitors)
 
 
 @router.post(
@@ -209,6 +244,8 @@ async def create_monitor(
         await _check_escalation_policy(db, org, body.escalation_policy_id)
     if body.group_id is not None:
         await _check_monitor_group(db, org, body.group_id)
+    if body.probe_agent_id is not None:
+        await _check_probe_agent(db, org, body.probe_agent_id)
     monitor = Monitor(org_id=org.id, **body.model_dump())
     db.add(monitor)
     await db.flush()  # assign PK so the audit row can reference it
@@ -231,7 +268,7 @@ async def create_monitor(
         change_summary="Initial configuration",
     )
     await db.commit()
-    return (await _attach_latest_ssl_days(db, [monitor]))[0]
+    return (await _attach_monitor_read_extras(db, [monitor]))[0]
 
 
 @router.post("/bulk", response_model=MonitorBulkResult)
@@ -310,7 +347,7 @@ async def get_monitor(
     db: AsyncSession = Depends(get_db),
 ) -> Monitor:
     monitor = await _get_org_monitor(db, org, monitor_id)
-    return (await _attach_latest_ssl_days(db, [monitor]))[0]
+    return (await _attach_monitor_read_extras(db, [monitor]))[0]
 
 
 @router.patch("/{monitor_id}", response_model=MonitorRead)
@@ -343,6 +380,22 @@ async def update_monitor(
     else:
         updates["dns_record_type"] = DNS_DEFAULT_RECORD_TYPE
         updates["dns_expected_value"] = None
+    # V16.2: validate the *effective* assignment (patch over stored
+    # values) — DNS monitors cannot be agent-assigned (422), whether
+    # the patch assigns an agent to a DNS monitor or switches an
+    # assigned monitor to DNS; a non-null agent must exist in the org
+    # (404). An explicit null probe_agent_id clears the assignment.
+    effective_agent_id = updates.get("probe_agent_id", monitor.probe_agent_id)
+    if effective_type == "dns" and effective_agent_id is not None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "DNS monitors cannot be assigned to a probe agent "
+                "(only http/tcp monitors can in V16)"
+            ),
+        )
+    if updates.get("probe_agent_id") is not None:
+        await _check_probe_agent(db, org, updates["probe_agent_id"])
     if updates.get("escalation_policy_id") is not None:
         await _check_escalation_policy(db, org, updates["escalation_policy_id"])
     if updates.get("group_id") is not None:
@@ -362,7 +415,7 @@ async def update_monitor(
             change_summary=update_change_summary(changed),
         )
     await db.commit()
-    return (await _attach_latest_ssl_days(db, [monitor]))[0]
+    return (await _attach_monitor_read_extras(db, [monitor]))[0]
 
 
 @router.delete("/{monitor_id}", status_code=status.HTTP_204_NO_CONTENT)

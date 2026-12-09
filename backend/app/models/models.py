@@ -153,6 +153,16 @@ class Monitor(Base):
         nullable=True,
         index=True,
     )
+    # V16.2: probe agent assignment (self-hosted runner). NULL =
+    # PulseGrid cloud executes this monitor; set = the named agent
+    # executes it instead (the cloud worker skips assigned monitors,
+    # even while the agent is offline — they go stale). Deleting an
+    # agent unassigns its monitors (SET NULL), never deletes them.
+    probe_agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("probe_agents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     # V4.3: multi-region probing & failure confirmation.
     regions_json: Mapped[str | None] = mapped_column(
         Text, nullable=True, default='["us-east"]', server_default='["us-east"]'
