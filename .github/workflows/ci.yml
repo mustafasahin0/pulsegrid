@@ -26,7 +26,9 @@ jobs:
         run: pip install -r requirements.txt ruff
 
       - name: Ruff check
-        run: ruff check .
+        run: |
+          ruff check .
+          ruff check --config ruff.toml ../tools
 
       - name: Pytest
         # Tests run against in-memory SQLite and a dead-port Redis (the app
