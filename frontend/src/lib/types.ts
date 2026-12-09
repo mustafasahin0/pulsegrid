@@ -31,7 +31,19 @@ export interface TokenPair {
   token_type: string;
 }
 
-export type MonitorType = "http" | "tcp";
+export type MonitorType = "http" | "tcp" | "dns";
+
+/** V15.1: DNS record types a "dns" monitor may query. */
+export type DnsRecordType = "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS";
+
+export const DNS_RECORD_TYPES: DnsRecordType[] = [
+  "A",
+  "AAAA",
+  "CNAME",
+  "MX",
+  "TXT",
+  "NS",
+];
 
 export interface Monitor {
   id: number;
@@ -44,6 +56,10 @@ export interface Monitor {
   expected_status: number;
   keyword: string | null;
   monitor_type: MonitorType;
+  /** V15.1: DNS record type ("A" on non-DNS monitors). */
+  dns_record_type: DnsRecordType;
+  /** V15.1: expected substring in a DNS answer; null = any answer. */
+  dns_expected_value: string | null;
   ssl_expiry_warn_days: number | null;
   /** Custom request headers as a JSON object string (V3.1). */
   request_headers_json: string | null;
@@ -1714,6 +1730,8 @@ export interface ConfigMonitor {
   expected_status: number;
   keyword: string | null;
   monitor_type: string;
+  dns_record_type: string;
+  dns_expected_value: string | null;
   ssl_expiry_warn_days: number | null;
   request_headers: Record<string, string> | null;
   request_body: string | null;

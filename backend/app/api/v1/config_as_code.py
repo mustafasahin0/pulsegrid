@@ -60,6 +60,8 @@ def _monitor_export(monitor: Monitor) -> ConfigMonitorExport:
         expected_status=monitor.expected_status,
         keyword=monitor.keyword,
         monitor_type=monitor.monitor_type,
+        dns_record_type=monitor.dns_record_type,
+        dns_expected_value=monitor.dns_expected_value,
         ssl_expiry_warn_days=monitor.ssl_expiry_warn_days,
         request_headers=(
             json.loads(monitor.request_headers_json)
@@ -92,6 +94,8 @@ def _monitor_values(spec: ConfigMonitorImport) -> dict[str, object]:
         "expected_status": spec.expected_status,
         "keyword": spec.keyword,
         "monitor_type": spec.monitor_type,
+        "dns_record_type": spec.dns_record_type,
+        "dns_expected_value": spec.dns_expected_value,
         "ssl_expiry_warn_days": spec.ssl_expiry_warn_days,
         "request_headers_json": (
             json.dumps(spec.request_headers) if spec.request_headers else None

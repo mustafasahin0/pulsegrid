@@ -35,6 +35,7 @@ import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type {
   DashboardStats,
+  DnsRecordType,
   EscalationPolicy,
   MaintenanceWindow,
   MeResponse,
@@ -42,7 +43,7 @@ import type {
   MonitorGroup,
   MonitorStats,
 } from "@/lib/types";
-import { REGIONS } from "@/lib/types";
+import { DNS_RECORD_TYPES, REGIONS } from "@/lib/types";
 
 function fmtDateTime(iso: string | null): string {
   if (!iso) return "never";
@@ -74,7 +75,10 @@ const EMPTY_FORM = {
   timeout_ms: "10000",
   expected_status: "200",
   keyword: "",
-  monitor_type: "http" as "http" | "tcp",
+  monitor_type: "http" as "http" | "tcp" | "dns",
+  // V15.1: DNS record query (shown only for DNS monitors).
+  dns_record_type: "A" as DnsRecordType,
+  dns_expected_value: "",
   ssl_warn_days: "14",
   // Advanced request & assertions (V3.1)
   request_headers_json: "",
@@ -300,7 +304,8 @@ export default function DashboardPage() {
     setFormBusy(true);
     setFormError(null);
     try {
-      const isTcp = form.monitor_type === "tcp";
+      const isDns = form.monitor_type === "dns";
+      const isHttp = form.monitor_type === "http";
       const headersRaw = form.request_headers_json.trim();
       if (headersRaw) {
         try {
@@ -333,10 +338,17 @@ export default function DashboardPage() {
         monitor_type: form.monitor_type,
         interval_seconds: Number(form.interval_seconds),
         timeout_ms: Number(form.timeout_ms),
-        // HTTP-only knobs — omitted for TCP targets.
-        ...(isTcp
-          ? {}
-          : {
+        // DNS-only knobs — omitted for HTTP/TCP targets (the API
+        // clears DNS fields on non-DNS monitors anyway).
+        ...(isDns
+          ? {
+              dns_record_type: form.dns_record_type,
+              dns_expected_value: form.dns_expected_value.trim() || null,
+            }
+          : {}),
+        // HTTP-only knobs — omitted for TCP/DNS targets.
+        ...(isHttp
+          ? {
               method: form.method,
               expected_status: Number(form.expected_status),
               keyword: form.keyword || null,
@@ -351,7 +363,8 @@ export default function DashboardPage() {
                 form.degraded_threshold_ms.trim() === ""
                   ? null
                   : Number(form.degraded_threshold_ms),
-            }),
+            }
+          : {}),
         escalation_policy_id:
           form.escalation_policy === "" ? null : Number(form.escalation_policy),
         regions: form.regions,
@@ -804,6 +817,14 @@ export default function DashboardPage() {
                         </p>
                         <p className="truncate text-xs text-zinc-500">
                           {m.url}
+                          {m.monitor_type === "dns" ? (
+                            <span
+                              className="ml-1.5 rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400"
+                              title={`DNS ${m.dns_record_type} lookup`}
+                            >
+                              DNS {m.dns_record_type}
+                            </span>
+                          ) : null}
                           {m.tags.map((t) => (
                             <span
                               key={t}
@@ -908,7 +929,7 @@ export default function DashboardPage() {
               <div>
                 <span className={labelCls}>Monitor type</span>
                 <div className="flex gap-2">
-                  {(["http", "tcp"] as const).map((t) => (
+                  {(["http", "tcp", "dns"] as const).map((t) => (
                     <button
                       key={t}
                       type="button"
@@ -927,22 +948,69 @@ export default function DashboardPage() {
             </div>
             <div>
               <label className={labelCls} htmlFor="m-url">
-                {form.monitor_type === "tcp" ? "Target (host:port)" : "URL"}
+                {form.monitor_type === "tcp"
+                  ? "Target (host:port)"
+                  : form.monitor_type === "dns"
+                    ? "Hostname"
+                    : "URL"}
               </label>
               <input
                 id="m-url"
                 required
-                type={form.monitor_type === "tcp" ? "text" : "url"}
+                type={form.monitor_type === "http" ? "url" : "text"}
                 value={form.url}
                 onChange={(e) => setForm({ ...form, url: e.target.value })}
                 placeholder={
                   form.monitor_type === "tcp"
                     ? "db.example.com:5432"
-                    : "https://example.com/health"
+                    : form.monitor_type === "dns"
+                      ? "example.com"
+                      : "https://example.com/health"
                 }
                 className={inputCls}
               />
             </div>
+            {form.monitor_type === "dns" ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="m-dns-type">
+                    Record type
+                  </label>
+                  <select
+                    id="m-dns-type"
+                    value={form.dns_record_type}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        dns_record_type: e.target.value as DnsRecordType,
+                      })
+                    }
+                    className={inputCls}
+                  >
+                    {DNS_RECORD_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="m-dns-expected">
+                    Expected value (optional)
+                  </label>
+                  <input
+                    id="m-dns-expected"
+                    value={form.dns_expected_value}
+                    onChange={(e) =>
+                      setForm({ ...form, dns_expected_value: e.target.value })
+                    }
+                    placeholder="Substring any answer must contain"
+                    title="Case-insensitive substring matched against every answer. Empty means any non-empty answer is up."
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            ) : null}
             <div className="grid gap-4 sm:grid-cols-3">
               <div>
                 <label className={labelCls} htmlFor="m-interval">

@@ -190,6 +190,8 @@ async def test_export_serializes_config(auth_client):
         "expected_status": 200,
         "keyword": "ok",
         "monitor_type": "http",
+        "dns_record_type": "A",
+        "dns_expected_value": None,
         "ssl_expiry_warn_days": 30,
         "request_headers": {"X-Env": "prod"},
         "request_body": '{"ping": true}',

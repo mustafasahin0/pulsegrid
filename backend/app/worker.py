@@ -7,7 +7,8 @@ events to Redis for connected dashboards.
 
 Monitor types: ``http`` monitors run an HTTP(S) request (https targets also
 get a best-effort TLS certificate expiry probe); ``tcp`` monitors just
-attempt a socket connection to their host:port target.
+attempt a socket connection to their host:port target; ``dns`` monitors
+resolve a record of the configured type for their hostname target.
 """
 import asyncio
 import hashlib
@@ -26,6 +27,8 @@ from email.message import EmailMessage
 from typing import Any
 from urllib.parse import urlparse
 
+import dns.exception
+import dns.resolver
 import httpx
 from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.orm import aliased
@@ -175,6 +178,177 @@ async def _tcp_check(monitor: Monitor) -> CheckResult:
             error_message=f"{type(exc).__name__}: {exc}",
             checked_at=datetime.now(UTC),
         )
+
+
+def _dns_hostname(url: str) -> str | None:
+    """Extract the hostname to resolve from a DNS monitor target.
+
+    ``monitor.url`` is a bare hostname by contract (the API validates
+    it); defensively, an optional scheme and one trailing root dot are
+    stripped here too so a hand-edited row still resolves. Anything
+    with whitespace, a path, a port or other URL dressing yields None.
+    """
+    raw = (url or "").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return None
+    if "://" in raw:
+        parsed = urlparse(raw)
+        if not parsed.hostname:
+            return None
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            return None
+        if parsed.username or parsed.password:
+            return None
+        try:
+            if parsed.port is not None:
+                return None
+        except ValueError:  # malformed port in the URL
+            return None
+        host = parsed.hostname
+    else:
+        host = raw
+        if any(ch in host for ch in "/?#@:[]\\"):
+            return None
+    host = host[:-1] if host.endswith(".") else host
+    return host or None
+
+
+def _resolve_dns(hostname: str, record_type: str, timeout: float) -> list[str]:
+    """Resolve *hostname*/*record_type* and return each answer as a string.
+
+    Blocking (dnspython) — always run via ``asyncio.to_thread`` from
+    ``_dns_check``. Factored out as the monkeypatch seam for tests.
+    dnspython exceptions (NXDOMAIN, Timeout, NoAnswer, …) propagate to
+    the caller, which turns them into a ``down`` result.
+    """
+    answers = dns.resolver.resolve(hostname, record_type, lifetime=timeout)
+    return [str(answer) for answer in answers]
+
+
+async def _dns_check(monitor: Monitor) -> CheckResult:
+    """DNS record check against the monitor's hostname target; never raises.
+
+    Up when the resolver returns a non-empty answer for the configured
+    record type and — when ``dns_expected_value`` is set — any answer
+    contains it (case-insensitive substring). Elapsed time feeds the
+    result latency exactly like tcp/http, including the degraded
+    threshold. NXDOMAIN / timeout / empty answer / mismatch are down
+    with a clear ``error_message``.
+    """
+    started = time.perf_counter()
+    timeout = max(monitor.timeout_ms, 100) / 1000.0
+    record_type = (monitor.dns_record_type or "A").upper()
+    hostname = _dns_hostname(monitor.url)
+    if hostname is None:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=None,
+            status_code=None,
+            error_message=(
+                f"Invalid DNS target '{monitor.url}' "
+                "(expected a hostname, e.g. example.com)"
+            ),
+            checked_at=datetime.now(UTC),
+        )
+    try:
+        answers = await asyncio.to_thread(
+            _resolve_dns, hostname, record_type, timeout
+        )
+    except dns.exception.Timeout as exc:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=(
+                f"DNS lookup timed out for {hostname} ({record_type}): {exc}"
+            ),
+            checked_at=datetime.now(UTC),
+        )
+    except dns.resolver.NXDOMAIN as exc:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"DNS NXDOMAIN for {hostname} ({record_type}): {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    except dns.resolver.NoAnswer as exc:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"No {record_type} answer for {hostname}: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    except dns.exception.DNSException as exc:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"{type(exc).__name__}: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    except Exception as exc:  # noqa: BLE001 — worker must survive any resolver error
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"{type(exc).__name__}: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    if not answers:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"Empty DNS answer for {hostname} ({record_type})",
+            checked_at=datetime.now(UTC),
+        )
+    expected = (monitor.dns_expected_value or "").strip()
+    if expected and not any(expected.lower() in answer.lower() for answer in answers):
+        shown = ", ".join(answers[:5])
+        if len(shown) > 250:
+            shown = shown[:247] + "…"
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=(
+                f"DNS {record_type} answer for {hostname} did not contain "
+                f"expected value '{expected}' (answers: {shown})"
+            ),
+            checked_at=datetime.now(UTC),
+        )
+    status = (
+        "degraded"
+        if (
+            monitor.degraded_threshold_ms is not None
+            and latency_ms > monitor.degraded_threshold_ms
+        )
+        else "up"
+    )
+    return CheckResult(
+        monitor_id=monitor.id,
+        status=status,
+        latency_ms=latency_ms,
+        status_code=None,
+        error_message=None,
+        checked_at=datetime.now(UTC),
+    )
 
 
 # --- V3.1: custom request headers, JSON assertions, degraded thresholds -------
@@ -336,11 +510,15 @@ async def execute_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckRes
     """Perform one check against a monitor; never raises.
 
     Dispatches on ``monitor.monitor_type``: ``tcp`` monitors get a raw
-    socket connect probe; everything else runs the HTTP(S) check (which
-    also records TLS certificate expiry for https targets).
+    socket connect probe, ``dns`` monitors a record lookup; everything
+    else runs the HTTP(S) check (which also records TLS certificate
+    expiry for https targets).
     """
-    if (monitor.monitor_type or "http") == "tcp":
+    monitor_type = monitor.monitor_type or "http"
+    if monitor_type == "tcp":
         return await _tcp_check(monitor)
+    if monitor_type == "dns":
+        return await _dns_check(monitor)
     return await _http_check(client, monitor)
 
 

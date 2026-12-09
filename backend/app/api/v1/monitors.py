@@ -32,6 +32,7 @@ from app.models import (
     Organization,
 )
 from app.schemas import (
+    DNS_DEFAULT_RECORD_TYPE,
     CheckResultRead,
     LatencyMetrics,
     MonitorBulkRequest,
@@ -41,6 +42,7 @@ from app.schemas import (
     MonitorRead,
     MonitorStats,
     MonitorUpdateRequest,
+    _valid_dns_hostname,
 )
 from app.worker import (
     _aggregate_results,
@@ -322,6 +324,25 @@ async def update_monitor(
 ) -> Monitor:
     monitor = await _get_org_monitor(db, org, monitor_id)
     updates = body.model_dump(exclude_unset=True)
+    # V15.1: validate against the *effective* row (patch over stored
+    # values) — the schema alone cannot see a type/url switch that
+    # leaves the other field untouched. Switching to DNS requires a
+    # valid hostname target; switching away (or patching DNS fields on
+    # a non-DNS monitor) clears the DNS fields to their defaults.
+    effective_type = updates.get("monitor_type") or monitor.monitor_type
+    if effective_type == "dns":
+        effective_url = updates.get("url") or monitor.url
+        if not _valid_dns_hostname(effective_url):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "DNS monitors require a valid hostname "
+                    "(e.g. example.com — no spaces, port or path)"
+                ),
+            )
+    else:
+        updates["dns_record_type"] = DNS_DEFAULT_RECORD_TYPE
+        updates["dns_expected_value"] = None
     if updates.get("escalation_policy_id") is not None:
         await _check_escalation_policy(db, org, updates["escalation_policy_id"])
     if updates.get("group_id") is not None:
