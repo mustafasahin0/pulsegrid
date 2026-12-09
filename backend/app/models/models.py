@@ -971,9 +971,25 @@ class SubscriberNotification(Base):
     """One queued incident broadcast per (subscriber, incident) (V6.3).
 
     Rows are fanned out when a public incident opens or a public incident
-    update is posted. ``status`` tracks delivery: 'queued' until the worker
-    processes it, then 'sent' or 'failed'. Webhook delivery is not yet
-    implemented, so webhook rows stay 'queued' for now.
+    update is posted, stamped with the ``event_type`` of their fan-out
+    path (``incident.opened`` from the dispatch fan-out,
+    ``incident.updated`` from the incidents-router update fan-out) so
+    the row-keyed delivery sweep can emit the right event.
+
+    Email rows are delivered inline by ``_notify_status_subscribers``
+    (stamped ``sent``/``failed`` at fan-out time, ``attempts`` stays 0).
+    Webhook rows are delivered by the V14.3 worker sweep
+    (``deliver_subscriber_webhooks``): ``queued`` → POST → ``sent``
+    (``delivered_at`` set, ``attempts`` incremented), retryable failure
+    → ``retry_scheduled`` with the shared backoff in
+    ``next_attempt_at``, up to 4 attempts. Unlike webhooks/notifications
+    (V14.1/V14.2) there is deliberately **no ``dead`` status here**:
+    ``failed`` remains the single terminal failure name (existing
+    vocabulary) for non-retryable errors, exhaustion, and inactive
+    subscribers — ``last_error`` carries the reason. Webhook
+    subscribers have no signing secret, so deliveries are unsigned
+    (no HMAC); the sweep sends ``X-PulseGrid-Event`` /
+    ``X-PulseGrid-Source: status-subscription`` headers instead.
     """
 
     __tablename__ = "subscriber_notifications"
@@ -985,9 +1001,18 @@ class SubscriberNotification(Base):
     incident_id: Mapped[int] = mapped_column(
         ForeignKey("incidents.id", ondelete="CASCADE"), index=True
     )
+    event_type: Mapped[str] = mapped_column(
+        String(64), default="incident.opened", server_default="incident.opened"
+    )
     status: Mapped[str] = mapped_column(
         String(16), default="queued", server_default="queued"
     )
+    attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

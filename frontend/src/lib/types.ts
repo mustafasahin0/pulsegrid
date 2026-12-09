@@ -405,12 +405,20 @@ export interface SubscriberNotification {
   id: number;
   subscriber_id: number;
   incident_id: number;
-  /** queued | sent | failed (webhook delivery lands in a later milestone). */
-  status: "queued" | "sent" | "failed";
+  /** queued | sent | failed | retry_scheduled (V14.3 webhook delivery). */
+  status: "queued" | "sent" | "failed" | "retry_scheduled";
   created_at: string;
   subscriber_endpoint: string;
   channel: SubscriberChannel;
   incident_title: string;
+  /** Fan-out event that queued this row (V14.3). */
+  event_type: string;
+  /** Webhook POST attempts made (0 for email rows / not yet attempted). */
+  attempts: number;
+  /** When the sweep will retry; null unless retry_scheduled. */
+  next_attempt_at: string | null;
+  last_error: string | null;
+  delivered_at: string | null;
 }
 
 // --- Custom dashboards & shareable views (V6.4) -----------------------------------

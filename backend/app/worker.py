@@ -27,7 +27,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import exists, or_, select, update
+from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.orm import aliased
 
 from app.core.config import settings
@@ -1738,16 +1738,233 @@ async def retry_due_notifications(
     return processed
 
 
+#: Total POST attempts per status-subscriber webhook row before the
+#: terminal ``failed`` state (V14.3; channels have no per-row config).
+SUBSCRIBER_WEBHOOK_MAX_ATTEMPTS = 4
+
+
+async def _public_incident_payload(
+    db, incident: Incident
+) -> dict[str, Any]:
+    """Public status-page shape of an incident (mirrors ``StatusIncident``).
+
+    Only public updates are included — the same subset the public
+    status page renders — so webhook subscribers receive exactly what
+    status-page visitors see.
+    """
+    monitor_name: str | None = None
+    if incident.monitor_id is not None:
+        monitor = await db.get(Monitor, incident.monitor_id)
+        monitor_name = monitor.name if monitor is not None else None
+    updates = (
+        await db.scalars(
+            select(IncidentUpdate)
+            .where(
+                IncidentUpdate.incident_id == incident.id,
+                IncidentUpdate.is_public.is_(True),
+            )
+            .order_by(IncidentUpdate.created_at, IncidentUpdate.id)
+        )
+    ).all()
+    return {
+        "id": incident.id,
+        "monitor_id": incident.monitor_id,
+        "monitor_name": monitor_name,
+        "title": incident.title,
+        "severity": incident.severity,
+        "status": incident.status,
+        "started_at": _as_utc(incident.started_at).isoformat()
+        if incident.started_at is not None
+        else None,
+        "resolved_at": _as_utc(incident.resolved_at).isoformat()
+        if incident.resolved_at is not None
+        else None,
+        "updates": [
+            {
+                "id": u.id,
+                "message": u.message,
+                "status": u.status,
+                "created_at": _as_utc(u.created_at).isoformat()
+                if u.created_at is not None
+                else None,
+            }
+            for u in updates
+        ],
+    }
+
+
+async def deliver_subscriber_webhooks(
+    db, now: datetime | None = None, limit: int = 50
+) -> int:
+    """Deliver queued status-subscriber webhook broadcasts (V14.3 sweep).
+
+    Picks rows on ``channel='webhook'`` subscribers that are ``queued``
+    or due ``retry_scheduled``, oldest first, bounded to *limit* per
+    cycle — both fan-out paths (dispatch opened fan-out and the
+    incidents-router public-update fan-out) land here because the
+    sweep keys off rows, not call sites. For each row it POSTs JSON to
+    ``subscriber.endpoint``::
+
+        {"event_type": ..., "incident": {...public payload...},
+         "status_page": <org slug>}
+
+    with ``X-PulseGrid-Event`` and ``X-PulseGrid-Source:
+    status-subscription`` headers. Subscribers have no signing secret,
+    so deliveries are **not HMAC-signed** (documented behaviour —
+    receivers should verify by source/allowlist, not signature).
+
+    Outcomes mutate the row in place: 2xx → ``sent`` (``delivered_at``
+    set, ``attempts`` incremented); retryable failure (transport
+    error, 429, 5xx) → ``retry_scheduled`` with the shared backoff
+    (max 4 attempts); non-retryable or exhausted → terminal
+    ``failed`` (``failed`` stays the terminal name here — no ``dead``
+    for subscriber rows); inactive subscriber → ``failed`` with
+    ``last_error``, no POST. Email rows are never touched. Safe to
+    run every cycle and never raises. Returns rows processed.
+    """
+    now_utc = _as_utc(now if now is not None else datetime.now(UTC))
+    try:
+        due = (
+            await db.scalars(
+                select(SubscriberNotification)
+                .join(
+                    StatusSubscriber,
+                    SubscriberNotification.subscriber_id == StatusSubscriber.id,
+                )
+                .where(
+                    StatusSubscriber.channel == "webhook",
+                    or_(
+                        SubscriberNotification.status == "queued",
+                        and_(
+                            SubscriberNotification.status == "retry_scheduled",
+                            SubscriberNotification.next_attempt_at.is_not(None),
+                            SubscriberNotification.next_attempt_at <= now_utc,
+                        ),
+                    ),
+                )
+                .order_by(
+                    SubscriberNotification.created_at, SubscriberNotification.id
+                )
+                .limit(limit)
+            )
+        ).all()
+    except Exception as exc:  # noqa: BLE001 — the sweep must never raise
+        logger.warning("subscriber webhook sweep query failed: %s", exc)
+        return 0
+    processed = 0
+    for row in due:
+        try:
+            # Python-side due check too (naive/aware tolerance).
+            if row.status == "retry_scheduled" and row.next_attempt_at is not None:
+                if _as_utc(row.next_attempt_at) > now_utc:
+                    continue
+            subscriber = await db.get(StatusSubscriber, row.subscriber_id)
+            if subscriber is None or subscriber.channel != "webhook":
+                continue
+            if not subscriber.is_active:
+                row.status = "failed"
+                row.last_error = "subscriber inactive"
+                row.next_attempt_at = None
+                processed += 1
+                continue
+            incident = await db.get(Incident, row.incident_id)
+            if incident is None:
+                row.status = "failed"
+                row.last_error = "incident not found"
+                row.next_attempt_at = None
+                processed += 1
+                continue
+            org = await db.get(Organization, subscriber.org_id)
+            event_type = row.event_type or "incident.opened"
+            payload = {
+                "event_type": event_type,
+                "incident": await _public_incident_payload(db, incident),
+                "status_page": org.slug if org is not None else None,
+            }
+            row.attempts = int(row.attempts or 0) + 1
+            response_status: int | None = None
+            error_message: str | None = None
+            try:
+                async with httpx.AsyncClient(timeout=10) as client:
+                    resp = await client.post(
+                        subscriber.endpoint,
+                        json=payload,
+                        headers={
+                            "X-PulseGrid-Event": event_type,
+                            "X-PulseGrid-Source": "status-subscription",
+                        },
+                    )
+                response_status = resp.status_code
+                if not (200 <= resp.status_code < 300):
+                    error_message = f"HTTP {resp.status_code}"
+            except httpx.HTTPError as exc:
+                error_message = f"{type(exc).__name__}: {exc}"[:500]
+            if response_status is not None and 200 <= response_status < 300:
+                row.status = "sent"
+                row.delivered_at = now_utc
+                row.last_error = None
+                row.next_attempt_at = None
+                logger.info(
+                    "subscriber webhook %s -> %s (%s)",
+                    subscriber.endpoint,
+                    event_type,
+                    response_status,
+                )
+            elif is_retryable(response_status) and (
+                row.attempts < SUBSCRIBER_WEBHOOK_MAX_ATTEMPTS
+            ):
+                row.status = "retry_scheduled"
+                row.last_error = error_message
+                row.next_attempt_at = now_utc + timedelta(
+                    seconds=compute_backoff_seconds(row.attempts)
+                )
+                logger.warning(
+                    "subscriber webhook %s retry scheduled (%s): %s",
+                    subscriber.endpoint,
+                    event_type,
+                    error_message,
+                )
+            else:
+                # Non-retryable or exhausted: `failed` is the terminal
+                # name for subscriber rows (no `dead` here — see model).
+                row.status = "failed"
+                row.last_error = error_message
+                row.next_attempt_at = None
+                logger.warning(
+                    "subscriber webhook %s failed (%s): %s",
+                    subscriber.endpoint,
+                    event_type,
+                    error_message,
+                )
+            processed += 1
+        except Exception as exc:  # noqa: BLE001 — never fail the sweep
+            logger.warning(
+                "subscriber webhook delivery %s failed: %s", row.id, exc
+            )
+            try:
+                row.status = "failed"
+                row.last_error = str(exc)[:500]
+                row.next_attempt_at = None
+                processed += 1
+            except Exception:  # noqa: BLE001
+                await db.rollback()
+    if processed:
+        await db.commit()
+    return processed
+
+
 async def fan_out_incident_notifications(
-    db, org_id: int, incident_ids: list[int]
+    db, org_id: int, incident_ids: list[int], event_type: str = "incident.opened"
 ) -> None:
     """Queue one broadcast row per (active subscriber, incident) (V6.3).
 
-    Called when a public incident opens (via ``dispatch_alerts``) or a public
-    incident update is posted (incidents router). Webhook subscribers get
-    rows too — HTTP delivery lands in a later milestone, so webhook rows
-    stay 'queued'; email rows are stamped sent/failed by
-    ``_notify_status_subscribers``. Commits itself; best-effort for callers.
+    Called when a public incident opens (via ``dispatch_alerts``, the
+    default ``event_type``) or a public incident update is posted
+    (incidents router, ``event_type="incident.updated"``) — the row
+    carries its fan-out event so the V14.3 webhook sweep keys purely
+    off rows. Email rows are stamped sent/failed by
+    ``_notify_status_subscribers``; webhook rows are delivered by
+    ``deliver_subscriber_webhooks``. Commits itself; best-effort.
     """
     if not incident_ids:
         return
@@ -1762,7 +1979,9 @@ async def fan_out_incident_notifications(
     if not subscriber_ids:
         return
     db.add_all(
-        SubscriberNotification(subscriber_id=sid, incident_id=iid)
+        SubscriberNotification(
+            subscriber_id=sid, incident_id=iid, event_type=event_type
+        )
         for sid in subscriber_ids
         for iid in incident_ids
     )
@@ -1803,10 +2022,11 @@ async def _notify_status_subscribers(
 
     One email per event addressed to every active email subscriber of the
     org; uses the same SMTP plumbing (with log-only dev fallback) as email
-    alert channels. V6.3: webhook subscribers are skipped here (delivery is
-    a later milestone), and each successful send stamps the queued
-    broadcast-log rows for that incident 'sent' (or 'failed'). Best-effort —
-    failures are logged, never raised.
+    alert channels. Webhook subscribers are skipped here — their rows are
+    delivered by the ``deliver_subscriber_webhooks`` sweep (V14.3) — and
+    each send stamps the queued email broadcast-log rows for that
+    incident 'sent' (or 'failed'). Best-effort — failures are logged,
+    never raised.
     """
     subscribers = (
         await db.scalars(
@@ -2586,6 +2806,14 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
     if retried_notifications:
         logger.info(
             "retried %d alert notification attempt(s)", retried_notifications
+        )
+    # V14.3: deliver queued status-subscriber webhook broadcasts.
+    async with AsyncSessionLocal() as db:
+        delivered_subscribers = await deliver_subscriber_webhooks(db, now=now)
+    if delivered_subscribers:
+        logger.info(
+            "processed %d subscriber webhook row(s)",
+            delivered_subscribers,
         )
 
     async with AsyncSessionLocal() as db:

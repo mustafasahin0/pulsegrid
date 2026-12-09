@@ -431,7 +431,9 @@ async def add_incident_update(
     # active subscribers. Best-effort: never fail the update over fan-out.
     if body.is_public:
         try:
-            await fan_out_incident_notifications(db, org.id, [incident.id])
+            await fan_out_incident_notifications(
+                db, org.id, [incident.id], event_type="incident.updated"
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "subscriber fan-out error for update (org %s): %s", org.id, exc
