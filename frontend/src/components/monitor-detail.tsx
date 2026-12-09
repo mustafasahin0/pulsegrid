@@ -165,7 +165,15 @@ export function MonitorDetail({
             <div>
               <span className="block text-zinc-600">Target</span>
               <span className="text-zinc-300">
-                {monitor.method} {monitor.url}
+                {monitor.monitor_type === "dns" ? (
+                  <>
+                    {monitor.dns_record_type} {monitor.url}
+                  </>
+                ) : (
+                  <>
+                    {monitor.method} {monitor.url}
+                  </>
+                )}
               </span>
             </div>
             <div>
@@ -177,14 +185,28 @@ export function MonitorDetail({
             <div>
               <span className="block text-zinc-600">Expected</span>
               <span className="text-zinc-300">
-                HTTP {monitor.expected_status}
-                {monitor.keyword ? ` + "${monitor.keyword}"` : ""}
-                {monitor.json_path_assertion
-                  ? ` + ${monitor.json_path_assertion}`
-                  : ""}
-                {monitor.degraded_threshold_ms !== null
-                  ? ` · degraded > ${monitor.degraded_threshold_ms}ms`
-                  : ""}
+                {monitor.monitor_type === "dns" ? (
+                  <>
+                    DNS {monitor.dns_record_type} answer
+                    {monitor.dns_expected_value
+                      ? ` containing "${monitor.dns_expected_value}"`
+                      : " (any answer)"}
+                    {monitor.degraded_threshold_ms !== null
+                      ? ` · degraded > ${monitor.degraded_threshold_ms}ms`
+                      : ""}
+                  </>
+                ) : (
+                  <>
+                    HTTP {monitor.expected_status}
+                    {monitor.keyword ? ` + "${monitor.keyword}"` : ""}
+                    {monitor.json_path_assertion
+                      ? ` + ${monitor.json_path_assertion}`
+                      : ""}
+                    {monitor.degraded_threshold_ms !== null
+                      ? ` · degraded > ${monitor.degraded_threshold_ms}ms`
+                      : ""}
+                  </>
+                )}
               </span>
             </div>
             <div>

@@ -270,7 +270,9 @@ export const api = {
     timeout_ms?: number;
     expected_status?: number;
     keyword?: string | null;
-    monitor_type?: "http" | "tcp";
+    monitor_type?: "http" | "tcp" | "dns";
+    dns_record_type?: "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS";
+    dns_expected_value?: string | null;
     ssl_expiry_warn_days?: number | null;
     request_headers_json?: string | null;
     request_body?: string | null;
@@ -297,6 +299,9 @@ export const api = {
       timeout_ms: number;
       expected_status: number;
       keyword: string | null;
+      monitor_type: "http" | "tcp" | "dns";
+      dns_record_type: "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS";
+      dns_expected_value: string | null;
       request_headers_json: string | null;
       request_body: string | null;
       json_path_assertion: string | null;

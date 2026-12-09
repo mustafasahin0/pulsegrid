@@ -18,7 +18,12 @@ from app.core.maintenance import normalize_days_csv
 ORM = ConfigDict(from_attributes=True)
 
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
-MonitorType = Literal["http", "tcp"]
+MonitorType = Literal["http", "tcp", "dns"]
+# V15.1: DNS record types a ``dns`` monitor may query.
+DnsRecordType = Literal["A", "AAAA", "CNAME", "MX", "TXT", "NS"]
+DNS_RECORD_TYPES: tuple[str, ...] = ("A", "AAAA", "CNAME", "MX", "TXT", "NS")
+#: Stored on every non-DNS monitor (the API clears DNS fields then).
+DNS_DEFAULT_RECORD_TYPE = "A"
 Plan = Literal["free", "pro", "enterprise"]
 Role = Literal["owner", "admin", "member"]
 Severity = Literal["critical", "major", "minor"]
@@ -31,6 +36,50 @@ _TCP_TARGET_RE = re.compile(r"^(?P<host>[^:/\s]+):(?P<port>\d{1,5})$")
 def _valid_tcp_target(target: str) -> bool:
     match = _TCP_TARGET_RE.match(target)
     return bool(match) and 0 < int(match.group("port")) <= 65535
+
+
+# V15.1: DNS monitor targets are bare hostnames. An optional scheme
+# ("https://example.com") and a trailing root dot ("example.com.") are
+# accepted (the worker strips both); paths, ports, userinfo, query
+# strings and whitespace are not.
+_DNS_LABEL_RE = re.compile(r"^(?!-)[a-zA-Z0-9-]{1,63}(?<!-)$")
+
+
+def _dns_hostname(target: str) -> str | None:
+    """Return the cleaned hostname for a DNS monitor target, or None.
+
+    The worker resolves whatever this returns; keeping the extraction
+    here means API validation and the worker agree on what a valid
+    DNS target is. A ``/path`` beyond the root slash is rejected.
+    """
+    raw = (target or "").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return None
+    if "://" in raw:
+        # Split manually (no urllib import needed): scheme://host[/path].
+        rest = raw.split("://", 1)[1]
+        host, slash, path = rest.partition("/")
+        if slash and path.strip("/"):
+            return None
+        if not host or "@" in host or ":" in host:
+            return None
+        if any(ch in host for ch in "?#"):
+            return None
+    else:
+        host = raw
+        if any(ch in host for ch in "/?#@:[]\\"):
+            return None
+    host = host[:-1] if host.endswith(".") else host
+    if not host or len(host) > 253:
+        return None
+    labels = host.split(".")
+    if any(not _DNS_LABEL_RE.match(label) for label in labels):
+        return None
+    return host
+
+
+def _valid_dns_hostname(target: str) -> bool:
+    return _dns_hostname(target) is not None
 
 
 def _valid_headers_json(raw: str | None) -> bool:
@@ -294,6 +343,11 @@ class MonitorCreateRequest(BaseModel):
     expected_status: int = Field(default=200, ge=100, le=599)
     keyword: str | None = Field(default=None, max_length=255)
     monitor_type: MonitorType = "http"
+    # V15.1: DNS record monitors. For non-DNS types these are cleared
+    # (record type back to the "A" default, expected value to None) by
+    # the validator below — DNS fields are meaningless there.
+    dns_record_type: DnsRecordType = DNS_DEFAULT_RECORD_TYPE
+    dns_expected_value: str | None = Field(default=None, max_length=255)
     ssl_expiry_warn_days: int | None = Field(default=14, ge=0, le=365)
     # V3.1: rich HTTP assertions & degraded latency thresholds.
     request_headers_json: str | None = None
@@ -316,6 +370,19 @@ class MonitorCreateRequest(BaseModel):
             raise ValueError(
                 "TCP monitors require a host:port target (e.g. db.example.com:5432)"
             )
+        if self.monitor_type == "dns":
+            if not _valid_dns_hostname(self.url):
+                raise ValueError(
+                    "DNS monitors require a valid hostname "
+                    "(e.g. example.com — no spaces, port or path)"
+                )
+            # An empty expected value means "any non-empty answer".
+            if self.dns_expected_value is not None:
+                self.dns_expected_value = self.dns_expected_value.strip() or None
+        else:
+            # Clearing convention: DNS fields only exist on DNS monitors.
+            self.dns_record_type = DNS_DEFAULT_RECORD_TYPE  # type: ignore[assignment]
+            self.dns_expected_value = None
         if not _valid_headers_json(self.request_headers_json):
             raise ValueError(
                 "request_headers_json must be a JSON object of string "
@@ -349,6 +416,11 @@ class MonitorUpdateRequest(BaseModel):
     expected_status: int | None = Field(default=None, ge=100, le=599)
     keyword: str | None = Field(default=None, max_length=255)
     monitor_type: MonitorType | None = None
+    # V15.1: DNS fields. Explicit null expected value clears it; the
+    # monitors API applies the same clearing convention as create when
+    # the *effective* type (patch over stored row) is not DNS.
+    dns_record_type: DnsRecordType | None = None
+    dns_expected_value: str | None = Field(default=None, max_length=255)
     ssl_expiry_warn_days: int | None = Field(default=None, ge=0, le=365)
     # V3.1: rich HTTP assertions & degraded latency thresholds.
     request_headers_json: str | None = None
@@ -404,6 +476,33 @@ class MonitorUpdateRequest(BaseModel):
             raise ValueError(
                 "TCP monitors require a host:port target (e.g. db.example.com:5432)"
             )
+        # V15.1: same rule for DNS patches that carry a target. Patches
+        # that switch *to* DNS without a url, or retarget an existing DNS
+        # monitor, are validated against the effective row in the
+        # monitors API (which can see the stored url/type).
+        if (
+            self.monitor_type == "dns"
+            and self.url is not None
+            and not _valid_dns_hostname(self.url)
+        ):
+            raise ValueError(
+                "DNS monitors require a valid hostname "
+                "(e.g. example.com — no spaces, port or path)"
+            )
+        if (
+            self.monitor_type in ("http", "tcp")
+            and "dns_record_type" in self.model_fields_set
+        ):
+            self.dns_record_type = DNS_DEFAULT_RECORD_TYPE  # type: ignore[assignment]
+        if (
+            self.monitor_type in ("http", "tcp")
+            and "dns_expected_value" in self.model_fields_set
+        ):
+            self.dns_expected_value = None
+        if "dns_expected_value" in self.model_fields_set and isinstance(
+            self.dns_expected_value, str
+        ):
+            self.dns_expected_value = self.dns_expected_value.strip() or None
         if "request_headers_json" in self.model_fields_set and not _valid_headers_json(
             self.request_headers_json
         ):
@@ -426,6 +525,9 @@ class MonitorRead(BaseModel):
     expected_status: int
     keyword: str | None
     monitor_type: str
+    # V15.1: DNS record configuration ("A"/None on non-DNS monitors).
+    dns_record_type: str
+    dns_expected_value: str | None
     ssl_expiry_warn_days: int | None
     request_headers_json: str | None
     request_body: str | None
@@ -2770,6 +2872,8 @@ class ConfigMonitorExport(BaseModel):
     expected_status: int
     keyword: str | None
     monitor_type: str
+    dns_record_type: str
+    dns_expected_value: str | None
     ssl_expiry_warn_days: int | None
     request_headers: dict[str, str] | None
     request_body: str | None
@@ -2816,6 +2920,10 @@ class ConfigMonitorImport(BaseModel):
     expected_status: int = Field(default=200, ge=100, le=599)
     keyword: str | None = Field(default=None, max_length=255)
     monitor_type: MonitorType = "http"
+    # V15.1: same defaults/clearing as the regular monitor API, so
+    # pre-V15 payloads without these keys still import.
+    dns_record_type: DnsRecordType = DNS_DEFAULT_RECORD_TYPE
+    dns_expected_value: str | None = Field(default=None, max_length=255)
     ssl_expiry_warn_days: int | None = Field(default=14, ge=0, le=365)
     # Serialized back to the request_headers_json column on import; an
     # empty dict means "no headers" (same as null).
@@ -2834,6 +2942,17 @@ class ConfigMonitorImport(BaseModel):
             raise ValueError(
                 "TCP monitors require a host:port target (e.g. db.example.com:5432)"
             )
+        if self.monitor_type == "dns":
+            if not _valid_dns_hostname(self.url):
+                raise ValueError(
+                    "DNS monitors require a valid hostname "
+                    "(e.g. example.com — no spaces, port or path)"
+                )
+            if self.dns_expected_value is not None:
+                self.dns_expected_value = self.dns_expected_value.strip() or None
+        else:
+            self.dns_record_type = DNS_DEFAULT_RECORD_TYPE  # type: ignore[assignment]
+            self.dns_expected_value = None
         return self
 
     @model_validator(mode="after")

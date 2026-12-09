@@ -135,7 +135,15 @@ class Monitor(Base):
     degraded_threshold_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     monitor_type: Mapped[str] = mapped_column(
         String(8), default="http", server_default="http"
-    )  # http | tcp
+    )  # http | tcp | dns
+    # V15.1: DNS record monitors. Non-DNS monitors always store the
+    # defaults (cleared by the API schemas — see schemas.py).
+    dns_record_type: Mapped[str] = mapped_column(
+        String(8), default="A", server_default="A"
+    )  # A | AAAA | CNAME | MX | TXT | NS
+    dns_expected_value: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
     ssl_expiry_warn_days: Mapped[int | None] = mapped_column(
         Integer, nullable=True, default=14, server_default="14"
     )

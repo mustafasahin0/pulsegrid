@@ -61,6 +61,8 @@ MONITOR_CONFIG_FIELDS: tuple[str, ...] = (
     "expected_status",
     "keyword",
     "monitor_type",
+    "dns_record_type",
+    "dns_expected_value",
     "ssl_expiry_warn_days",
     "request_headers_json",
     "request_body",
