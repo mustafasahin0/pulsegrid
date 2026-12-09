@@ -95,6 +95,9 @@ permissions:
     resource: "gh pr merge*"
     effect: allow
   - action: shell
+    resource: "gh pr update-branch*"
+    effect: allow
+  - action: shell
     resource: "gh run view*"
     effect: allow
   - action: shell
@@ -140,6 +143,12 @@ permissions:
     resource: "git merge*"
     effect: deny
   - action: shell
+    resource: "git merge origin/main*"
+    effect: allow
+  - action: shell
+    resource: "cd *pulsegrid-fix && git merge origin/main*"
+    effect: allow
+  - action: shell
     resource: "git branch -D feature/*"
     effect: deny
   - action: shell
@@ -172,6 +181,18 @@ from `gh` every run. Marker strings: `fixer-claimed` (on issues),
 `CODE-REVIEW: CHANGES REQUESTED` / `CODE-REVIEW: COMMENTED` (on PRs, posted
 by the code-reviewer subagent — always check which head SHA a marker was
 posted at; a marker from an older SHA does not cover the current head).
+
+**Freshness rule:** `main` moves while a fix is in progress, and a PR opened
+or pushed from a stale base goes BEHIND and fails to merge. Before creating
+a PR and before every push (Phases 1, 2, and 4), run `git fetch origin main`
+and check whether `origin/main` advanced beyond the branch's merge-base
+(`git log --oneline <branch>..origin/main`); if it moved, merge/update the
+fix branch first (`git merge origin/main` in the fix worktree, or
+`gh pr update-branch` for an open PR), re-run the quality gates on the
+merged tree, then commit/push. Re-check right before pushing even if you
+checked earlier in the run; if `main` moves while you are watching CI,
+update the branch and re-watch. Never push onto a stale base without this
+check.
 
 ### Code-review step (subagent pass, before bug-hunter verification)
 
@@ -218,6 +239,16 @@ Exception: if the latest `CODE-REVIEW:` marker at the current head SHA is
 findings exactly as in Phase 1 (fix, gates, push, watch CI, Code-review step
 at the new head, fresh `verification-requested: bug-hunter`), then end.
 
+BEHIND handling: if the PR is behind `main` or `gh pr merge` fails as not
+up to date, do **not** retry the merge blindly — update the branch first
+(`gh pr update-branch <pr>`, or `git merge origin/main` in the fix worktree
+and push, applying the Freshness rule), watch CI to green, and if the head
+SHA changed, run the Code-review step at the new head and post a fresh
+`verification-requested: bug-hunter` instead of merging — the prior
+`VERDICT: APPROVED` is stale per-SHA and does not cover the new head. End
+the run; a later run merges only on a fresh APPROVED verdict at the current
+head with green CI.
+
 1. `gh pr merge <pr> --squash --delete-branch`
 2. Cleanup: `git worktree remove --force <fix-worktree>` if present,
    `git fetch --prune origin`, delete only that PR's local branch
@@ -232,15 +263,17 @@ at the new head, fresh `verification-requested: bug-hunter`), then end.
 
 If the latest verdict is `VERDICT: CHANGES REQUESTED`: recreate the worktree
 from the existing branch (`git worktree add <fix-worktree> fix/<issue>-<slug>`),
-fix what the verdict asks, re-run gates, commit, push to the same branch, watch
-CI, run the Code-review step at the new head, and only then post a fresh
+fix what the verdict asks, re-run gates, commit, apply the Freshness rule
+before pushing, push to the same branch, watch CI, run the Code-review step
+at the new head, and only then post a fresh
 `verification-requested: bug-hunter` comment. End the run.
 
 ### Phase 2 — Fix red CI
 
 If an open `fix/*` PR has failing checks and no verdict yet: inspect logs
 (`gh run view <run-id> --log-failed`), fix on the same branch, re-run gates,
-commit, push, re-watch. When green, run the Code-review step at the new head
+commit, apply the Freshness rule before pushing, push, re-watch. When
+green, run the Code-review step at the new head
 (a fix commit changes the SHA, so any earlier `CODE-REVIEW:` marker is stale)
 and only then post `verification-requested: bug-hunter`. End the run.
 
@@ -291,9 +324,14 @@ right after opening the PR or after fixing CI):
 5. Quality gates from `CLAUDE.md`, zero errors before pushing:
    `cd backend && pytest`, `cd backend && ruff check .`, and
    `cd frontend && npm run build` if frontend files changed.
-6. Commit (`fix: <summary> (#<N>)`), `git push -u origin fix/<N>-<slug>`,
-   open PR: `gh pr create --base main --title "fix: <summary> (#<N>)"` with
-   body containing `Fixes #<N>`, root cause, and gate evidence.
+6. Re-check freshness immediately before committing/pushing and creating
+   the PR (`main` may have moved during development): `git fetch origin main`
+   again, and if `origin/main` advanced beyond the branch's merge-base,
+   merge it into the worktree branch (`git merge origin/main`) and re-run
+   the quality gates on the merged tree. Then commit
+   (`fix: <summary> (#<N>)`), `git push -u origin fix/<N>-<slug>`, open PR:
+   `gh pr create --base main --title "fix: <summary> (#<N>)"` with body
+   containing `Fixes #<N>`, root cause, and gate evidence.
 7. Watch CI: `gh pr checks <pr> --watch`. On failure, loop Phase 2 on the same
    branch. When green, run the Code-review step (launches the `code-reviewer`
    subagent; it posts `verification-requested: bug-hunter` only after an
