@@ -245,8 +245,6 @@ export const api = {
   currentOrg: () => request<Organization>("/orgs/current"),
   updateOrg: (payload: {
     name?: string;
-    plan?: "free" | "pro" | "enterprise";
-    max_monitors?: number;
     brand_color?: string | null;
     logo_url?: string | null;
     announcement_banner?: string | null;

@@ -24,7 +24,7 @@ from app.api.v1.scorecards import (
 )
 from app.core.database import AsyncSessionLocal
 from app.main import app
-from app.models import CheckResult, Incident, Monitor
+from app.models import CheckResult, Incident, Monitor, Organization
 
 NOW = datetime.now(UTC)
 
@@ -33,9 +33,16 @@ NOW = datetime.now(UTC)
 
 
 async def _bump_monitor_limit(auth_client, count: int = 20) -> None:
-    """Raise the org's monitor quota (free plan caps at 3)."""
-    resp = await auth_client.patch("/api/v1/orgs/current", json={"max_monitors": count})
-    assert resp.status_code == 200, resp.text
+    """Raise the org's monitor quota (free plan caps at 3).
+
+    Direct DB write (#61): quota is no longer tenant-writable via
+    PATCH /orgs/current, so tests raise it the way billing would.
+    """
+    org_id = (await auth_client.get("/api/v1/orgs/current")).json()["id"]
+    async with AsyncSessionLocal() as db:
+        org = await db.get(Organization, org_id)
+        org.max_monitors = count
+        await db.commit()
 
 
 async def _create_group(auth_client, name: str) -> dict:

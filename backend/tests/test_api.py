@@ -95,17 +95,62 @@ async def test_unauthenticated_monitors_rejected(client):
 
 # --- Orgs -------------------------------------------------------------------------
 async def test_org_current_and_update_plan(auth_client):
+    """Regression (#61): tenants must not self-upgrade plan/quota via PATCH.
+
+    ``plan``/``max_monitors`` are billing-owned and no longer writable on
+    the tenant org-update schema (``extra="forbid"`` → 422). Legitimate
+    fields (e.g. ``name``) still update, leaving plan/quota untouched.
+    Covers both the owner and a non-owner admin (the original exploit
+    path — ``WriterRole`` admits owner+admin).
+    """
     resp = await auth_client.get("/api/v1/orgs/current")
     assert resp.status_code == 200
     assert resp.json()["plan"] == "free"
+    assert resp.json()["max_monitors"] == 3
 
+    # Self-upgrade attempt as owner → 422, and nothing changes.
     updated = await auth_client.patch(
-        "/api/v1/orgs/current", json={"plan": "pro", "max_monitors": 10}
+        "/api/v1/orgs/current", json={"plan": "enterprise", "max_monitors": 1000}
     )
-    assert updated.status_code == 200
-    body = updated.json()
-    assert body["plan"] == "pro"
-    assert body["max_monitors"] == 10
+    assert updated.status_code == 422, updated.text
+
+    resp = await auth_client.get("/api/v1/orgs/current")
+    assert resp.json()["plan"] == "free"
+    assert resp.json()["max_monitors"] == 3
+
+    # A non-owner admin hits the same schema rejection.
+    invite = await auth_client.post(
+        "/api/v1/orgs/invites", json={"email": "admin-upgrade@test.io", "role": "admin"}
+    )
+    assert invite.status_code == 201, invite.text
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as admin:
+        accept = await admin.post(
+            "/api/v1/auth/accept-invite",
+            json={"token": invite.json()["token"], "password": "adminpass123"},
+        )
+        assert accept.status_code == 200, accept.text
+        admin.headers["Authorization"] = f"Bearer {accept.json()['access_token']}"
+        attempt = await admin.patch(
+            "/api/v1/orgs/current",
+            json={"plan": "enterprise", "max_monitors": 1000},
+        )
+        assert attempt.status_code == 422, attempt.text
+
+    resp = await auth_client.get("/api/v1/orgs/current")
+    assert resp.json()["plan"] == "free"
+    assert resp.json()["max_monitors"] == 3
+
+    # Legitimate updates still work and leave plan/quota unchanged.
+    renamed = await auth_client.patch(
+        "/api/v1/orgs/current", json={"name": "Renamed"}
+    )
+    assert renamed.status_code == 200, renamed.text
+    body = renamed.json()
+    assert body["name"] == "Renamed"
+    assert body["plan"] == "free"
+    assert body["max_monitors"] == 3
 
 
 # --- Monitors -----------------------------------------------------------------------
@@ -1786,7 +1831,7 @@ async def test_audit_logs_record_key_mutations(auth_client):
     ).status_code == 204
 
     # Org settings update.
-    resp = await auth_client.patch("/api/v1/orgs/current", json={"plan": "pro"})
+    resp = await auth_client.patch("/api/v1/orgs/current", json={"name": "Audit Org"})
     assert resp.status_code == 200
 
     # Monitor delete (last, so the full trail is in order).
@@ -1821,10 +1866,9 @@ async def test_audit_logs_record_key_mutations(auth_client):
     assert create_row["metadata"]["name"] == "Audit Target"
     assert create_row["metadata"]["method"] == "GET"
 
-    # org.update records which fields changed — and the plan value only.
+    # org.update records which fields changed (field names only — no values).
     org_row = next(i for i in body["items"] if i["action"] == "org.update")
-    assert org_row["metadata"]["fields"] == ["plan"]
-    assert org_row["metadata"]["plan"] == "pro"
+    assert org_row["metadata"]["fields"] == ["name"]
 
     # Alert channel rows must never leak the webhook URL (it is a secret).
     for action in ("alert_channel.create", "alert_channel.delete"):

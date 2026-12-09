@@ -1,4 +1,8 @@
-"""Organization endpoints: current org, plan updates, team invites & members."""
+"""Organization endpoints: current org, team invites & members.
+
+Plan/quota (``plan``/``max_monitors``) are billing-owned and not writable
+via the tenant org-update endpoint (#61).
+"""
 import secrets
 from datetime import UTC, datetime, timedelta
 
@@ -47,10 +51,6 @@ async def update_current_organization(
 ) -> Organization:
     if body.name is not None:
         org.name = body.name
-    if body.plan is not None:
-        org.plan = body.plan
-    if body.max_monitors is not None:
-        org.max_monitors = body.max_monitors
     # V3.3: status page branding. Empty string clears a field to NULL.
     if "brand_color" in body.model_fields_set:
         bc = (body.brand_color or "").strip()
@@ -61,10 +61,8 @@ async def update_current_organization(
         org.logo_url = (body.logo_url or "").strip() or None
     if "announcement_banner" in body.model_fields_set:
         org.announcement_banner = (body.announcement_banner or "").strip() or None
-    # V3.4: audit settings/plan changes (field names only — no values beyond plan).
+    # V3.4: audit settings changes (field names only — no values).
     audit_meta: dict = {"fields": sorted(body.model_fields_set)}
-    if "plan" in body.model_fields_set:
-        audit_meta["plan"] = body.plan
     await record_audit(
         db,
         org.id,
