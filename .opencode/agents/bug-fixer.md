@@ -2,7 +2,7 @@
 description: Fixes confirmed PulseGrid bug issues following the cloud-pr-milestone git process — branch from main, quality gates, PR, CI watch, bug-hunter verification, then squash-merge and cleanup. Never pushes to main, never merges without an APPROVED verdict and green CI, never touches the user's checkout.
 mode: all
 color: "#4ecdc4"
-steps: 120
+steps: 200
 permissions:
   - action: read
     resource: "*.env"
