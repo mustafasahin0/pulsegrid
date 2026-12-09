@@ -62,6 +62,7 @@ import type {
   IncidentTemplate,
   IncidentTemplateDeclareResult,
   IncidentUpdate,
+  MaintenanceCalendarEvent,
   MaintenanceNotice,
   MaintenanceOccurrence,
   MaintenanceRecurrence,
@@ -720,6 +721,14 @@ export const api = {
     if (until) params.set("until", until);
     return request<MaintenanceOccurrence[]>(
       `/maintenance-windows/${id}/occurrences?${params.toString()}`
+    );
+  },
+  /** Maintenance occurrences overlapping a date range (V13.3) — one-offs and
+   *  recurring expansions alike, deduped and sorted by occurrence start. */
+  getMaintenanceCalendar: (start: string, end: string) => {
+    const params = new URLSearchParams({ start, end });
+    return request<MaintenanceCalendarEvent[]>(
+      `/maintenance-windows/calendar?${params.toString()}`
     );
   },
   deleteMaintenanceWindow: (id: number) =>

@@ -1,13 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Bell,
   BellRing,
   CalendarClock,
+  CalendarDays,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Globe,
+  List,
   Loader2,
   Plus,
   Trash2,
@@ -23,6 +26,7 @@ import {
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type {
+  MaintenanceCalendarEvent,
   MaintenanceNotice,
   MaintenanceOccurrence,
   MaintenanceRecurrence,
@@ -34,6 +38,13 @@ function fmtDateTime(iso: string): string {
   return parseIso(iso).toLocaleString([], {
     month: "short",
     day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function fmtTime(iso: string): string {
+  return parseIso(iso).toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -54,6 +65,24 @@ const STATUS_PILL: Record<WindowStatus, string> = {
   upcoming: "border-sky-500/40 bg-sky-500/10 text-sky-400",
   past: "border-zinc-700 bg-zinc-800/60 text-zinc-500",
 };
+
+/** V13.3: calendar chip colors per occurrence lifecycle status. */
+const CAL_EVENT_PILL: Record<MaintenanceCalendarEvent["status"], string> = {
+  upcoming:
+    "border-sky-500/40 bg-sky-500/10 text-sky-300 hover:border-sky-400/70",
+  active:
+    "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:border-amber-400/70",
+  ended:
+    "border-zinc-700 bg-zinc-800/60 text-zinc-400 hover:border-zinc-600",
+};
+
+/** V13.3: day-key for grouping calendar events (local calendar day). */
+function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+/** V13.3: Monday-first weekday headers for the month grid. */
+const CAL_WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const WEEKDAY_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "mon", label: "Mon" },
@@ -156,6 +185,20 @@ export default function MaintenancePage() {
     MaintenanceNotice[] | "loading" | "error"
   >("loading");
 
+  // V13.3: List/Calendar toggle + month-calendar view state.
+  const [view, setView] = useState<"list" | "calendar">("list");
+  const [calCursor, setCalCursor] = useState<{ year: number; month: number }>(
+    () => {
+      const now = new Date();
+      return { year: now.getFullYear(), month: now.getMonth() };
+    },
+  );
+  const [calEvents, setCalEvents] = useState<
+    MaintenanceCalendarEvent[] | "loading" | "error"
+  >("loading");
+  const [selectedEvent, setSelectedEvent] =
+    useState<MaintenanceCalendarEvent | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -176,6 +219,70 @@ export default function MaintenancePage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // V13.3: fetch the displayed grid whenever the view or month cursor moves.
+  // The range is Monday-of-the-week-containing-the-1st through +42 days so
+  // every visible cell (including leading/trailing padding) is covered.
+  useEffect(() => {
+    if (view !== "calendar") return;
+    let cancelled = false;
+    const first = new Date(calCursor.year, calCursor.month, 1);
+    const gridStart = new Date(first);
+    gridStart.setDate(first.getDate() - ((first.getDay() + 6) % 7));
+    const gridEnd = new Date(gridStart);
+    gridEnd.setDate(gridStart.getDate() + 42);
+    setCalEvents("loading");
+    void (async () => {
+      try {
+        const rows = await api.getMaintenanceCalendar(
+          gridStart.toISOString(),
+          gridEnd.toISOString(),
+        );
+        if (!cancelled) setCalEvents(rows);
+      } catch {
+        if (!cancelled) setCalEvents("error");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [view, calCursor]);
+
+  /** The 42 day cells of the grid (6 weeks, Monday-first). */
+  const gridDays = useMemo(() => {
+    const first = new Date(calCursor.year, calCursor.month, 1);
+    const start = new Date(first);
+    start.setDate(first.getDate() - ((first.getDay() + 6) % 7));
+    return Array.from({ length: 42 }, (_, i) => {
+      const d = new Date(start);
+      d.setDate(start.getDate() + i);
+      return d;
+    });
+  }, [calCursor]);
+
+  const eventsByDay = useMemo(() => {
+    const map = new Map<string, MaintenanceCalendarEvent[]>();
+    if (!Array.isArray(calEvents)) return map;
+    for (const ev of calEvents) {
+      const key = dayKey(parseIso(ev.occurrence_start));
+      const list = map.get(key);
+      if (list) list.push(ev);
+      else map.set(key, [ev]);
+    }
+    return map;
+  }, [calEvents]);
+
+  function shiftMonth(delta: number) {
+    setCalCursor((c) => {
+      const d = new Date(c.year, c.month + delta, 1);
+      return { year: d.getFullYear(), month: d.getMonth() };
+    });
+  }
+
+  function goToday() {
+    const now = new Date();
+    setCalCursor({ year: now.getFullYear(), month: now.getMonth() });
+  }
 
   function monitorName(monitorId: number | null): string {
     if (monitorId === null) return "All monitors (org-wide)";
@@ -277,10 +384,37 @@ export default function MaintenancePage() {
             suppressed while a window is active.
           </p>
         </div>
-        <button onClick={() => setShowCreate(true)} className={primaryBtnCls}>
-          <Plus className="h-4 w-4" />
-          Schedule window
-        </button>
+        <div className="flex items-center gap-2">
+          {/* V13.3: List/Calendar view toggle */}
+          <div className="flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5">
+            <button
+              onClick={() => setView("list")}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                view === "list"
+                  ? "bg-zinc-800 text-zinc-100"
+                  : "text-zinc-500 hover:text-zinc-300"
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              List
+            </button>
+            <button
+              onClick={() => setView("calendar")}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                view === "calendar"
+                  ? "bg-zinc-800 text-zinc-100"
+                  : "text-zinc-500 hover:text-zinc-300"
+              }`}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Calendar
+            </button>
+          </div>
+          <button onClick={() => setShowCreate(true)} className={primaryBtnCls}>
+            <Plus className="h-4 w-4" />
+            Schedule window
+          </button>
+        </div>
       </div>
 
       {error ? (
@@ -289,7 +423,96 @@ export default function MaintenancePage() {
         </p>
       ) : null}
 
-      {loading && windows.length === 0 ? (
+      {view === "calendar" ? (
+        /* V13.3: month-calendar view of all maintenance occurrences. */
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+          <div className="mb-4 flex items-center justify-between">
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => shiftMonth(-1)}
+                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-400 transition hover:border-emerald-500/40 hover:text-emerald-400"
+                title="Previous month"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                onClick={() => shiftMonth(1)}
+                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-400 transition hover:border-emerald-500/40 hover:text-emerald-400"
+                title="Next month"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+            <h2 className="text-sm font-semibold text-zinc-100">
+              {new Date(calCursor.year, calCursor.month, 1).toLocaleDateString(
+                [],
+                { month: "long", year: "numeric" },
+              )}
+            </h2>
+            <button
+              onClick={goToday}
+              className="rounded-lg border border-zinc-800 px-2.5 py-1 text-xs text-zinc-400 transition hover:border-emerald-500/40 hover:text-emerald-400"
+            >
+              Today
+            </button>
+          </div>
+          <div className="grid grid-cols-7 gap-1 pb-1 text-center text-[10px] font-semibold uppercase tracking-wide text-zinc-600">
+            {CAL_WEEKDAYS.map((label) => (
+              <div key={label}>{label}</div>
+            ))}
+          </div>
+          {calEvents === "loading" ? (
+            <div className="flex items-center justify-center gap-2 py-16 text-sm text-zinc-500">
+              <Loader2 className="h-4 w-4 animate-spin" /> Loading calendar…
+            </div>
+          ) : calEvents === "error" ? (
+            <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
+              Could not load the calendar.
+            </p>
+          ) : (
+            <div className="grid grid-cols-7 gap-1">
+              {gridDays.map((d) => {
+                const key = dayKey(d);
+                const inMonth = d.getMonth() === calCursor.month;
+                const isToday = key === dayKey(new Date());
+                const dayEvents = eventsByDay.get(key) ?? [];
+                return (
+                  <div
+                    key={key}
+                    className={`min-h-[96px] rounded-lg border p-1.5 ${
+                      inMonth
+                        ? "border-zinc-800 bg-zinc-950/40"
+                        : "border-zinc-800/40 opacity-50"
+                    }`}
+                  >
+                    <span
+                      className={`text-[11px] font-medium ${
+                        isToday
+                          ? "flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-400"
+                          : "text-zinc-500"
+                      }`}
+                    >
+                      {d.getDate()}
+                    </span>
+                    <div className="mt-1 space-y-1">
+                      {dayEvents.map((ev) => (
+                        <button
+                          key={`${ev.id}-${ev.occurrence_start}`}
+                          onClick={() => setSelectedEvent(ev)}
+                          title={`${ev.title} — ${fmtDateTime(ev.starts_at)}`}
+                          className={`block w-full truncate rounded border px-1.5 py-0.5 text-left text-[10px] font-medium transition ${CAL_EVENT_PILL[ev.status]}`}
+                        >
+                          {fmtTime(ev.occurrence_start)} {ev.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : loading && windows.length === 0 ? (
         <div className="flex items-center justify-center gap-2 py-20 text-sm text-zinc-500">
           <Loader2 className="h-4 w-4 animate-spin" /> Loading windows…
         </div>
@@ -715,6 +938,56 @@ export default function MaintenancePage() {
             <button
               type="button"
               onClick={() => setNoticesWindow(null)}
+              className={secondaryBtnCls}
+            >
+              Close
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {/* V13.3: calendar event detail modal */}
+      {selectedEvent ? (
+        <Modal
+          title={selectedEvent.title}
+          onClose={() => setSelectedEvent(null)}
+        >
+          <div className="space-y-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${CAL_EVENT_PILL[selectedEvent.status]}`}
+              >
+                {selectedEvent.status}
+              </span>
+              {selectedEvent.is_recurring ? (
+                <span className="rounded-full border border-violet-500/40 bg-violet-500/10 px-2 py-0.5 text-[10px] font-semibold text-violet-400">
+                  Recurring
+                </span>
+              ) : null}
+            </div>
+            <div>
+              <span className="block text-xs text-zinc-500">Starts</span>
+              <span className="text-zinc-200">
+                {fmtDateTime(selectedEvent.starts_at)}
+              </span>
+            </div>
+            <div>
+              <span className="block text-xs text-zinc-500">Ends</span>
+              <span className="text-zinc-200">
+                {fmtDateTime(selectedEvent.ends_at)}
+              </span>
+            </div>
+            <div>
+              <span className="block text-xs text-zinc-500">Scope</span>
+              <span className="text-zinc-200">
+                {selectedEvent.monitor_name ?? "All monitors (org-wide)"}
+              </span>
+            </div>
+          </div>
+          <div className="flex justify-end pt-4">
+            <button
+              type="button"
+              onClick={() => setSelectedEvent(null)}
               className={secondaryBtnCls}
             >
               Close

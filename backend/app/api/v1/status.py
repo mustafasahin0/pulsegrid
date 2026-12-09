@@ -23,6 +23,11 @@ V13.2 additions (public, unauthenticated):
   windows starting within the next 14 days (active included)
 - GET /public/status/{slug}/maintenance?days=30 — public list of is_public
   windows intersecting [now, now+days]
+
+V13.3 additions (public, unauthenticated):
+- GET /public/status/{slug}/maintenance.ics — RFC 5545 text/calendar feed
+  of is_public windows (30 days back to 180 days ahead); nginx maps the
+  pretty /status/{slug}/maintenance.ics URL onto it
 """
 import secrets
 from datetime import UTC, date, datetime, timedelta
@@ -34,6 +39,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.maintenance import IcsEvent, as_utc, to_ics
 from app.models import (
     CheckResult,
     Incident,
@@ -878,6 +884,71 @@ async def public_status_maintenance(
     """
     org = await _get_org(db, slug)
     return await _upcoming_maintenance(db, org.id, datetime.now(UTC) + timedelta(days=days))
+
+
+# --- V13.3: public maintenance ICS feed ------------------------------------------------
+
+#: ICS feed window: this far back and this far ahead, in days.
+ICS_LOOKBACK_DAYS = 30
+ICS_LOOKAHEAD_DAYS = 180
+
+
+@public_router.get("/{slug}/maintenance.ics", include_in_schema=False)
+async def public_status_maintenance_ics(
+    slug: str, db: AsyncSession = Depends(get_db)
+) -> Response:
+    """RFC 5545 ``text/calendar`` feed of public maintenance windows (V13.3).
+
+    Public — no auth. Covers windows ending within the last 30 days and
+    starting within the next 180 days; only ``is_public`` windows appear.
+    One VEVENT per window row with a stable UID, so calendar clients
+    de-duplicate repeats. nginx maps the pretty
+    ``/status/{slug}/maintenance.ics`` URL onto this path.
+    """
+    org = await _get_org(db, slug)
+    now = datetime.now(UTC)
+    rows = (
+        await db.execute(
+            select(MaintenanceWindow, Monitor.name)
+            .outerjoin(Monitor, Monitor.id == MaintenanceWindow.monitor_id)
+            .where(
+                MaintenanceWindow.org_id == org.id,
+                MaintenanceWindow.is_public.is_(True),
+                MaintenanceWindow.ends_at >= now - timedelta(days=ICS_LOOKBACK_DAYS),
+                MaintenanceWindow.starts_at
+                <= now + timedelta(days=ICS_LOOKAHEAD_DAYS),
+            )
+            .order_by(MaintenanceWindow.starts_at)
+        )
+    ).unique().all()
+
+    events = [
+        IcsEvent(
+            uid=(
+                f"pulsegrid-{org.id}-{window.id}-"
+                f"{as_utc(window.starts_at):%Y%m%dT%H%M%SZ}@pulsegrid"
+            ),
+            dtstart=window.starts_at,
+            dtend=window.ends_at,
+            summary=window.title,
+            description=(
+                "Scope: all monitors."
+                if monitor_name is None
+                else f"Scope: monitor {monitor_name}."
+            ),
+        )
+        for window, monitor_name in rows
+    ]
+    return Response(
+        content=to_ics(events, org.name),
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                'attachment; filename="pulsegrid-maintenance.ics"'
+            ),
+            "Cache-Control": "max-age=60",
+        },
+    )
 
 
 @router.get("/{slug}/history.json", include_in_schema=False)

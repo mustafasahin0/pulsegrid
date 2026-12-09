@@ -323,6 +323,24 @@ export interface MaintenanceNotice {
   created_at: string;
 }
 
+/** V13.3: one maintenance occurrence on the dashboard calendar. */
+export interface MaintenanceCalendarEvent {
+  /** Underlying window row id; virtual occurrences of a recurring template
+   *  (computed on the fly) all carry the template's id. */
+  id: number;
+  /** Dedupe/sort key for the event (ISO 8601, UTC). */
+  occurrence_start: string;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  /** null = org-wide window covering every monitor. */
+  monitor_id: number | null;
+  monitor_name: string | null;
+  is_recurring: boolean;
+  /** Lifecycle relative to now. */
+  status: "upcoming" | "active" | "ended";
+}
+
 // --- Alert silences (V6.1) ---------------------------------------------------------
 export interface AlertSilence {
   id: number;

@@ -3,7 +3,7 @@
 Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & Incident Management** platform — monitors, SLOs, on-call, incident response, public status pages and executive reporting in a single Docker Compose stack.
 
 [![CI](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml/badge.svg)](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml)
-[![Release: V12.4](https://img.shields.io/badge/release-V12.4-emerald)](#release-history)
+[![Release: V13.3](https://img.shields.io/badge/release-V13.3-emerald)](#release-history)
 
 ## Features
 
@@ -37,7 +37,10 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 - **Incident recurrence detection** — fingerprint + title-similarity lookup
   of similar past incidents, and automatic **recurrence clusters** that group
   repeat patterns
-- **Maintenance windows**, **alert silences** and notification suppression
+- **Maintenance windows** — one-off or **recurring** (daily/weekly/monthly
+  rules with an optional end date), **planned subscriber notices**, a
+  dashboard **month-calendar** view and a public **RFC 5545 .ics feed**;
+  plus **alert silences** and notification suppression
 - **On-call schedules** with rotation overrides and **escalation policies**
 - **Deployment & release tracking** with incident correlation, and **chaos /
   GameDay drills** for planned resilience exercises
@@ -85,6 +88,9 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 - **Status history page** (`/status/{slug}/history`) — month-grouped incident
   archive and a per-monitor 90-day **uptime calendar**, plus a
   machine-readable `/status/{slug}/history.json` feed
+- **Scheduled maintenance** on the status page with an **Add to calendar
+  (.ics)** link — a public RFC 5545 feed at
+  `/status/{slug}/maintenance.ics`
 - Status page **subscribers** with email notifications and incident broadcasts
 - **Custom dashboards** with shareable public views (`/d/{token}`)
 - Live dashboard updates over **WebSockets** (`/api/ws`, JWT via `?token=`,
@@ -232,6 +238,48 @@ tiles, status/owner/overdue filters, a table with inline status cycling and
 a create/edit modal — plus an action-items panel on the incident detail view
 and inside the postmortem editor.
 
+## New in V13 — Recurring maintenance, notices, calendar & ICS feed
+
+**V13.1 — Recurring maintenance windows.** A window can repeat **daily**,
+**weekly** (with weekday selection) or **monthly**, every N periods, with an
+optional **until** date. The first occurrence is the template row; the worker
+materializes upcoming occurrences as child rows ahead of time, and the API
+expands any not-yet-materialized ones on the fly for previews. Cancelling a
+series removes all future occurrences. An active window **never pauses
+monitoring** — checks keep running; the window only suppresses the incidents
+and alerts they would otherwise raise.
+
+**V13.2 — Maintenance notices & public upcoming maintenance.** Opting a
+window into **email notices** schedules three planned notices for status
+subscribers — 24 h reminder, 1 h heads-up and start notice — each tracked as
+`pending` / `sent` / `failed` / `skipped`. Windows flagged public appear
+under **"Scheduled maintenance"** on the org's status page.
+
+**V13.3 — Maintenance calendar & ICS feed.** The Maintenance dashboard gains
+a **List/Calendar toggle**: a month view (prev/next month, Monday-first
+grid) of every maintenance occurrence overlapping the visible range —
+one-offs, materialized series occurrences and virtual expansions of
+templates alike, deduped and colored by lifecycle (upcoming/active/ended),
+with a per-event detail modal. Public windows also get an **RFC 5545
+`text/calendar` feed** with stable UIDs (30-day lookback, 180-day lookahead)
+at `/status/{slug}/maintenance.ics` — nginx maps the pretty URL, so it can be
+subscribed to directly from any calendar app. The status page links it as
+**"Add to calendar (.ics)"**.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/v1/maintenance-windows` | Now accepts `recurrence`, `recurrence_interval`, `recurrence_days`, `recurrence_until`, `is_public` and `notify_subscribers` (V13.1/V13.2) |
+| `GET /api/v1/maintenance-windows/{id}/occurrences` | Upcoming occurrences of a recurring window (V13.1) |
+| `GET /api/v1/maintenance-windows/notices?window_id=` | Planned subscriber notices for a window (V13.2) |
+| `GET /api/v1/maintenance-windows/calendar?start=&end=` | Org-scoped occurrences overlapping a date range — defaults to the current month, max 366 days (V13.3) |
+| `GET /api/v1/public/status/{slug}/maintenance` | Upcoming public windows for the status page (V13.2) |
+| `GET /api/v1/public/status/{slug}/maintenance.ics` | RFC 5545 calendar feed of public windows; pretty URL `/status/{slug}/maintenance.ics` via nginx (V13.3) |
+
+Frontend: the **Maintenance** page (`/dashboard/maintenance`) gains the
+List/Calendar toggle with the month-calendar view and event detail modal;
+the public status page lists scheduled maintenance with an **Add to calendar
+(.ics)** link.
+
 ## Architecture
 
 ```
@@ -337,6 +385,7 @@ with ~8h of check history and one resolved incident). Set
 
 - `/api/*` → FastAPI backend (incl. WebSocket endpoints under `/api/ws/*` with extended timeouts)
 - `/status/{slug}/history.json` → backend public status-history JSON (regex rewrite, query string preserved)
+- `/status/{slug}/maintenance.ics` → backend public maintenance ICS feed (regex rewrite, V13.3)
 - `/_next/webpack-hmr` → frontend dev-mode HMR websocket
 - `/*` → Next.js frontend
 - `/nginx/healthz` → nginx self-health endpoint used by the container healthcheck
@@ -360,8 +409,8 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V12.4** — database schema at Alembic head `0041`, backend
-test suite at 427 passing tests.
+Current release: **V13.3** — database schema at Alembic head `0043`, backend
+test suite at 497 passing tests.
 
 | Series | Highlights |
 |---|---|
@@ -376,3 +425,4 @@ test suite at 427 passing tests.
 | **V10** | Chaos/GameDay drills, config-as-code, downtime cost calculator, unified global search & saved queries |
 | **V11** | Monitor configuration revisions (history, diff & restore), incident recurrence (fingerprints, clusters & similarity), team health / alert-fatigue analytics, public status history & uptime calendar |
 | **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log. Monitor dependencies & cascade suppression: dependency graph, suppressed incidents skip alerts/webhooks/remediation. Reliability scorecards: weekly 0–100 grades per monitor group from uptime, error budget, MTTR & incident volume, with trend sparklines & CSV export. Action items: structured follow-up tracker with owners, priorities, due dates & overdue detection, linked to incidents/postmortems, with a dedicated page and incident-detail panel |
+| **V13** | Maintenance overhaul: recurring windows (daily/weekly/monthly rules, materialized occurrences, series cancel), planned subscriber notices (24 h / 1 h / start reminders), public upcoming maintenance on the status page, a dashboard month-calendar view, and a public RFC 5545 .ics calendar feed subscribable from any calendar app |
