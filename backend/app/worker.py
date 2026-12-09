@@ -1521,7 +1521,7 @@ async def fire_webhook(
             await deliver_webhook(db, hook, event, payload)
 
 
-# --- Alert channel dispatch (Slack / email) -----------------------------------
+# --- Alert channel dispatch (Slack / email / Telegram / Discord / Teams) -----
 # Only incident lifecycle events are alerted on; check.status_changed and
 # other noise goes to webhooks/live events only.
 ALERT_EVENTS = frozenset({"incident.opened", "incident.resolved"})
@@ -1567,6 +1567,47 @@ async def send_slack_alert(
     except httpx.HTTPError as exc:
         logger.warning("slack alert failed (%s): %s", webhook_url, exc)
         return None
+
+
+async def _post_json_alert(
+    url: str, payload: dict[str, Any], label: str
+) -> int | None:
+    """POST a JSON alert body; return the HTTP status or None on transport
+    error (same contract as :func:`send_slack_alert`).
+
+    The URL is never logged — for Telegram it embeds the bot token and
+    for Discord/Teams it is a secret webhook URL, so only the channel
+    label and the exception *type* reach the logs (httpx error strings
+    can embed the request URL).
+    """
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(url, json=payload)
+        return resp.status_code
+    except httpx.HTTPError as exc:
+        logger.warning("%s alert failed (%s)", label, type(exc).__name__)
+        return None
+
+
+async def send_telegram_alert(bot_token: str, chat_id: Any, text: str) -> int | None:
+    """Post a text-only message via the Telegram Bot API (V15.2).
+
+    No ``parse_mode`` — the plain-text body the Slack path builds is
+    sent verbatim. The token-bearing URL is built here at send time
+    and never stored in the notification ledger.
+    """
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    return await _post_json_alert(url, {"chat_id": chat_id, "text": text}, "telegram")
+
+
+async def send_discord_alert(webhook_url: str, text: str) -> int | None:
+    """Post a message to a Discord incoming webhook (V15.2)."""
+    return await _post_json_alert(webhook_url, {"content": text}, "discord")
+
+
+async def send_teams_alert(webhook_url: str, text: str) -> int | None:
+    """Post a message to a Microsoft Teams incoming webhook (V15.2)."""
+    return await _post_json_alert(webhook_url, {"text": text}, "teams")
 
 
 def _send_smtp_email(to_addrs: list[str], subject: str, body: str) -> bool:
@@ -1655,6 +1696,12 @@ async def deliver_alert_notification(
     * email — ``{"subject": ..., "body": ...}`` plus optional ``"to"``
       (defaults to the channel's configured recipients). The stored
       payload is the full ``{"to", "subject", "body"}`` as sent.
+    * telegram/discord/teams (V15.2) — ``{"text": ...}``, the plain-text
+      body from :func:`build_slack_payload`. Stored verbatim as the
+      sanitized retry payload; the bot token/chat id and webhook URLs
+      are **never** stored — they are re-read from the channel config
+      on every attempt and shaped into each service's body
+      (``{"chat_id", "text"}`` / ``{"content"}`` / ``{"text"}``).
 
     Outcomes use the V14.1 status vocabulary: 2xx (or a True return
     from a legacy test double) → ``delivered``; a retryable failure
@@ -1667,7 +1714,8 @@ async def deliver_alert_notification(
     counts as delivered, exactly as before.
 
     Invalid channel configuration (unparseable ``config_json``, a
-    Slack channel without a webhook URL, an email channel without
+    Slack/Discord/Teams channel without a webhook URL, a telegram
+    channel without bot token/chat id, an email channel without
     recipients, an unknown channel type) preserves the pre-V14.2 skip
     behaviour: nothing is sent, **no ledger row is created**, and
     ``None`` is returned — a channel that cannot be addressed was
@@ -1720,6 +1768,62 @@ async def deliver_alert_notification(
         retryable = not success
         if not success:
             error_message = "email delivery failed"
+    elif channel.type in ("telegram", "discord", "teams"):
+        # V15.2: same ledger contract as Slack — only the text is
+        # stored; token/chat id/webhook URL are re-read from config
+        # on every attempt (initial send, sweep retry, manual replay)
+        # and never reach payload_json or error_message.
+        text = str(payload.get("text") or "")
+        stored_payload = {"text": text}
+        outcome: int | bool | None
+        if channel.type == "telegram":
+            bot_token = config.get("bot_token")
+            chat_id = config.get("chat_id")
+            if (
+                not isinstance(bot_token, str)
+                or not bot_token
+                or isinstance(chat_id, bool)
+                or not isinstance(chat_id, (str, int))
+                or (isinstance(chat_id, str) and not chat_id)
+            ):
+                logger.warning(
+                    "alert channel %s has no telegram bot_token/chat_id — skipped",
+                    channel.id,
+                )
+                return None
+            outcome = await send_telegram_alert(bot_token, chat_id, text)
+        elif channel.type == "discord":
+            webhook_url = config.get("webhook_url")
+            if not isinstance(webhook_url, str) or not webhook_url:
+                logger.warning(
+                    "alert channel %s has no discord webhook_url — skipped",
+                    channel.id,
+                )
+                return None
+            outcome = await send_discord_alert(webhook_url, text)
+        else:  # teams
+            webhook_url = config.get("webhook_url")
+            if not isinstance(webhook_url, str) or not webhook_url:
+                logger.warning(
+                    "alert channel %s has no teams webhook_url — skipped",
+                    channel.id,
+                )
+                return None
+            outcome = await send_teams_alert(webhook_url, text)
+        if isinstance(outcome, bool):
+            # Legacy test doubles return a bare bool (see slack branch).
+            success = outcome
+            retryable = not outcome
+            if not outcome:
+                error_message = f"{channel.type} alert delivery failed"
+        else:
+            response_status = outcome  # int, or None on transport error
+            success = outcome is not None and 200 <= outcome < 300
+            retryable = is_retryable(outcome)
+            if not success:
+                error_message = (
+                    f"HTTP {outcome}" if outcome is not None else "transport error"
+                )
     else:
         logger.warning(
             "alert channel %s has unknown type %r — skipped",
@@ -2386,6 +2490,17 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
                             {"subject": subject, "body": body},
                             incident_id=event_incident_id,
                         )
+                    elif channel.type in ("telegram", "discord", "teams"):
+                        # V15.2: the plain-text Slack body is the shared
+                        # message text; the ledger helper shapes it per
+                        # service and keeps secrets out of the ledger.
+                        await deliver_alert_notification(
+                            db,
+                            channel,
+                            event_name,
+                            build_slack_payload(event_name, payload),
+                            incident_id=event_incident_id,
+                        )
                 except Exception as exc:  # noqa: BLE001 — one bad channel
                     logger.warning(
                         "alert dispatch failed (channel %s, %s): %s",
@@ -2591,7 +2706,8 @@ async def _send_channel_message(
     / email ``{subject, body}`` payloads exactly as the old direct
     ``send_slack_alert``/``send_email_alert`` calls sent them, so
     escalation-step notifications are ledgered and retried like
-    incident alerts. Best-effort: never raises into the sweep.
+    incident alerts. Telegram/Discord/Teams (V15.2) ride the slack
+    ``{"text": ...}`` shape. Best-effort: never raises into the sweep.
     """
     try:
         if channel.type == "slack":
@@ -2608,6 +2724,16 @@ async def _send_channel_message(
                 channel,
                 "incident.escalated",
                 {"subject": subject, "body": body},
+                incident_id=incident_id,
+            )
+        elif channel.type in ("telegram", "discord", "teams"):
+            # V15.2: escalation text rides the same {"text": ...}
+            # payload shape as Slack through the ledger helper.
+            await deliver_alert_notification(
+                db,
+                channel,
+                "incident.escalated",
+                {"text": body},
                 incident_id=incident_id,
             )
     except Exception as exc:  # noqa: BLE001 — one bad channel never blocks

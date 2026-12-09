@@ -1,4 +1,4 @@
-"""Alert channel CRUD (Slack incoming webhooks & email recipients).
+"""Alert channel CRUD (Slack, email, Telegram, Discord & Teams).
 
 Channels are consumed by the worker's alert dispatcher
 (app/worker.py::dispatch_alerts) whenever an incident is opened or resolved.
@@ -18,6 +18,7 @@ from app.schemas import (
     AlertChannelPatchRequest,
     AlertChannelRead,
     NotificationDeliveryRead,
+    validate_alert_channel_config,
 )
 from app.worker import deliver_alert_notification
 
@@ -130,8 +131,9 @@ async def retry_notification_delivery(
     """Manually replay a terminal (``failed``/``dead``) notification (V14.2).
 
     Re-sends the stored sanitized payload as a fresh attempt
-    (``attempt = max attempt in group + 1``, same ``group_id``; the
-    Slack URL is re-read from the channel's current config). Only
+    (``attempt = max attempt in group + 1``, same ``group_id``; webhook
+    URLs / the Telegram token are re-read from the channel's current
+    config). Only
     terminal rows may be replayed — 409 for ``retry_scheduled`` (the
     sweep will fire it) and for already-``delivered`` rows; foreign
     deliveries are 404. When the channel no longer exists, is
@@ -213,7 +215,19 @@ async def update_alert_channel(
     db: AsyncSession = Depends(get_db),
 ) -> AlertChannelRead:
     channel = await _get_org_channel(db, org, channel_id)
-    for field, value in body.model_dump(exclude_unset=True).items():
+    updates = body.model_dump(exclude_unset=True)
+    # V15.2: config replacement (token/webhook rotation) is validated
+    # against the channel's immutable type — a config missing keys the
+    # type requires is a 422, never stored half-valid. The stored
+    # config is what ledger retries/replays re-read at send time.
+    if "config" in updates:
+        config = updates.pop("config")
+        try:
+            validate_alert_channel_config(channel.type, config)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        channel.config_json = json.dumps(config)
+    for field, value in updates.items():
         setattr(channel, field, value)
     await db.commit()
     return _channel_read(channel)

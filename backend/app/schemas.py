@@ -230,7 +230,64 @@ class ApiKeyCreated(ApiKeyRead):
 
 
 # --- Alert channels -----------------------------------------------------------------
-AlertChannelType = Literal["slack", "email"]
+AlertChannelType = Literal["slack", "email", "telegram", "discord", "teams"]
+
+
+def _check_webhook_url(channel_type: str, config: dict[str, Any]) -> None:
+    url = config.get("webhook_url")
+    label = {"slack": "Slack", "discord": "Discord", "teams": "Microsoft Teams"}[
+        channel_type
+    ]
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise ValueError(
+            f"{label} channels require config.webhook_url "
+            "(an https:// incoming-webhook URL)"
+        )
+
+
+def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, Any]:
+    """Validate a channel ``config`` object for *channel_type* (V15.2).
+
+    Shared by the create schema and the alert-channels PATCH endpoint
+    (which raises 422 from the ``ValueError``). Required keys:
+    slack/discord/teams → ``webhook_url`` (https); telegram →
+    ``bot_token`` + ``chat_id`` (str or int); email → ``emails``.
+    Returns the config dict unchanged when valid.
+    """
+    if not isinstance(config, dict):
+        raise ValueError("config must be a JSON object")
+    if channel_type in ("slack", "discord", "teams"):
+        _check_webhook_url(channel_type, config)
+    elif channel_type == "telegram":
+        token = config.get("bot_token")
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError(
+                "Telegram channels require config.bot_token (the bot token)"
+            )
+        chat_id = config.get("chat_id")
+        if (
+            isinstance(chat_id, bool)
+            or not isinstance(chat_id, (str, int))
+            or (isinstance(chat_id, str) and not chat_id.strip())
+        ):
+            raise ValueError(
+                "Telegram channels require config.chat_id "
+                "(the target chat id, e.g. -1001234567890 or @channel)"
+            )
+    elif channel_type == "email":
+        emails = config.get("emails")
+        if (
+            not isinstance(emails, list)
+            or not emails
+            or not all(isinstance(e, str) and "@" in e for e in emails)
+        ):
+            raise ValueError(
+                "Email channels require config.emails "
+                "(a non-empty list of recipient addresses)"
+            )
+    else:
+        raise ValueError(f"Unknown alert channel type {channel_type!r}")
+    return config
 
 
 class AlertChannelCreateRequest(BaseModel):
@@ -239,29 +296,16 @@ class AlertChannelCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _check_config(self) -> "AlertChannelCreateRequest":
-        if self.type == "slack":
-            url = self.config.get("webhook_url")
-            if not isinstance(url, str) or not url.startswith("https://"):
-                raise ValueError(
-                    "Slack channels require config.webhook_url "
-                    "(an https:// incoming-webhook URL)"
-                )
-        else:
-            emails = self.config.get("emails")
-            if (
-                not isinstance(emails, list)
-                or not emails
-                or not all(isinstance(e, str) and "@" in e for e in emails)
-            ):
-                raise ValueError(
-                    "Email channels require config.emails "
-                    "(a non-empty list of recipient addresses)"
-                )
+        validate_alert_channel_config(self.type, self.config)
         return self
 
 
 class AlertChannelPatchRequest(BaseModel):
     is_active: bool | None = None
+    # V15.2: wholesale config replacement (e.g. webhook/token
+    # rotation), validated against the channel's immutable type by
+    # the PATCH endpoint. Omitted = config untouched.
+    config: dict[str, Any] | None = None
 
 
 class AlertChannelRead(BaseModel):
@@ -294,9 +338,10 @@ class NotificationDeliveryRead(BaseModel):
     #: When the worker sweep will retry this attempt; null when terminal.
     next_attempt_at: datetime | None = None
     error_message: str | None = None
-    #: Slack HTTP status; null for email and transport failures.
+    #: Downstream HTTP status (webhook/chat channels); null for email
+    #: and transport failures.
     response_status: int | None = None
-    #: Sanitized retry payload (never holds a Slack webhook URL/secret).
+    #: Sanitized retry payload (never holds a webhook URL/bot token).
     payload_json: str
     created_at: datetime
 
