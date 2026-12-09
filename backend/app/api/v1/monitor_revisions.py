@@ -38,6 +38,7 @@ from app.models import (
     MonitorGroup,
     MonitorRevision,
     Organization,
+    ProbeAgent,
 )
 from app.schemas import (
     MonitorRead,
@@ -69,6 +70,7 @@ MONITOR_CONFIG_FIELDS: tuple[str, ...] = (
     "json_path_assertion",
     "degraded_threshold_ms",
     "escalation_policy_id",
+    "probe_agent_id",
     "regions",
     "failure_threshold",
     "group_id",
@@ -278,8 +280,8 @@ async def restore_revision(
     The restore itself is recorded as a new revision
     (``Restored from vN``) and audited (``monitor.restore``), so the
     history stays a truthful timeline. FK targets in the snapshot
-    (escalation policy, group) must still exist in the org — a 400
-    otherwise, never a dangling id.
+    (escalation policy, group, probe agent) must still exist in the
+    org — a 400 otherwise, never a dangling id.
     """
     monitor = await _get_org_monitor(db, org, monitor_id)
     revision = await _get_org_revision(db, org, monitor_id, revision_id)
@@ -297,6 +299,10 @@ async def restore_revision(
     if snapshot.get("group_id") is not None:
         await _check_org_reference(
             db, org, MonitorGroup, snapshot["group_id"], "Monitor group"
+        )
+    if snapshot.get("probe_agent_id") is not None:
+        await _check_org_reference(
+            db, org, ProbeAgent, snapshot["probe_agent_id"], "Probe agent"
         )
     # Fields missing from a (hand-edited) snapshot are left untouched
     # rather than blanked — restore only what the revision recorded.
@@ -325,4 +331,10 @@ async def restore_revision(
         ip_address=ip_addr,
     )
     await db.commit()
+    # V16.2: stamp the response-only agent name (see monitors.py —
+    # kept inline here to avoid an import cycle with that module).
+    if monitor.probe_agent_id is not None:
+        monitor.probe_agent_name = await db.scalar(
+            select(ProbeAgent.name).where(ProbeAgent.id == monitor.probe_agent_id)
+        )
     return monitor

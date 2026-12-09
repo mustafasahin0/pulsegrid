@@ -3186,6 +3186,36 @@ async def _process_monitor(
             await publish_org_event(monitor.org_id, event_name, payload)
 
 
+def monitor_is_due(monitor: Monitor, now: datetime) -> bool:
+    """True when *monitor* has never been checked or its interval elapsed.
+
+    Timing only — assignment/activity filtering lives in
+    :func:`cloud_monitor_is_due` (cloud worker) and in the agent job
+    polling endpoint (``app.api.v1.probe_agents``), which reuse this
+    predicate so both executors agree on what "due" means.
+    """
+    if monitor.last_checked_at is None:
+        return True
+    return (
+        _as_utc(monitor.last_checked_at)
+        <= now - timedelta(seconds=monitor.interval_seconds)
+    )
+
+
+def cloud_monitor_is_due(monitor: Monitor, now: datetime) -> bool:
+    """True when the cloud worker should execute *monitor* this cycle.
+
+    V16.2: monitors assigned to a probe agent are executed by their
+    agent instead — even while the agent is offline (they simply go
+    stale; no auto-fallback to the cloud worker in V16).
+    """
+    return (
+        monitor.is_active
+        and monitor.probe_agent_id is None
+        and monitor_is_due(monitor, now)
+    )
+
+
 async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> int:
     """One polling cycle: check due monitors, scan heartbeats, escalate,
     run due synthetic workflows."""
@@ -3232,12 +3262,9 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
         monitors = (
             await db.scalars(select(Monitor).where(Monitor.is_active.is_(True)))
         ).all()
-        due = [
-            m
-            for m in monitors
-            if m.last_checked_at is None
-            or m.last_checked_at <= now - timedelta(seconds=m.interval_seconds)
-        ]
+        # V16.2: agent-assigned monitors are skipped here — their
+        # probe agent polls and executes them (see cloud_monitor_is_due).
+        due = [m for m in monitors if cloud_monitor_is_due(m, now)]
         due_ids = [m.id for m in due]
 
     if due_ids:
