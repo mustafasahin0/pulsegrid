@@ -1529,7 +1529,19 @@ class OnCallScheduleRead(BaseModel):
     rotation_type: str
     handoff_hour_utc: int
     participants: list[OnCallParticipant] = []
+    # V15.4: whether a public .ics feed token is minted (the token
+    # itself is only returned by the owner/admin mint endpoint).
+    has_calendar_token: bool = False
     created_at: datetime
+
+
+class OnCallCalendarTokenRead(BaseModel):
+    """Mint-or-return result for a schedule's public .ics feed (V15.4)."""
+
+    schedule_id: int
+    token: str
+    #: Path of the public unauthenticated feed (``text/calendar``).
+    feed_path: str
 
 
 class OnCallOverrideCreateRequest(BaseModel):

@@ -1260,6 +1260,11 @@ class OnCallSchedule(Base):
         Integer, default=9, server_default="9"
     )
     participants_json: Mapped[str | None] = mapped_column(Text)
+    # V15.4: public .ics calendar feed token (NULL until minted;
+    # revoke = set NULL, rotation = revoke + mint again).
+    calendar_token: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -1267,6 +1272,16 @@ class OnCallSchedule(Base):
     overrides: Mapped[list["OnCallOverride"]] = relationship(
         back_populates="schedule", cascade="all, delete-orphan"
     )
+
+    @property
+    def has_calendar_token(self) -> bool:
+        """Whether a public calendar feed token is currently minted.
+
+        The token itself is only ever returned by the owner/admin
+        mint endpoint (mint-or-return); schedule reads expose just
+        this boolean so ordinary members cannot fetch the feed URL.
+        """
+        return bool(self.calendar_token)
 
     @property
     def participants(self) -> list[dict[str, Any]]:
