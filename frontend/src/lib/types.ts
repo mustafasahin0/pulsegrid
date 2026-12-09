@@ -593,13 +593,19 @@ export interface ApiKeyCreated extends ApiKey {
 }
 
 // --- Alert channels (V2.3) -------------------------------------------------------------
-export type AlertChannelType = "slack" | "email";
+export type AlertChannelType =
+  | "slack"
+  | "email"
+  | "telegram"
+  | "discord"
+  | "teams";
 
 export interface AlertChannel {
   id: number;
   org_id: number;
   type: AlertChannelType;
-  /** Slack: { webhook_url }; Email: { emails: string[] }. */
+  /** Slack/Discord/Teams: { webhook_url }; Telegram: { bot_token,
+   *  chat_id }; Email: { emails: string[] }. */
   config: Record<string, unknown>;
   is_active: boolean;
   created_at: string;

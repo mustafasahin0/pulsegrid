@@ -77,10 +77,25 @@ export default function EscalationsPage() {
     void load();
   }, [load]);
 
+  function channelTypeLabel(type: string): string {
+    switch (type) {
+      case "telegram":
+        return "Telegram";
+      case "discord":
+        return "Discord";
+      case "teams":
+        return "Microsoft Teams";
+      case "email":
+        return "Email";
+      default:
+        return "Slack";
+    }
+  }
+
   function channelLabel(channelId: number): string {
     const ch = channels.find((c) => c.id === channelId);
     if (!ch) return `channel #${channelId}`;
-    return ch.type === "slack" ? "Slack" : "Email";
+    return channelTypeLabel(ch.type);
   }
 
   function openCreate() {
@@ -318,7 +333,7 @@ export default function EscalationsPage() {
                         </option>
                         {channels.map((ch) => (
                           <option key={ch.id} value={ch.id}>
-                            {ch.type === "slack" ? "Slack" : "Email"} #{ch.id}
+                            {channelTypeLabel(ch.type)} #{ch.id}
                             {ch.is_active ? "" : " (paused)"}
                           </option>
                         ))}

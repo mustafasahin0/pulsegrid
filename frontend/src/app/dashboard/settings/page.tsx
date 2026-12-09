@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Hash,
   History,
   KeyRound,
   Loader2,
@@ -201,6 +202,8 @@ export default function SettingsPage() {
   const [channelType, setChannelType] = useState<AlertChannelType>("slack");
   const [channelWebhookUrl, setChannelWebhookUrl] = useState("");
   const [channelEmails, setChannelEmails] = useState("");
+  const [channelBotToken, setChannelBotToken] = useState("");
+  const [channelChatId, setChannelChatId] = useState("");
   const [creatingChannel, setCreatingChannel] = useState(false);
 
   // Audit log (V3.4 — owner/admin only)
@@ -461,18 +464,27 @@ export default function SettingsPage() {
     setError(null);
     try {
       const config =
-        channelType === "slack"
+        channelType === "slack" ||
+        channelType === "discord" ||
+        channelType === "teams"
           ? { webhook_url: channelWebhookUrl }
-          : {
-              emails: channelEmails
-                .split(",")
-                .map((s) => s.trim())
-                .filter(Boolean),
-            };
+          : channelType === "telegram"
+            ? {
+                bot_token: channelBotToken.trim(),
+                chat_id: channelChatId.trim(),
+              }
+            : {
+                emails: channelEmails
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              };
       await api.createAlertChannel(channelType, config);
       setShowAddChannel(false);
       setChannelWebhookUrl("");
       setChannelEmails("");
+      setChannelBotToken("");
+      setChannelChatId("");
       setChannels(await api.listAlertChannels());
       setNotice("Alert channel created.");
     } catch (err) {
@@ -503,11 +515,34 @@ export default function SettingsPage() {
   }
 
   function channelSummary(channel: AlertChannel): string {
-    if (channel.type === "slack") {
-      return String(channel.config.webhook_url ?? "");
+    if (channel.type === "telegram") {
+      const chatId = channel.config.chat_id;
+      return chatId === undefined || chatId === null
+        ? ""
+        : `chat ${String(chatId)}`;
     }
-    const emails = channel.config.emails;
-    return Array.isArray(emails) ? emails.join(", ") : "";
+    if (channel.type === "email") {
+      const emails = channel.config.emails;
+      return Array.isArray(emails) ? emails.join(", ") : "";
+    }
+    // slack | discord | teams — the webhook URL identifies the channel.
+    return String(channel.config.webhook_url ?? "");
+  }
+
+  function channelTypeIcon(channel: AlertChannel) {
+    const cls = "h-4 w-4 shrink-0 text-zinc-500";
+    switch (channel.type) {
+      case "telegram":
+        return <Send className={cls} />;
+      case "discord":
+        return <Hash className={cls} />;
+      case "teams":
+        return <Users className={cls} />;
+      case "email":
+        return <Mail className={cls} />;
+      default:
+        return <MessageSquare className={cls} />;
+    }
   }
 
   // --- V14.2 delivery ledger -----------------------------------------------------
@@ -1131,8 +1166,9 @@ export default function SettingsPage() {
             <div>
               <h2 className="text-sm font-semibold">Alert Channels</h2>
               <p className="mt-1 text-xs text-zinc-500">
-                Incident open/resolve notifications are delivered to Slack
-                webhooks and email recipients.
+                Incident open/resolve notifications are delivered to Slack,
+                Discord and Teams webhooks, Telegram chats and email
+                recipients.
               </p>
             </div>
             {isWriter ? (
@@ -1158,14 +1194,11 @@ export default function SettingsPage() {
                   className="rounded-lg border border-zinc-800 bg-zinc-950/60"
                 >
                   <div className="flex items-center gap-3 p-4">
-                  {ch.type === "slack" ? (
-                    <MessageSquare className="h-4 w-4 shrink-0 text-zinc-500" />
-                  ) : (
-                    <Mail className="h-4 w-4 shrink-0 text-zinc-500" />
-                  )}
+                  {channelTypeIcon(ch)}
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-zinc-200">
-                      {channelSummary(ch) || (ch.type === "slack" ? "Slack" : "Email")}
+                      {channelSummary(ch) ||
+                        ({ slack: "Slack", telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", email: "Email" }[ch.type] ?? ch.type)}
                     </p>
                     <p className="mt-0.5 text-[11px] uppercase text-zinc-600">
                       {ch.type}
@@ -1514,35 +1547,36 @@ export default function SettingsPage() {
           <form onSubmit={createChannel} className="space-y-4">
             <div>
               <label className={labelCls}>Type</label>
-              <div className="mt-1 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setChannelType("slack")}
-                  className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition ${
-                    channelType === "slack"
-                      ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
-                      : "border-zinc-800 text-zinc-400 hover:border-zinc-700"
-                  }`}
-                >
-                  <MessageSquare className="h-4 w-4" />
-                  Slack
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChannelType("email")}
-                  className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition ${
-                    channelType === "email"
-                      ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
-                      : "border-zinc-800 text-zinc-400 hover:border-zinc-700"
-                  }`}
-                >
-                  <Mail className="h-4 w-4" />
-                  Email
-                </button>
+              <div className="mt-1 grid grid-cols-3 gap-2 sm:grid-cols-5">
+                {(
+                  [
+                    { id: "slack", label: "Slack", Icon: MessageSquare },
+                    { id: "email", label: "Email", Icon: Mail },
+                    { id: "telegram", label: "Telegram", Icon: Send },
+                    { id: "discord", label: "Discord", Icon: Hash },
+                    { id: "teams", label: "Teams", Icon: Users },
+                  ] as const
+                ).map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setChannelType(id)}
+                    className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition ${
+                      channelType === id
+                        ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
+                        : "border-zinc-800 text-zinc-400 hover:border-zinc-700"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
 
-            {channelType === "slack" ? (
+            {channelType === "slack" ||
+            channelType === "discord" ||
+            channelType === "teams" ? (
               <div>
                 <label className={labelCls} htmlFor="ch-webhook">
                   Incoming webhook URL
@@ -1553,9 +1587,46 @@ export default function SettingsPage() {
                   type="url"
                   value={channelWebhookUrl}
                   onChange={(e) => setChannelWebhookUrl(e.target.value)}
-                  placeholder="https://hooks.slack.com/services/…"
+                  placeholder={
+                    channelType === "slack"
+                      ? "https://hooks.slack.com/services/…"
+                      : channelType === "discord"
+                        ? "https://discord.com/api/webhooks/…"
+                        : "https://…webhook.office.com/…"
+                  }
                   className={inputCls}
                 />
+              </div>
+            ) : channelType === "telegram" ? (
+              <div className="space-y-4">
+                <div>
+                  <label className={labelCls} htmlFor="ch-bot-token">
+                    Bot token
+                  </label>
+                  <input
+                    id="ch-bot-token"
+                    required
+                    type="password"
+                    autoComplete="off"
+                    value={channelBotToken}
+                    onChange={(e) => setChannelBotToken(e.target.value)}
+                    placeholder="123456789:AA…"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="ch-chat-id">
+                    Chat ID
+                  </label>
+                  <input
+                    id="ch-chat-id"
+                    required
+                    value={channelChatId}
+                    onChange={(e) => setChannelChatId(e.target.value)}
+                    placeholder="-1001234567890 or @channelname"
+                    className={inputCls}
+                  />
+                </div>
               </div>
             ) : (
               <div>
