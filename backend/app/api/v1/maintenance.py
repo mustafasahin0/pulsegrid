@@ -16,6 +16,11 @@ the database.
 V13.2 adds two window flags (``is_public`` — shown on the org's status
 page, ``notify_subscribers`` — the worker plans email notices) and the
 ``GET /notices`` endpoint listing the planned maintenance notices.
+
+V13.3 adds ``GET /calendar`` — every maintenance occurrence (one-offs,
+materialized series occurrences and virtual expansions of templates the
+worker has not materialized yet) overlapping a date range, for the
+dashboard month-calendar view.
 """
 from datetime import UTC, datetime, timedelta
 
@@ -36,6 +41,7 @@ from app.core.maintenance import (
 from app.models import MaintenanceNotice, MaintenanceWindow, Monitor, Organization, User
 from app.schemas import (
     MAX_MAINTENANCE_DURATION,
+    MaintenanceCalendarEvent,
     MaintenanceNoticeRead,
     MaintenanceOccurrencePreview,
     MaintenanceWindowCreateRequest,
@@ -48,6 +54,13 @@ router = APIRouter(prefix="/maintenance-windows", tags=["maintenance"])
 
 #: Longest ``until`` the occurrence-preview endpoint accepts, in days.
 MAX_PREVIEW_DAYS = 365
+
+#: Longest calendar range the ``/calendar`` endpoint accepts, in days.
+MAX_CALENDAR_DAYS = 366
+
+#: Cap on virtual occurrences expanded per template — covers a daily rule
+#: across the widest allowed calendar range.
+_CALENDAR_EXPANSION_LIMIT = 500
 
 #: Fields a PATCH may change that require re-materializing the series.
 _SCHEDULE_FIELDS = (
@@ -127,6 +140,144 @@ async def list_maintenance_notices(
         )
     ).all()
     return list(rows)
+
+
+def _event_status(start: datetime, end: datetime, now: datetime) -> str:
+    """Lifecycle label for one occurrence relative to ``now``."""
+    if end < now:
+        return "ended"
+    if start > now:
+        return "upcoming"
+    return "active"
+
+
+@router.get("/calendar", response_model=list[MaintenanceCalendarEvent])
+async def maintenance_calendar(
+    org: Organization = Depends(get_current_org),
+    start: datetime | None = Query(
+        default=None,
+        description="Range start (defaults to the first of the current month)",
+    ),
+    end: datetime | None = Query(
+        default=None,
+        description="Range end (defaults to the first of the next month)",
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> list[MaintenanceCalendarEvent]:
+    """Every maintenance occurrence overlapping ``start..end`` (V13.3).
+
+    One-off windows contribute a single event; recurring templates
+    contribute their materialized occurrences *plus* a virtual expansion of
+    the rule, so the calendar is correct even before the worker has
+    materialized the series. Events are deduped by start time, enriched
+    with the monitor name, and sorted chronologically.
+    """
+    now = datetime.now(UTC)
+    if start is None or end is None:
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        if end is None:
+            end = (
+                month_start.replace(year=month_start.year + 1, month=1)
+                if month_start.month == 12
+                else month_start.replace(month=month_start.month + 1)
+            )
+        if start is None:
+            start = month_start
+    start = as_utc(start)
+    end = as_utc(end)
+    if end <= start:
+        raise HTTPException(status_code=422, detail="end must be after start")
+    if end - start > timedelta(days=MAX_CALENDAR_DAYS):
+        raise HTTPException(
+            status_code=422,
+            detail=f"range must be at most {MAX_CALENDAR_DAYS} days",
+        )
+
+    windows = (
+        await db.scalars(
+            select(MaintenanceWindow).where(MaintenanceWindow.org_id == org.id)
+        )
+    ).all()
+    monitor_rows = (
+        await db.execute(
+            select(Monitor.id, Monitor.name).where(Monitor.org_id == org.id)
+        )
+    ).all()
+    monitor_names = dict(monitor_rows)
+
+    children_by_parent: dict[int, list[MaintenanceWindow]] = {}
+    for window in windows:
+        if window.parent_id is not None:
+            children_by_parent.setdefault(window.parent_id, []).append(window)
+    recurring_ids = {
+        window.id
+        for window in windows
+        if window.parent_id is None and window.recurrence in RECURRING_RECURRENCES
+    }
+
+    events: list[MaintenanceCalendarEvent] = []
+
+    def add(
+        window: MaintenanceWindow,
+        occ_start: datetime,
+        occ_end: datetime,
+        recurring: bool,
+    ) -> None:
+        if occ_start > end or occ_end < start:
+            return  # does not overlap the requested range
+        events.append(
+            MaintenanceCalendarEvent(
+                id=window.id,
+                occurrence_start=occ_start,
+                title=window.title,
+                starts_at=occ_start,
+                ends_at=occ_end,
+                monitor_id=window.monitor_id,
+                monitor_name=(
+                    monitor_names.get(window.monitor_id)
+                    if window.monitor_id is not None
+                    else None
+                ),
+                is_recurring=recurring,
+                status=_event_status(occ_start, occ_end, now),
+            )
+        )
+
+    for window in windows:
+        if window.parent_id is not None:
+            # Occurrence rows are emitted through their template — unless
+            # the template is gone or no longer recurring (rule downgraded),
+            # in which case the historical rows stand on their own.
+            if window.parent_id not in recurring_ids:
+                add(window, as_utc(window.starts_at), as_utc(window.ends_at), True)
+            continue
+        if window.recurrence not in RECURRING_RECURRENCES:
+            add(window, as_utc(window.starts_at), as_utc(window.ends_at), False)
+            continue
+        # Template row: occurrence #1, then the materialized children, then
+        # virtual expansions for anything the worker has not created yet.
+        add(window, as_utc(window.starts_at), as_utc(window.ends_at), True)
+        virtual = expand_occurrences(
+            window.starts_at,
+            window.ends_at,
+            window.recurrence,
+            window.recurrence_interval,
+            window.recurrence_days,
+            window.recurrence_until,
+            until=end,
+            limit=_CALENDAR_EXPANSION_LIMIT,
+        )
+        virtual_starts = {occ_start for occ_start, _ in virtual}
+        for child in children_by_parent.get(window.id, []):
+            child_start = as_utc(child.starts_at)
+            if child_start in virtual_starts:
+                continue  # already covered by the virtual expansion
+            add(child, child_start, as_utc(child.ends_at), True)
+        for occ_start, occ_end in virtual:
+            add(window, occ_start, occ_end, True)
+
+    events.sort(key=lambda event: (event.occurrence_start, event.id))
+    return events
 
 
 @router.post(

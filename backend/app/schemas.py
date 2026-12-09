@@ -715,6 +715,31 @@ class MaintenanceNoticeRead(BaseModel):
     created_at: datetime
 
 
+#: Lifecycle of a maintenance-calendar event relative to now (V13.3).
+MaintenanceEventStatus = Literal["upcoming", "active", "ended"]
+
+
+class MaintenanceCalendarEvent(BaseModel):
+    """One maintenance occurrence on the dashboard calendar (V13.3).
+
+    ``id`` is the underlying window row's id — virtual occurrences of a
+    recurring template (computed on the fly when the worker has not
+    materialized them yet) all carry the template's id.
+    ``occurrence_start`` is the key events are deduped and sorted by;
+    ``starts_at``/``ends_at`` are the occurrence's actual bounds.
+    """
+
+    id: int
+    occurrence_start: datetime
+    title: str
+    starts_at: datetime
+    ends_at: datetime
+    monitor_id: int | None
+    monitor_name: str | None
+    is_recurring: bool
+    status: MaintenanceEventStatus
+
+
 # --- Dashboard stats (V3.2) -------------------------------------------------------------
 class DashboardStats(BaseModel):
     """Org-wide dashboard aggregates including MTTA/MTTR incident averages."""

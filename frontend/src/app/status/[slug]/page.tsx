@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Bell,
   CalendarClock,
+  CalendarPlus,
   Check,
   History,
   Loader2,
@@ -252,6 +253,15 @@ export default function StatusPage() {
                 <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">
                   <CalendarClock className="h-4 w-4" style={{ color: brand }} />
                   Scheduled maintenance
+                  {/* V13.3: public RFC 5545 calendar feed (nginx pretty URL). */}
+                  <a
+                    href={`/status/${slug}/maintenance.ics`}
+                    className="ml-auto flex items-center gap-1 text-xs font-normal text-zinc-500 transition hover:text-zinc-300"
+                    title="Subscribe with your calendar app — RFC 5545 .ics feed"
+                  >
+                    <CalendarPlus className="h-3.5 w-3.5" />
+                    Add to calendar (.ics)
+                  </a>
                 </h2>
                 <div className="space-y-2">
                   {data.upcoming_maintenance.map((mw) => {

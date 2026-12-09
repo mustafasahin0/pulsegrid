@@ -18,10 +18,16 @@ Rules:
 Every occurrence keeps the template's duration. Expansion stops at
 ``until`` (default now + 90 days), ``recurrence_until`` (inclusive) or
 ``limit`` (default 100). Invalid rules never raise — they expand to ``[]``.
+
+V13.3 adds the RFC 5545 renderer for the public maintenance ICS feed:
+:func:`to_ics` turns :class:`IcsEvent` rows into a ``text/calendar``
+document (CRLF line endings, UTC timestamps, escaped text, 75-octet
+line folding) so it stays unit-testable without a database.
 """
 
 import calendar
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 #: Valid weekday tokens for weekly rules, in chronological (Mon-first) order.
@@ -209,3 +215,112 @@ def next_occurrence_at(
         if start > now:
             return start
     return None
+
+
+# --- RFC 5545 rendering for the public ICS feed (V13.3) --------------------------
+
+
+@dataclass(frozen=True)
+class IcsEvent:
+    """One VEVENT in the maintenance calendar feed.
+
+    ``uid`` must be stable across calls for the same window (calendar
+    clients de-duplicate on it); the API builds it from
+    ``org_id``/``window_id``/start time.
+    """
+
+    uid: str
+    dtstart: datetime
+    dtend: datetime
+    summary: str
+    description: str = ""
+
+
+def ics_escape(text: str) -> str:
+    """Escape RFC 5545 TEXT values: backslash, semicolon, comma, newlines."""
+    return (
+        text.replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+        .replace("\r", "\\n")
+    )
+
+
+def _ics_dt(value: datetime) -> str:
+    """UTC timestamp in ICS date-time form (``YYYYMMDDTHHMMSSZ``)."""
+    return as_utc(value).strftime("%Y%m%dT%H%M%SZ")
+
+
+#: RFC 5545 line-length limit in octets (continuation lines lose one byte
+#: to the leading space).
+_MAX_LINE_OCTETS = 75
+
+
+def _fold(line: str) -> list[str]:
+    """Split ``line`` into RFC 5545 folded lines (<= 75 octets each).
+
+    Continuation lines are prefixed with a single space by the caller's
+    join. Splits never break a multi-byte UTF-8 character.
+    """
+    if len(line.encode("utf-8")) <= _MAX_LINE_OCTETS:
+        return [line]
+    parts: list[str] = []
+    current = ""
+    current_octets = 0
+    limit = _MAX_LINE_OCTETS
+    for char in line:
+        char_octets = len(char.encode("utf-8"))
+        if current_octets + char_octets > limit:
+            parts.append(current)
+            current = char
+            current_octets = char_octets
+            limit = _MAX_LINE_OCTETS - 1  # continuation starts with a space
+        else:
+            current += char
+            current_octets += char_octets
+    if current:
+        parts.append(current)
+    return parts
+
+
+def to_ics(
+    events: Iterable[IcsEvent],
+    org_name: str,
+    *,
+    dtstamp: datetime | None = None,
+) -> str:
+    """Render a complete ``text/calendar`` document (CRLF line endings).
+
+    One ``VEVENT`` per event with ``STATUS:CONFIRMED``; the calendar
+    carries a stable ``PRODID`` and an ``X-WR-CALNAME`` derived from the
+    org name. ``dtstamp`` defaults to now (pass it in tests for stable
+    output).
+    """
+    stamp = _ics_dt(dtstamp if dtstamp is not None else datetime.now(UTC))
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//PulseGrid//Maintenance//EN",
+        "CALSCALE:GREGORIAN",
+        f"X-WR-CALNAME:{ics_escape(org_name)} maintenance",
+    ]
+    for event in events:
+        lines += [
+            "BEGIN:VEVENT",
+            f"UID:{event.uid}",
+            f"DTSTAMP:{stamp}",
+            f"DTSTART:{_ics_dt(event.dtstart)}",
+            f"DTEND:{_ics_dt(event.dtend)}",
+            f"SUMMARY:{ics_escape(event.summary)}",
+            f"DESCRIPTION:{ics_escape(event.description)}",
+            "STATUS:CONFIRMED",
+            "END:VEVENT",
+        ]
+    lines.append("END:VCALENDAR")
+    folded: list[str] = []
+    for line in lines:
+        parts = _fold(line)
+        folded.extend([parts[0]] + [f" {p}" for p in parts[1:]])
+    return "\r\n".join(folded) + "\r\n"
