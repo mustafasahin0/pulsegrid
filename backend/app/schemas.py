@@ -148,9 +148,12 @@ class MeResponse(BaseModel):
 
 # --- Orgs ----------------------------------------------------------------------
 class OrgUpdateRequest(BaseModel):
+    # #61: ``plan``/``max_monitors`` are billing-owned and deliberately not
+    # tenant-writable here; ``extra="forbid"`` makes attempts to send them
+    # fail with 422 instead of silently self-upgrading the org.
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(default=None, max_length=120)
-    plan: Plan | None = None
-    max_monitors: int | None = Field(default=None, ge=1, le=1000)
     # V3.3: public status page branding. brand_color is a 6-digit hex color
     # ("#rrggbb"); empty string clears a branding field back to NULL.
     brand_color: str | None = Field(
