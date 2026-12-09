@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from app.core.maintenance import normalize_days_csv
+from app.core.ssrf import validate_http_url, validate_tcp_target
 
 ORM = ConfigDict(from_attributes=True)
 
@@ -324,6 +325,9 @@ def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, A
         raise ValueError("config must be a JSON object")
     if channel_type in ("slack", "discord", "teams"):
         _check_webhook_url(channel_type, config)
+        # Issue #62: a channel webhook URL is fetched by the worker, so
+        # it gets the same SSRF validation as monitor/webhook URLs.
+        validate_http_url(config["webhook_url"])
     elif channel_type == "telegram":
         token = config.get("bot_token")
         if not isinstance(token, str) or not token.strip():
@@ -579,6 +583,13 @@ class MonitorCreateRequest(BaseModel):
             # Clearing convention: DNS fields only exist on DNS monitors.
             self.dns_record_type = DNS_DEFAULT_RECORD_TYPE  # type: ignore[assignment]
             self.dns_expected_value = None
+        # Issue #62 (SSRF): http/tcp targets are fetched by the worker
+        # from inside the deployment network — reject non-public
+        # destinations at save time (connect time re-validates).
+        if self.monitor_type == "http":
+            validate_http_url(self.url)
+        elif self.monitor_type == "tcp":
+            validate_tcp_target(self.url)
         if not _valid_headers_json(self.request_headers_json):
             raise ValueError(
                 "request_headers_json must be a JSON object of string "
@@ -695,6 +706,20 @@ class MonitorUpdateRequest(BaseModel):
                 "DNS monitors require a valid hostname "
                 "(e.g. example.com — no spaces, port or path)"
             )
+        # Issue #62 (SSRF): validate a patched url against the patch's
+        # explicit type when present; when the type is not in the patch
+        # the shape of the url picks the interpretation here and the
+        # monitors API re-validates against the effective (stored) type.
+        if self.url is not None and "url" in self.model_fields_set:
+            if self.monitor_type == "http":
+                validate_http_url(self.url)
+            elif self.monitor_type == "tcp":
+                validate_tcp_target(self.url)
+            elif self.monitor_type is None:
+                if _valid_tcp_target(self.url) and "://" not in self.url:
+                    validate_tcp_target(self.url)
+                else:
+                    validate_http_url(self.url)
         if (
             self.monitor_type in ("http", "tcp")
             and "dns_record_type" in self.model_fields_set
@@ -1133,6 +1158,7 @@ class WebhookCreateRequest(BaseModel):
     @model_validator(mode="after")
     def _check_events(self) -> "WebhookCreateRequest":
         _validate_events(self.events)
+        validate_http_url(self.url)  # Issue #62 (SSRF)
         return self
 
 
@@ -1148,6 +1174,8 @@ class WebhookPatchRequest(BaseModel):
     @model_validator(mode="after")
     def _check_events(self) -> "WebhookPatchRequest":
         _validate_events(self.events)
+        if self.url is not None:  # Issue #62 (SSRF)
+            validate_http_url(self.url)
         return self
 
 
@@ -1475,6 +1503,11 @@ class WorkflowStep(BaseModel):
         # never be populated, and a path with no variable would be discarded.
         if bool(self.extract_var) != bool(self.extract_path):
             raise ValueError("extract_var and extract_path must be set together")
+        # Issue #62 (SSRF): steps are fetched by the worker. Templated
+        # urls (``{{var}}`` placeholders, filled from earlier steps) are
+        # validated against the rendered url at run time instead.
+        if "{{" not in self.url:
+            validate_http_url(self.url)
         return self
 
 
@@ -1833,6 +1866,10 @@ class StatusSubscriberSubscribeRequest(BaseModel):
             self.endpoint = self.endpoint.lower()
         elif not self.endpoint.startswith(("http://", "https://")):
             raise ValueError("webhook endpoint must start with http:// or https://")
+        else:
+            # Issue #62 (SSRF): the public subscribe endpoint must not
+            # become an unauthenticated SSRF vector into the worker.
+            validate_http_url(self.endpoint)
         return self
 
 
@@ -3176,6 +3213,12 @@ class ConfigMonitorImport(BaseModel):
         else:
             self.dns_record_type = DNS_DEFAULT_RECORD_TYPE  # type: ignore[assignment]
             self.dns_expected_value = None
+        # Issue #62 (SSRF): imports create real monitors — same guard
+        # as the regular monitor API.
+        if self.monitor_type == "http":
+            validate_http_url(self.url)
+        elif self.monitor_type == "tcp":
+            validate_tcp_target(self.url)
         return self
 
     @model_validator(mode="after")
@@ -3800,6 +3843,11 @@ class RemediationActionCreateRequest(BaseModel):
     cooldown_seconds: int = Field(default=0, ge=0, le=604800)
     enabled: bool = True
 
+    @model_validator(mode="after")
+    def _check_url_ssrf(self) -> "RemediationActionCreateRequest":
+        validate_http_url(self.url)  # Issue #62 (SSRF)
+        return self
+
 
 class RemediationActionPatchRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -3813,6 +3861,12 @@ class RemediationActionPatchRequest(BaseModel):
     body_template: str | None = None
     cooldown_seconds: int | None = Field(default=None, ge=0, le=604800)
     enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def _check_url_ssrf(self) -> "RemediationActionPatchRequest":
+        if self.url is not None:  # Issue #62 (SSRF)
+            validate_http_url(self.url)
+        return self
 
 
 class RemediationActionRead(BaseModel):

@@ -1,0 +1,317 @@
+"""SSRF guard for tenant-supplied URLs and hosts (issue #62).
+
+Monitors, webhooks, remediation actions, workflow steps, alert-channel
+webhook URLs and status-page subscriber endpoints are all fetched by the
+worker from inside the deployment's network, so a tenant must not be able
+to point them at loopback/private/link-local/reserved destinations
+(cloud metadata at 169.254.169.254, the backend itself, docker service
+names such as ``db``/``redis``, ...).
+
+Two enforcement points:
+
+* **Save time** — the ``validate_*`` helpers are called from the request
+  schemas. A literal non-public IP (including obfuscated forms such as
+  ``2130706433``, ``0x7f000001``, ``0177.0.0.1`` or ``127.1``), a
+  localhost/single-label/internal-suffix hostname, a non-HTTP(S) scheme,
+  or a hostname that resolves to any non-public address is rejected
+  (422). A hostname that does not resolve *yet* is allowed at save time —
+  the connect-time check is authoritative and fails closed.
+* **Connect time** — ``pin_http_url`` / ``validated_tcp_ip`` resolve the
+  host, reject non-public answers, and (for HTTP) rewrite the URL to the
+  validated IP while keeping the original ``Host`` header (and TLS SNI
+  name), so a DNS-rebinding answer cannot swap the destination between
+  validation and connect. Callers re-run this for every redirect hop.
+
+Escape hatches for self-hosted deployments whose tenants are trusted to
+target internal services:
+
+* ``SSRF_ALLOW_PRIVATE_TARGETS=true`` disables the guard entirely
+  (``settings.ssrf_allow_private_targets``).
+* ``SSRF_ALLOWED_HOSTS=diag.internal.example.com,...`` allowlists
+  individual hostnames (a leading ``*.`` matches subdomains).
+"""
+import asyncio
+import ipaddress
+import re
+import socket
+from urllib.parse import urlparse
+
+from app.core.config import settings
+
+
+class SSRFBlocked(ValueError):
+    """A tenant-supplied target was rejected by the SSRF guard."""
+
+
+_BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".intranet", ".home.arpa")
+_NUMERIC_PART_RE = re.compile(r"^(0[xX][0-9a-fA-F]+|\d+)$")
+
+
+def _allowed_hosts() -> set[str]:
+    raw = getattr(settings, "ssrf_allowed_hosts", "") or ""
+    return {part.strip().lower().rstrip(".") for part in raw.split(",") if part.strip()}
+
+
+def _host_opted_out(host: str) -> bool:
+    """True when the operator has exempted this host (or all hosts)."""
+    if getattr(settings, "ssrf_allow_private_targets", False):
+        return True
+    allowed = _allowed_hosts()
+    if host in allowed:
+        return True
+    return any(
+        entry.startswith("*.") and host.endswith(entry[1:]) for entry in allowed
+    )
+
+
+def _unwrap(ip: ipaddress.IPv4Address | ipaddress.IPv6Address):
+    """Map an IPv4-mapped IPv6 address (::ffff:127.0.0.1) to its v4 form."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def _parse_numeric_part(part: str) -> int | None:
+    """Parse one inet_aton-style component: decimal, 0x-hex or 0-octal."""
+    if part[:2].lower() == "0x":
+        try:
+            return int(part, 16)
+        except ValueError:
+            return None
+    if len(part) > 1 and part.startswith("0") and part.isdigit():
+        try:
+            return int(part, 8)
+        except ValueError:
+            return None
+    if part.isdigit():
+        return int(part, 10)
+    return None
+
+
+def _literal_ip(host: str):
+    """Return the IP literal *host* denotes, or None if it is a name.
+
+    Handles canonical v4/v6 literals plus the obfuscated IPv4 forms that
+    ``inet_aton`` (and therefore the system resolver / httpx) accepts:
+    a single 32-bit integer (``2130706433``, ``0x7f000001``), dotted
+    shorthand (``127.1``, ``127.0.1``) and per-part hex/octal
+    (``0x7f.0.0.1``, ``0177.0.0.1``). A host made only of numeric parts
+    that is out of range raises :class:`SSRFBlocked` instead of falling
+    through to DNS.
+    """
+    try:
+        return _unwrap(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    parts = host.split(".")
+    if not all(_NUMERIC_PART_RE.match(p) for p in parts):
+        return None
+    values = [_parse_numeric_part(p) for p in parts]
+    if any(v is None for v in values):
+        raise SSRFBlocked(f"SSRF guard: invalid numeric host {host!r}")
+    try:
+        if len(values) == 1:
+            value = values[0]
+            if value > 0xFFFFFFFF:
+                raise ValueError
+            return ipaddress.IPv4Address(value)
+        if len(values) == 2:
+            a, b = values
+            if a > 0xFF or b > 0xFFFFFF:
+                raise ValueError
+            return ipaddress.IPv4Address((a << 24) | b)
+        if len(values) == 3:
+            a, b, c = values
+            if a > 0xFF or b > 0xFF or c > 0xFFFF:
+                raise ValueError
+            return ipaddress.IPv4Address((a << 24) | (b << 16) | c)
+        if len(values) == 4:
+            if any(v > 0xFF for v in values):
+                raise ValueError
+            return ipaddress.IPv4Address(bytes(values))
+    except ValueError:
+        raise SSRFBlocked(f"SSRF guard: invalid numeric host {host!r}") from None
+    raise SSRFBlocked(f"SSRF guard: invalid numeric host {host!r}")
+
+
+def _is_public(ip) -> bool:
+    """True only for globally routable unicast addresses."""
+    return bool(_unwrap(ip).is_global)
+
+
+def _clean_host(host: str) -> str:
+    return host.strip().lower().rstrip(".")
+
+
+def _syntax_block(host: str) -> str | None:
+    """Syntactic (pre-DNS) block reason for a hostname, or None."""
+    if not host:
+        return "empty host"
+    if host == "localhost" or host.endswith(_BLOCKED_SUFFIXES):
+        return f"local hostname {host!r} is not allowed"
+    if "." not in host:
+        # Single-label names (db, redis, printer, ...) resolve via
+        # search domains / docker DNS to internal services.
+        return f"single-label hostname {host!r} is not allowed"
+    return None
+
+
+def _resolve_ips(host: str, port: int | None) -> list:
+    """Resolve *host* to deduped IP addresses (sync; may raise OSError)."""
+    infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    ips: list = []
+    seen: set[str] = set()
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        ip = _unwrap(ipaddress.ip_address(sockaddr[0]))
+        key = str(ip)
+        if key not in seen:
+            seen.add(key)
+            ips.append(ip)
+    return ips
+
+
+def _assess_host(host: str, port: int | None, *, fail_on_dns_error: bool) -> list:
+    """Validate *host*; return its public IPs (possibly empty).
+
+    Returns an empty list when the host is opted out or — at save time —
+    when DNS currently fails (connect time re-checks and fails closed).
+    Raises :class:`SSRFBlocked` for any non-public destination.
+    """
+    host = _clean_host(host)
+    if _host_opted_out(host):
+        return []
+    literal = _literal_ip(host)
+    if literal is not None:
+        if not _is_public(literal):
+            raise SSRFBlocked(
+                f"SSRF guard: target {host!r} is a non-public address"
+            )
+        return [literal]
+    reason = _syntax_block(host)
+    if reason:
+        raise SSRFBlocked(f"SSRF guard: {reason}")
+    try:
+        ips = _resolve_ips(host, port)
+    except (OSError, UnicodeError) as exc:
+        if fail_on_dns_error:
+            raise SSRFBlocked(
+                f"SSRF guard: cannot resolve host {host!r}"
+            ) from exc
+        return []
+    if not ips:
+        if fail_on_dns_error:
+            raise SSRFBlocked(f"SSRF guard: cannot resolve host {host!r}")
+        return []
+    if any(not _is_public(ip) for ip in ips):
+        raise SSRFBlocked(
+            f"SSRF guard: host {host!r} resolves to a non-public address"
+        )
+    return ips
+
+
+def _parse_url(url: str, schemes: tuple[str, ...]):
+    try:
+        parsed = urlparse(url)
+    except ValueError as exc:
+        raise SSRFBlocked(f"SSRF guard: invalid URL {url!r}") from exc
+    if parsed.scheme.lower() not in schemes:
+        raise SSRFBlocked(
+            f"SSRF guard: URL scheme {parsed.scheme!r} is not allowed "
+            f"(expected {'/'.join(schemes)})"
+        )
+    if not parsed.hostname:
+        raise SSRFBlocked(f"SSRF guard: URL {url!r} has no host")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise SSRFBlocked(f"SSRF guard: URL {url!r} has an invalid port") from exc
+    return parsed, parsed.hostname, port
+
+
+def validate_http_url(url: str, *, schemes: tuple[str, ...] = ("http", "https")) -> None:
+    """Save-time SSRF validation for an http(s) URL. Raises SSRFBlocked."""
+    if getattr(settings, "ssrf_allow_private_targets", False):
+        # Global operator opt-in: preserve legacy acceptance behaviour
+        # exactly (the test suite's loopback fixtures rely on this).
+        return
+    _parsed, host, port = _parse_url(url, schemes)
+    _assess_host(host, port, fail_on_dns_error=False)
+
+
+def validate_host(host: str, port: int | None = None) -> None:
+    """Save-time SSRF validation for a bare host. Raises SSRFBlocked."""
+    _assess_host(host, port, fail_on_dns_error=False)
+
+
+def validate_tcp_target(target: str) -> None:
+    """Save-time SSRF validation for a ``host:port`` target."""
+    if getattr(settings, "ssrf_allow_private_targets", False):
+        return
+    host, sep, port_str = (target or "").rpartition(":")
+    if not sep:
+        raise SSRFBlocked(f"SSRF guard: TCP target {target!r} is not host:port")
+    try:
+        port = int(port_str)
+    except ValueError:
+        raise SSRFBlocked(
+            f"SSRF guard: TCP target {target!r} has an invalid port"
+        ) from None
+    if not 0 < port <= 65535:
+        raise SSRFBlocked(f"SSRF guard: TCP target {target!r} port out of range")
+    host = host.strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    _assess_host(host, port, fail_on_dns_error=False)
+
+
+async def pin_http_url(url: str) -> tuple[str, str | None, str | None]:
+    """Connect-time validation + DNS pinning for an http(s) URL.
+
+    Returns ``(url_to_request, host_header, sni_hostname)``. When the
+    guard does not opt this host out, the returned URL has its host
+    replaced by a validated public IP (callers must send *host_header*
+    as the ``Host`` header and, for https, *sni_hostname* as TLS SNI).
+    When the host is opted out the original URL is returned unchanged.
+    Raises :class:`SSRFBlocked` for non-public destinations and for
+    hosts that cannot be resolved (fail closed).
+    """
+    parsed, host, port = _parse_url(url, ("http", "https"))
+    host = _clean_host(host)
+    if _host_opted_out(host):
+        return url, None, None
+    ips = await asyncio.to_thread(_assess_host, host, port, fail_on_dns_error=True)
+    pinned_ip = ips[0]
+    ip_text = str(pinned_ip)
+    netloc_host = f"[{ip_text}]" if pinned_ip.version == 6 else ip_text
+    # Preserve any userinfo in front of the host.
+    userinfo = ""
+    if parsed.username:
+        userinfo = parsed.username
+        if parsed.password:
+            userinfo += f":{parsed.password}"
+        userinfo += "@"
+    netloc = userinfo + netloc_host
+    if port is not None:
+        netloc += f":{port}"
+    pinned = parsed._replace(netloc=netloc).geturl()
+    host_header = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    default_port = 443 if parsed.scheme.lower() == "https" else 80
+    if port is not None and port != default_port:
+        host_header += f":{port}"
+    sni = host if parsed.scheme.lower() == "https" else None
+    return pinned, host_header, sni
+
+
+async def validated_tcp_ip(host: str, port: int) -> str:
+    """Connect-time validation for a TCP target; return the IP to dial."""
+    host = host.strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    cleaned = _clean_host(host)
+    if _host_opted_out(cleaned):
+        return host
+    ips = await asyncio.to_thread(_assess_host, cleaned, port, fail_on_dns_error=True)
+    return str(ips[0])

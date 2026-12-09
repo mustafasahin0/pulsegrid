@@ -24,6 +24,7 @@ from app.api.v1.monitor_revisions import (
 )
 from app.core.database import get_db
 from app.core.events import publish_org_event
+from app.core.ssrf import validate_http_url, validate_tcp_target
 from app.models import (
     CheckResult,
     EscalationPolicy,
@@ -380,6 +381,18 @@ async def update_monitor(
     else:
         updates["dns_record_type"] = DNS_DEFAULT_RECORD_TYPE
         updates["dns_expected_value"] = None
+    # Issue #62 (SSRF): a patched url is re-validated against the
+    # *effective* type — a url-only patch on a stored http/tcp monitor
+    # must not smuggle a private target past the schema (which cannot
+    # see the stored type).
+    if "url" in updates and updates.get("url") is not None:
+        try:
+            if effective_type == "http":
+                validate_http_url(updates["url"])
+            elif effective_type == "tcp":
+                validate_tcp_target(updates["url"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     # V16.2: validate the *effective* assignment (patch over stored
     # values) — DNS monitors cannot be agent-assigned (422), whether
     # the patch assigns an agent to a DNS monitor or switches an

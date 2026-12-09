@@ -8,6 +8,10 @@ os.environ["SEED_DEMO_DATA"] = "false"
 # Point Redis at a dead port: realtime paths must fail fast and degrade
 # gracefully (tests run without Redis; WS streaming tests fake the pubsub).
 os.environ["REDIS_URL"] = "redis://127.0.0.1:1/0"
+# Legacy tests bind loopback servers / use 127.0.0.1 targets as fake
+# public endpoints; the suite-wide SSRF opt-in keeps those working.
+# tests/test_ssrf_protection.py forces the production guard back on.
+os.environ["SSRF_ALLOW_PRIVATE_TARGETS"] = "true"
 
 import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
