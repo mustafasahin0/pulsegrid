@@ -381,18 +381,6 @@ async def update_monitor(
     else:
         updates["dns_record_type"] = DNS_DEFAULT_RECORD_TYPE
         updates["dns_expected_value"] = None
-    # Issue #62 (SSRF): a patched url is re-validated against the
-    # *effective* type — a url-only patch on a stored http/tcp monitor
-    # must not smuggle a private target past the schema (which cannot
-    # see the stored type).
-    if "url" in updates and updates.get("url") is not None:
-        try:
-            if effective_type == "http":
-                validate_http_url(updates["url"])
-            elif effective_type == "tcp":
-                validate_tcp_target(updates["url"])
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
     # V16.2: validate the *effective* assignment (patch over stored
     # values) — DNS monitors cannot be agent-assigned (422), whether
     # the patch assigns an agent to a DNS monitor or switches an
@@ -409,6 +397,27 @@ async def update_monitor(
         )
     if updates.get("probe_agent_id") is not None:
         await _check_probe_agent(db, org, updates["probe_agent_id"])
+    # Issue #62 (SSRF), re-validated against the *effective* (type,
+    # url, assignment) row: a url-only patch on a stored monitor must
+    # not smuggle a private target past the schema (which cannot see
+    # stored state), and CLEARING an assignment on a private-target
+    # monitor must not return it to cloud execution unguarded.
+    # V16.4 fix: agent-assigned monitors are exempt — the trusted
+    # runner executes them, the cloud worker never fetches them.
+    # Trigger parity with #91: only patches touching url or the
+    # assignment are re-validated (unrelated patches on legacy rows
+    # stay untouched).
+    if effective_agent_id is None and (
+        "url" in updates or "probe_agent_id" in updates
+    ):
+        effective_url = updates.get("url") or monitor.url
+        try:
+            if effective_type == "http":
+                validate_http_url(effective_url)
+            elif effective_type == "tcp":
+                validate_tcp_target(effective_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     if updates.get("escalation_policy_id") is not None:
         await _check_escalation_policy(db, org, updates["escalation_policy_id"])
     if updates.get("group_id") is not None:
@@ -466,8 +475,23 @@ async def check_now(
 
     V4.3: every per-region row is persisted (visible via /history); the
     response carries the aggregated worst-region outcome.
+
+    V16.4 fix: agent-assigned monitors are rejected (422) — check-now
+    executes cloud-side, which would (a) duplicate the agent's
+    execution and (b) turn a save-time-SSRF-exempt private assigned
+    target into a cloud-side fetch vector. Assigned monitors are
+    checked by their agent; poll/post via /probe-agents/me/* instead.
     """
     monitor = await _get_org_monitor(db, org, monitor_id)
+    if monitor.probe_agent_id is not None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Monitor is assigned to a probe agent and is executed "
+                "by it; cloud check-now is unavailable for assigned "
+                "monitors (the agent polls and posts results)"
+            ),
+        )
     async with httpx.AsyncClient() as client:
         results = await run_monitor_checks(client, monitor)
     events = await apply_check_results(db, monitor, results)

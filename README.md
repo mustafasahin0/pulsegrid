@@ -393,7 +393,10 @@ assigned to an agent (`probe_agent_id` on monitor create/update; explicit
 agent polls `GET /probe-agents/me/jobs` for due work (never mutating
 `last_checked_at`) and executes each job once (*regions are ignored for
 agent-assigned monitors*). DNS monitors cannot be assigned in V16 (422)
-and always run on PulseGrid cloud.
+and always run on PulseGrid cloud. Agent-assigned monitors may target
+private/internal addresses (the trusted runner executes them; the cloud
+SSRF guard still applies to unassigned monitors, and cloud check-now is
+unavailable for assigned monitors).
 
 **V16.3 — Result ingestion.** Agents post executed checks to
 `POST /probe-agents/me/results`; results persist as check rows tagged
@@ -575,7 +578,7 @@ Every push and pull request to `main` runs three jobs
 ## Release history
 
 Current release: **V16.4** — database schema at Alembic head `0052`, backend
-test suite at 763 passing tests.
+test suite at 775 passing tests.
 
 | Series | Highlights |
 |---|---|

@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import WriterRole, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.ssrf import validate_http_url, validate_tcp_target
 from app.models import (
     EscalationPolicy,
     Monitor,
@@ -304,6 +305,28 @@ async def restore_revision(
         await _check_org_reference(
             db, org, ProbeAgent, snapshot["probe_agent_id"], "Probe agent"
         )
+    # V16.4 fix (Issue #62 SSRF): a restored UNASSIGNED monitor must
+    # not smuggle a private target past the save-time guard (snapshots
+    # can predate the guard or be hand-edited) — it would return to
+    # cloud execution. Agent-assigned restores follow the same
+    # exemption as create/update: the trusted runner executes them.
+    # Validation runs against the EFFECTIVE restored row (snapshot
+    # over stored values for fields the snapshot carries).
+    effective_agent_id = (
+        snapshot["probe_agent_id"]
+        if "probe_agent_id" in snapshot
+        else monitor.probe_agent_id
+    )
+    if effective_agent_id is None:
+        effective_type = snapshot.get("monitor_type") or monitor.monitor_type
+        effective_url = snapshot.get("url") or monitor.url
+        try:
+            if effective_type == "http":
+                validate_http_url(effective_url)
+            elif effective_type == "tcp":
+                validate_tcp_target(effective_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     # Fields missing from a (hand-edited) snapshot are left untouched
     # rather than blanked — restore only what the revision recorded.
     for field in MONITOR_CONFIG_FIELDS:

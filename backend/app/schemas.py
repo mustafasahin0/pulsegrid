@@ -623,10 +623,16 @@ class MonitorCreateRequest(BaseModel):
         # Issue #62 (SSRF): http/tcp targets are fetched by the worker
         # from inside the deployment network — reject non-public
         # destinations at save time (connect time re-validates).
-        if self.monitor_type == "http":
-            validate_http_url(self.url)
-        elif self.monitor_type == "tcp":
-            validate_tcp_target(self.url)
+        # V16.4 fix: monitors ASSIGNED to a probe agent are exempt —
+        # the trusted runner inside the org's network executes them
+        # (reaching internal targets is the point of an agent) and the
+        # cloud worker never fetches them. The endpoint still
+        # validates agent ownership (404) regardless of this exemption.
+        if self.probe_agent_id is None:
+            if self.monitor_type == "http":
+                validate_http_url(self.url)
+            elif self.monitor_type == "tcp":
+                validate_tcp_target(self.url)
         if not _valid_headers_json(self.request_headers_json):
             raise ValueError(
                 "request_headers_json must be a JSON object of string "
@@ -747,7 +753,18 @@ class MonitorUpdateRequest(BaseModel):
         # explicit type when present; when the type is not in the patch
         # the shape of the url picks the interpretation here and the
         # monitors API re-validates against the effective (stored) type.
-        if self.url is not None and "url" in self.model_fields_set:
+        # V16.4 fix: only validate here when this patch EXPLICITLY
+        # clears the agent assignment (effective state unassigned for
+        # sure). Assigning an agent in the same patch, or leaving a
+        # stored assignment untouched, defers to the monitors API,
+        # which validates the *effective* assignment — agent-assigned
+        # monitors are exempt (trusted runner executes them).
+        if (
+            self.url is not None
+            and "url" in self.model_fields_set
+            and "probe_agent_id" in self.model_fields_set
+            and self.probe_agent_id is None
+        ):
             if self.monitor_type == "http":
                 validate_http_url(self.url)
             elif self.monitor_type == "tcp":
