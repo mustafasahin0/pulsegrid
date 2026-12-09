@@ -10,18 +10,30 @@ takes precedence over the computed rotation slot.
 Rotation math is stateless and anchored to ``created_at``: handoff #k
 happens ``k`` steps after the first boundary and participant
 ``k % len(participants)`` covers slot ``k``.
+
+V15.4 adds a public ``text/calendar`` (.ics) feed per schedule: an
+owner/admin mints a stable token (``POST /oncall/schedules/{id}/
+calendar-token``; revoke via DELETE sets it NULL — rotation is
+revoke + mint), and anyone holding the token can fetch
+``GET /oncall/calendar/{token}.ics`` unauthenticated. The feed
+carries one all-day VEVENT per day for the next 90 days naming the
+responder at that day's handoff instant (an override covering that
+instant wins), with stable UIDs ``<schedule-id>-<date>@pulsegrid``.
 """
+import secrets
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.maintenance import IcsEvent, to_ics
 from app.models import OnCallOverride, OnCallSchedule, Organization
 from app.schemas import (
+    OnCallCalendarTokenRead,
     OnCallCurrent,
     OnCallOverrideCreateRequest,
     OnCallOverrideRead,
@@ -32,6 +44,8 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/oncall-schedules", tags=["oncall"])
+#: V15.4 token mint/revoke + the public feed (literal /oncall/... paths).
+calendar_router = APIRouter(prefix="/oncall", tags=["oncall-calendar"])
 
 
 def _utc(dt: datetime) -> datetime:
@@ -91,6 +105,15 @@ async def _get_org_schedule(
     return schedule
 
 
+def _pick_override(
+    rows: list[OnCallOverride], instant: datetime
+) -> OnCallOverride | None:
+    """Latest override covering ``instant`` (rows newest-first), or None."""
+    return next(
+        (o for o in rows if _utc(o.starts_at) <= instant < _utc(o.ends_at)), None
+    )
+
+
 async def _active_override(
     db: AsyncSession, schedule: OnCallSchedule, now: datetime
 ) -> OnCallOverride | None:
@@ -102,9 +125,7 @@ async def _active_override(
             .order_by(OnCallOverride.starts_at.desc(), OnCallOverride.id.desc())
         )
     ).all()
-    return next(
-        (o for o in rows if _utc(o.starts_at) <= now < _utc(o.ends_at)), None
-    )
+    return _pick_override(rows, now)
 
 
 @router.get("", response_model=list[OnCallScheduleRead])
@@ -316,4 +337,177 @@ async def get_current(
         source="rotation",
         active_override=None,
         next_handoff_at=next_handoff,
+    )
+
+
+# --- V15.4: public .ics calendar feed -------------------------------------------
+
+#: Feed horizon: one all-day event per day for the next 90 days.
+CALENDAR_HORIZON_DAYS = 90
+
+
+def _calendar_events(
+    schedule: OnCallSchedule,
+    override_rows: list[OnCallOverride],
+    now: datetime,
+) -> list[IcsEvent]:
+    """Expand the next 90 days into per-day on-call events (V15.4).
+
+    Each UTC date gets one all-day event naming whoever is on call
+    at that date's handoff instant (``handoff_hour_utc``): an
+    override covering the instant wins over the rotation slot.
+    Days with no participants and no covering override are skipped.
+    UIDs are stable per schedule+date so calendar clients
+    de-duplicate repeat fetches.
+    """
+    participants = schedule.participants
+    today = _utc(now).date()
+    events: list[IcsEvent] = []
+    for offset in range(CALENDAR_HORIZON_DAYS):
+        day = today + timedelta(days=offset)
+        day_start = datetime(day.year, day.month, day.day, tzinfo=UTC)
+        instant = day_start + timedelta(hours=schedule.handoff_hour_utc)
+        override = _pick_override(override_rows, instant)
+        if override is not None:
+            name = override.responder_name
+            email = override.responder_email
+            source = "override"
+        elif participants:
+            index, _ = _current_slot(
+                schedule.created_at,
+                schedule.rotation_type,
+                schedule.handoff_hour_utc,
+                len(participants),
+                instant,
+            )
+            person = participants[index]
+            name = str(person.get("name") or "Unknown")
+            email = str(person.get("email") or "")
+            source = "rotation"
+        else:
+            continue
+        events.append(
+            IcsEvent(
+                uid=f"{schedule.id}-{day:%Y%m%d}@pulsegrid",
+                dtstart=day_start,
+                dtend=day_start + timedelta(days=1),
+                summary=f"On call: {name}",
+                description=(
+                    f"Schedule: {schedule.name}\n"
+                    f"Responder: {name} <{email}>\n"
+                    f"Source: {source}"
+                ),
+                all_day=True,
+            )
+        )
+    return events
+
+
+@calendar_router.post(
+    "/schedules/{schedule_id}/calendar-token",
+    response_model=OnCallCalendarTokenRead,
+)
+async def mint_calendar_token(
+    schedule_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> OnCallCalendarTokenRead:
+    """Mint-or-return the schedule's public feed token (owner/admin).
+
+    Stable across calls until revoked — minting again after a mint
+    returns the same token; rotation is DELETE (revoke) + POST
+    (mint). The token is never written to the audit log.
+    """
+    schedule = await _get_org_schedule(db, org, schedule_id)
+    if not schedule.calendar_token:
+        schedule.calendar_token = secrets.token_urlsafe(32)
+        await record_audit(
+            db,
+            org.id,
+            "oncall.calendar_token.create",
+            resource_type="oncall_schedule",
+            resource_id=schedule.id,
+            actor_user_id=actor_id,
+            metadata={"name": schedule.name, "schedule_id": schedule.id},
+            ip_address=ip_addr,
+        )
+    await db.commit()
+    token = schedule.calendar_token
+    return OnCallCalendarTokenRead(
+        schedule_id=schedule.id,
+        token=token,
+        feed_path=f"/api/v1/oncall/calendar/{token}.ics",
+    )
+
+
+@calendar_router.delete(
+    "/schedules/{schedule_id}/calendar-token",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def revoke_calendar_token(
+    schedule_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Revoke the schedule's feed token (owner/admin; idempotent)."""
+    schedule = await _get_org_schedule(db, org, schedule_id)
+    if schedule.calendar_token:
+        schedule.calendar_token = None
+        await record_audit(
+            db,
+            org.id,
+            "oncall.calendar_token.revoke",
+            resource_type="oncall_schedule",
+            resource_id=schedule.id,
+            actor_user_id=actor_id,
+            metadata={"name": schedule.name, "schedule_id": schedule.id},
+            ip_address=ip_addr,
+        )
+    await db.commit()
+
+
+@calendar_router.get("/calendar/{token}.ics", include_in_schema=False)
+async def public_oncall_calendar(
+    token: str, db: AsyncSession = Depends(get_db)
+) -> Response:
+    """RFC 5545 ``text/calendar`` feed for one schedule (V15.4).
+
+    Public — no auth; possession of the token is the credential.
+    Unknown/revoked tokens 404. nginx maps the pretty
+    ``/status/oncall/{token}.ics`` URL onto this path.
+    """
+    schedule = await db.scalar(
+        select(OnCallSchedule).where(OnCallSchedule.calendar_token == token)
+    )
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="Calendar feed not found")
+    now = datetime.now(UTC)
+    override_rows = (
+        await db.scalars(
+            select(OnCallOverride)
+            .where(OnCallOverride.schedule_id == schedule.id)
+            .order_by(OnCallOverride.starts_at.desc(), OnCallOverride.id.desc())
+        )
+    ).all()
+    events = _calendar_events(schedule, list(override_rows), now)
+    return Response(
+        content=to_ics(
+            events,
+            "",
+            dtstamp=now,
+            calname=f"{schedule.name} on-call",
+        ),
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="pulsegrid-oncall-{schedule.id}.ics"'
+            ),
+            "Cache-Control": "max-age=60",
+        },
     )

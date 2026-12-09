@@ -83,6 +83,7 @@ import type {
   MonitorRevision,
   MonitorStats,
   NotificationDelivery,
+  OnCallCalendarToken,
   OnCallCurrent,
   OnCallOverride,
   OnCallParticipant,
@@ -552,6 +553,16 @@ export const api = {
       `/oncall-schedules/${scheduleId}/overrides/${overrideId}`,
       { method: "DELETE" }
     ),
+  /** V15.4: mint-or-return the public .ics feed token (owner/admin). */
+  mintOncallCalendarToken: (id: number) =>
+    request<OnCallCalendarToken>(`/oncall/schedules/${id}/calendar-token`, {
+      method: "POST",
+    }),
+  /** V15.4: revoke the feed token (owner/admin). */
+  revokeOncallCalendarToken: (id: number) =>
+    request<void>(`/oncall/schedules/${id}/calendar-token`, {
+      method: "DELETE",
+    }),
 
   // Incidents
   listIncidents: (params?: { status?: string; monitor_id?: number }) => {

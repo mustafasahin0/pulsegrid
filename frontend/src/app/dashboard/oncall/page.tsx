@@ -1,7 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, Pencil, Plus, Trash2, UserCheck, X } from "lucide-react";
+import {
+  Calendar,
+  Copy,
+  Loader2,
+  Pencil,
+  Plus,
+  Trash2,
+  UserCheck,
+  X,
+} from "lucide-react";
 
 import {
   Modal,
@@ -13,6 +22,7 @@ import {
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type {
+  OnCallCalendarToken,
   OnCallCurrent,
   OnCallOverride,
   OnCallRotationType,
@@ -104,6 +114,13 @@ export default function OncallPage() {
   const [showEditor, setShowEditor] = useState(false);
   const [form, setForm] = useState<ScheduleForm>(EMPTY_FORM);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  // V15.4: .ics calendar feed panel (minted tokens kept per schedule).
+  const [feedFor, setFeedFor] = useState<number | null>(null);
+  const [feedTokens, setFeedTokens] = useState<
+    Record<number, OnCallCalendarToken>
+  >({});
+  const [feedBusy, setFeedBusy] = useState(false);
+  const [copiedFeedId, setCopiedFeedId] = useState<number | null>(null);
   const [overrideFor, setOverrideFor] = useState<number | null>(null);
   const [overrideForm, setOverrideForm] = useState<OverrideForm | null>(null);
 
@@ -214,6 +231,7 @@ export default function OncallPage() {
     try {
       await api.deleteOncallSchedule(schedule.id);
       if (expandedId === schedule.id) setExpandedId(null);
+      if (feedFor === schedule.id) setFeedFor(null);
       if (overrideFor === schedule.id) {
         setOverrideFor(null);
         setOverrideForm(null);
@@ -271,6 +289,62 @@ export default function OncallPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  /** Open the calendar-feed panel, minting-or-returning the token
+   *  (owner/admin; stable until revoked). */
+  async function openCalendarFeed(schedule: OnCallSchedule) {
+    if (feedFor === schedule.id) {
+      setFeedFor(null);
+      return;
+    }
+    setFeedFor(schedule.id);
+    if (feedTokens[schedule.id]) return;
+    setFeedBusy(true);
+    setError(null);
+    try {
+      const token = await api.mintOncallCalendarToken(schedule.id);
+      setFeedTokens((prev) => ({ ...prev, [schedule.id]: token }));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setFeedBusy(false);
+    }
+  }
+
+  async function revokeCalendarFeed(schedule: OnCallSchedule) {
+    if (
+      !window.confirm(
+        `Revoke the calendar feed for "${schedule.name}"? Existing calendar subscriptions will stop working until a new token is minted.`
+      )
+    ) {
+      return;
+    }
+    setFeedBusy(true);
+    setError(null);
+    try {
+      await api.revokeOncallCalendarToken(schedule.id);
+      setFeedTokens((prev) => {
+        const next = { ...prev };
+        delete next[schedule.id];
+        return next;
+      });
+      setFeedFor(null);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setFeedBusy(false);
+    }
+  }
+
+  function copyFeedUrl(scheduleId: number) {
+    const token = feedTokens[scheduleId];
+    if (!token) return;
+    void navigator.clipboard
+      ?.writeText(`${window.location.origin}${token.feed_path}`)
+      .then(() => setCopiedFeedId(scheduleId))
+      .catch(() => setCopiedFeedId(null));
   }
 
   async function deleteOverride(scheduleId: number, overrideId: number) {
@@ -424,6 +498,14 @@ export default function OncallPage() {
                         <Plus className="h-4 w-4" />
                       </button>
                       <button
+                        onClick={() => void openCalendarFeed(schedule)}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
+                        title="Public .ics calendar feed (next 90 days)"
+                      >
+                        <Calendar className="h-3.5 w-3.5" />
+                        Calendar feed
+                      </button>
+                      <button
                         onClick={() =>
                           setExpandedId(expanded ? null : schedule.id)
                         }
@@ -460,6 +542,49 @@ export default function OncallPage() {
                       </li>
                     ))}
                   </ol>
+
+                  {feedFor === schedule.id ? (
+                    <div className="mt-3 space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs">
+                      {feedTokens[schedule.id] ? (
+                        <>
+                          <p className="text-zinc-400">
+                            Subscribe any calendar app to this URL for the
+                            next 90 days of on-call (overrides included).
+                            Anyone with the link can read the schedule —
+                            revoke to rotate.
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-300">
+                              {`${window.location.origin}${feedTokens[schedule.id].feed_path}`}
+                            </code>
+                            <button
+                              onClick={() => copyFeedUrl(schedule.id)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-500"
+                            >
+                              <Copy className="h-3 w-3" />
+                              {copiedFeedId === schedule.id ? "Copied" : "Copy"}
+                            </button>
+                            <button
+                              onClick={() => void revokeCalendarFeed(schedule)}
+                              disabled={feedBusy}
+                              className="shrink-0 rounded-lg border border-rose-500/40 px-2 py-1 text-[11px] text-rose-400 transition hover:bg-rose-500/10 disabled:opacity-50"
+                            >
+                              Revoke
+                            </button>
+                          </div>
+                        </>
+                      ) : feedBusy ? (
+                        <p className="inline-flex items-center gap-2 text-zinc-400">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Minting feed token…
+                        </p>
+                      ) : (
+                        <p className="text-zinc-400">
+                          Feed tokens are managed by owners/admins.
+                        </p>
+                      )}
+                    </div>
+                  ) : null}
 
                   {expanded ? (
                     <div className="mt-3 border-t border-zinc-800 pt-3">

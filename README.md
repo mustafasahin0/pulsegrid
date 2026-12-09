@@ -3,7 +3,7 @@
 Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & Incident Management** platform — monitors, SLOs, on-call, incident response, public status pages and executive reporting in a single Docker Compose stack.
 
 [![CI](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml/badge.svg)](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml)
-[![Release: V14.4](https://img.shields.io/badge/release-V14.4-emerald)](#release-history)
+[![Release: V15.4](https://img.shields.io/badge/release-V15.4-emerald)](#release-history)
 
 ## Features
 
@@ -324,6 +324,53 @@ replay through the V14.1/V14.2 endpoints (subscriber rows have no replay).
 | `GET /analytics/delivery-health/export.csv?days=30` | Same delivery-health data as flat CSV (V14.4) |
 | `GET /analytics/deliveries/dead-letter?limit=` | Unified dead-letter queue across webhooks, notifications and subscriber webhooks (V14.4) |
 
+## New in V15 — Expanding reach: DNS checks, new alert channels, schedules & calendars
+
+**V15.1 — DNS record monitors.** A third monitor type, `dns`, sits beside
+`http` | `tcp`: the worker resolves the configured record type
+(`A` | `AAAA` | `CNAME` | `MX` | `TXT` | `NS`) for the target hostname
+(dnspython, in a thread; timeout from `timeout_ms`). Any non-empty
+answer is up unless an expected value is set — a case-insensitive
+substring that any answer must contain. NXDOMAIN, timeouts, empty
+answers and mismatches are down with descriptive errors; latency
+feeds the usual degraded threshold. Non-DNS monitors clear their DNS
+fields back to the defaults.
+
+**V15.2 — Telegram, Discord & Microsoft Teams alert channels.** Three
+new channel types (`{"bot_token", "chat_id"}` for Telegram — text-only
+Bot API posts; `{"webhook_url"}` for Discord/Teams) dispatch through
+the same V14.2 notification ledger as Slack/email, including
+escalation steps and retries. The sanitized retry payload stays
+secret-free (`{"text"}` only): tokens and webhook URLs are re-read
+from channel config at every attempt. Config can also be rotated via
+PATCH.
+
+**V15.3 — Alert-channel active-hours schedules.** Each channel may
+carry receiving windows (`{"days", "start", "end", "timezone"}`,
+0 = Monday; `end <= start` crosses midnight, evaluated per-window in
+its own `zoneinfo` zone). Outside its windows a channel receives
+nothing — no send and no ledger row, the same gating point silences
+use. Already-ledgered retries and manual replays are **not** re-gated
+(they complete an accepted notification rather than dispatching a new
+one). `null` clears the schedule back to always-active.
+
+**V15.4 — On-call calendar (.ics) feed.** Owners/admins mint a stable
+token per on-call schedule (revoke to rotate) and anyone holding it
+can subscribe calendar apps to a public RFC 5545 feed: one all-day
+event per day for the next 90 days naming the responder at that day's
+handoff instant — overrides applied over their ranges — with stable
+`<schedule-id>-<date>@pulsegrid` UIDs. nginx also serves the pretty
+`/status/oncall/{token}.ics` URL.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /monitors` (`monitor_type: "dns"`) | DNS record monitor with `dns_record_type` / `dns_expected_value` (V15.1) |
+| `POST /alert-channels` (`type: "telegram" \| "discord" \| "teams"`) | Chat-service alert channels via the notification ledger (V15.2) |
+| `POST` / `PATCH /alert-channels` (`active_hours`) | Per-channel receiving windows; PATCH `null` clears (V15.3) |
+| `POST /oncall/schedules/{id}/calendar-token` | Mint-or-return the public .ics feed token — owner/admin (V15.4) |
+| `DELETE /oncall/schedules/{id}/calendar-token` | Revoke the feed token — owner/admin (V15.4) |
+| `GET /oncall/calendar/{token}.ics` | Public RFC 5545 on-call feed, next 90 days (V15.4; pretty URL `/status/oncall/{token}.ics`) |
+
 ## Architecture
 
 ```
@@ -453,8 +500,8 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V14.4** — database schema at Alembic head `0046`, backend
-test suite at 552 passing tests.
+Current release: **V15.4** — database schema at Alembic head `0049`, backend
+test suite at 641 passing tests.
 
 | Series | Highlights |
 |---|---|
@@ -471,3 +518,4 @@ test suite at 552 passing tests.
 | **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log. Monitor dependencies & cascade suppression: dependency graph, suppressed incidents skip alerts/webhooks/remediation. Reliability scorecards: weekly 0–100 grades per monitor group from uptime, error budget, MTTR & incident volume, with trend sparklines & CSV export. Action items: structured follow-up tracker with owners, priorities, due dates & overdue detection, linked to incidents/postmortems, with a dedicated page and incident-detail panel |
 | **V13** | Maintenance overhaul: recurring windows (daily/weekly/monthly rules, materialized occurrences, series cancel), planned subscriber notices (24 h / 1 h / start reminders), public upcoming maintenance on the status page, a dashboard month-calendar view, and a public RFC 5545 .ics calendar feed subscribable from any calendar app |
 | **V14** | Delivery reliability: webhook retries with backoff, dead-letter queue & manual replay (per-endpoint `max_attempts`); alert-notification ledger with sanitized retry payloads and retries (incl. escalations); status-subscriber webhook delivery (unsigned POSTs, finally leaving `queued`); delivery-health analytics (logical-group counting, CSV export) and a unified dead-letter console with replay |
+| **V15** | Expanding reach: DNS record monitors (`A`/`AAAA`/`CNAME`/`MX`/`TXT`/`NS` with optional expected-value match); Telegram, Discord & Microsoft Teams alert channels through the same ledgered/retrying dispatch (secrets never in the ledger); per-channel active-hours schedules gating new dispatches only (overnight & timezone-aware); a public on-call `.ics` calendar feed behind a mintable/revocable token, plus the nginx pretty URL `/status/oncall/{token}.ics` |

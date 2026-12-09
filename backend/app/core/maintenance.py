@@ -222,11 +222,14 @@ def next_occurrence_at(
 
 @dataclass(frozen=True)
 class IcsEvent:
-    """One VEVENT in the maintenance calendar feed.
+    """One VEVENT in a public calendar feed.
 
     ``uid`` must be stable across calls for the same window (calendar
     clients de-duplicate on it); the API builds it from
-    ``org_id``/``window_id``/start time.
+    ``org_id``/``window_id``/start time. ``all_day`` (V15.4) renders
+    DATE-valued DTSTART/DTEND (the UTC calendar dates of
+    ``dtstart``/``dtend``) for per-day events; the default timed
+    rendering is the original V13.3 maintenance-feed behavior.
     """
 
     uid: str
@@ -234,6 +237,7 @@ class IcsEvent:
     dtend: datetime
     summary: str
     description: str = ""
+    all_day: bool = False
 
 
 def ics_escape(text: str) -> str:
@@ -285,18 +289,25 @@ def _fold(line: str) -> list[str]:
     return parts
 
 
+def _ics_date(value: datetime) -> str:
+    """UTC date in ICS DATE form (``YYYYMMDD``) for all-day events."""
+    return as_utc(value).strftime("%Y%m%d")
+
+
 def to_ics(
     events: Iterable[IcsEvent],
     org_name: str,
     *,
     dtstamp: datetime | None = None,
+    calname: str | None = None,
 ) -> str:
     """Render a complete ``text/calendar`` document (CRLF line endings).
 
     One ``VEVENT`` per event with ``STATUS:CONFIRMED``; the calendar
     carries a stable ``PRODID`` and an ``X-WR-CALNAME`` derived from the
     org name. ``dtstamp`` defaults to now (pass it in tests for stable
-    output).
+    output). V15.4 callers may pass an explicit ``calname`` instead of
+    the default ``"<org_name> maintenance"`` label.
     """
     stamp = _ics_dt(dtstamp if dtstamp is not None else datetime.now(UTC))
     lines = [
@@ -304,15 +315,21 @@ def to_ics(
         "VERSION:2.0",
         "PRODID:-//PulseGrid//Maintenance//EN",
         "CALSCALE:GREGORIAN",
-        f"X-WR-CALNAME:{ics_escape(org_name)} maintenance",
+        f"X-WR-CALNAME:{ics_escape(calname if calname is not None else f'{org_name} maintenance')}",
     ]
     for event in events:
+        if event.all_day:
+            dtstart_line = f"DTSTART;VALUE=DATE:{_ics_date(event.dtstart)}"
+            dtend_line = f"DTEND;VALUE=DATE:{_ics_date(event.dtend)}"
+        else:
+            dtstart_line = f"DTSTART:{_ics_dt(event.dtstart)}"
+            dtend_line = f"DTEND:{_ics_dt(event.dtend)}"
         lines += [
             "BEGIN:VEVENT",
             f"UID:{event.uid}",
             f"DTSTAMP:{stamp}",
-            f"DTSTART:{_ics_dt(event.dtstart)}",
-            f"DTEND:{_ics_dt(event.dtend)}",
+            dtstart_line,
+            dtend_line,
             f"SUMMARY:{ics_escape(event.summary)}",
             f"DESCRIPTION:{ics_escape(event.description)}",
             "STATUS:CONFIRMED",

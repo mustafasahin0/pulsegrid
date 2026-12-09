@@ -1082,7 +1082,18 @@ export interface OnCallSchedule {
   handoff_hour_utc: number;
   /** Ordered rotation; index 0 covers the first handoff slot. */
   participants: OnCallParticipant[];
+  /** V15.4: a public .ics feed token is minted (token itself is only
+   *  returned by the owner/admin mint endpoint). */
+  has_calendar_token: boolean;
   created_at: string;
+}
+
+/** V15.4: POST /oncall/schedules/{id}/calendar-token result. */
+export interface OnCallCalendarToken {
+  schedule_id: number;
+  token: string;
+  /** Path of the public unauthenticated feed (text/calendar). */
+  feed_path: string;
 }
 
 export interface OnCallOverride {
