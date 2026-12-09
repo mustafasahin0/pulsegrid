@@ -230,6 +230,40 @@ class ApiKeyCreated(ApiKeyRead):
     key: str
 
 
+# --- Probe agents (V16.1) ----------------------------------------------------------
+class ProbeAgentCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class ProbeAgentUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    is_active: bool | None = None
+
+
+class ProbeAgentRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    name: str
+    token_prefix: str
+    is_active: bool
+    last_seen_at: datetime | None
+    is_online: bool
+    created_by_user_id: int | None
+    created_at: datetime
+
+
+class ProbeAgentCreated(ProbeAgentRead):
+    """Creation response — carries the raw token exactly once."""
+
+    token: str
+
+
+class ProbeAgentHeartbeatResponse(BaseModel):
+    agent_id: int
+    ok: bool
+
+
 # --- Alert channels -----------------------------------------------------------------
 AlertChannelType = Literal["slack", "email", "telegram", "discord", "teams"]
 

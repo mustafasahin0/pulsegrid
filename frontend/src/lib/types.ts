@@ -592,6 +592,26 @@ export interface ApiKeyCreated extends ApiKey {
   key: string;
 }
 
+// --- Probe agents (V16.1) ----------------------------------------------------------
+/** A self-hosted probe agent (trusted org runner). Never carries token material. */
+export interface ProbeAgent {
+  id: number;
+  org_id: number;
+  name: string;
+  token_prefix: string;
+  is_active: boolean;
+  last_seen_at: string | null;
+  /** Active and seen within the last 120 seconds (computed by the API). */
+  is_online: boolean;
+  created_by_user_id: number | null;
+  created_at: string;
+}
+
+/** Creation response — carries the raw token exactly once. */
+export interface ProbeAgentCreated extends ProbeAgent {
+  token: string;
+}
+
 // --- Alert channels (V2.3) -------------------------------------------------------------
 export type AlertChannelType =
   | "slack"

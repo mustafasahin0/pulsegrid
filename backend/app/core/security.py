@@ -66,3 +66,16 @@ def generate_api_key() -> str:
 
 def hash_api_key(api_key: str) -> str:
     return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
+# --- Probe agent tokens (V16.1) -------------------------------------------------
+AGENT_TOKEN_PREFIX = "pg_agent_"
+
+
+def generate_probe_agent_token() -> str:
+    """Generate a probe-agent token (display once; store the hash)."""
+    return f"{AGENT_TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
+
+
+def hash_probe_agent_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
