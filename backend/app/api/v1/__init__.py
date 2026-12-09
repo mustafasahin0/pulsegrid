@@ -31,6 +31,7 @@ from app.api.v1 import (
     monitors,
     oncall,
     orgs,
+    probe_agents,
     remediation,
     reports,
     routing_rules,
@@ -103,4 +104,5 @@ api_router.include_router(chaos_drills.router)
 api_router.include_router(config_as_code.router)
 api_router.include_router(cost_profiles.router)
 api_router.include_router(search.router)
+api_router.include_router(probe_agents.router)
 api_router.include_router(remediation.router)

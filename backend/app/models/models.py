@@ -672,6 +672,49 @@ class ApiKey(Base):
     )
 
 
+class ProbeAgent(Base):
+    """Self-hosted probe agent (V16.1) — a trusted org runner.
+
+    Mirrors :class:`ApiKey`: only the SHA-256 hash is stored; the raw
+    ``pg_agent_...`` token is shown exactly once at creation.
+    ``token_prefix`` is a non-secret display hint. Agents authenticate
+    with the ``X-Agent-Token`` header; ``last_seen_at`` is stamped on
+    every authenticated agent request (heartbeat, jobs, results).
+    """
+
+    __tablename__ = "probe_agents"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    token_prefix: Mapped[str] = mapped_column(String(32), index=True)
+    hashed_token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    last_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    @property
+    def is_online(self) -> bool:
+        """Active and seen within the last 120 seconds."""
+        if not self.is_active or self.last_seen_at is None:
+            return False
+        seen = self.last_seen_at
+        if seen.tzinfo is None:
+            seen = seen.replace(tzinfo=UTC)
+        return (datetime.now(UTC) - seen).total_seconds() <= 120
+
+
 class AlertChannel(Base):
     """Outbound alert destination (webhook chat services or email).
 

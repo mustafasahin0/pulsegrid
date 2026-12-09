@@ -93,6 +93,8 @@ import type {
   OrgInvite,
   OrgQuota,
   Postmortem,
+  ProbeAgent,
+  ProbeAgentCreated,
   PublicDashboard,
   RemediationAction,
   RemediationRun,
@@ -907,6 +909,24 @@ export const api = {
     }),
   deleteApiKey: (id: number) =>
     request<void>(`/api-keys/${id}`, { method: "DELETE" }),
+
+  // Probe agents (V16.1)
+  listProbeAgents: () => request<ProbeAgent[]>("/probe-agents"),
+  createProbeAgent: (name: string) =>
+    request<ProbeAgentCreated>("/probe-agents", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  patchProbeAgent: (
+    id: number,
+    payload: { name?: string; is_active?: boolean }
+  ) =>
+    request<ProbeAgent>(`/probe-agents/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteProbeAgent: (id: number) =>
+    request<void>(`/probe-agents/${id}`, { method: "DELETE" }),
 
   // Alert channels (V2.3)
   listAlertChannels: () => request<AlertChannel[]>("/alert-channels"),
