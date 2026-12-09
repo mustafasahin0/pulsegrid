@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Required so the merge queue's temporary gh-readonly-queue/* merge-group
+  # branches report the required status checks below. Without this trigger
+  # the queue times out and removes every PR. Do not remove.
+  merge_group:
 
 jobs:
   backend:
