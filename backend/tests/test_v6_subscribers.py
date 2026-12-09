@@ -419,6 +419,11 @@ async def test_public_status_endpoints_rate_limited(monkeypatch, client):
     monkeypatch.setattr(
         ratelimit, "_limiter", ratelimit.InMemoryRateLimiter(limit=2, window_seconds=60)
     )
+    # Freeze time mid-sequence: the limiter uses epoch-aligned fixed
+    # windows, so requests straddling a minute boundary reset the
+    # counter and the 429 never fires (flaky on slow CI). A frozen
+    # instant (window-aligned) keeps every hit in one window.
+    monkeypatch.setattr(ratelimit.time, "time", lambda: 1_700_000_100.0)
     # Reads under the public prefix stay unlimited.
     for _ in range(4):
         assert (

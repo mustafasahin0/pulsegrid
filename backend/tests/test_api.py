@@ -1439,6 +1439,9 @@ async def test_auth_rate_limit_enforced_with_in_memory_counter(monkeypatch, clie
         "_limiter",
         ratelimit.InMemoryRateLimiter(limit=3, window_seconds=60),
     )
+    # Freeze time (see test_v6_subscribers): epoch-aligned fixed
+    # windows reset the counter if requests straddle a boundary.
+    monkeypatch.setattr(ratelimit.time, "time", lambda: 1_700_000_100.0)
 
     payload = {"email": "nobody@test.io", "password": "wrongpass"}
 
@@ -1600,6 +1603,8 @@ async def test_status_subscribe_endpoint_is_rate_limited(monkeypatch, client):
     monkeypatch.setattr(
         ratelimit, "_limiter", ratelimit.InMemoryRateLimiter(limit=2, window_seconds=60)
     )
+    # Freeze time (see test_auth_rate_limit...): no window rollover.
+    monkeypatch.setattr(ratelimit.time, "time", lambda: 1_700_000_100.0)
     # The page itself and the badge stay unlimited.
     for _ in range(4):
         assert (await client.get("/api/v1/status/test-org")).status_code == 404
