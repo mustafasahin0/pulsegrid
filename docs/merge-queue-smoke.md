@@ -1,4 +1,4 @@
-# Merge queue smoke test (temporary)
+# Merge queue smoke test (temporary, conflict specimen)
 
 Temporary file created to verify the GitHub merge queue on `main`:
 enqueueing a BEHIND pull request must merge it via a `merge_group` CI run
