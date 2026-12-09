@@ -215,6 +215,8 @@ def _assess_host(host: str, port: int | None, *, fail_on_dns_error: bool) -> lis
 def _parse_url(url: str, schemes: tuple[str, ...]):
     try:
         parsed = urlparse(url)
+        hostname = parsed.hostname
+        port = parsed.port
     except ValueError as exc:
         raise SSRFBlocked(f"SSRF guard: invalid URL {url!r}") from exc
     if parsed.scheme.lower() not in schemes:
@@ -222,13 +224,9 @@ def _parse_url(url: str, schemes: tuple[str, ...]):
             f"SSRF guard: URL scheme {parsed.scheme!r} is not allowed "
             f"(expected {'/'.join(schemes)})"
         )
-    if not parsed.hostname:
+    if not hostname:
         raise SSRFBlocked(f"SSRF guard: URL {url!r} has no host")
-    try:
-        port = parsed.port
-    except ValueError as exc:
-        raise SSRFBlocked(f"SSRF guard: URL {url!r} has an invalid port") from exc
-    return parsed, parsed.hostname, port
+    return parsed, hostname, port
 
 
 def validate_http_url(url: str, *, schemes: tuple[str, ...] = ("http", "https")) -> None:
@@ -297,7 +295,16 @@ async def pin_http_url(url: str) -> tuple[str, str | None, str | None]:
     if port is not None:
         netloc += f":{port}"
     pinned = parsed._replace(netloc=netloc).geturl()
-    host_header = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    if ":" in host and not host.startswith("["):
+        host_header = f"[{host}]"
+    elif ":" in host:
+        host_header = host
+    else:
+        # IDN hostnames go on the wire punycode-encoded (as httpx would).
+        try:
+            host_header = host.encode("idna").decode("ascii")
+        except (UnicodeError, ValueError):
+            host_header = host
     default_port = 443 if parsed.scheme.lower() == "https" else 80
     if port is not None and port != default_port:
         host_header += f":{port}"

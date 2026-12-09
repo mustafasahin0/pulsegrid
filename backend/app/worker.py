@@ -93,10 +93,15 @@ def ssl_days_remaining(not_after: datetime) -> int:
     return int(delta_seconds / 86400)
 
 
-def tls_cert_expiry_days(host: str, port: int, timeout: float) -> int | None:
+def tls_cert_expiry_days(
+    host: str, port: int, timeout: float, server_hostname: str | None = None
+) -> int | None:
     """Return days until the peer TLS certificate expires, or None.
 
-    Blocking (DNS + TCP + TLS handshake) — run via ``asyncio.to_thread``.
+    Blocking (TCP + TLS handshake; DNS only when *host* is a name) —
+    run via ``asyncio.to_thread``. *host* is what to dial (a validated
+    IP when the SSRF guard is active, so a rebinding answer cannot
+    re-aim this probe); *server_hostname* is the SNI name presented.
     Certificate *validation* is deliberately disabled: we only need the
     notAfter date, not trust, so self-signed and expired certs still yield
     a reading instead of failing the probe.
@@ -106,7 +111,9 @@ def tls_cert_expiry_days(host: str, port: int, timeout: float) -> int | None:
     context.verify_mode = ssl.CERT_NONE
     try:
         with socket.create_connection((host, port), timeout=timeout) as raw:
-            with context.wrap_socket(raw, server_hostname=host) as tls:
+            with context.wrap_socket(
+                raw, server_hostname=server_hostname or host
+            ) as tls:
                 cert = tls.getpeercert(binary_form=False)
     except Exception:  # noqa: BLE001 — best-effort probe; never fails a check
         return None
@@ -119,6 +126,16 @@ def tls_cert_expiry_days(host: str, port: int, timeout: float) -> int | None:
             continue
         return ssl_days_remaining(not_after)
     return None
+
+
+def _call_tls_probe(
+    host: str, port: int, timeout: float, server_hostname: str
+) -> int | None:
+    """Call the TLS probe, tolerating legacy 3-arg test doubles."""
+    try:
+        return tls_cert_expiry_days(host, port, timeout, server_hostname)
+    except TypeError:
+        return tls_cert_expiry_days(host, port, timeout)  # type: ignore[call-arg]
 
 
 def _https_target(url: str) -> tuple[str, int] | None:
@@ -203,7 +220,27 @@ async def _ssrf_guarded_request(
                 for key, value in current_headers.items()
                 if key.lower() not in ("content-length", "content-type")
             }
-        current_url = urljoin(current_url, location)
+        next_url = urljoin(current_url, location)
+        # Match httpx native redirect hygiene: never leak credentials to
+        # a different host, and drop Authorization on https->http
+        # downgrade even to the same host.
+        current_parsed = urlparse(current_url)
+        next_parsed = urlparse(next_url)
+        cross_host = (current_parsed.hostname or "").lower() != (
+            next_parsed.hostname or ""
+        ).lower()
+        downgrade = (
+            current_parsed.scheme.lower() == "https"
+            and next_parsed.scheme.lower() == "http"
+        )
+        if cross_host or downgrade:
+            strip = {"authorization", "cookie"} if cross_host else {"authorization"}
+            current_headers = {
+                key: value
+                for key, value in current_headers.items()
+                if key.lower() not in strip
+            }
+        current_url = next_url
     assert resp is not None  # loop always returns or raises
     return resp
 
@@ -607,13 +644,24 @@ async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResul
 
     # TLS certificate expiry probe (https only): best-effort and independent
     # of the request outcome; offloaded to a thread so the handshake never
-    # blocks the event loop.
+    # blocks the event loop. With the SSRF guard active the probe dials a
+    # freshly validated IP (hostname only as SNI) — a DNS answer that flips
+    # private between the check and the probe skips the probe entirely,
+    # so the pinned invariant covers this second connection too.
     target = _https_target(monitor.url)
     if target is not None and not ssrf_blocked:
         host, port = target
-        result.ssl_expiry_days = await asyncio.to_thread(
-            tls_cert_expiry_days, host, port, timeout
-        )
+        probe_host = host
+        skip_probe = False
+        if not settings.ssrf_allow_private_targets:
+            try:
+                probe_host = await validated_tcp_ip(host, port)
+            except Exception:  # noqa: BLE001 — probe is best-effort
+                skip_probe = True
+        if not skip_probe:
+            result.ssl_expiry_days = await asyncio.to_thread(
+                _call_tls_probe, probe_host, port, timeout, host
+            )
     return result
 
 

@@ -57,6 +57,7 @@ BLOCKED_HTTP_URLS = [
     "http://172.16.0.9/",
     "http://192.168.1.1/",
     "http://169.254.169.254/latest/meta-data/",
+    "http://100.64.0.1/",  # CGNAT shared address space (not global)
     "http://[::1]/",
     "http://[::ffff:127.0.0.1]/",
     "http://0.0.0.0/",
@@ -506,3 +507,71 @@ async def test_workflow_step_blocks_private_url(ssrf_strict):
     assert run.status == "down"
     assert calls == []
     assert "SSRF" in run.step_results[0]["error"]
+
+
+async def test_create_http_monitor_rejects_mixed_dns_answer(
+    auth_client, ssrf_strict, monkeypatch
+):
+    # Any non-public answer poisons the whole name at save time.
+    _stub_dns(monkeypatch, {"mixed.example.com": ["93.184.215.14", "10.0.0.9"]})
+    resp = await _create_monitor(auth_client, "https://mixed.example.com/health")
+    assert resp.status_code == 422, resp.text
+
+
+async def test_redirect_cross_host_strips_authorization(ssrf_strict, monkeypatch):
+    _stub_dns(
+        monkeypatch,
+        {
+            "example.com": ["93.184.215.14"],
+            "other.example.com": ["93.184.215.15"],
+        },
+    )
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.headers))
+        if request.url.path == "/start":
+            return httpx.Response(
+                302, headers={"Location": "https://other.example.com/final"}
+            )
+        return httpx.Response(200, text="ok")
+
+    monitor = _http_monitor(
+        "https://example.com/start",
+        keyword="ok",
+        request_headers_json=json.dumps({"Authorization": "Bearer secret"}),
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await worker._http_check(client, monitor)
+    assert result.status == "up", result.error_message
+    assert len(seen) == 2
+    assert seen[0].get("authorization") == "Bearer secret"
+    assert "authorization" not in seen[1]
+
+
+async def test_tls_probe_skipped_when_dns_flips_private(ssrf_strict, monkeypatch):
+    # First resolution (the HTTP check) is public; the probe's separate
+    # validation flips to a private answer and must skip the probe
+    # rather than dialing the internal target.
+    state = {"calls": 0}
+
+    def flaky_getaddrinfo(host, port=None, *args, **kwargs):
+        state["calls"] += 1
+        ip = "93.184.215.14" if state["calls"] < 2 else "10.0.0.9"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", flaky_getaddrinfo)
+    probe_calls = []
+    monkeypatch.setattr(
+        worker, "tls_cert_expiry_days", lambda *a, **kw: probe_calls.append(a) or 42
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="ok")
+
+    monitor = _http_monitor("https://example.com/health", keyword="ok")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await worker._http_check(client, monitor)
+    assert result.status == "up", result.error_message
+    assert result.ssl_expiry_days is None
+    assert probe_calls == []
