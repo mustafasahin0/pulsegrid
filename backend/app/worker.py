@@ -19,6 +19,7 @@ import smtplib
 import socket
 import ssl
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
@@ -26,10 +27,12 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import or_, select, update
+from sqlalchemy import exists, or_, select, update
+from sqlalchemy.orm import aliased
 
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from app.core.delivery import compute_backoff_seconds, is_retryable
 from app.core.events import publish_org_event
 from app.core.maintenance import RECURRING_RECURRENCES, expand_occurrences
 from app.core.recurrence import record_incident_recurrence
@@ -1114,7 +1117,14 @@ def hook_subscribed(hook: WebhookEndpoint, event: str) -> bool:
 
 
 async def deliver_webhook(
-    db, hook: WebhookEndpoint, event: str, payload: dict[str, Any]
+    db,
+    hook: WebhookEndpoint,
+    event: str,
+    payload: dict[str, Any] | str,
+    *,
+    attempt: int = 1,
+    group_id: str | None = None,
+    schedule_retry: bool = True,
 ) -> WebhookDelivery:
     """POST one HMAC-SHA256-signed event to a single endpoint and log it.
 
@@ -1123,14 +1133,44 @@ async def deliver_webhook(
     carries the event name. Every attempt writes a ``WebhookDelivery`` row
     (V5.3 delivery log) — 2xx counts as success, transport errors leave
     ``response_status`` null and record the exception summary.
+
+    V14.1 retry behaviour (see ``WebhookDelivery`` for the status
+    vocabulary): a string *payload* is sent verbatim (the retry sweep and
+    manual replay pass the stored ``payload_json`` so the recomputed
+    signature covers identical bytes); a dict is serialised compactly.
+    On failure, a retryable outcome (transport error / 429 / 5xx, via
+    ``app.core.delivery.is_retryable``) with attempts remaining and
+    *schedule_retry* true logs ``retry_scheduled`` with
+    ``next_attempt_at`` one backoff step out; a retryable failure on the
+    final allowed attempt (``attempt >= hook.max_attempts``) logs the
+    distinct terminal ``dead`` (dead-letter); any other failure logs
+    terminal ``failed``. ``success`` stays in sync with
+    ``status == "delivered"`` for back-compat. With
+    ``schedule_retry=False`` (synchronous test fire) failures are always
+    terminal — never ``retry_scheduled``.
     """
-    body = json.dumps(payload, separators=(",", ":"), default=str)
+    body = (
+        payload
+        if isinstance(payload, str)
+        else json.dumps(payload, separators=(",", ":"), default=str)
+    )
     signature = hmac.new(
         hook.secret.encode(), body.encode(), hashlib.sha256
     ).hexdigest()
+    attempt = max(int(attempt or 1), 1)
+    max_attempts = hook.max_attempts if hook.max_attempts is not None else 5
+    max_attempts = max(int(max_attempts), 1)
     delivery = WebhookDelivery(
-        endpoint_id=hook.id, event_type=event, payload_json=body
+        endpoint_id=hook.id,
+        event_type=event,
+        payload_json=body,
+        attempt=attempt,
+        group_id=group_id or str(uuid.uuid4()),
+        status="failed",
+        success=False,
     )
+    response_status: int | None = None
+    started_at = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.post(
@@ -1142,9 +1182,11 @@ async def deliver_webhook(
                     "X-PulseGrid-Signature": f"sha256={signature}",
                 },
             )
+        response_status = resp.status_code
         delivery.response_status = resp.status_code
-        delivery.success = 200 <= resp.status_code < 300
-        if delivery.success:
+        if 200 <= resp.status_code < 300:
+            delivery.success = True
+            delivery.status = "delivered"
             logger.info(
                 "webhook %s -> %s (%s)", hook.url, event, resp.status_code
             )
@@ -1157,9 +1199,130 @@ async def deliver_webhook(
         delivery.success = False
         delivery.error_message = f"{type(exc).__name__}: {exc}"
         logger.warning("webhook %s failed (%s): %s", hook.url, event, exc)
+    delivery.duration_ms = int((time.monotonic() - started_at) * 1000)
+    if delivery.status != "delivered":
+        # Recompute the terminal/scheduled state from the outcome. The
+        # placeholder above is always overwritten here.
+        if is_retryable(response_status) and attempt < max_attempts and schedule_retry:
+            delivery.status = "retry_scheduled"
+            delivery.next_attempt_at = datetime.now(UTC) + timedelta(
+                seconds=compute_backoff_seconds(attempt)
+            )
+        elif is_retryable(response_status) and attempt >= max_attempts:
+            # Distinct dead status for terminal exhaustion (dead-letter);
+            # a no-schedule fire at max_attempts=1 also lands here.
+            delivery.status = "dead"
+        else:
+            delivery.status = "failed"
+    delivery.success = delivery.status == "delivered"
     db.add(delivery)
     await db.commit()
     return delivery
+
+
+async def retry_due_webhook_deliveries(
+    db, now: datetime | None = None, limit: int = 50
+) -> int:
+    """Re-POST due ``retry_scheduled`` webhook deliveries (V14.1 sweep).
+
+    Picks rows whose ``next_attempt_at`` has come due (oldest first,
+    bounded to *limit* per cycle) and re-POSTs each stored
+    ``payload_json`` verbatim — signature recomputed over identical
+    bytes — as a new attempt row (``attempt + 1``, same ``group_id``)
+    via :func:`deliver_webhook`. Rows already superseded by a higher
+    attempt in their group are skipped, so a scheduled row is never
+    fired twice. An endpoint that is inactive (or gone) when its retry
+    comes due yields a terminal ``dead`` attempt row with error
+    "endpoint inactive" and no POST. Safe to run every cycle and never
+    raises: a failure on one delivery is logged and the rest still go
+    out. Returns the number of deliveries processed.
+    """
+    now_utc = _as_utc(now if now is not None else datetime.now(UTC))
+    try:
+        later = aliased(WebhookDelivery)
+        superseded = exists(
+            select(1).where(
+                later.group_id == WebhookDelivery.group_id,
+                WebhookDelivery.group_id.is_not(None),
+                later.attempt > WebhookDelivery.attempt,
+            )
+        )
+        due = (
+            await db.scalars(
+                select(WebhookDelivery)
+                .where(
+                    WebhookDelivery.next_attempt_at.is_not(None),
+                    WebhookDelivery.next_attempt_at <= now_utc,
+                    WebhookDelivery.status.notin_(["delivered", "dead"]),
+                    ~superseded,
+                )
+                .order_by(WebhookDelivery.next_attempt_at, WebhookDelivery.id)
+                .limit(limit)
+            )
+        ).all()
+    except Exception as exc:  # noqa: BLE001 — the sweep must never raise
+        logger.warning("webhook retry sweep query failed: %s", exc)
+        return 0
+    processed = 0
+    for scheduled in due:
+        try:
+            # Python-side due check as well: SQLite may hand back naive
+            # timestamps, so compare normalised values too.
+            if scheduled.next_attempt_at is None or _as_utc(
+                scheduled.next_attempt_at
+            ) > now_utc:
+                continue
+            hook = await db.get(WebhookEndpoint, scheduled.endpoint_id)
+            attempt = max(int(scheduled.attempt or 1), 1)
+            group_id = scheduled.group_id or str(uuid.uuid4())
+            if scheduled.group_id is None:
+                scheduled.group_id = group_id
+            if hook is None:
+                # Endpoint row is gone (its deliveries normally cascade
+                # away with it); dead-letter the scheduled row in place
+                # rather than inserting an orphan attempt row.
+                scheduled.group_id = group_id
+                scheduled.status = "dead"
+                scheduled.success = False
+                scheduled.error_message = "endpoint inactive"
+                scheduled.next_attempt_at = None
+                await db.commit()
+                processed += 1
+                continue
+            if not hook.is_active:
+                db.add(
+                    WebhookDelivery(
+                        endpoint_id=scheduled.endpoint_id,
+                        event_type=scheduled.event_type,
+                        payload_json=scheduled.payload_json,
+                        attempt=attempt + 1,
+                        group_id=group_id,
+                        status="dead",
+                        success=False,
+                        error_message="endpoint inactive",
+                    )
+                )
+                await db.commit()
+                processed += 1
+                continue
+            await deliver_webhook(
+                db,
+                hook,
+                scheduled.event_type,
+                scheduled.payload_json,
+                attempt=attempt + 1,
+                group_id=group_id,
+            )
+            processed += 1
+        except Exception as exc:  # noqa: BLE001 — never fail the sweep
+            logger.warning(
+                "webhook retry for delivery %s failed: %s", scheduled.id, exc
+            )
+            try:
+                await db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+    return processed
 
 
 async def fire_webhook(
@@ -2076,6 +2239,11 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
         delivered = await send_due_maintenance_notices(db, now=now)
     if delivered:
         logger.info("processed %d maintenance notice(s)", delivered)
+    # V14.1: retry any webhook deliveries whose backoff has elapsed.
+    async with AsyncSessionLocal() as db:
+        retried = await retry_due_webhook_deliveries(db, now=now)
+    if retried:
+        logger.info("retried %d webhook delivery attempt(s)", retried)
 
     async with AsyncSessionLocal() as db:
         monitors = (

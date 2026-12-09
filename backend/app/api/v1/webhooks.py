@@ -12,7 +12,7 @@ import secrets
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -41,6 +41,7 @@ def _webhook_read(hook: WebhookEndpoint) -> WebhookRead:
         secret_hint=f"{hook.secret[:8]}…",
         events=hook.events,
         is_active=hook.is_active,
+        max_attempts=hook.max_attempts if hook.max_attempts is not None else 5,
         created_at=hook.created_at,
     )
 
@@ -90,6 +91,7 @@ async def create_webhook(
         name=body.name,
         secret=body.secret or f"whsec_{secrets.token_urlsafe(24)}",
         is_active=body.is_active,
+        max_attempts=body.max_attempts,
     )
     hook.events = body.events  # None => events_json NULL => all events
     db.add(hook)
@@ -118,6 +120,9 @@ async def update_webhook(
 ) -> WebhookRead:
     hook = await _get_org_webhook(db, org, webhook_id)
     updates = body.model_dump(exclude_unset=True)
+    if updates.get("max_attempts") is None:
+        # max_attempts is NOT NULL; an explicit null means "leave unchanged".
+        updates.pop("max_attempts", None)
     if "events" in updates:
         # Replaced wholesale via the model property (None => all events).
         hook.events = updates.pop("events")
@@ -170,19 +175,83 @@ async def reveal_secret(
 async def list_deliveries(
     webhook_id: int,
     limit: int = Query(default=50, ge=1, le=200),
+    delivery_status: str | None = Query(
+        default=None,
+        alias="status",
+        description="Filter by status (delivered|retry_scheduled|failed|dead)",
+    ),
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
 ) -> list[WebhookDelivery]:
     hook = await _get_org_webhook(db, org, webhook_id)
+    stmt = select(WebhookDelivery).where(
+        WebhookDelivery.endpoint_id == hook.id
+    )
+    if delivery_status is not None:
+        stmt = stmt.where(WebhookDelivery.status == delivery_status)
     rows = (
         await db.scalars(
-            select(WebhookDelivery)
-            .where(WebhookDelivery.endpoint_id == hook.id)
-            .order_by(WebhookDelivery.id.desc())
-            .limit(limit)
+            stmt.order_by(WebhookDelivery.id.desc()).limit(limit)
         )
     ).all()
     return list(rows)
+
+
+@router.post(
+    "/{webhook_id}/deliveries/{delivery_id}/replay",
+    response_model=WebhookDeliveryRead,
+)
+@router.post(
+    "/{webhook_id}/deliveries/{delivery_id}/retry",
+    response_model=WebhookDeliveryRead,
+    include_in_schema=False,
+)
+async def retry_delivery(
+    webhook_id: int,
+    delivery_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    db: AsyncSession = Depends(get_db),
+) -> WebhookDelivery:
+    """Manually replay a terminal (``failed``/``dead``) delivery (V14.1).
+
+    Re-POSTs the stored payload verbatim as a fresh attempt
+    (``attempt = max attempt in group + 1``, same ``group_id``) with the
+    normal retry scheduling. Non-terminal rows (including
+    ``retry_scheduled`` and already-``delivered`` rows) are a 409 — a
+    scheduled retry will fire on its own, and a delivered payload needs
+    no replay.
+    """
+    hook = await _get_org_webhook(db, org, webhook_id)
+    delivery = await db.get(WebhookDelivery, delivery_id)
+    if delivery is None or delivery.endpoint_id != hook.id:
+        raise HTTPException(status_code=404, detail="Delivery not found")
+    effective_status = delivery.status
+    if effective_status is None:
+        effective_status = "delivered" if delivery.success else "failed"
+    if effective_status not in ("failed", "dead"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Delivery in status {effective_status!r} cannot be replayed",
+        )
+    if delivery.group_id is not None:
+        max_attempt = await db.scalar(
+            select(func.max(WebhookDelivery.attempt)).where(
+                WebhookDelivery.endpoint_id == hook.id,
+                WebhookDelivery.group_id == delivery.group_id,
+            )
+        )
+    else:
+        max_attempt = None
+    next_attempt = max(int(max_attempt or delivery.attempt or 1), 1) + 1
+    return await deliver_webhook(
+        db,
+        hook,
+        delivery.event_type,
+        delivery.payload_json,
+        attempt=next_attempt,
+        group_id=delivery.group_id,
+    )
 
 
 @router.post("/{webhook_id}/test", response_model=WebhookTestResult)
@@ -201,7 +270,11 @@ async def test_webhook(
     }
     # An explicit test fire always delivers — even to endpoints whose
     # subscription list excludes webhook.test — and is always logged.
-    delivery = await deliver_webhook(db, hook, "webhook.test", payload)
+    # V14.1: single attempt, no retry scheduling — the synchronous test
+    # result must stay truthful (terminal status only).
+    delivery = await deliver_webhook(
+        db, hook, "webhook.test", payload, schedule_retry=False
+    )
     return WebhookTestResult(
         delivered=delivery.success,
         status_code=delivery.response_status,

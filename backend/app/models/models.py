@@ -5,6 +5,7 @@ status) are stored as short strings for portability between PostgreSQL and
 SQLite (tests); allowed values are validated in the Pydantic schemas.
 """
 import json
+import uuid
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -501,6 +502,10 @@ class WebhookEndpoint(Base):
     V5.3 adds ``name`` and ``events_json`` (a JSON list of subscribed event
     types). ``events_json`` NULL means "receive every event" — the pre-V5.3
     dispatch behaviour, kept for endpoints created before subscriptions.
+
+    V14.1 adds ``max_attempts`` (default 5, API-bounded 1-10): the total
+    number of attempts for one logical delivery before a retryable failure
+    is dead-lettered. ``1`` restores the legacy single-shot behaviour.
     """
 
     __tablename__ = "webhook_endpoints"
@@ -513,6 +518,9 @@ class WebhookEndpoint(Base):
     url: Mapped[str] = mapped_column(String(2048))
     secret: Mapped[str] = mapped_column(String(128))
     events_json: Mapped[str | None] = mapped_column(Text)
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, default=5, server_default="5", nullable=False
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
@@ -548,9 +556,34 @@ class WebhookDelivery(Base):
     and by the manual "test fire" endpoint. ``success`` is true for 2xx
     responses; transport failures leave ``response_status`` null and put
     the exception summary in ``error_message``.
+
+    V14.1 adds retry bookkeeping. Each attempt is an immutable log row;
+    all attempts of one logical delivery share ``group_id`` and carry a
+    1-based ``attempt`` number. ``status`` vocabulary:
+
+    * ``delivered`` — 2xx; ``success`` is kept in sync (``status ==
+      "delivered"``) for back-compat with pre-V14.1 readers.
+    * ``retry_scheduled`` — retryable failure (transport error, 429, 5xx)
+      with attempts remaining; ``next_attempt_at`` says when the worker
+      sweep re-POSTs the stored ``payload_json`` as the next attempt row.
+      When that retry fires the scheduled row itself is left untouched:
+      it is superseded by the newer attempt in its group (the sweep
+      skips scheduled rows that already have a higher attempt), and the
+      group's logical state is its latest attempt.
+    * ``failed`` — terminal non-retryable failure (other 4xx), or a
+      retryable failure on a delivery where no retry was scheduled
+      (``schedule_retry=False``, e.g. the synchronous test fire).
+    * ``dead`` — dead-letter: a retryable failure on the final allowed
+      attempt (``attempt >= endpoint.max_attempts``), or a scheduled
+      retry whose endpoint is inactive when the sweep comes due.
+      Manual replay (allowed on ``failed``/``dead`` rows only) is the
+      way out of the dead-letter queue.
     """
 
     __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        Index("ix_webhook_deliveries_status_retry", "status", "next_attempt_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     endpoint_id: Mapped[int] = mapped_column(
@@ -559,11 +592,24 @@ class WebhookDelivery(Base):
     event_type: Mapped[str] = mapped_column(String(64), index=True)
     payload_json: Mapped[str] = mapped_column(Text)
     response_status: Mapped[int | None] = mapped_column(Integer)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
     success: Mapped[bool] = mapped_column(Boolean)
     error_message: Mapped[str | None] = mapped_column(Text)
     delivered_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    attempt: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), default="failed", server_default="failed", nullable=False
+    )
+    group_id: Mapped[str | None] = mapped_column(
+        String(36),
+        index=True,
+        default=lambda: str(uuid.uuid4()),
+    )
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     endpoint: Mapped["WebhookEndpoint"] = relationship(back_populates="deliveries")
 
 

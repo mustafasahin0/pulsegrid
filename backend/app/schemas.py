@@ -786,6 +786,9 @@ class WebhookCreateRequest(BaseModel):
     #: Subscribed event types; None (the default) subscribes to every event.
     events: list[str] | None = None
     is_active: bool = True
+    #: Total attempts per logical delivery before dead-lettering (V14.1);
+    #: 1 restores the legacy single-shot behaviour.
+    max_attempts: int = Field(default=5, ge=1, le=10)
 
     @model_validator(mode="after")
     def _check_events(self) -> "WebhookCreateRequest":
@@ -799,6 +802,8 @@ class WebhookPatchRequest(BaseModel):
     #: Replaces the subscription list wholesale; None subscribes to every event.
     events: list[str] | None = None
     is_active: bool | None = None
+    #: Total attempts per logical delivery (V14.1), bounded 1-10.
+    max_attempts: int | None = Field(default=None, ge=1, le=10)
 
     @model_validator(mode="after")
     def _check_events(self) -> "WebhookPatchRequest":
@@ -816,6 +821,8 @@ class WebhookRead(BaseModel):
     #: Null means "all events" (legacy endpoint or explicit unsubscribe-all).
     events: list[str] | None = None
     is_active: bool
+    #: Total attempts per logical delivery before dead-lettering (V14.1).
+    max_attempts: int = 5
     created_at: datetime
 
 
@@ -832,9 +839,19 @@ class WebhookDeliveryRead(BaseModel):
     event_type: str
     payload_json: str
     response_status: int | None = None
+    #: Round-trip duration of this attempt in milliseconds (V14.1).
+    duration_ms: int | None = None
     success: bool
     error_message: str | None = None
     delivered_at: datetime
+    #: 1-based attempt number within the logical delivery (V14.1).
+    attempt: int = 1
+    #: delivered | retry_scheduled | failed | dead (V14.1).
+    status: str | None = None
+    #: When the worker sweep will retry this attempt; null when terminal.
+    next_attempt_at: datetime | None = None
+    #: UUID shared by every attempt of one logical delivery.
+    group_id: str | None = None
 
 
 class WebhookTestResult(BaseModel):
