@@ -20,9 +20,20 @@ over the trailing window:
 
 ``GET /analytics/alert-fatigue/export.csv`` renders the same report as a
 CSV download. Everything is computed from existing rows — no cache table.
+
+V14.4 adds delivery health on the same router:
+``GET /analytics/delivery-health?days=`` aggregates logical deliveries
+(webhooks, alert notifications, subscriber webhooks) per target — see
+``DeliveryHealthReport`` for the precise counting rule — with a flat
+CSV export at ``/delivery-health/export.csv``, and
+``GET /analytics/deliveries/dead-letter?limit=`` lists the unified
+dead-letter queue (latest terminal attempt per logical delivery,
+plus failed subscriber rows), each tagged with its ``source`` and the
+ids the V14.1/V14.2 replay endpoints need.
 """
 import csv
 import io
+import json
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -36,21 +47,31 @@ from app.api.v1.monitors import _percentile
 from app.api.v1.oncall import _current_slot, _utc
 from app.core.database import get_db
 from app.models import (
+    AlertChannel,
     AlertSilence,
     CheckResult,
     Incident,
     IncidentUpdate,
     Membership,
     Monitor,
+    NotificationDelivery,
     OnCallOverride,
     OnCallSchedule,
     Organization,
+    StatusSubscriber,
+    SubscriberNotification,
     User,
+    WebhookDelivery,
+    WebhookEndpoint,
 )
 from app.schemas import (
     AckLatencyStats,
     AlertFatigueReport,
     AlertFatigueUserStats,
+    DeadLetterItem,
+    DeliveryHealthReport,
+    DeliveryHealthTarget,
+    DeliveryHealthTotals,
     NoisiestMonitorStats,
 )
 
@@ -476,6 +497,489 @@ def _render_csv(report: AlertFatigueReport, org: Organization) -> str:
     return buf.getvalue()
 
 
+# --- V14.4: delivery health & dead-letter console -----------------------------------
+#
+# Counting rule (precise; mirrored in DeliveryHealthReport's docstring):
+# a logical delivery is counted in the trailing window when it has at
+# least one attempt row inside the window, and its outcome is its
+# latest attempt *inside the window* (max attempt number, then id).
+# Webhooks/notifications group by group_id (null group = singleton per
+# row); subscriber rows count directly. `attempts` counts logical
+# deliveries, `success_rate` is delivered/attempts (null at zero).
+
+_SOURCE_ORDER = {"webhook": 0, "notification": 1, "subscriber_webhook": 2}
+
+
+def _success_rate(delivered: int, attempts: int) -> float | None:
+    return delivered / attempts if attempts else None
+
+
+def _channel_label(channel: AlertChannel) -> str:
+    try:
+        config = json.loads(channel.config_json)
+    except (TypeError, ValueError):
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    if channel.type == "slack":
+        url = config.get("webhook_url")
+        return url if isinstance(url, str) and url else "Slack"
+    emails = config.get("emails")
+    if isinstance(emails, list) and emails:
+        return ", ".join(str(e) for e in emails)
+    return "Email"
+
+
+class _HealthBucket:
+    """Mutable per-target counters while aggregating window rows."""
+
+    def __init__(self) -> None:
+        self.attempts = 0
+        self.delivered = 0
+        self.failed = 0
+        self.last_error: str | None = None
+        self._last_error_key: tuple[datetime, int] | None = None
+        self.last_delivered_at: datetime | None = None
+
+    def note_error(self, error: str | None, at: datetime | None, row_id: int) -> None:
+        if not error or at is None:
+            return
+        key = (at, row_id)
+        if self._last_error_key is None or key > self._last_error_key:
+            self._last_error_key = key
+            self.last_error = error
+
+    def note_delivered(self, at: datetime | None) -> None:
+        if at is not None and (
+            self.last_delivered_at is None or at > self.last_delivered_at
+        ):
+            self.last_delivered_at = at
+
+    def note_outcome(self, status: str) -> None:
+        self.attempts += 1
+        if status == "delivered" or status == "sent":
+            self.delivered += 1
+        elif status in ("failed", "dead"):
+            self.failed += 1
+        # retry_scheduled / queued: in-flight, counted in attempts only.
+
+    def to_target(
+        self, source: str, target_id: int | None, label: str
+    ) -> DeliveryHealthTarget:
+        return DeliveryHealthTarget(
+            source=source,
+            target_id=target_id,
+            target_label=label,
+            attempts=self.attempts,
+            delivered=self.delivered,
+            failed=self.failed,
+            success_rate=_success_rate(self.delivered, self.attempts),
+            last_error=self.last_error,
+            last_delivered_at=self.last_delivered_at,
+        )
+
+
+def _group_key(group_id: str | None, row_id: int) -> str:
+    return group_id if group_id else f"row:{row_id}"
+
+
+async def _build_delivery_health(
+    db: AsyncSession, org: Organization, days: int
+) -> DeliveryHealthReport:
+    """Compute delivery health for one org/window (V14.4; see counting rule)."""
+    window_start = datetime.now(UTC) - timedelta(days=days)
+    buckets: dict[tuple[str, int | None], _HealthBucket] = {}
+    labels: dict[tuple[str, int | None], str] = {}
+
+    def bucket(source: str, target_id: int | None, label: str) -> _HealthBucket:
+        key = (source, target_id)
+        labels.setdefault(key, label)
+        if key not in buckets:
+            buckets[key] = _HealthBucket()
+        return buckets[key]
+
+    # Zero-activity targets still get a row (success rate null).
+    endpoints = (
+        await db.scalars(
+            select(WebhookEndpoint)
+            .where(WebhookEndpoint.org_id == org.id)
+            .order_by(WebhookEndpoint.id)
+        )
+    ).all()
+    for ep in endpoints:
+        bucket("webhook", ep.id, ep.name or ep.url)
+    channels = (
+        await db.scalars(
+            select(AlertChannel)
+            .where(AlertChannel.org_id == org.id)
+            .order_by(AlertChannel.id)
+        )
+    ).all()
+    for ch in channels:
+        bucket("notification", ch.id, _channel_label(ch))
+    subscribers = (
+        await db.scalars(
+            select(StatusSubscriber).where(
+                StatusSubscriber.org_id == org.id,
+                StatusSubscriber.channel == "webhook",
+            )
+        )
+    ).all()
+    for sub in subscribers:
+        bucket("subscriber_webhook", sub.id, sub.endpoint)
+
+    # (a) Webhook deliveries: logical by group_id within the window.
+    webhook_rows = (
+        await db.scalars(
+            select(WebhookDelivery)
+            .join(
+                WebhookEndpoint,
+                WebhookDelivery.endpoint_id == WebhookEndpoint.id,
+            )
+            .where(
+                WebhookEndpoint.org_id == org.id,
+                WebhookDelivery.delivered_at >= window_start,
+            )
+            .order_by(WebhookDelivery.delivered_at, WebhookDelivery.id)
+        )
+    ).all()
+    endpoint_labels = {ep.id: ep.name or ep.url for ep in endpoints}
+    latest_webhook: dict[tuple[int, str], WebhookDelivery] = {}
+    for row in webhook_rows:
+        key = (row.endpoint_id, _group_key(row.group_id, row.id))
+        current = latest_webhook.get(key)
+        if current is None or (row.attempt or 1, row.id) > (
+            current.attempt or 1,
+            current.id,
+        ):
+            latest_webhook[key] = row
+    for row in latest_webhook.values():
+        b = bucket(
+            "webhook", row.endpoint_id, endpoint_labels.get(row.endpoint_id, "")
+        )
+        b.note_outcome(row.status)
+    for row in webhook_rows:
+        b = bucket(
+            "webhook", row.endpoint_id, endpoint_labels.get(row.endpoint_id, "")
+        )
+        at = _utc(row.delivered_at) if row.delivered_at is not None else None
+        b.note_error(row.error_message, at, row.id)
+        if row.status == "delivered":
+            b.note_delivered(at)
+
+    # (b) Alert notifications: logical by group_id within the window.
+    # Orphan groups (channel deleted -> channel_id NULL) aggregate into
+    # a bucket with target_id None: counted in org totals, listed in
+    # no per-target row.
+    notification_rows = (
+        await db.scalars(
+            select(NotificationDelivery)
+            .where(
+                NotificationDelivery.org_id == org.id,
+                NotificationDelivery.created_at >= window_start,
+            )
+            .order_by(NotificationDelivery.created_at, NotificationDelivery.id)
+        )
+    ).all()
+    channel_labels = {ch.id: _channel_label(ch) for ch in channels}
+    latest_notification: dict[str, NotificationDelivery] = {}
+    for row in notification_rows:
+        group_key = _group_key(row.group_id, row.id)
+        current = latest_notification.get(group_key)
+        if current is None or (row.attempt or 1, row.id) > (
+            current.attempt or 1,
+            current.id,
+        ):
+            latest_notification[group_key] = row
+    for row in latest_notification.values():
+        b = bucket(
+            "notification",
+            row.channel_id,
+            channel_labels.get(row.channel_id, "") if row.channel_id else "",
+        )
+        b.note_outcome(row.status)
+    for row in notification_rows:
+        b = bucket(
+            "notification",
+            row.channel_id,
+            channel_labels.get(row.channel_id, "") if row.channel_id else "",
+        )
+        at = _utc(row.created_at) if row.created_at is not None else None
+        b.note_error(row.error_message, at, row.id)
+        if row.status == "delivered":
+            b.note_delivered(at)
+
+    # (c) Subscriber-webhook rows: counted directly (no groups).
+    subscriber_rows = (
+        await db.scalars(
+            select(SubscriberNotification)
+            .join(
+                StatusSubscriber,
+                SubscriberNotification.subscriber_id == StatusSubscriber.id,
+            )
+            .where(
+                StatusSubscriber.org_id == org.id,
+                StatusSubscriber.channel == "webhook",
+                SubscriberNotification.created_at >= window_start,
+            )
+            .order_by(SubscriberNotification.created_at, SubscriberNotification.id)
+        )
+    ).all()
+    subscriber_labels = {s.id: s.endpoint for s in subscribers}
+    for row in subscriber_rows:
+        b = bucket(
+            "subscriber_webhook",
+            row.subscriber_id,
+            subscriber_labels.get(row.subscriber_id, ""),
+        )
+        b.note_outcome(row.status)
+        created = _utc(row.created_at) if row.created_at is not None else None
+        b.note_error(row.last_error, created, row.id)
+        if row.status == "sent":
+            b.note_delivered(
+                _utc(row.delivered_at) if row.delivered_at is not None else created
+            )
+
+    targets = [
+        b.to_target(source, target_id, labels.get((source, target_id), ""))
+        for (source, target_id), b in buckets.items()
+        if target_id is not None
+    ]
+    targets.sort(
+        key=lambda t: (
+            _SOURCE_ORDER.get(t.source, 99),
+            -t.attempts,
+            t.target_id or 0,
+        )
+    )
+
+    # Org totals sum every bucket, including the orphan notification
+    # bucket (target_id None) that no per-target row lists.
+    totals_bucket = _HealthBucket()
+    for b in buckets.values():
+        totals_bucket.attempts += b.attempts
+        totals_bucket.delivered += b.delivered
+        totals_bucket.failed += b.failed
+        if b._last_error_key is not None and (
+            totals_bucket._last_error_key is None
+            or b._last_error_key > totals_bucket._last_error_key
+        ):
+            totals_bucket._last_error_key = b._last_error_key
+            totals_bucket.last_error = b.last_error
+        totals_bucket.note_delivered(b.last_delivered_at)
+    totals = DeliveryHealthTotals(
+        attempts=totals_bucket.attempts,
+        delivered=totals_bucket.delivered,
+        failed=totals_bucket.failed,
+        success_rate=_success_rate(
+            totals_bucket.delivered, totals_bucket.attempts
+        ),
+        last_error=totals_bucket.last_error,
+        last_delivered_at=totals_bucket.last_delivered_at,
+    )
+    return DeliveryHealthReport(
+        days=days, window_start=window_start, totals=totals, targets=targets
+    )
+
+
+def _render_delivery_health_csv(report: DeliveryHealthReport, org: Organization) -> str:
+    """Flat CSV rendering: meta/totals rows, then the per-target section."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["delivery_health_report", org.name])
+    writer.writerow(["window_days", report.days])
+    writer.writerow(["window_start", report.window_start.isoformat()])
+    writer.writerow(["generated_at", datetime.now(UTC).isoformat()])
+    writer.writerow(["total_attempts", report.totals.attempts])
+    writer.writerow(["total_delivered", report.totals.delivered])
+    writer.writerow(["total_failed", report.totals.failed])
+    writer.writerow(
+        [
+            "success_rate",
+            f"{report.totals.success_rate:.2f}"
+            if report.totals.success_rate is not None
+            else "",
+        ]
+    )
+    writer.writerow(["last_error", report.totals.last_error or ""])
+    writer.writerow(
+        [
+            "last_delivered_at",
+            report.totals.last_delivered_at.isoformat()
+            if report.totals.last_delivered_at is not None
+            else "",
+        ]
+    )
+    writer.writerow([])
+    writer.writerow(
+        [
+            "source",
+            "target_id",
+            "target_label",
+            "attempts",
+            "delivered",
+            "failed",
+            "success_rate",
+            "last_error",
+            "last_delivered_at",
+        ]
+    )
+    for t in report.targets:
+        writer.writerow(
+            [
+                t.source,
+                t.target_id if t.target_id is not None else "",
+                t.target_label,
+                t.attempts,
+                t.delivered,
+                t.failed,
+                f"{t.success_rate:.2f}" if t.success_rate is not None else "",
+                t.last_error or "",
+                t.last_delivered_at.isoformat()
+                if t.last_delivered_at is not None
+                else "",
+            ]
+        )
+    return buf.getvalue()
+
+
+async def _dead_letter_items(
+    db: AsyncSession, org: Organization, limit: int
+) -> list[DeadLetterItem]:
+    """Unified dead-letter list (V14.4): latest terminal attempt per
+    logical delivery for webhooks/notifications, plus failed
+    subscriber-webhook rows, newest first."""
+    items: list[DeadLetterItem] = []
+
+    endpoints = (
+        await db.scalars(
+            select(WebhookEndpoint)
+            .where(WebhookEndpoint.org_id == org.id)
+            .order_by(WebhookEndpoint.id)
+        )
+    ).all()
+    endpoint_labels = {ep.id: ep.name or ep.url for ep in endpoints}
+    webhook_rows = (
+        await db.scalars(
+            select(WebhookDelivery)
+            .join(
+                WebhookEndpoint,
+                WebhookDelivery.endpoint_id == WebhookEndpoint.id,
+            )
+            .where(WebhookEndpoint.org_id == org.id)
+            .order_by(WebhookDelivery.delivered_at, WebhookDelivery.id)
+        )
+    ).all()
+    latest_webhook: dict[tuple[int, str], WebhookDelivery] = {}
+    for row in webhook_rows:
+        key = (row.endpoint_id, _group_key(row.group_id, row.id))
+        current = latest_webhook.get(key)
+        if current is None or (row.attempt or 1, row.id) > (
+            current.attempt or 1,
+            current.id,
+        ):
+            latest_webhook[key] = row
+    for row in latest_webhook.values():
+        if row.status not in ("failed", "dead"):
+            continue
+        items.append(
+            DeadLetterItem(
+                source="webhook",
+                delivery_id=row.id,
+                endpoint_id=row.endpoint_id,
+                target_label=endpoint_labels.get(row.endpoint_id),
+                event_type=row.event_type,
+                status=row.status,
+                attempt=row.attempt or 1,
+                error_message=row.error_message,
+                occurred_at=_utc(row.delivered_at)
+                if row.delivered_at is not None
+                else datetime.now(UTC),
+            )
+        )
+
+    channels = (
+        await db.scalars(
+            select(AlertChannel)
+            .where(AlertChannel.org_id == org.id)
+            .order_by(AlertChannel.id)
+        )
+    ).all()
+    channel_labels = {ch.id: _channel_label(ch) for ch in channels}
+    notification_rows = (
+        await db.scalars(
+            select(NotificationDelivery)
+            .where(NotificationDelivery.org_id == org.id)
+            .order_by(NotificationDelivery.created_at, NotificationDelivery.id)
+        )
+    ).all()
+    latest_notification: dict[str, NotificationDelivery] = {}
+    for row in notification_rows:
+        group_key = _group_key(row.group_id, row.id)
+        current = latest_notification.get(group_key)
+        if current is None or (row.attempt or 1, row.id) > (
+            current.attempt or 1,
+            current.id,
+        ):
+            latest_notification[group_key] = row
+    for row in latest_notification.values():
+        if row.status not in ("failed", "dead"):
+            continue
+        items.append(
+            DeadLetterItem(
+                source="notification",
+                delivery_id=row.id,
+                channel_id=row.channel_id,
+                target_label=channel_labels.get(row.channel_id)
+                if row.channel_id is not None
+                else None,
+                event_type=row.event_type,
+                status=row.status,
+                attempt=row.attempt or 1,
+                error_message=row.error_message,
+                occurred_at=_utc(row.created_at)
+                if row.created_at is not None
+                else datetime.now(UTC),
+            )
+        )
+
+    subscriber_rows = (
+        await db.scalars(
+            select(SubscriberNotification)
+            .join(
+                StatusSubscriber,
+                SubscriberNotification.subscriber_id == StatusSubscriber.id,
+            )
+            .where(
+                StatusSubscriber.org_id == org.id,
+                StatusSubscriber.channel == "webhook",
+                SubscriberNotification.status == "failed",
+            )
+            .order_by(SubscriberNotification.created_at, SubscriberNotification.id)
+        )
+    ).all()
+    for row in subscriber_rows:
+        items.append(
+            DeadLetterItem(
+                source="subscriber_webhook",
+                delivery_id=row.id,
+                subscriber_id=row.subscriber_id,
+                event_type=row.event_type or "incident.opened",
+                status=row.status,
+                attempt=row.attempts or 0,
+                error_message=row.last_error,
+                occurred_at=_utc(row.created_at)
+                if row.created_at is not None
+                else datetime.now(UTC),
+            )
+        )
+
+    items.sort(
+        key=lambda i: (i.occurred_at, i.delivery_id), reverse=True
+    )
+    return items[:limit]
+
+
 @router.get("/alert-fatigue", response_model=AlertFatigueReport)
 async def alert_fatigue(
     days: int = Query(default=30, ge=1, le=365),
@@ -498,3 +1002,48 @@ async def export_alert_fatigue_csv(
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/delivery-health", response_model=DeliveryHealthReport)
+async def delivery_health(
+    days: int = Query(default=30, ge=1, le=365),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> DeliveryHealthReport:
+    """Logical-delivery health per target over the trailing window (V14.4).
+
+    Readable by any member; see ``DeliveryHealthReport`` for the
+    counting rule.
+    """
+    return await _build_delivery_health(db, org, days)
+
+
+@router.get("/delivery-health/export.csv")
+async def export_delivery_health_csv(
+    days: int = Query(default=30, ge=1, le=365),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """The same delivery-health data as a downloadable flat CSV."""
+    report = await _build_delivery_health(db, org, days)
+    filename = f"delivery-health-{org.slug}-{days}d.csv"
+    return Response(
+        content=_render_delivery_health_csv(report, org),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/deliveries/dead-letter", response_model=list[DeadLetterItem])
+async def dead_letter_deliveries(
+    limit: int = Query(default=50, ge=1, le=200),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[DeadLetterItem]:
+    """Unified dead-letter queue, newest first (V14.4).
+
+    Latest terminal attempt per logical webhook/notification delivery
+    plus failed subscriber-webhook rows, each tagged with ``source``
+    and the ids the V14.1/V14.2 replay endpoints need.
+    """
+    return await _dead_letter_items(db, org, limit)

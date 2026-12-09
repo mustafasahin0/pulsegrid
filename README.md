@@ -3,7 +3,7 @@
 Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & Incident Management** platform — monitors, SLOs, on-call, incident response, public status pages and executive reporting in a single Docker Compose stack.
 
 [![CI](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml/badge.svg)](https://github.com/mustafasahin0/pulsegrid/actions/workflows/ci.yml)
-[![Release: V13.3](https://img.shields.io/badge/release-V13.3-emerald)](#release-history)
+[![Release: V14.4](https://img.shields.io/badge/release-V14.4-emerald)](#release-history)
 
 ## Features
 
@@ -280,6 +280,50 @@ List/Calendar toggle with the month-calendar view and event detail modal;
 the public status page lists scheduled maintenance with an **Add to calendar
 (.ics)** link.
 
+## New in V14 — Delivery reliability: retries, dead-letter & health
+
+Every outbound delivery is now attempted, retried with exponential
+backoff on transient failure, logged, and visible in a dead-letter queue
+when exhausted. Shared helpers live in `backend/app/core/delivery.py`
+(`compute_backoff_seconds`, `is_retryable`: transport errors, 429 and 5xx
+retry; other 4xx are terminal).
+
+**V14.1 — Webhook retries & dead-letter queue.** Outbound webhooks gain
+per-endpoint `max_attempts` (default 5, bounded 1–10; 1 = legacy
+single-shot). Each attempt is a log row sharing a `group_id`, with status
+`delivered` / `retry_scheduled` / `failed` / `dead` (dead = exhausted).
+The worker sweep re-POSTs due payloads verbatim; terminal deliveries can
+be replayed manually from the deliveries drawer.
+
+**V14.2 — Alert notification ledger & retries.** Slack/email alert sends
+(including escalation-step notifications) write `notification_deliveries`
+ledger rows — with a sanitized retry payload that never contains the
+Slack webhook URL (re-read from channel config at retry time). Transient
+failures retry with backoff (max 4 attempts); silences still gate before
+any row exists. Per-channel delivery logs support manual replay.
+
+**V14.3 — Status-subscriber webhook delivery.** Webhook subscribers'
+broadcast rows are finally delivered: the worker sweep POSTs the public
+incident payload (unsigned — subscribers have no secret) with
+`X-PulseGrid-Event` / `X-PulseGrid-Source: status-subscription` headers,
+retrying with backoff up to 4 attempts before terminal `failed`.
+
+**V14.4 — Delivery health & dead-letter console.** A new **Deliveries**
+dashboard page aggregates logical deliveries (by latest attempt per
+`group_id`; subscriber rows count directly) per webhook endpoint, alert
+channel and webhook subscriber — attempts, delivered, failed/dead,
+success rate, last error — with a unified dead-letter queue whose rows
+replay through the V14.1/V14.2 endpoints (subscriber rows have no replay).
+
+| Endpoint | What it does |
+|---|---|
+| `POST /webhooks/{id}/deliveries/{delivery_id}/retry` | Replay a terminal webhook delivery as a fresh attempt (V14.1) |
+| `GET /alert-channels/{id}/deliveries` | Alert-channel notification ledger (V14.2) |
+| `POST /alert-channels/deliveries/{delivery_id}/retry` | Replay a terminal notification (V14.2) |
+| `GET /analytics/delivery-health?days=30` | Per-target logical-delivery health over the trailing window (V14.4) |
+| `GET /analytics/delivery-health/export.csv?days=30` | Same delivery-health data as flat CSV (V14.4) |
+| `GET /analytics/deliveries/dead-letter?limit=` | Unified dead-letter queue across webhooks, notifications and subscriber webhooks (V14.4) |
+
 ## Architecture
 
 ```
@@ -409,8 +453,8 @@ Every push and pull request to `main` runs three jobs
 
 ## Release history
 
-Current release: **V13.3** — database schema at Alembic head `0043`, backend
-test suite at 497 passing tests.
+Current release: **V14.4** — database schema at Alembic head `0046`, backend
+test suite at 552 passing tests.
 
 | Series | Highlights |
 |---|---|
@@ -426,3 +470,4 @@ test suite at 497 passing tests.
 | **V11** | Monitor configuration revisions (history, diff & restore), incident recurrence (fingerprints, clusters & similarity), team health / alert-fatigue analytics, public status history & uptime calendar |
 | **V12** | Auto-remediation: webhook actions fired automatically on incident open — org-wide or per-monitor, cooldowns, body templates, test fire & run log. Monitor dependencies & cascade suppression: dependency graph, suppressed incidents skip alerts/webhooks/remediation. Reliability scorecards: weekly 0–100 grades per monitor group from uptime, error budget, MTTR & incident volume, with trend sparklines & CSV export. Action items: structured follow-up tracker with owners, priorities, due dates & overdue detection, linked to incidents/postmortems, with a dedicated page and incident-detail panel |
 | **V13** | Maintenance overhaul: recurring windows (daily/weekly/monthly rules, materialized occurrences, series cancel), planned subscriber notices (24 h / 1 h / start reminders), public upcoming maintenance on the status page, a dashboard month-calendar view, and a public RFC 5545 .ics calendar feed subscribable from any calendar app |
+| **V14** | Delivery reliability: webhook retries with backoff, dead-letter queue & manual replay (per-endpoint `max_attempts`); alert-notification ledger with sanitized retry payloads and retries (incl. escalations); status-subscriber webhook delivery (unsigned POSTs, finally leaving `queued`); delivery-health analytics (logical-group counting, CSV export) and a unified dead-letter console with replay |
