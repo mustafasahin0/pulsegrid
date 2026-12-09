@@ -575,7 +575,7 @@ Every push and pull request to `main` runs three jobs
 ## Release history
 
 Current release: **V16.4** — database schema at Alembic head `0052`, backend
-test suite at 694 passing tests.
+test suite at 763 passing tests.
 
 | Series | Highlights |
 |---|---|

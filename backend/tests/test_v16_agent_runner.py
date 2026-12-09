@@ -22,9 +22,32 @@ from pathlib import Path
 
 import pytest
 
-_TOOL_PATH = (
-    Path(__file__).resolve().parents[2] / "tools" / "pulsegrid_agent.py"
-)
+
+def _find_agent_tool() -> Path | None:
+    """Locate tools/pulsegrid_agent.py across checkout/container layouts.
+
+    Host/CI: <repo>/tools (an ancestor of this file). Backend image:
+    the repo-root tools/ dir is NOT shipped (build context is
+    ./backend), so the file only exists when bind-mounted at /tools
+    or /app/tools. Search ancestors first, then the absolute mounts.
+    """
+    candidates = [
+        *(parent / "tools" / "pulsegrid_agent.py"
+          for parent in Path(__file__).resolve().parents),
+        Path("/tools/pulsegrid_agent.py"),
+        Path("/app/tools/pulsegrid_agent.py"),
+    ]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+_TOOL_PATH = _find_agent_tool()
+if _TOOL_PATH is None:
+    pytest.skip(
+        "tools/pulsegrid_agent.py is not shipped in the backend image; "
+        "run these tests from a host/CI checkout or bind-mount the repo "
+        "tools dir (docker compose run --rm -v $PWD/tools:/tools:ro backend pytest)",
+        allow_module_level=True,
+    )
 _spec = importlib.util.spec_from_file_location("pulsegrid_agent", _TOOL_PATH)
 agent = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(agent)
