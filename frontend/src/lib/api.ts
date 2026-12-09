@@ -281,6 +281,8 @@ export const api = {
     json_path_assertion?: string | null;
     degraded_threshold_ms?: number | null;
     escalation_policy_id?: number | null;
+    /** V16.2: assign to a probe agent (null/omitted = PulseGrid cloud). */
+    probe_agent_id?: number | null;
     regions?: string[];
     failure_threshold?: number;
     group_id?: number | null;
@@ -309,6 +311,8 @@ export const api = {
       json_path_assertion: string | null;
       degraded_threshold_ms: number | null;
       escalation_policy_id: number | null;
+      /** V16.2: probe-agent assignment (explicit null clears it). */
+      probe_agent_id: number | null;
       regions: string[];
       failure_threshold: number;
       group_id: number | null;

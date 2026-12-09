@@ -42,6 +42,7 @@ import type {
   Monitor,
   MonitorGroup,
   MonitorStats,
+  ProbeAgent,
 } from "@/lib/types";
 import { DNS_RECORD_TYPES, REGIONS } from "@/lib/types";
 
@@ -87,6 +88,8 @@ const EMPTY_FORM = {
   degraded_threshold_ms: "",
   // V4.2: on-call escalation policy ("" = none).
   escalation_policy: "",
+  // V16.2: probe agent assignment ("" = PulseGrid cloud).
+  probe_agent: "",
   // V4.3: multi-region probes & failure confirmation.
   regions: ["us-east"] as string[],
   failure_threshold: "1",
@@ -111,6 +114,8 @@ export default function DashboardPage() {
   const [windows, setWindows] = useState<MaintenanceWindow[]>([]);
   const [policies, setPolicies] = useState<EscalationPolicy[]>([]);
   const [groups, setGroups] = useState<MonitorGroup[]>([]);
+  // V16.2: probe agents offered in the assignment selector.
+  const [probeAgents, setProbeAgents] = useState<ProbeAgent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -145,6 +150,7 @@ export default function DashboardPage() {
         windowList,
         policyList,
         groupList,
+        probeAgentList,
       ] = await Promise.all([
         api.me(),
         api.listMonitors(),
@@ -153,6 +159,8 @@ export default function DashboardPage() {
         api.listMaintenanceWindows(),
         api.listEscalationPolicies(),
         api.listMonitorGroups(),
+        // Best-effort: the assignment selector is optional in the form.
+        api.listProbeAgents().catch(() => [] as ProbeAgent[]),
       ]);
       setMe(meResp);
       setMonitors(monitorList);
@@ -160,6 +168,7 @@ export default function DashboardPage() {
       setWindows(windowList);
       setPolicies(policyList);
       setGroups(groupList);
+      setProbeAgents(probeAgentList);
       setOpenIncidents(
         incidents.filter((i) => i.status !== "resolved").length
       );
@@ -367,6 +376,9 @@ export default function DashboardPage() {
           : {}),
         escalation_policy_id:
           form.escalation_policy === "" ? null : Number(form.escalation_policy),
+        // V16.2: DNS monitors always run on PulseGrid cloud.
+        probe_agent_id:
+          isDns || form.probe_agent === "" ? null : Number(form.probe_agent),
         regions: form.regions,
         failure_threshold: threshold,
         group_id: form.group === "" ? null : Number(form.group),
@@ -899,6 +911,10 @@ export default function DashboardPage() {
                       canManageDependencies={
                         me?.role === "owner" || me?.role === "admin"
                       }
+                      canManageProbeAgent={
+                        me?.role === "owner" || me?.role === "admin"
+                      }
+                      onProbeAgentChanged={() => void load()}
                     />
                   ) : null}
                 </li>
@@ -1189,6 +1205,41 @@ export default function DashboardPage() {
                   </option>
                 ))}
               </select>
+            </div>
+            {/* V16.2: probe agent assignment (http/tcp only) */}
+            <div>
+              <label className={labelCls} htmlFor="m-probe-agent">
+                Probe agent (optional)
+              </label>
+              <select
+                id="m-probe-agent"
+                value={form.probe_agent}
+                disabled={form.monitor_type === "dns"}
+                onChange={(e) =>
+                  setForm({ ...form, probe_agent: e.target.value })
+                }
+                className={`${inputCls} disabled:cursor-not-allowed disabled:opacity-50`}
+                title="Run this monitor's checks on a self-hosted probe agent instead of PulseGrid cloud. Assigned monitors go stale while their agent is offline."
+              >
+                <option value="">PulseGrid cloud</option>
+                {probeAgents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                    {a.is_active ? "" : " (disabled)"}
+                  </option>
+                ))}
+              </select>
+              {form.monitor_type === "dns" ? (
+                <p className="mt-1 text-[11px] text-zinc-600">
+                  DNS monitors always run on PulseGrid cloud — only
+                  http/tcp monitors can be assigned to a probe agent.
+                </p>
+              ) : probeAgents.length === 0 ? (
+                <p className="mt-1 text-[11px] text-zinc-600">
+                  No probe agents yet — create one under Probe Agents to
+                  run checks from your own machines.
+                </p>
+              ) : null}
             </div>
             {/* V6.2: group & tags */}
             <div className="grid gap-4 sm:grid-cols-2">

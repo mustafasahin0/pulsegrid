@@ -252,8 +252,36 @@ class ProbeAgentRead(BaseModel):
     is_active: bool
     last_seen_at: datetime | None
     is_online: bool
+    # V16.2: monitors currently assigned to this agent. Response-only
+    # (counted by the probe-agents API, not an ORM column).
+    assigned_monitors: int = 0
     created_by_user_id: int | None
     created_at: datetime
+
+
+class ProbeAgentJobRead(BaseModel):
+    """One due monitor handed to a probe agent (V16.2 polling).
+
+    Carries everything the agent needs to execute the check itself.
+    Agents are trusted org runners, so custom request headers travel
+    with the job (their values must still never be logged). Agent-
+    assigned monitors ignore ``regions_json``: the agent executes
+    each job exactly once.
+    """
+
+    monitor_id: int
+    name: str
+    monitor_type: str
+    url: str
+    method: str
+    interval_seconds: int
+    timeout_ms: int
+    expected_status: int
+    keyword: str | None
+    request_headers_json: str | None
+    request_body: str | None
+    json_path_assertion: str | None
+    degraded_threshold_ms: int | None
 
 
 class ProbeAgentCreated(ProbeAgentRead):
@@ -520,6 +548,10 @@ class MonitorCreateRequest(BaseModel):
     degraded_threshold_ms: int | None = Field(default=None, ge=1, le=300000)
     # V4.2: on-call escalation policy applied to this monitor's incidents.
     escalation_policy_id: int | None = None
+    # V16.2: assign to a self-hosted probe agent (null = PulseGrid
+    # cloud). Only http/tcp monitors may be assigned in V16 — DNS
+    # monitors always run on the cloud worker (422 otherwise).
+    probe_agent_id: int | None = None
     # V4.3: multi-region probing & failure confirmation.
     regions: list[str] = Field(default_factory=lambda: ["us-east"])
     failure_threshold: int = Field(default=1, ge=1, le=100)
@@ -551,6 +583,12 @@ class MonitorCreateRequest(BaseModel):
             raise ValueError(
                 "request_headers_json must be a JSON object of string "
                 'headers (e.g. {"X-API-Key": "secret"})'
+            )
+        # V16.2: probe agents execute only http/tcp checks in V16.
+        if self.monitor_type == "dns" and self.probe_agent_id is not None:
+            raise ValueError(
+                "DNS monitors cannot be assigned to a probe agent "
+                "(only http/tcp monitors can in V16)"
             )
         return self
 
@@ -593,6 +631,10 @@ class MonitorUpdateRequest(BaseModel):
     degraded_threshold_ms: int | None = Field(default=None, ge=1, le=300000)
     # V4.2: on-call escalation policy applied to this monitor's incidents.
     escalation_policy_id: int | None = None
+    # V16.2: probe-agent assignment. An explicit null clears the
+    # assignment (back to PulseGrid cloud); omitted leaves it unchanged.
+    # The monitors API validates the effective type/agent pair.
+    probe_agent_id: int | None = None
     # V4.3: multi-region probing & failure confirmation.
     regions: list[str] | None = None
     failure_threshold: int | None = Field(default=None, ge=1, le=100)
@@ -698,6 +740,8 @@ class MonitorRead(BaseModel):
     json_path_assertion: str | None
     degraded_threshold_ms: int | None
     escalation_policy_id: int | None
+    # V16.2: assigned probe agent (null = PulseGrid cloud executes it).
+    probe_agent_id: int | None
     # V4.3: parsed from regions_json by the ORM property.
     regions: list[str]
     failure_threshold: int
@@ -712,6 +756,9 @@ class MonitorRead(BaseModel):
     created_at: datetime
     # Response-only: stamped from the monitor's latest check result.
     ssl_expiry_days: int | None = None
+    # V16.2 response-only: name of the assigned probe agent (null on
+    # cloud monitors) — stamped by the monitors API like ssl_expiry_days.
+    probe_agent_name: str | None = None
 
 
 class CheckResultRead(BaseModel):
