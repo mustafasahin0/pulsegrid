@@ -43,6 +43,7 @@ from app.models import (
     Heartbeat,
     Incident,
     IncidentUpdate,
+    MaintenanceNotice,
     MaintenanceWindow,
     Monitor,
     MonitorDependency,
@@ -463,7 +464,10 @@ async def materialize_maintenance_occurrences(
     NULL), expands each rule to ``now + horizon_days`` and inserts only the
     ``(parent_id, starts_at)`` pairs that do not exist yet, as ordinary
     ``recurrence='none'`` rows carrying the template's org / monitor / title
-    / duration / ``created_by``. The template row itself is occurrence #1
+    / duration / ``created_by`` and its V13.2 flags (``is_public`` /
+    ``notify_subscribers`` — a private series must not leak public
+    occurrences, and an opted-in series notifies for every occurrence). The
+    template row itself is occurrence #1
     and is never re-inserted, so the existing suppression query keeps
     working unchanged. Idempotent: a second run inserts 0. Invalid rules
     (e.g. a weekly rule with no usable weekdays) expand to nothing and are
@@ -527,6 +531,8 @@ async def materialize_maintenance_occurrences(
                     recurrence="none",
                     recurrence_interval=1,
                     parent_id=template.id,
+                    is_public=template.is_public,
+                    notify_subscribers=template.notify_subscribers,
                 )
             )
             inserted += 1
@@ -539,6 +545,193 @@ def _valid_weekly_days(days: str | None) -> bool:
     from app.core.maintenance import normalize_weekdays
 
     return bool(normalize_weekdays(days))
+
+
+# --- V13.2: planned maintenance notices -------------------------------------------
+
+#: The planned notice kinds and their offset before the window start.
+MAINTENANCE_NOTICE_KINDS: tuple[tuple[str, timedelta], ...] = (
+    ("reminder_24h", timedelta(hours=24)),
+    ("starting_1h", timedelta(hours=1)),
+    ("started", timedelta(0)),
+)
+
+#: A notice whose scheduled time is further than this in the past is never
+#: planned — a "starting soon" email an hour late is noise, not a reminder.
+NOTICE_PAST_GRACE = timedelta(minutes=5)
+
+
+async def plan_maintenance_notices(
+    db, now: datetime | None = None, horizon_days: int = 7
+) -> int:
+    """Plan subscriber notices for upcoming maintenance windows (V13.2).
+
+    For every window with ``notify_subscribers`` set whose ``starts_at``
+    falls within ``now + horizon_days`` (or started very recently — see
+    below), ensure rows exist for ``reminder_24h`` (start - 24 h),
+    ``starting_1h`` (start - 1 h) and ``started`` (start). A kind whose
+    scheduled time is more than :data:`NOTICE_PAST_GRACE` in the past is
+    skipped (the window started while the worker was down, say). Idempotent
+    via the ``(window_id, kind)`` existence check (the unique constraint
+    ``uq_maintenance_notice_kind`` is the hard guard). Returns the number
+    of rows inserted; commits only when something was inserted.
+    """
+    now = _as_utc(now if now is not None else datetime.now(UTC))
+    horizon = now + timedelta(days=horizon_days)
+    grace_cutoff = now - NOTICE_PAST_GRACE
+    windows = (
+        await db.scalars(
+            select(MaintenanceWindow).where(
+                MaintenanceWindow.notify_subscribers.is_(True),
+                # Windows that started more than the grace ago can only
+                # produce past-dated kinds — nothing worth planning.
+                MaintenanceWindow.starts_at >= grace_cutoff,
+                MaintenanceWindow.starts_at <= horizon,
+            )
+        )
+    ).all()
+    inserted = 0
+    for window in windows:
+        existing = set(
+            (
+                await db.scalars(
+                    select(MaintenanceNotice.kind).where(
+                        MaintenanceNotice.window_id == window.id
+                    )
+                )
+            ).all()
+        )
+        for kind, offset in MAINTENANCE_NOTICE_KINDS:
+            scheduled_for = _as_utc(window.starts_at) - offset
+            if kind in existing or scheduled_for < grace_cutoff:
+                continue
+            db.add(
+                MaintenanceNotice(
+                    org_id=window.org_id,
+                    window_id=window.id,
+                    kind=kind,
+                    scheduled_for=scheduled_for,
+                )
+            )
+            inserted += 1
+    if inserted:
+        await db.commit()
+    return inserted
+
+
+def _maintenance_notice_body(
+    window: MaintenanceWindow, monitor_name: str | None
+) -> str:
+    """Plain-text body of a maintenance notice (V13.2).
+
+    Title, monitor scope ("All monitors" for org-wide windows) and the
+    window start/end in both UTC ISO and human-readable form.
+    """
+    start = _as_utc(window.starts_at)
+    end = _as_utc(window.ends_at)
+    scope = monitor_name or "All monitors"
+    return (
+        f"Maintenance window: {window.title}\n"
+        f"Scope: {scope}\n"
+        f"Starts: {start.isoformat()} ({start:%Y-%m-%d %H:%M} UTC)\n"
+        f"Ends: {end.isoformat()} ({end:%Y-%m-%d %H:%M} UTC)\n"
+        "\n"
+        "Checks keep running; incident alerts are suppressed while the\n"
+        "window is active.\n"
+        "\n"
+        "— PulseGrid"
+    )
+
+
+async def _deliver_maintenance_notice(
+    db, notice: MaintenanceNotice
+) -> tuple[str, str | None]:
+    """Deliver one due notice; returns ``(status, error_message)``.
+
+    Emails every active email subscriber of the notice's org (one email
+    per subscriber). ``skipped`` when there is nobody to email (or the
+    window vanished); ``failed`` when any send raised or returned False;
+    ``sent`` only when every send succeeded.
+    """
+    window = await db.get(MaintenanceWindow, notice.window_id)
+    if window is None:
+        # Deleted after planning — SQLite does not enforce the FK cascade
+        # in tests; nothing left to announce.
+        return "skipped", None
+    subscribers = (
+        await db.scalars(
+            select(StatusSubscriber).where(
+                StatusSubscriber.org_id == notice.org_id,
+                StatusSubscriber.channel == "email",
+                StatusSubscriber.is_active.is_(True),
+            )
+        )
+    ).all()
+    emails = sorted({s.endpoint for s in subscribers if s.endpoint})
+    if not emails:
+        return "skipped", None
+    monitor_name = None
+    if window.monitor_id is not None:
+        monitor = await db.get(Monitor, window.monitor_id)
+        monitor_name = monitor.name if monitor is not None else None
+    subject = f"[PulseGrid] Scheduled maintenance: {window.title}"
+    body = _maintenance_notice_body(window, monitor_name)
+    ok = True
+    error_message: str | None = None
+    for email in emails:
+        try:
+            sent = await send_email_alert([email], subject, body)
+        except Exception as exc:  # noqa: BLE001 — one bad subscriber never blocks
+            sent = False
+            error_message = error_message or str(exc)[:500]
+        if not sent and error_message is None:
+            error_message = error_message or "email delivery failed"
+        ok = ok and sent
+    return ("sent", None) if ok else ("failed", error_message)
+
+
+async def send_due_maintenance_notices(
+    db, now: datetime | None = None, limit: int = 50
+) -> int:
+    """Deliver pending maintenance notices whose time has come (V13.2).
+
+    Processes at most ``limit`` ``pending`` rows with ``scheduled_for <=
+    now`` (oldest first), stamping each ``sent`` + ``sent_at``, ``failed``
+    + ``error_message`` or ``skipped`` (no active email subscribers).
+    Never raises out of the sweep — a failure on one notice is logged and
+    stamped, the rest still go out. Returns the number of notices
+    processed.
+    """
+    now = _as_utc(now if now is not None else datetime.now(UTC))
+    due = (
+        await db.scalars(
+            select(MaintenanceNotice)
+            .where(
+                MaintenanceNotice.status == "pending",
+                MaintenanceNotice.scheduled_for <= now,
+            )
+            .order_by(MaintenanceNotice.scheduled_for, MaintenanceNotice.id)
+            .limit(limit)
+        )
+    ).all()
+    processed = 0
+    for notice in due:
+        try:
+            status_value, error_message = await _deliver_maintenance_notice(
+                db, notice
+            )
+        except Exception as exc:  # noqa: BLE001 — never fail the sweep
+            logger.warning("maintenance notice %s failed: %s", notice.id, exc)
+            status_value, error_message = "failed", str(exc)[:500]
+        notice.status = status_value
+        if status_value == "sent":
+            notice.sent_at = now
+        if error_message is not None:
+            notice.error_message = error_message
+        processed += 1
+    if processed:
+        await db.commit()
+    return processed
 
 
 async def _down_dependencies(db, monitor: Monitor) -> list[str]:
@@ -1872,6 +2065,17 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
         materialized = await materialize_maintenance_occurrences(db, now=now)
     if materialized:
         logger.info("materialized %d maintenance occurrence(s)", materialized)
+    # V13.2: plan subscriber notices for upcoming maintenance windows, then
+    # deliver any that came due — both before the check pass so a window
+    # starting this cycle has its notices out the door.
+    async with AsyncSessionLocal() as db:
+        planned = await plan_maintenance_notices(db, now=now)
+    if planned:
+        logger.info("planned %d maintenance notice(s)", planned)
+    async with AsyncSessionLocal() as db:
+        delivered = await send_due_maintenance_notices(db, now=now)
+    if delivered:
+        logger.info("processed %d maintenance notice(s)", delivered)
 
     async with AsyncSessionLocal() as db:
         monitors = (

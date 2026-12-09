@@ -599,6 +599,9 @@ class MaintenanceWindowCreateRequest(BaseModel):
     recurrence_interval: int = Field(default=1, ge=1, le=12)
     recurrence_days: str | None = None
     recurrence_until: datetime | None = None
+    # V13.2: public exposure + opt-in subscriber notices.
+    is_public: bool = True
+    notify_subscribers: bool = False
 
     @model_validator(mode="after")
     def _check_rules(self) -> "MaintenanceWindowCreateRequest":
@@ -649,6 +652,9 @@ class MaintenanceWindowPatchRequest(BaseModel):
     recurrence_interval: int | None = Field(default=None, ge=1, le=12)
     recurrence_days: str | None = None
     recurrence_until: datetime | None = None
+    # V13.2 flags — only present fields change.
+    is_public: bool | None = None
+    notify_subscribers: bool | None = None
 
     @field_validator("recurrence_days")
     @classmethod
@@ -676,6 +682,9 @@ class MaintenanceWindowRead(BaseModel):
     recurrence_until: datetime | None
     parent_id: int | None
     next_occurrence_at: datetime | None = None
+    # V13.2 flags.
+    is_public: bool
+    notify_subscribers: bool
 
 
 class MaintenanceOccurrencePreview(BaseModel):
@@ -683,6 +692,27 @@ class MaintenanceOccurrencePreview(BaseModel):
 
     starts_at: datetime
     ends_at: datetime
+
+
+#: Notice kinds the worker plans for a maintenance window (V13.2).
+MaintenanceNoticeKind = Literal["reminder_24h", "starting_1h", "started"]
+#: Delivery lifecycle of a planned notice.
+MaintenanceNoticeStatus = Literal["pending", "sent", "failed", "skipped"]
+
+
+class MaintenanceNoticeRead(BaseModel):
+    """One planned maintenance notice (:func:`GET /maintenance-windows/notices`)."""
+
+    model_config = ORM
+    id: int
+    org_id: int
+    window_id: int
+    kind: str
+    scheduled_for: datetime
+    status: str
+    sent_at: datetime | None
+    error_message: str | None
+    created_at: datetime
 
 
 # --- Dashboard stats (V3.2) -------------------------------------------------------------
@@ -855,6 +885,22 @@ class StatusPostmortem(BaseModel):
     published_at: datetime | None = None
 
 
+class StatusUpcomingMaintenance(BaseModel):
+    """One upcoming public maintenance window (V13.2).
+
+    Used both in the status page payload (``upcoming_maintenance``) and
+    by ``GET /public/status/{slug}/maintenance``.
+    """
+
+    id: int
+    title: str
+    starts_at: datetime
+    ends_at: datetime
+    # None = org-wide window covering every monitor.
+    monitor_name: str | None = None
+    is_recurring: bool = False
+
+
 class StatusPageResponse(BaseModel):
     org_name: str
     org_slug: str
@@ -869,6 +915,9 @@ class StatusPageResponse(BaseModel):
     brand_color: str | None = None
     logo_url: str | None = None
     announcement_banner: str | None = None
+    # V13.2: public, not-ended windows starting within the next 14 days
+    # (active windows included), soonest first.
+    upcoming_maintenance: list[StatusUpcomingMaintenance] = []
 
 
 class SubscribeRequest(BaseModel):

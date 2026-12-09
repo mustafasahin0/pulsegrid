@@ -17,6 +17,12 @@ V11.4 additions (public, unauthenticated):
   worst status per component
 - GET /status/{slug}/history.json — JSON mirror of the history endpoint
   (nginx maps the pretty URL onto it)
+
+V13.2 additions (public, unauthenticated):
+- ``upcoming_maintenance`` on the status page payload — public, not-ended
+  windows starting within the next 14 days (active included)
+- GET /public/status/{slug}/maintenance?days=30 — public list of is_public
+  windows intersecting [now, now+days]
 """
 import secrets
 from datetime import UTC, date, datetime, timedelta
@@ -32,6 +38,7 @@ from app.models import (
     CheckResult,
     Incident,
     IncidentUpdate,
+    MaintenanceWindow,
     Monitor,
     Organization,
     Postmortem,
@@ -51,6 +58,7 @@ from app.schemas import (
     StatusMonitor,
     StatusPageResponse,
     StatusPostmortem,
+    StatusUpcomingMaintenance,
     SubscribeRequest,
     SubscribeResponse,
     UnsubscribeResponse,
@@ -137,6 +145,52 @@ async def _daily_buckets(
             )
         out[monitor_id] = buckets
     return out
+
+
+# --- V13.2: upcoming public maintenance --------------------------------------------
+
+#: Status-page payload horizon for ``upcoming_maintenance``, in days.
+UPCOMING_MAINTENANCE_DAYS = 14
+#: Default/max horizon for ``GET /public/status/{slug}/maintenance``, in days.
+MAINTENANCE_LIST_DAYS_DEFAULT = 30
+MAINTENANCE_LIST_DAYS_MAX = 90
+
+
+async def _upcoming_maintenance(
+    db: AsyncSession, org_id: int, horizon: datetime
+) -> list[StatusUpcomingMaintenance]:
+    """Public windows intersecting [now, horizon], soonest first (V13.2).
+
+    ``is_public`` and not ended (``ends_at >= now`` — active windows are
+    included); ``monitor_name`` is null for org-wide windows;
+    ``is_recurring`` marks rows that are part of a recurring series (the
+    template row itself or a materialized occurrence of one).
+    """
+    now = datetime.now(UTC)
+    rows = (
+        await db.execute(
+            select(MaintenanceWindow, Monitor.name)
+            .outerjoin(Monitor, Monitor.id == MaintenanceWindow.monitor_id)
+            .where(
+                MaintenanceWindow.org_id == org_id,
+                MaintenanceWindow.is_public.is_(True),
+                MaintenanceWindow.starts_at <= horizon,
+                MaintenanceWindow.ends_at >= now,
+            )
+            .order_by(MaintenanceWindow.starts_at)
+        )
+    ).unique().all()
+    return [
+        StatusUpcomingMaintenance(
+            id=window.id,
+            title=window.title,
+            starts_at=window.starts_at,
+            ends_at=window.ends_at,
+            monitor_name=monitor_name,
+            is_recurring=window.recurrence != "none" or window.parent_id is not None,
+        )
+        for window, monitor_name in rows
+    ]
 
 
 # --- Public status page ----------------------------------------------------------
@@ -307,6 +361,9 @@ async def public_status_page(
         brand_color=org.brand_color,
         logo_url=org.logo_url,
         announcement_banner=org.announcement_banner,
+        upcoming_maintenance=await _upcoming_maintenance(
+            db, org.id, datetime.now(UTC) + timedelta(days=UPCOMING_MAINTENANCE_DAYS)
+        ),
     )
 
 
@@ -801,6 +858,26 @@ async def public_status_calendar(
         generated_at=datetime.now(UTC),
         components=components,
     )
+
+
+@public_router.get("/{slug}/maintenance", response_model=list[StatusUpcomingMaintenance])
+async def public_status_maintenance(
+    slug: str,
+    days: int = Query(
+        default=MAINTENANCE_LIST_DAYS_DEFAULT,
+        ge=1,
+        le=MAINTENANCE_LIST_DAYS_MAX,
+        description="Look-ahead window in days (1-90)",
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> list[StatusUpcomingMaintenance]:
+    """Public maintenance windows intersecting [now, now+days] (V13.2).
+
+    Includes windows active right now. Org derived from the slug; other
+    orgs' windows never appear.
+    """
+    org = await _get_org(db, slug)
+    return await _upcoming_maintenance(db, org.id, datetime.now(UTC) + timedelta(days=days))
 
 
 @router.get("/{slug}/history.json", include_in_schema=False)

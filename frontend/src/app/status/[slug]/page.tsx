@@ -7,6 +7,7 @@ import {
   Activity,
   AlertTriangle,
   Bell,
+  CalendarClock,
   Check,
   History,
   Loader2,
@@ -244,6 +245,41 @@ export default function StatusPage() {
                 </div>
               </div>
             )}
+
+            {/* Scheduled maintenance (V13.2) — hidden when empty */}
+            {(data.upcoming_maintenance ?? []).length > 0 ? (
+              <section>
+                <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                  <CalendarClock className="h-4 w-4" style={{ color: brand }} />
+                  Scheduled maintenance
+                </h2>
+                <div className="space-y-2">
+                  {data.upcoming_maintenance.map((mw) => {
+                    const active = new Date(mw.starts_at).getTime() <= Date.now();
+                    return (
+                      <div
+                        key={mw.id}
+                        className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-sm font-medium text-zinc-100">
+                            {mw.title}
+                          </p>
+                          <span className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-400">
+                            {active ? "In progress" : "Scheduled"}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-zinc-500">
+                          {fmtDateTime(mw.starts_at)} → {fmtDateTime(mw.ends_at)} ·{" "}
+                          {mw.monitor_name ?? "All monitors"}
+                          {mw.is_recurring ? " · recurring" : ""}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
 
             {/* Monitors with 90-day uptime strips */}
             <section>

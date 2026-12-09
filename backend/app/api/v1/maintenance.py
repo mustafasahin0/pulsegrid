@@ -12,11 +12,15 @@ occurrences are materialized as ordinary rows pointing at the template via
 ``include_occurrences=true`` to see them), PATCH/DELETE operate on the
 series, and ``GET /{id}/occurrences`` previews the rule without touching
 the database.
+
+V13.2 adds two window flags (``is_public`` — shown on the org's status
+page, ``notify_subscribers`` — the worker plans email notices) and the
+``GET /notices`` endpoint listing the planned maintenance notices.
 """
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org, get_current_user
@@ -29,15 +33,16 @@ from app.core.maintenance import (
     next_occurrence_at,
     normalize_days_csv,
 )
-from app.models import MaintenanceWindow, Monitor, Organization, User
+from app.models import MaintenanceNotice, MaintenanceWindow, Monitor, Organization, User
 from app.schemas import (
     MAX_MAINTENANCE_DURATION,
+    MaintenanceNoticeRead,
     MaintenanceOccurrencePreview,
     MaintenanceWindowCreateRequest,
     MaintenanceWindowPatchRequest,
     MaintenanceWindowRead,
 )
-from app.worker import materialize_maintenance_occurrences
+from app.worker import materialize_maintenance_occurrences, plan_maintenance_notices
 
 router = APIRouter(prefix="/maintenance-windows", tags=["maintenance"])
 
@@ -96,6 +101,34 @@ async def list_maintenance_windows(
     return [_window_read(window, now) for window in rows]
 
 
+@router.get("/notices", response_model=list[MaintenanceNoticeRead])
+async def list_maintenance_notices(
+    org: Organization = Depends(get_current_org),
+    window_id: int | None = Query(default=None, description="Filter by window"),
+    notice_status: str | None = Query(
+        default=None,
+        alias="status",
+        description="Filter by delivery status (pending|sent|failed|skipped)",
+    ),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+) -> list[MaintenanceNoticeRead]:
+    """Planned maintenance notices for the org, newest first (V13.2)."""
+    stmt = select(MaintenanceNotice).where(MaintenanceNotice.org_id == org.id)
+    if window_id is not None:
+        stmt = stmt.where(MaintenanceNotice.window_id == window_id)
+    if notice_status is not None:
+        stmt = stmt.where(MaintenanceNotice.status == notice_status)
+    rows = (
+        await db.scalars(
+            stmt.order_by(
+                MaintenanceNotice.scheduled_for.desc(), MaintenanceNotice.id.desc()
+            ).limit(limit)
+        )
+    ).all()
+    return list(rows)
+
+
 @router.post(
     "",
     response_model=MaintenanceWindowRead,
@@ -125,6 +158,8 @@ async def create_maintenance_window(
         recurrence_interval=body.recurrence_interval,
         recurrence_days=body.recurrence_days,
         recurrence_until=body.recurrence_until,
+        is_public=body.is_public,
+        notify_subscribers=body.notify_subscribers,
     )
     db.add(window)
     await db.flush()  # assign PK so the audit row can reference it
@@ -143,8 +178,10 @@ async def create_maintenance_window(
         ip_address=ip_addr,
     )
     # Materialize the next 90 days of occurrences right away so the series
-    # suppresses alerts without waiting for the next worker cycle.
+    # suppresses alerts without waiting for the next worker cycle. Plan the
+    # subscriber notices for the same horizon immediately (V13.2).
     await materialize_maintenance_occurrences(db)
+    await plan_maintenance_notices(db)
     await db.commit()
     await db.refresh(window)
     return _window_read(window, datetime.now(UTC))
@@ -241,7 +278,25 @@ async def patch_maintenance_window(
     if schedule_changed:
         # Drop the not-yet-started occurrences of the old rule; the worker
         # (and this request) re-materialize them from the new one. Occurrences
-        # that already started stay as historical rows.
+        # that already started stay as historical rows. Their planned notices
+        # go too — SQLite has no FK cascade to do it for us. The template's
+        # own notices are scheduled against the old start, so they go as
+        # well; the planner below recreates them from the new schedule (the
+        # ``(window_id, kind)`` existence check would otherwise keep the
+        # stale rows forever).
+        await db.execute(
+            delete(MaintenanceNotice).where(
+                or_(
+                    MaintenanceNotice.window_id == window.id,
+                    MaintenanceNotice.window_id.in_(
+                        select(MaintenanceWindow.id).where(
+                            MaintenanceWindow.parent_id == window.id,
+                            MaintenanceWindow.starts_at > datetime.now(UTC),
+                        )
+                    ),
+                )
+            )
+        )
         await db.execute(
             delete(MaintenanceWindow)
             .where(
@@ -268,6 +323,8 @@ async def patch_maintenance_window(
     )
     if schedule_changed:
         await materialize_maintenance_occurrences(db)
+        # Re-plan the subscriber notices against the new schedule (V13.2).
+        await plan_maintenance_notices(db)
     await db.commit()
     await db.refresh(window)
     return _window_read(window, datetime.now(UTC))
@@ -324,8 +381,21 @@ async def delete_maintenance_window(
     db: AsyncSession = Depends(get_db),
 ) -> None:
     window = await _get_org_window(db, org, window_id)
-    # Delete the whole series: materialized occurrences first (SQLite does
-    # not enforce the FK CASCADE unless the pragma is enabled).
+    # Delete the whole series: planned notices and materialized occurrences
+    # first (SQLite does not enforce the FK CASCADE unless the pragma is
+    # enabled, and the model relationship carries no ORM cascade).
+    await db.execute(
+        delete(MaintenanceNotice).where(
+            or_(
+                MaintenanceNotice.window_id == window.id,
+                MaintenanceNotice.window_id.in_(
+                    select(MaintenanceWindow.id).where(
+                        MaintenanceWindow.parent_id == window.id
+                    )
+                ),
+            )
+        )
+    )
     await db.execute(
         delete(MaintenanceWindow).where(MaintenanceWindow.parent_id == window.id)
     )
