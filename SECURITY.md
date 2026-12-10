@@ -92,7 +92,9 @@ to remain anonymous.
 
 ## Known limitations / hardening notes
 
-- CORS defaults to `allow_origins=["*"]` — tighten it per deployment.
+- CORS origins come from the `CORS_ORIGINS` env var (comma-separated) and
+  default to `http://localhost:3000`; tighten them per deployment. A
+  wildcard origin combined with credentials is rejected outside development.
 - Rate limiting is per-IP only; there is no per-account lockout.
 - API keys have no per-key scopes or expiry yet (org-wide write access).
 - The WebSocket stream authenticates via an access JWT passed as a
