@@ -156,6 +156,77 @@ def _https_target(url: str) -> tuple[str, int] | None:
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECTS = 10
 
+# Issue #77: hard cap on the response body a single HTTP check or workflow
+# step will buffer into memory. Keyword / JSON-path / assert_contains
+# evaluation only needs a bounded prefix of the body; without a cap, a
+# tenant pointing a monitor or workflow step at an oversized or
+# slow-trickling endpoint can OOM the shared worker process (stalling
+# checks and alerting for every org) or exhaust its concurrency slots.
+# The cap is inclusive: a body of exactly MAX_HTTP_BODY_BYTES is read whole.
+MAX_HTTP_BODY_BYTES = 1 << 20  # 1 MiB
+_BODY_READ_CHUNK_BYTES = 1 << 16  # 64 KiB — decoded chunks fed to the buffer
+
+
+class BodyTooLargeError(Exception):
+    """Response body exceeded the hard byte cap; the excess was discarded."""
+
+
+class BodyReadTimeoutError(Exception):
+    """Response body did not finish reading within the overall deadline."""
+
+
+async def _read_bounded_body(
+    resp: httpx.Response, *, max_bytes: int, deadline_s: float
+) -> str:
+    """Stream-read *resp* under a hard byte cap and an overall deadline.
+
+    Returns the body decoded as text (same charset priority as
+    ``Response.text`` for the bytes retained). Bytes past *max_bytes* are
+    never buffered: raising :class:`BodyTooLargeError` once the cap is
+    exceeded, and :class:`BodyReadTimeoutError` when the read does not
+    complete within *deadline_s* seconds *overall* — httpx's own timeout
+    is per-operation and cannot stop a slow trickle. *resp* is always
+    closed, releasing the connection back to the pool.
+    """
+    buf = bytearray()
+    over_cap = False
+    timed_out = False
+
+    async def _accumulate() -> None:
+        nonlocal over_cap
+        async for chunk in resp.aiter_bytes(chunk_size=_BODY_READ_CHUNK_BYTES):
+            if len(buf) + len(chunk) > max_bytes:
+                over_cap = True
+                return
+            buf.extend(chunk)
+
+    try:
+        await asyncio.wait_for(_accumulate(), deadline_s)
+    except TimeoutError:
+        timed_out = True
+    finally:
+        try:
+            await resp.aclose()
+        except Exception:  # noqa: BLE001 — closing is best-effort cleanup
+            pass
+    if timed_out:
+        raise BodyReadTimeoutError(
+            f"response body read exceeded the {deadline_s:g}s deadline"
+        )
+    if over_cap:
+        raise BodyTooLargeError(f"response body exceeded the {max_bytes}-byte cap")
+    data = bytes(buf)
+    if not data:
+        return ""
+    try:
+        encoding = resp.encoding or "utf-8"
+    except Exception:  # noqa: BLE001 — any charset weirdness falls back to utf-8
+        encoding = "utf-8"
+    try:
+        return data.decode(encoding, errors="replace")
+    except LookupError:
+        return data.decode("utf-8", errors="replace")
+
 
 async def _ssrf_guarded_request(
     client: httpx.AsyncClient,
@@ -173,16 +244,21 @@ async def _ssrf_guarded_request(
     the original Host/SNI preserved; a redirect to a non-public target
     raises :class:`SSRFBlocked` instead of being followed. With the
     opt-in on, this is exactly the legacy single-request behaviour.
+
+    Issue #77: the response is returned *streaming* — the body is not
+    buffered here. Callers must consume it through :func:`_read_bounded_body`
+    (hard byte cap + overall deadline), which also closes the response;
+    redirect-hop bodies in the pinned loop are closed without being read.
     """
     if settings.ssrf_allow_private_targets:
-        return await client.request(
+        request = client.build_request(
             method,
             url,
             timeout=timeout,
-            follow_redirects=True,
             headers=headers,
             content=content,
         )
+        return await client.send(request, stream=True, follow_redirects=True)
     current_url = url
     current_method = method
     current_content = content
@@ -193,15 +269,15 @@ async def _ssrf_guarded_request(
         req_headers = dict(current_headers)
         if host_header is not None:
             req_headers["Host"] = host_header
-        resp = await client.request(
+        request = client.build_request(
             current_method,
             pinned_url,
             timeout=timeout,
-            follow_redirects=False,
             headers=req_headers or None,
             content=current_content,
             extensions={"sni_hostname": sni} if sni else None,
         )
+        resp = await client.send(request, stream=True, follow_redirects=False)
         location = resp.headers.get("location")
         if (
             resp.status_code not in _REDIRECT_STATUSES
@@ -209,9 +285,14 @@ async def _ssrf_guarded_request(
             or hop == _MAX_REDIRECTS
         ):
             return resp
+        # Issue #77: redirect bodies are never needed — close the hop
+        # instead of buffering it, then pin and follow the next URL.
+        hop_status = resp.status_code
+        await resp.aclose()
+        resp = None
         upper = current_method.upper()
-        if (resp.status_code == 303 and upper != "HEAD") or (
-            resp.status_code in (301, 302) and upper == "POST"
+        if (hop_status == 303 and upper != "HEAD") or (
+            hop_status in (301, 302) and upper == "POST"
         ):
             current_method = "GET"
             current_content = None
@@ -577,6 +658,7 @@ async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResul
             "monitor %s: request headers %s", monitor.id, _redact_headers(headers)
         )
     ssrf_blocked = False
+    resp: httpx.Response | None = None
     try:
         resp = await _ssrf_guarded_request(
             client,
@@ -586,18 +668,23 @@ async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResul
             headers=headers or None,
             content=monitor.request_body,
         )
+        # Issue #77: bounded read — hard byte cap + overall deadline. The
+        # helper closes the response; the finally below is a safety net.
+        body_text = await _read_bounded_body(
+            resp, max_bytes=MAX_HTTP_BODY_BYTES, deadline_s=timeout
+        )
         latency_ms = int((time.perf_counter() - started) * 1000)
         status_ok = resp.status_code == monitor.expected_status
         error: str | None = None
         assertion_error: str | None = None
         if not status_ok:
             error = f"Expected status {monitor.expected_status}, got {resp.status_code}"
-        elif monitor.keyword and monitor.keyword not in resp.text:
+        elif monitor.keyword and monitor.keyword not in body_text:
             status_ok = False
             error = f"Keyword '{monitor.keyword}' not found in response body"
         elif monitor.json_path_assertion:
             assertion_error = evaluate_json_assertion(
-                resp.text, monitor.json_path_assertion
+                body_text, monitor.json_path_assertion
             )
             if assertion_error:
                 status_ok = False
@@ -631,6 +718,19 @@ async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResul
             error_message=f"SSRFBlocked: {exc}",
             checked_at=datetime.now(UTC),
         )
+    except (BodyTooLargeError, BodyReadTimeoutError) as exc:
+        # Issue #77: the bounded read tripped. The helper already closed the
+        # response; keep the real HTTP status (the headers arrived before the
+        # body) with a clear error, so the failure is diagnosable.
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        result = CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=resp.status_code if resp is not None else None,
+            error_message=f"{type(exc).__name__}: {exc}",
+            checked_at=datetime.now(UTC),
+        )
     except Exception as exc:  # noqa: BLE001 — worker must survive any target error
         latency_ms = int((time.perf_counter() - started) * 1000)
         result = CheckResult(
@@ -641,6 +741,15 @@ async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResul
             error_message=f"{type(exc).__name__}: {exc}",
             checked_at=datetime.now(UTC),
         )
+    finally:
+        # Issue #77: close-safety net. The bounded reader closes what it
+        # read, but a response that escaped reading (e.g. an exception
+        # between send and read) must not hold its connection open.
+        if resp is not None and not resp.is_closed:
+            try:
+                await resp.aclose()
+            except Exception:  # noqa: BLE001 — closing is best-effort cleanup
+                pass
 
     # TLS certificate expiry probe (https only): best-effort and independent
     # of the request outcome; offloaded to a thread so the handshake never
@@ -3289,6 +3398,8 @@ async def _run_workflow_step(
 
     method = str(step.get("method") or "GET").upper()
     expected_status = int(step.get("expected_status") or 200)
+    resp: httpx.Response | None = None
+    body_text = ""
     try:
         resp = await _ssrf_guarded_request(
             client,
@@ -3298,24 +3409,40 @@ async def _run_workflow_step(
             headers=headers or None,
             content=body,
         )
+        # Issue #77: record the status line before the bounded body read —
+        # a capped or deadline-tripped body still carries its status for
+        # diagnosis. The step timeout doubles as the overall read deadline
+        # (httpx's per-operation timeout cannot stop a slow-trickle body).
+        result["status_code"] = resp.status_code
+        body_text = await _read_bounded_body(
+            resp, max_bytes=MAX_HTTP_BODY_BYTES, deadline_s=WORKFLOW_STEP_TIMEOUT_S
+        )
     except SSRFBlocked as exc:
         return _fail(f"SSRFBlocked: {exc}")
     except Exception as exc:  # noqa: BLE001 — a workflow run must survive any target error
+        # BodyTooLargeError / BodyReadTimeoutError land here too, with their
+        # exception name in the step error — a clear, bounded-read failure.
         return _fail(f"{type(exc).__name__}: {exc}")
-    result["status_code"] = resp.status_code
+    finally:
+        # Issue #77: close-safety net (the bounded reader closes what it read).
+        if resp is not None and not resp.is_closed:
+            try:
+                await resp.aclose()
+            except Exception:  # noqa: BLE001 — closing is best-effort cleanup
+                pass
     result["duration_ms"] = int((time.perf_counter() - started) * 1000)
 
     if resp.status_code != expected_status:
         return _fail(f"Expected status {expected_status}, got {resp.status_code}")
     assert_contains = step.get("assert_contains")
-    if assert_contains and str(assert_contains) not in resp.text:
+    if assert_contains and str(assert_contains) not in body_text:
         return _fail(f"Expected body to contain '{assert_contains}'")
     extract_var = step.get("extract_var")
     extract_path = step.get("extract_path")
     if extract_var and extract_path:
         try:
             variables[str(extract_var)] = extract_json_path(
-                resp.text, str(extract_path)
+                body_text, str(extract_path)
             )
         except ValueError as exc:
             return _fail(f"Extract failed: {exc}")
