@@ -19,6 +19,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
+import { safeHttpUrl } from "@/lib/safe-url";
 import type {
   DependencyStatus,
   DependencySummary,
@@ -363,9 +364,10 @@ export default function DependenciesPage() {
                             “{dep.last_note}”
                           </span>
                         ) : null}
-                        {dep.status_url ? (
+                        {safeHttpUrl(dep.status_url) ? (
+                          // Defensive: absolute http(s) URLs only (#81).
                           <a
-                            href={dep.status_url}
+                            href={safeHttpUrl(dep.status_url)}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 text-emerald-400 transition hover:text-emerald-300"
