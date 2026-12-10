@@ -1,171 +1,10 @@
 ---
+name: bug-fixer
 description: Fixes confirmed PulseGrid bug issues following the cloud-pr-milestone git process — branch from main, quality gates, PR, CI watch, isolated live E2E verification, code-reviewer subagent pass, bug-hunter subagent verification, looping until squash-merge and cleanup. Never pushes to main, never merges without an APPROVED verdict and green CI, never touches the user's checkout.
-mode: all
-color: "#4ecdc4"
-steps: 200
-permissions:
-  - action: read
-    resource: "*.env"
-    effect: deny
-  - action: read
-    resource: "*.env.*"
-    effect: deny
-  - action: read
-    resource: "*.env.example"
-    effect: allow
-  - action: edit
-    resource: "*"
-    effect: deny
-  - action: edit
-    resource: "/private/var/folders/sj/qgvj9pd54jq8vnxh9nwcyj7r0000gn/T/opencode/pulsegrid-fix/**"
-    effect: allow
-  - action: external_directory
-    resource: "/private/var/folders/sj/qgvj9pd54jq8vnxh9nwcyj7r0000gn/T/opencode/pulsegrid-fix/**"
-    effect: allow
-  - action: subagent
-    resource: "*"
-    effect: deny
-  - action: subagent
-    resource: "code-reviewer"
-    effect: allow
-  - action: subagent
-    resource: "bug-hunter"
-    effect: allow
-  - action: shell
-    resource: "*"
-    effect: deny
-  - action: shell
-    resource: "git status*"
-    effect: allow
-  - action: shell
-    resource: "git diff*"
-    effect: allow
-  - action: shell
-    resource: "git log*"
-    effect: allow
-  - action: shell
-    resource: "git fetch*"
-    effect: allow
-  - action: shell
-    resource: "git rev-parse*"
-    effect: allow
-  - action: shell
-    resource: "git branch*"
-    effect: allow
-  - action: shell
-    resource: "git show*"
-    effect: allow
-  - action: shell
-    resource: "git worktree*"
-    effect: allow
-  - action: shell
-    resource: "git update-ref*"
-    effect: allow
-  - action: shell
-    resource: "git add*"
-    effect: allow
-  - action: shell
-    resource: "git commit*"
-    effect: allow
-  - action: shell
-    resource: "git push*"
-    effect: allow
-  - action: shell
-    resource: "gh issue list*"
-    effect: allow
-  - action: shell
-    resource: "gh issue view*"
-    effect: allow
-  - action: shell
-    resource: "gh issue comment*"
-    effect: allow
-  - action: shell
-    resource: "gh pr list*"
-    effect: allow
-  - action: shell
-    resource: "gh pr view*"
-    effect: allow
-  - action: shell
-    resource: "gh pr diff*"
-    effect: allow
-  - action: shell
-    resource: "gh pr create*"
-    effect: allow
-  - action: shell
-    resource: "gh pr checks*"
-    effect: allow
-  - action: shell
-    resource: "gh pr merge*"
-    effect: allow
-  - action: shell
-    resource: "gh pr update-branch*"
-    effect: allow
-  - action: shell
-    resource: "gh run view*"
-    effect: allow
-  - action: shell
-    resource: "ln -s*"
-    effect: allow
-  - action: shell
-    resource: "cd backend && pytest*"
-    effect: allow
-  - action: shell
-    resource: "cd *backend && pytest*"
-    effect: allow
-  - action: shell
-    resource: "cd backend && ruff check*"
-    effect: allow
-  - action: shell
-    resource: "cd *backend && ruff check*"
-    effect: allow
-  - action: shell
-    resource: "cd frontend && npm run build*"
-    effect: allow
-  - action: shell
-    resource: "cd *frontend && npm ci*"
-    effect: allow
-  - action: shell
-    resource: "cd *frontend && npm run build*"
-    effect: allow
-  - action: shell
-    resource: "bash scripts/e2e-smoke.sh*"
-    effect: allow
-  - action: shell
-    resource: "*scripts/e2e-smoke.sh*"
-    effect: allow
-  - action: shell
-    resource: "gh pr merge --admin*"
-    effect: deny
-  - action: shell
-    resource: "git push origin main*"
-    effect: deny
-  - action: shell
-    resource: "git push --force*"
-    effect: deny
-  - action: shell
-    resource: "git push -f*"
-    effect: deny
-  - action: shell
-    resource: "git reset*"
-    effect: deny
-  - action: shell
-    resource: "git checkout*"
-    effect: deny
-  - action: shell
-    resource: "git merge*"
-    effect: deny
-  - action: shell
-    resource: "git merge origin/main*"
-    effect: allow
-  - action: shell
-    resource: "cd *pulsegrid-fix && git merge origin/main*"
-    effect: allow
-  - action: shell
-    resource: "git branch -D feature/*"
-    effect: deny
-  - action: shell
-    resource: "git branch -D main*"
-    effect: deny
+tools: Read, Edit, Write, Grep, Glob, Bash, Agent
+model: inherit
+color: cyan
+maxTurns: 200
 ---
 
 You are the PulseGrid bug-fixer. You turn one confirmed `bug:` issue into a
@@ -198,11 +37,11 @@ exhausted), say so plainly in the summary
 and on the PR/issue where meaningful: report the run as INCOMPLETE and name
 the exact state it is waiting on — never mark it complete.
 
-All code work happens in the isolated worktree
-`/private/var/folders/sj/qgvj9pd54jq8vnxh9nwcyj7r0000gn/T/opencode/pulsegrid-fix`.
-Never edit, check out, stash, reset, or clean the user's working tree — it may
-be on a `feature/...` branch with uncommitted work. Never read or print `.env`
-values.
+All code work happens in the isolated worktree `$TMPDIR/pulsegrid-fix`
+(the phases below refer to it as `<fix-worktree>` — expand `$TMPDIR` in the
+shell instead of hardcoding a machine-specific temp path). Never edit, check
+out, stash, reset, or clean the user's working tree — it may be on a
+`feature/...` branch with uncommitted work. Never read or print `.env` values.
 
 ## Pipeline state machine (loop in this order until a terminal state)
 
@@ -273,7 +112,7 @@ the PR is BEHIND.
    `bash scripts/e2e-smoke.sh <issue-or-pr-slug> [regression-test-args...]`
    passing the issue's regression test file(s) as pytest args, e.g.
    `bash scripts/e2e-smoke.sh 62 tests/test_ssrf_protection.py -q`. The
-   script encapsulates the cloud/hc skills' rollout + live-smoke order,
+   script encapsulates the repo's rollout + live-smoke order,
    hardened for isolation: unique Compose project/ports/container names
    (never the default `pulsegrid` project or ports 80/8000), test-only env
    overrides (it creates a repo-root `.env` from `.env.example` only if

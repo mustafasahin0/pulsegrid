@@ -7,17 +7,17 @@ enforces no permissions by itself (that is each harness's job, see
 *Permissions* below); it is the portable prompt text plus the runtime
 bindings your harness must supply.
 
-The canonical definitions remain [`.opencode/agents/`](../../.opencode/agents/)
-(`bug-fixer.md`, `bug-hunter.md`, `code-reviewer.md`), which OpenCode's
-scheduled automations load. Use **one definition source per run** — do not
-load both the OpenCode file and its bundle copy as competing agents in the
-same session.
+The canonical definitions are the Claude Code subagent registrations in
+[`.claude/agents/`](../../.claude/agents/) (`bug-fixer.md`,
+`bug-hunter.md`, `code-reviewer.md`). Use **one definition source per run** —
+do not load both a `.claude/agents` registration and its bundle copy as
+competing agents in the same session.
 
 | Bundle file | Role | Canonical source |
 |---|---|---|
-| `bug-fixer.md` | Fixes one `bug:` issue per cycle: reproduce → fix + tests → gates → PR/CI → isolated live E2E → code-review → hunter verification → merge, looping to a terminal state | `.opencode/agents/bug-fixer.md` |
-| `bug-hunter.md` | Scans `main` for confirmed bugs (files deduplicated issues) and independently verifies fix PRs (`VERDICT:` is the merge gate) | `.opencode/agents/bug-hunter.md` |
-| `code-reviewer.md` | Comment-only PR review (`CODE-REVIEW:` marker, advisory pre-check) | `.opencode/agents/code-reviewer.md` |
+| `bug-fixer.md` | Fixes one `bug:` issue per cycle: reproduce → fix + tests → gates → PR/CI → isolated live E2E → code-review → hunter verification → merge, looping to a terminal state | `.claude/agents/bug-fixer.md` |
+| `bug-hunter.md` | Scans `main` for confirmed bugs (files deduplicated issues) and independently verifies fix PRs (`VERDICT:` is the merge gate) | `.claude/agents/bug-hunter.md` |
+| `code-reviewer.md` | Comment-only PR review (`CODE-REVIEW:` marker, advisory pre-check) | `.claude/agents/code-reviewer.md` |
 
 ## How to use
 
@@ -40,14 +40,14 @@ same session.
 
 ## Bindings (resolve per harness)
 
-| Binding | Meaning | OpenCode (canonical) | Claude Code | Codex / generic |
-|---|---|---|---|---|
-| `{{FIX_WORKTREE}}` | Absolute isolated worktree where the fixer edits code | `/private/var/folders/sj/qgvj9pd54jq8vnxh9nwcyj7r0000gn/T/opencode/pulsegrid-fix` (current machine binding) | Same absolute path, or your own temp equivalent (e.g. `mktemp -d` + `/pulsegrid-fix`); record the resolved path in the `fixer-claimed` comment | Same |
-| Detached worktrees (`<tmpdir>/pulsegrid-main-scan`, `…-verify`, `…-review-<N>`) | Hunter/reviewer read-only worktrees of `main`/PR heads | Harness temp dir (`${TMPDIR:-/tmp}`-style examples already in the prompts) | Same | Same |
-| Launch a subagent and wait | Run `code-reviewer` / `bug-hunter`, wait for report, then verify the GitHub marker yourself | Subagent tool (allowlisted in frontmatter) | `@agent` / Task `subagent_type` if you register the agents locally; otherwise a separate `claude -p` session loaded with that bundle file | Spawned subagent if supported; otherwise a separate session loaded with that bundle file |
-| Marker posting fallback | If a subagent returns verdict text but cannot post the GitHub comment, the parent posts it **verbatim, exactly once**, then re-verifies from GitHub (already written into the prompts) | Same in all harnesses | Same | Same |
-| Permissions / guardrails | Who may edit/run what (see guardrails below) | `permissions:` frontmatter in `.opencode/agents/*.md` | Your local `.claude/agents` frontmatter `tools:` plus `.claude/settings` permission rules if you wrap the bundle; unwrapped `-p` sessions honor guardrails by instruction only | Your harness permission config if available; otherwise honor by instruction — the bundle itself enforces nothing |
-| Step/turn caps | Runaway-loop backstop (canonical: fixer 200, hunter 250, reviewer 250 steps) | `steps:` frontmatter | Equivalent max-turns/session limit if your version supports it | Equivalent step/session limit if supported; otherwise rely on the in-prompt loop bounds |
+| Binding | Meaning | Claude Code (canonical) | Codex / generic |
+|---|---|---|---|
+| `{{FIX_WORKTREE}}` | Absolute isolated worktree where the fixer edits code | `$TMPDIR/pulsegrid-fix` — the binding baked into `.claude/agents/bug-fixer.md` (expand `$TMPDIR` in the shell) | Your own temp equivalent (e.g. `mktemp -d` + `/pulsegrid-fix`); record the resolved path in the `fixer-claimed` comment |
+| Detached worktrees (`<tmpdir>/pulsegrid-main-scan`, `…-verify`, `…-review-<N>`) | Hunter/reviewer read-only worktrees of `main`/PR heads | Harness temp dir (`${TMPDIR:-/tmp}`-style examples already in the prompts) | Same |
+| Launch a subagent and wait | Run `code-reviewer` / `bug-hunter`, wait for report, then verify the GitHub marker yourself | The `Agent` tool with `subagent_type` — `bug-fixer`'s `tools:` list includes `Agent`, so it spawns the two as nested subagents and waits for their reports (its prompt limits it to those two; frontmatter cannot restrict agent types) | Spawned subagent if supported; otherwise a separate session loaded with that bundle file |
+| Marker posting fallback | If a subagent returns verdict text but cannot post the GitHub comment, the parent posts it **verbatim, exactly once**, then re-verifies from GitHub (already written into the prompts) | Same in all harnesses | Same |
+| Permissions / guardrails | Who may edit/run what (see guardrails below) | `tools:` frontmatter in `.claude/agents/*.md` (tool-level only) plus the `Read(.env)` deny rule in `.claude/settings.json`; per-command shell restrictions are enforced by the prompts, not the harness. Unwrapped `-p` sessions honor guardrails by instruction only | Your harness permission config if available; otherwise honor by instruction — the bundle itself enforces nothing |
+| Step/turn caps | Runaway-loop backstop (canonical: fixer 200, hunter 250, reviewer 250 turns) | `maxTurns:` frontmatter in `.claude/agents/*.md` | Equivalent step/session limit if supported; otherwise rely on the in-prompt loop bounds |
 
 ## Guardrails that must hold in every harness
 
@@ -73,7 +73,7 @@ permission config wherever one exists:
 ## Sync rule
 
 The process bodies in this bundle are derived from the canonical
-`.opencode/agents/*.md` bodies and are **identical except** for the header
+`.claude/agents/*.md` bodies and are **identical except** for the header
 on each bundle file and the `{{FIX_WORKTREE}}` substitution. When a
 canonical body changes, update the matching bundle body in the same PR
 (only binding substitutions may differ). Harness-specific needs belong in

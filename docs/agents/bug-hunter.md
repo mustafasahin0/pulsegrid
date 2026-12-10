@@ -1,7 +1,7 @@
 # PulseGrid bug-hunter - neutral prompt bundle
 
-> Harness-neutral copy of `.opencode/agents/bug-hunter.md` (the canonical
-> OpenCode definition). Before running, resolve the bindings in
+> Harness-neutral copy of `.claude/agents/bug-hunter.md` (the canonical
+> Claude Code definition). Before running, resolve the bindings in
 > [README.md](README.md) for your harness (detached scan/verify
 > worktree paths use your harness temp directory). The process body is
 > identical to the canonical body.

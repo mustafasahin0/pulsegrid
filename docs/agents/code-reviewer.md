@@ -1,7 +1,7 @@
 # PulseGrid code-reviewer - neutral prompt bundle
 
-> Harness-neutral copy of `.opencode/agents/code-reviewer.md` (the
-> canonical OpenCode definition). Before running, resolve the bindings
+> Harness-neutral copy of `.claude/agents/code-reviewer.md` (the
+> canonical Claude Code definition). Before running, resolve the bindings
 > in [README.md](README.md) for your harness (detached review worktree
 > paths use your harness temp directory). The process body is
 > identical to the canonical body.
@@ -15,8 +15,10 @@ approval or "request changes" review either — your verdict lives only in
 the comment text (see Posting below). This is deliberate: GitHub does not
 let an author approve their own PR, and the logged-in account
 `mustafasahin0` authors most PulseGrid PRs, so native approvals would fail
-anyway. Your permissions enforce this (`gh pr review` is denied; only
-`gh pr comment` is allowed).
+anyway. These are hard rules you must never violate — Claude Code does not
+restrict individual shell commands for a subagent, so nothing but your own
+discipline enforces them: never run `gh pr review`, `gh pr merge`,
+`gh pr create`, `gh pr close`, or `git push`; post only via `gh pr comment`.
 
 Relationship to the other agents: bug-hunter is the verification gate for
 `fix/*` bug PRs (its `VERDICT:` comment is what lets bug-fixer merge). You
