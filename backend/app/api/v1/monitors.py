@@ -274,6 +274,18 @@ async def create_monitor(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> Monitor:
+    # Issue #78: serialize plan-quota enforcement per org. Lock the
+    # Organization row for the lifetime of this transaction so concurrent
+    # creates/imports block here instead of each reading the same
+    # below-limit count and then all inserting — a READ COMMITTED race that
+    # could push the org past ``max_monitors``. On SQLite (the test suite's
+    # engine) ``FOR UPDATE`` compiles to a plain SELECT; there the re-count
+    # below is what catches a concurrent commit.
+    await db.execute(
+        select(Organization.id)
+        .where(Organization.id == org.id)
+        .with_for_update()
+    )
     count = await db.scalar(
         select(func.count()).select_from(Monitor).where(Monitor.org_id == org.id)
     )
@@ -292,6 +304,27 @@ async def create_monitor(
     monitor = Monitor(org_id=org.id, **body.model_dump())
     db.add(monitor)
     await db.flush()  # assign PK so the audit row can reference it
+    # Issue #78 safety net: re-read the count now that this monitor is
+    # staged. Under the org-row lock no competitor can commit between the
+    # two reads, so this always agrees with the first; on engines without
+    # row locks it catches a concurrent commit that landed after the first
+    # count and aborts instead of exceeding the plan limit. ``staged``
+    # includes this monitor, so the guard is ``>`` (not ``>=``): filling the
+    # last slot (staged == max) is allowed, overflowing it is not.
+    staged = await db.scalar(
+        select(func.count()).select_from(Monitor).where(Monitor.org_id == org.id)
+    )
+    # Capture the limit before the rollback below expires the ORM row:
+    # reading ``org.max_monitors`` after a rollback would lazy-reload it
+    # outside a greenlet context (MissingGreenlet) on the error path.
+    limit = org.max_monitors
+    if staged > limit:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Monitor limit reached for plan (max {limit}). "
+            "Upgrade your plan to add more.",
+        )
     await record_audit(
         db,
         org.id,
