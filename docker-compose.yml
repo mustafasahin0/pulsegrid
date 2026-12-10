@@ -8,6 +8,11 @@ x-backend-common: &backend-common
   environment:
     DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required - set a strong password in .env}
     REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    # Only these peers may supply X-Forwarded-For for client-IP rate
+    # limiting/audit (issue #68). Defaults to the private Docker bridge
+    # ranges (the nginx container is the only public entrypoint); set
+    # TRUSTED_PROXY_HOSTS explicitly behind a load balancer.
+    TRUSTED_PROXY_HOSTS: ${TRUSTED_PROXY_HOSTS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
   # Note: no source bind mount — backend code is baked into the image
   # (COPY . . in backend/Dockerfile). Rebuild with `make build` after code
   # changes. (Host bind mounts from ~/Downloads are blocked by macOS TCC
@@ -69,9 +74,16 @@ services:
   backend:
     <<: *backend-common
     container_name: pulsegrid-backend
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'
+    # No --proxy-headers/--forwarded-allow-ips='*': the app resolves the
+    # client IP itself and only honours X-Forwarded-For from
+    # TRUSTED_PROXY_HOSTS peers (issue #68). Letting uvicorn trust every
+    # peer would rewrite scope["client"] from spoofable headers.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    # Loopback-only: public traffic must enter via nginx (which replaces
+    # X-Forwarded-For with the real peer). The published port remains for
+    # local Swagger/diagnostics (http://localhost:8000/docs).
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
 
   # ---------------------------------------------------------------------------
   # Async synthetic monitor worker
