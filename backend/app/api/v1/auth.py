@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -52,43 +53,109 @@ async def _unique_slug(db: AsyncSession, base: str) -> str:
     return slug
 
 
+# Bounded retries for the register race (#139): two concurrent registrations
+# can both pass the email/slug pre-checks, so the loser may only learn about
+# the winner from the DB unique constraint at flush time. A slug loser
+# re-derives a fresh slug and retries; an email loser returns the same 409 as
+# a sequential duplicate. The bound only guards pathological contention: each
+# retry re-reads the DB, so a single concurrent winner needs exactly one.
+_REGISTER_MAX_ATTEMPTS = 10
+
+
+def _unique_violation_mentions(exc: IntegrityError, table: str, column: str) -> bool:
+    """True when an IntegrityError names the unique constraint for ``table.column``.
+
+    SQLite reports ``UNIQUE constraint failed: users.email``; Postgres reports
+    ``duplicate key value violates unique constraint "users_email_key"`` plus a
+    ``Key (email)=(...) already exists`` DETAIL. Accept all three spellings so
+    classification stays portable across both backends.
+    """
+    orig = str(exc.orig) if exc.orig is not None else ""
+    text = f"{exc} {orig}".lower()
+    return (
+        f"{table}.{column}" in text
+        or f"{table}_{column}" in text
+        or f"({column})=" in text
+    )
+
+
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
 async def register(
     body: RegisterRequest, db: AsyncSession = Depends(get_db)
 ) -> TokenPair:
-    existing = await db.scalar(select(User).where(User.email == body.email))
-    if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="Email already registered"
-        )
-
-    user = User(
-        email=body.email,
-        hashed_password=hash_password(body.password),
-        full_name=body.full_name,
-    )
-    db.add(user)
-
     org_name = body.org_name or (
         f"{body.full_name.split()[0]}'s Workspace" if body.full_name
         else f"{body.email.split('@')[0]} Workspace"
     )
-    org = Organization(
-        name=org_name,
-        slug=await _unique_slug(db, _slugify(org_name)),
-        plan="free",
-        max_monitors=3,
-    )
-    db.add(org)
-    await db.flush()
+    base_slug = _slugify(org_name)
+    hashed_password = hash_password(body.password)
 
-    db.add(Membership(user_id=user.id, org_id=org.id, role="owner"))
-    await db.commit()
+    for attempt in range(_REGISTER_MAX_ATTEMPTS):
+        existing = await db.scalar(select(User).where(User.email == body.email))
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="Email already registered"
+            )
 
-    return TokenPair(
-        access_token=create_access_token(user.id),
-        refresh_token=create_refresh_token(user.id),
-    )
+        # Fresh User/Organization objects (and a freshly derived slug) on every
+        # attempt: after a rollback the previous attempt's objects are expired,
+        # so they must never be reused. The slug is derived before anything is
+        # added, so a collision can only surface at flush, never mid-build.
+        attempted_slug = await _unique_slug(db, base_slug)
+        user = User(
+            email=body.email,
+            hashed_password=hashed_password,
+            full_name=body.full_name,
+        )
+        org = Organization(
+            name=org_name,
+            slug=attempted_slug,
+            plan="free",
+            max_monitors=3,
+        )
+        db.add_all([user, org])
+        try:
+            await db.flush()
+            user_id = user.id
+            db.add(Membership(user_id=user.id, org_id=org.id, role="owner"))
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            # Classify by what the DB now shows (the race winner's committed
+            # rows), falling back to the constraint named in the error. An
+            # email collision is a 409, exactly like a sequential duplicate; a
+            # slug collision retries with the next suffix; anything else is a
+            # genuine integrity failure and propagates.
+            raced_user = await db.scalar(
+                select(User).where(User.email == body.email)
+            )
+            if raced_user is not None or _unique_violation_mentions(
+                exc, "users", "email"
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Email already registered",
+                ) from None
+            slug_taken = await db.scalar(
+                select(func.count())
+                .select_from(Organization)
+                .where(Organization.slug == attempted_slug)
+            )
+            if slug_taken or _unique_violation_mentions(
+                exc, "organizations", "slug"
+            ):
+                if attempt == _REGISTER_MAX_ATTEMPTS - 1:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Could not allocate a unique organization slug",
+                    ) from None
+                continue
+            raise
+
+        return TokenPair(
+            access_token=create_access_token(user_id),
+            refresh_token=create_refresh_token(user_id),
+        )
 
 
 @router.post("/login", response_model=TokenPair)
