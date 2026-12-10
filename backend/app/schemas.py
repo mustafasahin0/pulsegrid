@@ -1524,9 +1524,11 @@ class HeartbeatRead(BaseModel):
     id: int
     org_id: int
     name: str
-    # The ping URL secret — returned to the owner so they can build the curl
-    # snippet. Unlike API keys this is stored in the clear because it must be
-    # copy-pastable into a cron job.
+    # The ping URL secret — returned in full only to a *human* writer role
+    # (the tier that builds the curl snippet; issue #76 masks it, along
+    # with API keys of either scope, on member-facing reads). Unlike API
+    # keys this is stored in the clear because it must be copy-pastable
+    # into a cron job.
     token: str
     expected_interval_seconds: int
     grace_seconds: int
@@ -2709,6 +2711,10 @@ class InboundIntegrationRead(BaseModel):
     org_id: int
     name: str
     source_type: str
+    # The sole credential for the public /ingest/{token} endpoint —
+    # returned in full only to a *human* writer role; member-facing reads
+    # mask it for everyone else, API keys of either scope included
+    # (issue #76, mirroring the heartbeat ping token).
     ingest_token: str
     default_severity: str
     auto_create_incident: bool
