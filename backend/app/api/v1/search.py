@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_org, get_current_user
+from app.api.deps import get_current_org, get_current_user, require_human_principal
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.models import (
@@ -285,6 +285,8 @@ async def _get_own_saved_search(
 async def list_saved_searches(
     org: Organization = Depends(get_current_org),
     user: User = Depends(get_current_user),
+    # Saved searches are personal to a human user: human-only (#64).
+    _human: None = Depends(require_human_principal),
     db: AsyncSession = Depends(get_db),
 ) -> list[SavedSearch]:
     """The caller's saved queries — alphabetical by name."""
@@ -303,7 +305,8 @@ async def create_saved_search(
     body: SavedSearchCreateRequest,
     org: Organization = Depends(get_current_org),
     user: User = Depends(get_current_user),
-    actor_id: int = Depends(get_actor_id),
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> SavedSearch:
@@ -336,6 +339,7 @@ async def get_saved_search(
     saved_id: int,
     org: Organization = Depends(get_current_org),
     user: User = Depends(get_current_user),
+    _human: None = Depends(require_human_principal),
     db: AsyncSession = Depends(get_db),
 ) -> SavedSearch:
     return await _get_own_saved_search(db, org, user, saved_id)
@@ -347,7 +351,8 @@ async def update_saved_search(
     body: SavedSearchPatchRequest,
     org: Organization = Depends(get_current_org),
     user: User = Depends(get_current_user),
-    actor_id: int = Depends(get_actor_id),
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> SavedSearch:
@@ -378,7 +383,8 @@ async def delete_saved_search(
     saved_id: int,
     org: Organization = Depends(get_current_org),
     user: User = Depends(get_current_user),
-    actor_id: int = Depends(get_actor_id),
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> None:

@@ -672,9 +672,18 @@ class ApiKey(Base):
 
     Only the SHA-256 hash is stored; the raw ``pg_live_...`` key is shown
     exactly once at creation. ``key_prefix`` is a non-secret display hint.
+
+    Keys are a dedicated principal, NOT a human user (issue #64): they
+    carry explicit ``scopes`` (``read`` by default; ``write`` implies
+    ``read``) and act on their own org. Auth resolution never goes
+    through a membership, so removing the org's first member cannot
+    silently rebind a key to a different person.
     """
 
     __tablename__ = "api_keys"
+
+    #: Scope vocabulary for API keys (canonical order: read, then write).
+    SCOPES: tuple[str, ...] = ("read", "write")
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
@@ -683,12 +692,49 @@ class ApiKey(Base):
     name: Mapped[str] = mapped_column(String(120))
     key_prefix: Mapped[str] = mapped_column(String(32), index=True)
     hashed_key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # JSON array of scope strings; new keys default to read-only.
+    scopes_json: Mapped[str] = mapped_column(
+        Text, default='["read"]', server_default='["read"]'
+    )
     last_used_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+    @property
+    def scopes(self) -> list[str]:
+        """Granted scopes, defensively normalized (issue #64).
+
+        Unknown values are dropped, ``write`` implies ``read``, and any
+        corrupt/empty stored value fails closed to read-only so a
+        hand-edited row can never widen a key's privileges.
+        """
+        granted: set[str] = set()
+        if self.scopes_json:
+            try:
+                parsed = json.loads(self.scopes_json)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                granted = {str(s) for s in parsed} & set(self.SCOPES)
+        if "write" in granted:
+            granted.add("read")
+        if not granted:
+            granted = {"read"}
+        return [scope for scope in self.SCOPES if scope in granted]
+
+    @scopes.setter
+    def scopes(self, value: list[str]) -> None:
+        wanted = set(value) & set(self.SCOPES)
+        if "write" in wanted:
+            wanted.add("read")
+        if not wanted:
+            wanted = {"read"}
+        self.scopes_json = json.dumps(
+            [scope for scope in self.SCOPES if scope in wanted]
+        )
 
 
 class ProbeAgent(Base):

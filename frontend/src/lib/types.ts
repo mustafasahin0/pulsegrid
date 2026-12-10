@@ -587,6 +587,8 @@ export interface ApiKey {
   org_id: number;
   name: string;
   key_prefix: string;
+  /** Granted scopes (issue #64): ["read"] by default, ["read", "write"] if granted. */
+  scopes: string[];
   last_used_at: string | null;
   created_at: string;
 }

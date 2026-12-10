@@ -35,7 +35,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org, get_current_probe_agent
+from app.api.deps import (
+    WriterRole,
+    get_current_org,
+    get_current_probe_agent,
+    require_human_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.events import publish_org_event
@@ -283,7 +288,9 @@ async def create_probe_agent(
     body: ProbeAgentCreateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
-    actor_id: int = Depends(get_actor_id),
+    # Minting runner credentials is administration: human-only (#64).
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> ProbeAgentCreated:
@@ -322,7 +329,8 @@ async def update_probe_agent(
     body: ProbeAgentUpdateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
-    actor_id: int = Depends(get_actor_id),
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> ProbeAgentRead:
@@ -353,7 +361,8 @@ async def delete_probe_agent(
     agent_id: int,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
-    actor_id: int = Depends(get_actor_id),
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> None:

@@ -105,8 +105,12 @@ def client_ip(request: Request) -> str | None:
     return resolved if resolved != "unknown" else None
 
 
-async def get_actor_id(user: User = Depends(get_current_user)) -> int:
-    """Authenticated user's id — actor attribution for record_audit."""
+async def get_actor_id(user: User = Depends(get_current_user)) -> int | None:
+    """Authenticated user's id — actor attribution for record_audit.
+
+    None for API-key principals (issue #64): the synthetic key user has
+    no id, so key-driven mutations are audited without blaming a human.
+    """
     return user.id
 
 

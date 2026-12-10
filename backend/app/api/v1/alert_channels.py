@@ -5,7 +5,7 @@ Channels are consumed by the worker's alert dispatcher
 """
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,6 +76,7 @@ async def _get_org_channel(
 
 @router.get("", response_model=list[AlertChannelRead])
 async def list_alert_channels(
+    request: Request,
     org: Organization = Depends(get_current_org),
     membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
@@ -87,9 +88,15 @@ async def list_alert_channels(
             .order_by(AlertChannel.id)
         )
     ).all()
-    # Member-facing read: full credentials only for owner/admin;
-    # read-only members get masked webhook_url/bot_token values.
-    reveal_secrets = membership.role in _WRITER_ROLES
+    # Member-facing read: full credentials only for owner/admin humans;
+    # read-only members — and API keys of either scope (#64; a
+    # write-scoped key's synthetic membership is admin-equivalent for
+    # WriterRole, but must not harvest stored channel secrets) — get
+    # masked webhook_url/bot_token values.
+    reveal_secrets = (
+        membership.role in _WRITER_ROLES
+        and getattr(request.state, "api_key", None) is None
+    )
     return [_channel_read(c, reveal_secrets=reveal_secrets) for c in channels]
 
 
