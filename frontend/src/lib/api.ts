@@ -143,6 +143,16 @@ export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 const ACCESS_KEY = "pulsegrid_access";
 const REFRESH_KEY = "pulsegrid_refresh";
 
+/** Paths whose 401 means "these credentials are wrong" rather than "the
+ *  session expired" (#71). Refreshing and retrying these can never succeed
+ *  and would only mask the real error, so they skip the refresh exchange. */
+const NO_REFRESH_PATHS = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/accept-invite",
+  "/auth/refresh",
+]);
+
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -156,6 +166,11 @@ export class ApiError extends Error {
 export function getAccessToken(): string | null {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(ACCESS_KEY);
+}
+
+function getRefreshToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(REFRESH_KEY);
 }
 
 export function setTokens(tokens: TokenPair): void {
@@ -172,8 +187,59 @@ export function isAuthenticated(): boolean {
   return !!getAccessToken();
 }
 
+// --- Silent session refresh (#71) ------------------------------------------------
+/** Exchange the stored refresh token for a fresh token pair via
+ *  POST /auth/refresh (the backend rotates both). Resolves null when no
+ *  refresh token is stored or the backend rejects it — callers then fall
+ *  back to the logged-out path. */
+async function refreshTokens(): Promise<TokenPair | null> {
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return null;
+  try {
+    const res = await fetch(`${API_BASE}/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+    if (!res.ok) return null;
+    const tokens = (await res.json()) as Partial<TokenPair> | null;
+    if (
+      !tokens ||
+      typeof tokens.access_token !== "string" ||
+      !tokens.access_token ||
+      typeof tokens.refresh_token !== "string" ||
+      !tokens.refresh_token
+    ) {
+      return null;
+    }
+    setTokens(tokens as TokenPair);
+    return tokens as TokenPair;
+  } catch {
+    // Network or parse failure: treat as a rejected refresh.
+    return null;
+  }
+}
+
+/** Single-flight wrapper (#71): a burst of concurrent 401s shares one
+ *  in-flight exchange instead of stampeding POST /auth/refresh. */
+let refreshInFlight: Promise<TokenPair | null> | null = null;
+
+function singleFlightRefresh(): Promise<TokenPair | null> {
+  if (!refreshInFlight) {
+    refreshInFlight = refreshTokens().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
+
 // --- Core request ----------------------------------------------------------------
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  isRetry = false
+): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(init.headers as Record<string, string> | undefined),
@@ -200,12 +266,27 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       data && typeof data === "object" && "detail" in data
         ? String((data as { detail: unknown }).detail)
         : res.statusText;
-    // Expired/invalid session: bounce to login (except from the login page).
+    const canBounceToLogin =
+      typeof window !== "undefined" &&
+      !window.location.pathname.startsWith("/login");
+    // Expired access token (#71): exchange the stored refresh token once
+    // (single-flight across concurrent 401s) and retry the request with the
+    // fresh access token before giving up. Only the first attempt refreshes,
+    // so a persistently-rejected session cannot loop.
     if (
       res.status === 401 &&
-      typeof window !== "undefined" &&
-      !window.location.pathname.startsWith("/login")
+      canBounceToLogin &&
+      !isRetry &&
+      getRefreshToken() &&
+      !NO_REFRESH_PATHS.has(path)
     ) {
+      const refreshed = await singleFlightRefresh();
+      if (refreshed) {
+        return request<T>(path, init, true);
+      }
+    }
+    // Expired/invalid session: bounce to login (except from the login page).
+    if (res.status === 401 && canBounceToLogin) {
       clearTokens();
       window.location.href = "/login";
     }
