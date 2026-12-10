@@ -22,14 +22,21 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.recurrence import record_incident_recurrence
+from app.core.redact import REDACTED_VALUE, can_reveal_credentials
 from app.models import (
     InboundEvent,
     InboundIntegration,
     Incident,
+    Membership,
     Organization,
 )
 from app.schemas import (
@@ -60,14 +67,50 @@ async def _get_org_integration(
     return integration
 
 
+def _integration_read(
+    integration: InboundIntegration, *, reveal_secrets: bool
+) -> InboundIntegrationRead:
+    """Serialize an integration row, masking the ingest-token secret.
+
+    Issue #76: ``ingest_token`` is the sole credential for the public
+    ``POST /ingest/{ingest_token}`` endpoint — anyone holding it can
+    store events and, when ``auto_create_incident`` is set, open
+    incidents in the integration's org. Member-facing reads (list/get)
+    mask it unless the caller is a *human* writer role
+    (:func:`~app.core.redact.can_reveal_credentials`); API keys of
+    either scope are masked like read-only members (#64/#69/#70).
+
+    The ``WriterRole``-gated create passes ``reveal_secrets=True`` (the
+    capture moment for the freshly minted token); patch re-echoes only
+    to human writers — the token is pre-existing and was not submitted
+    by the caller, so a write-scoped key's PATCH response must not
+    become a harvest channel.
+
+    The mask is applied to the response object, never to the ORM row —
+    writing it back would dirty the live instance and could persist the
+    mask over the real token, silently breaking the sender's ingest URL
+    (the public ingest endpoint must keep working after any member
+    read).
+    """
+    read = InboundIntegrationRead.model_validate(integration)
+    if not reveal_secrets:
+        read.ingest_token = REDACTED_VALUE
+    return read
+
+
 # --- CRUD ----------------------------------------------------------------------------
 @router.get(
     "", response_model=list[InboundIntegrationRead], status_code=status.HTTP_200_OK
 )
 async def list_inbound_integrations(
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[InboundIntegration]:
+) -> list[InboundIntegrationRead]:
+    """Issue #76: member-facing read — the ingest-token secret is masked
+    for everyone but a human writer role that configures the senders (a
+    write-scoped key's synthetic admin membership is masked too)."""
     rows = (
         await db.scalars(
             select(InboundIntegration)
@@ -75,7 +118,10 @@ async def list_inbound_integrations(
             .order_by(InboundIntegration.id)
         )
     ).all()
-    return list(rows)
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+    return [_integration_read(i, reveal_secrets=reveal_secrets) for i in rows]
 
 
 @router.post(
@@ -111,28 +157,42 @@ async def create_inbound_integration(
     )
     await db.commit()
     await db.refresh(integration)
-    return integration
+    # Capture moment: the WriterRole-gated create returns the freshly
+    # minted token (issue #76) — the caller's own request just generated
+    # it, so nothing pre-existing is revealed.
+    return _integration_read(integration, reveal_secrets=True)
 
 
 @router.get("/{integration_id}", response_model=InboundIntegrationRead)
 async def get_inbound_integration(
     integration_id: int,
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> InboundIntegration:
-    return await _get_org_integration(db, org, integration_id)
+) -> InboundIntegrationRead:
+    """Issue #76: member-facing read — masked like the list endpoint."""
+    integration = await _get_org_integration(db, org, integration_id)
+    return _integration_read(
+        integration,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
+    )
 
 
 @router.patch("/{integration_id}", response_model=InboundIntegrationRead)
 async def patch_inbound_integration(
     integration_id: int,
     body: InboundIntegrationPatchRequest,
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
-) -> InboundIntegration:
+) -> InboundIntegrationRead:
     integration = await _get_org_integration(db, org, integration_id)
     updates = body.model_dump(exclude_unset=True)
     for field, value in updates.items():
@@ -149,7 +209,16 @@ async def patch_inbound_integration(
     )
     await db.commit()
     await db.refresh(integration)
-    return integration
+    # Issue #76: the stored token was not submitted by this caller, so a
+    # write-scoped API key gets the mask here — only a human writer role
+    # (which can read the full token via the list/get endpoints anyway)
+    # sees it echoed back.
+    return _integration_read(
+        integration,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
+    )
 
 
 @router.delete(

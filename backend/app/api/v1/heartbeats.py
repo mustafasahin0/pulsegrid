@@ -15,11 +15,23 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.events import publish_org_event
-from app.models import Heartbeat, Incident, IncidentUpdate, Organization
+from app.core.redact import REDACTED_VALUE, can_reveal_credentials
+from app.models import (
+    Heartbeat,
+    Incident,
+    IncidentUpdate,
+    Membership,
+    Organization,
+)
 from app.schemas import (
     HeartbeatCreateRequest,
     HeartbeatPingResponse,
@@ -42,6 +54,37 @@ async def _get_org_heartbeat(
     if heartbeat is None or heartbeat.org_id != org.id:
         raise HTTPException(status_code=404, detail="Heartbeat not found")
     return heartbeat
+
+
+def _heartbeat_read(
+    heartbeat: Heartbeat, *, reveal_secrets: bool
+) -> HeartbeatRead:
+    """Serialize a heartbeat row, masking the ping-URL secret.
+
+    Issue #76: ``token`` is the capability secret inside the public,
+    unauthenticated ping URL — anyone holding it can mark the heartbeat
+    up and auto-resolve its open incidents. Member-facing reads mask it
+    unless the caller is a *human* writer role
+    (:func:`~app.core.redact.can_reveal_credentials`); API keys of
+    either scope are masked like read-only members (#64/#69/#70).
+
+    The ``WriterRole``-gated create passes ``reveal_secrets=True``:
+    that response is the capture moment for the freshly minted token
+    (mirroring the alert-channel create echo and the on-call
+    calendar-token mint). Patch re-echoes only to human writers — the
+    token is pre-existing and was not submitted by the caller, so a
+    write-scoped key's PATCH response must not become a harvest
+    channel.
+
+    The mask is applied to the response object, never to the ORM row —
+    writing it back would dirty the live instance and could persist the
+    mask over the real token, silently breaking the customer's cron
+    job (the public ping must keep working after any member read).
+    """
+    read = HeartbeatRead.model_validate(heartbeat)
+    if not reveal_secrets:
+        read.token = REDACTED_VALUE
+    return read
 
 
 # --- Public ping ingestion (no auth — the token is the secret) -----------------
@@ -145,13 +188,21 @@ async def heartbeat_ping(
 
 @router.get("", response_model=list[HeartbeatRead])
 async def list_heartbeats(
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[Heartbeat]:
+) -> list[HeartbeatRead]:
+    """Issue #76: member-facing read — the ping-URL secret is masked for
+    everyone but a human writer role that configures the cron job (a
+    write-scoped key's synthetic admin membership is masked too)."""
     result = await db.scalars(
         select(Heartbeat).where(Heartbeat.org_id == org.id).order_by(Heartbeat.id)
     )
-    return list(result.all())
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+    return [_heartbeat_read(h, reveal_secrets=reveal_secrets) for h in result.all()]
 
 
 @router.post(
@@ -181,22 +232,36 @@ async def create_heartbeat(
         ip_address=ip_addr,
     )
     await db.commit()
-    return heartbeat
+    # Capture moment: the WriterRole-gated create returns the freshly
+    # minted token (issue #76) — the caller's own request just generated
+    # it, so nothing pre-existing is revealed.
+    return _heartbeat_read(heartbeat, reveal_secrets=True)
 
 
 @router.patch("/{heartbeat_id}", response_model=HeartbeatRead)
 async def update_heartbeat(
     heartbeat_id: int,
     body: HeartbeatUpdateRequest,
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     db: AsyncSession = Depends(get_db),
-) -> Heartbeat:
+) -> HeartbeatRead:
     heartbeat = await _get_org_heartbeat(db, org, heartbeat_id)
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(heartbeat, field, value)
     await db.commit()
-    return heartbeat
+    # Issue #76: the stored token was not submitted by this caller, so a
+    # write-scoped API key gets the mask here — only a human writer role
+    # (which can read the full token via the list endpoint anyway) sees
+    # it echoed back.
+    return _heartbeat_read(
+        heartbeat,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
+    )
 
 
 @router.delete("/{heartbeat_id}", status_code=status.HTTP_204_NO_CONTENT)
