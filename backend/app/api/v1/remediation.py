@@ -11,14 +11,19 @@ and a ``monitor_id`` referencing a monitor outside the org is a 400.
 ``incident.id`` renders as ``0``), bypasses the cooldown and records a
 run with ``incident_id`` NULL.
 """
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_membership, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.core.redact import is_writer_role, redact_headers
+from app.core.redact import can_reveal_credentials, redact_headers
 from app.core.remediation import RUN_SUCCESS, execute_remediation_action
 from app.models import (
     Membership,
@@ -48,8 +53,9 @@ def _action_read(
 
     Issue #70: action headers routinely carry the ``Authorization``
     (or equivalent) token for the target webhook, and reads are open to
-    every org member — so non-writers get every value masked while the
-    writer roles that create/rotate actions keep the full headers.
+    every org member — so only a *human* writer role (the tier that
+    creates/rotates actions) keeps the full headers, while members and
+    API keys of either scope get every value masked.
     """
     headers = (
         dict(action.headers or {})
@@ -116,6 +122,7 @@ async def _monitor_name(
 
 @router.get("", response_model=list[RemediationActionRead])
 async def list_actions(
+    request: Request,
     org: Organization = Depends(get_current_org),
     membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
@@ -140,9 +147,13 @@ async def list_actions(
             )
         ).all()
         names = {row.id: row.name for row in rows}
-    # Member-facing read: full header credentials only for the writer
-    # roles that create/rotate actions (#70).
-    reveal_secrets = is_writer_role(membership.role)
+    # Member-facing read: full header credentials only for a human
+    # writer role. A write-scoped key's synthetic membership is
+    # admin-equivalent for WriterRole, but must not harvest stored
+    # action credentials (#70, mirroring #69/#64).
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
     return [
         _action_read(a, names.get(a.monitor_id), reveal_secrets=reveal_secrets)
         for a in actions
@@ -198,6 +209,7 @@ async def create_action(
 
 @router.get("/{action_id}", response_model=RemediationActionRead)
 async def get_action(
+    request: Request,
     action_id: int,
     org: Organization = Depends(get_current_org),
     membership: Membership = Depends(get_current_membership),
@@ -208,7 +220,9 @@ async def get_action(
     return _action_read(
         action,
         await _monitor_name(db, org.id, action.monitor_id),
-        reveal_secrets=is_writer_role(membership.role),
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
     )
 
 

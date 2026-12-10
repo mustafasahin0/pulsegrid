@@ -9,12 +9,14 @@ while all mutations are owner/admin-only (``WriterRole``), so without
 redaction a read-only member can harvest credentials for systems they
 have no business reaching.
 
-Redaction is role-based and mirrors the two existing credential
-patterns: the webhook signing secret (reads expose a hint only, reveal
-is writer-gated) and alert-channel config (``webhook_url`` /
-``bot_token`` masked for non-writers). The writer roles — the same tier
-that creates and rotates these credentials — receive full values;
-everyone else receives a mask.
+Redaction mirrors the two existing credential patterns: the webhook
+signing secret (reads expose a hint only, reveal is human-JWT-only) and
+alert-channel config (``webhook_url`` / ``bot_token`` masked for
+non-writers). Full values go only to a *human* writer-role caller — the
+tier that creates and rotates these credentials — and everyone else,
+API keys of either scope included, receives a mask. See
+:func:`can_reveal_credentials` for the single policy every surface
+shares.
 
 Every value is masked rather than just a known-secret deny-list: header
 names are arbitrary and chosen by the user (``X-Auth-Token``,
@@ -27,7 +29,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-#: Roles that see full credential values — the tier ``WriterRole``
+#: Roles that may see full credential values — the tier ``WriterRole``
 #: gates mutations at (see ``app.api.deps.WriterRole``). Kept as a
 #: literal tuple so this module stays dependency-free.
 WRITER_ROLES = ("owner", "admin")
@@ -37,14 +39,34 @@ REDACTED_VALUE = "********"
 
 
 def is_writer_role(role: str | None) -> bool:
-    """True when *role* may receive full credential values.
+    """True when *role* is one of the writer roles.
 
-    ``None`` (no resolvable role) is never a writer. API-key principals
-    resolve to a synthetic ``admin``/``member`` membership from their
-    scopes, so a ``write``-scoped key is writer-equivalent here exactly
-    as it is for every ``WriterRole`` gate.
+    A role-level test only — it says nothing about the *principal type*.
+    Read :func:`can_reveal_credentials` for the actual reveal policy: an
+    API key's synthetic ``admin`` membership passes this test and must
+    still be masked.
     """
     return role in WRITER_ROLES
+
+
+def can_reveal_credentials(role: str | None, *, is_api_key: bool) -> bool:
+    """True when the caller may receive full credential values on a read.
+
+    Only a **human** writer role. ``None`` (no resolvable role) is never
+    a writer, and API-key principals are excluded regardless of scope: a
+    ``write``-scoped key resolves to a synthetic ``admin`` membership and
+    so passes :func:`is_writer_role` (and every ``WriterRole`` gate), but
+    a key is a stored, shareable integration credential and must never be
+    able to harvest the org's *other* stored credentials. This mirrors the
+    two existing rules — alert-channel config masks ``webhook_url`` /
+    ``bot_token`` for API keys of either scope (#69), and webhook
+    signing-secret reveal is human-JWT-only (#64).
+
+    Writer-gated ``create``/``update`` responses are a separate case and
+    deliberately do not use this: they echo back credentials the caller
+    itself just submitted, so they pass ``reveal_secrets=True``.
+    """
+    return is_writer_role(role) and not is_api_key
 
 
 def redact_headers(headers: Mapping[str, Any] | None) -> dict[str, str]:

@@ -10,11 +10,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_membership, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.api.v1.monitor_revisions import (
     changed_fields,
@@ -24,7 +29,7 @@ from app.api.v1.monitor_revisions import (
 )
 from app.core.database import get_db
 from app.core.events import publish_org_event
-from app.core.redact import is_writer_role, redact_headers_json
+from app.core.redact import can_reveal_credentials, redact_headers_json
 from app.core.ssrf import validate_http_url, validate_tcp_target
 from app.models import (
     CheckResult,
@@ -205,9 +210,10 @@ def _monitor_read(monitor: Monitor, *, reveal_secrets: bool) -> MonitorRead:
     Issue #70: ``request_headers_json`` routinely carries credentials
     for the monitored target (the schema's own example is an
     ``X-API-Key`` secret). Member-facing reads (list/get) mask every
-    value unless the caller is a writer role; the ``WriterRole``-gated
-    create/update responses echo the full headers back to the caller
-    that may rotate them, mirroring the alert-channel config pattern.
+    value unless the caller is a *human* writer role; the
+    ``WriterRole``-gated create/update responses echo the full headers
+    back to the caller that may rotate them, mirroring the alert-channel
+    config pattern.
 
     The mask is applied to the response object, never to the ORM row —
     writing it back would mark the live instance dirty and could
@@ -223,6 +229,7 @@ def _monitor_read(monitor: Monitor, *, reveal_secrets: bool) -> MonitorRead:
 
 @router.get("", response_model=list[MonitorRead])
 async def list_monitors(
+    request: Request,
     group_id: int | None = Query(default=None),
     tag: str | None = Query(default=None),
     org: Organization = Depends(get_current_org),
@@ -236,7 +243,7 @@ async def list_monitors(
     row keeps the match exact and dialect-independent.
 
     Issue #70: member-facing read — custom-header credentials are
-    masked for everyone but the writer roles that configure them.
+    masked for everyone but a human writer role that configures them.
     """
     stmt = select(Monitor).where(Monitor.org_id == org.id)
     if group_id is not None:
@@ -247,7 +254,12 @@ async def list_monitors(
     if tag is not None:
         monitors = [m for m in monitors if tag in m.tags]
     await _attach_monitor_read_extras(db, monitors)
-    reveal_secrets = is_writer_role(membership.role)
+    # A write-scoped key's synthetic membership is admin-equivalent for
+    # WriterRole, but must not harvest stored target credentials (#70,
+    # mirroring #69/#64).
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
     return [_monitor_read(m, reveal_secrets=reveal_secrets) for m in monitors]
 
 
@@ -376,6 +388,7 @@ async def bulk_monitors(
 
 @router.get("/{monitor_id}", response_model=MonitorRead)
 async def get_monitor(
+    request: Request,
     monitor_id: int,
     org: Organization = Depends(get_current_org),
     membership: Membership = Depends(get_current_membership),
@@ -384,7 +397,12 @@ async def get_monitor(
     """Member-facing read — header credentials masked for non-writers (#70)."""
     monitor = await _get_org_monitor(db, org, monitor_id)
     await _attach_monitor_read_extras(db, [monitor])
-    return _monitor_read(monitor, reveal_secrets=is_writer_role(membership.role))
+    return _monitor_read(
+        monitor,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
+    )
 
 
 @router.patch("/{monitor_id}", response_model=MonitorRead)

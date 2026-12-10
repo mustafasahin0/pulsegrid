@@ -19,15 +19,20 @@ requires owner/admin.
 import json
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import WriterRole, get_current_membership, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.core.redact import is_writer_role, redact_headers
+from app.core.redact import can_reveal_credentials, redact_headers
 from app.models import (
     ConfigSnapshot,
     Membership,
@@ -63,9 +68,9 @@ def _monitor_export(
 
     Issue #70: the export is a member-readable read that serialises the
     parsed ``request_headers_json`` — the credential map itself. Every
-    header value is masked unless the caller is a writer role, so an
-    exported document a read-only member pulls never carries the
-    target's credentials.
+    header value is masked unless the caller is a *human* writer role
+    (API keys of either scope are masked too), so an exported document a
+    non-writer pulls never carries the target's credentials.
     """
     headers = (
         json.loads(monitor.request_headers_json)
@@ -157,6 +162,7 @@ def _slo_values(slo: SloTarget) -> SloValues:
 
 @router.get("/export", response_model=ConfigExport)
 async def export_config(
+    request: Request,
     org: Organization = Depends(get_current_org),
     membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
@@ -164,7 +170,7 @@ async def export_config(
     """The org's full monitor + SLO configuration as a portable document.
 
     Member-facing read: monitor custom-header credentials are masked for
-    everyone but the writer roles (#70).
+    everyone but a human writer role (#70).
     """
     monitors = list(
         (
@@ -186,10 +192,16 @@ async def export_config(
     return ConfigExport(
         version=EXPORT_VERSION,
         exported_at=datetime.now(UTC),
-        # Full header values only for the writer roles that import and
-        # rotate them; everyone else gets a masked document (#70).
+        # Full header values only for the human writer roles that import
+        # and rotate them; everyone else — members and API keys of either
+        # scope — gets a masked document (#70).
         monitors=[
-            _monitor_export(m, reveal_secrets=is_writer_role(membership.role))
+            _monitor_export(
+                m,
+                reveal_secrets=can_reveal_credentials(
+                    membership.role, is_api_key=is_api_key_principal(request)
+                ),
+            )
             for m in monitors
         ],
         # SLOs reference their monitor by name; a row whose monitor is

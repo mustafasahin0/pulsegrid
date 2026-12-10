@@ -76,6 +76,18 @@ def _api_key_principal(request: Request) -> ApiKey | None:
     return principal
 
 
+def is_api_key_principal(request: Request) -> bool:
+    """True when this request was authenticated with an X-API-Key.
+
+    Public form of the principal check that credential-redaction reads
+    need (``app.core.redact.can_reveal_credentials``): an API key is
+    writer-equivalent for ``WriterRole`` gates, but a stored integration
+    credential must never harvest the org's other stored credentials on
+    a member-facing read (#64, #69, #70).
+    """
+    return _api_key_principal(request) is not None
+
+
 def _synthetic_key_user() -> User:
     """Transient stand-in user for an API-key principal.
 
