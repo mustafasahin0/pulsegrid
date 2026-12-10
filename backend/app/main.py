@@ -15,12 +15,19 @@ from sqlalchemy import text
 
 from app.api.v1 import api_router
 from app.api.ws import router as ws_router
+from app.core.accesslog import install_credential_log_filters
 from app.core.config import settings
 from app.core.database import engine
 from app.core.ratelimit import RateLimitMiddleware
 from app.seed import seed_demo_data
 
 logger = logging.getLogger("pulsegrid.api")
+
+# Issue #79: keep URL-borne credentials (WS handshakes, ping/ingest tokens)
+# out of uvicorn's access/error logs. Installed at import time — uvicorn
+# configures logging before importing the app, and dictConfig does not
+# clear logger filters.
+install_credential_log_filters()
 
 
 @asynccontextmanager

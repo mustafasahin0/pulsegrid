@@ -3,11 +3,14 @@
 /**
  * useOrgEvents — realtime organization event stream over WebSocket.
  *
- * Connects to /api/ws?token=<jwt> (nginx proxies the upgrade to FastAPI)
- * and reconnects automatically with exponential backoff + jitter. The
- * backend rejects missing/invalid tokens with close code 1008, which is
- * treated as final (retrying a bad token is futile); any other disconnect
- * reconnects.
+ * Connects to /api/ws (nginx proxies the upgrade to FastAPI) and
+ * reconnects automatically with exponential backoff + jitter. The access
+ * JWT is offered as the WebSocket subprotocol (Sec-WebSocket-Protocol
+ * header) instead of a ?token= query parameter so it never lands in
+ * proxy/backend access logs (issue #79); the backend echoes it back on
+ * accept. Missing/invalid credentials are rejected with close code 1008,
+ * which is treated as final (retrying a bad token is futile); any other
+ * disconnect reconnects.
  */
 import { useEffect, useRef, useState } from "react";
 
@@ -126,13 +129,13 @@ const MAX_DELAY_MS = 30_000;
 /** Close code the backend uses for missing/invalid tokens — not retryable. */
 const AUTH_REJECT_CODE = 1008;
 
-function socketUrl(token: string): string {
+function socketUrl(): string {
   const override = process.env.NEXT_PUBLIC_WS_URL;
   if (override) {
-    return `${override.replace(/\/$/, "")}/api/ws?token=${encodeURIComponent(token)}`;
+    return `${override.replace(/\/$/, "")}/api/ws`;
   }
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/api/ws?token=${encodeURIComponent(token)}`;
+  return `${protocol}//${window.location.host}/api/ws`;
 }
 
 export function useOrgEvents(
@@ -160,7 +163,9 @@ export function useOrgEvents(
 
     const connect = () => {
       if (disposed) return;
-      const ws = new WebSocket(socketUrl(token));
+      // The JWT rides in the Sec-WebSocket-Protocol handshake header, not
+      // the URL — query-string credentials leak into access logs (#79).
+      const ws = new WebSocket(socketUrl(), [token]);
       socket = ws;
 
       ws.onopen = () => {

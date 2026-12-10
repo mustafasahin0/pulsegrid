@@ -96,8 +96,9 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
   `/status/{slug}/maintenance.ics`
 - Status page **subscribers** with email notifications and incident broadcasts
 - **Custom dashboards** with shareable public views (`/d/{token}`)
-- Live dashboard updates over **WebSockets** (`/api/ws`, JWT via `?token=`,
-  Redis pub/sub fan-out)
+- Live dashboard updates over **WebSockets** (`/api/ws`, JWT via the
+  `Sec-WebSocket-Protocol` header — never the URL, issue #79 — Redis
+  pub/sub fan-out)
 - **Service catalog** with dependency graph
 - **Unified global search** across monitors, incidents, services, runbooks and
   deployments, with saved queries
