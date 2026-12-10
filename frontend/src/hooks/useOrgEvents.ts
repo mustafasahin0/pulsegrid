@@ -14,7 +14,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 
-import { getAccessToken } from "@/lib/api";
+import { getAccessToken, getActiveOrgSlug } from "@/lib/api";
 import type { IncidentSeverity, IncidentStatus } from "@/lib/types";
 
 export interface EventMonitor {
@@ -130,12 +130,17 @@ const MAX_DELAY_MS = 30_000;
 const AUTH_REJECT_CODE = 1008;
 
 function socketUrl(): string {
+  // Issue #80: the selected org rides as ?org=<slug> — a slug, not a
+  // credential, so the URL stays log-safe under #79's rule. Absent = the
+  // backend default (first membership).
+  const orgSlug = getActiveOrgSlug();
+  const suffix = orgSlug ? `?org=${encodeURIComponent(orgSlug)}` : "";
   const override = process.env.NEXT_PUBLIC_WS_URL;
   if (override) {
-    return `${override.replace(/\/$/, "")}/api/ws`;
+    return `${override.replace(/\/$/, "")}/api/ws${suffix}`;
   }
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/api/ws`;
+  return `${protocol}//${window.location.host}/api/ws${suffix}`;
 }
 
 export function useOrgEvents(

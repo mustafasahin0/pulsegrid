@@ -32,6 +32,7 @@ from app.schemas import (
     RefreshRequest,
     RegisterRequest,
     TokenPair,
+    UserOrgRead,
     UserRead,
 )
 
@@ -205,6 +206,34 @@ async def me(
         organization=OrgRead.model_validate(org),
         role=membership.role,
     )
+
+
+@router.get("/orgs", response_model=list[UserOrgRead])
+async def list_my_orgs(
+    user: User = Depends(get_current_user),
+    # Org discovery is personal identity data: human-only, never API keys
+    # (#64 — a key is bound to its own org and has no membership list).
+    _human: None = Depends(require_human_principal),
+    db: AsyncSession = Depends(get_db),
+) -> list[UserOrgRead]:
+    """Every org the caller belongs to, with their role in each (issue #80).
+
+    Discovery surface for the org switcher: ``X-Org-Slug`` (and the WS
+    ``?org=`` parameter) select which of these scopes a request; without
+    one, the first membership remains the default.
+    """
+    rows = (
+        await db.execute(
+            select(Organization, Membership)
+            .join(Membership, Membership.org_id == Organization.id)
+            .where(Membership.user_id == user.id)
+            .order_by(Membership.id)
+        )
+    ).all()
+    return [
+        UserOrgRead(organization=OrgRead.model_validate(org), role=membership.role)
+        for org, membership in rows
+    ]
 
 
 @router.post("/accept-invite", response_model=TokenPair)

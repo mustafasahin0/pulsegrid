@@ -25,6 +25,13 @@ export interface MeResponse {
   role: "owner" | "admin" | "member";
 }
 
+/** One of the caller's org memberships (issue #80 org switcher);
+ *  ``organization.slug`` is what X-Org-Slug / WS ?org= select on. */
+export interface UserOrgRead {
+  organization: Organization;
+  role: "owner" | "admin" | "member";
+}
+
 export interface TokenPair {
   access_token: string;
   refresh_token: string;

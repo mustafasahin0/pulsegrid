@@ -130,6 +130,7 @@ import type {
   SyntheticWorkflow,
   TokenPair,
   TrackedCertificate,
+  UserOrgRead,
   UsageResource,
   UsageSummary,
   WebhookDelivery,
@@ -142,6 +143,11 @@ export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 const ACCESS_KEY = "pulsegrid_access";
 const REFRESH_KEY = "pulsegrid_refresh";
+/** Slug of the org the user explicitly switched to (issue #80). Absent =
+ *  the backend default (first membership). Sent as X-Org-Slug on every
+ *  authenticated request; a stale slug (membership since revoked) 403s and
+ *  the dashboard clears it and falls back to the default org. */
+const ACTIVE_ORG_KEY = "pulsegrid_org";
 
 /** Paths whose 401 means "these credentials are wrong" rather than "the
  *  session expired" (#71). Refreshing and retrying these can never succeed
@@ -185,6 +191,32 @@ export function clearTokens(): void {
 
 export function isAuthenticated(): boolean {
   return !!getAccessToken();
+}
+
+// --- Active org selection (issue #80) ---------------------------------------------
+/** The org the user explicitly switched to, or null for the backend
+ *  default (first membership). */
+export function getActiveOrgSlug(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(ACTIVE_ORG_KEY);
+}
+
+/** Select an org for subsequent requests; null restores the default. */
+export function setActiveOrgSlug(slug: string | null): void {
+  if (typeof window === "undefined") return;
+  if (slug) window.localStorage.setItem(ACTIVE_ORG_KEY, slug);
+  else window.localStorage.removeItem(ACTIVE_ORG_KEY);
+}
+
+/** Auth headers shared by the JSON request helper and the blob-download
+ *  helpers: the bearer token plus the selected-org header (#80). */
+function authHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const token = getAccessToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const orgSlug = getActiveOrgSlug();
+  if (orgSlug) headers["X-Org-Slug"] = orgSlug;
+  return headers;
 }
 
 // --- Silent session refresh (#71) ------------------------------------------------
@@ -244,8 +276,9 @@ async function request<T>(
     "Content-Type": "application/json",
     ...(init.headers as Record<string, string> | undefined),
   };
-  const token = getAccessToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  // Bearer token + selected-org header (#80); the stored token wins over
+  // any caller-supplied Authorization, as before.
+  Object.assign(headers, authHeaders());
 
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -321,6 +354,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   me: () => request<MeResponse>("/auth/me"),
+  /** Issue #80: every org the caller belongs to, with their role in each —
+   *  the org switcher's discovery surface (X-Org-Slug selects among them). */
+  listMyOrgs: () => request<UserOrgRead[]>("/auth/orgs"),
 
   // Orgs
   currentOrg: () => request<Organization>("/orgs/current"),
@@ -712,9 +748,7 @@ export const api = {
     }),
   /** V4.4: downloads the incident's postmortem as a Markdown file. */
   downloadPostmortem: async (incidentId: number) => {
-    const token = getAccessToken();
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
+    const headers = authHeaders();
     const res = await fetch(
       `${API_BASE}/incidents/${incidentId}/postmortem.md`,
       { headers, cache: "no-store" }
@@ -1791,9 +1825,7 @@ export const api = {
   // SLA report export (V3.4) — downloads the file via a blob URL because the
   // JSON request helper above can't handle binary/attachment responses.
   downloadSlaReport: async (days: number, format: "csv" | "json") => {
-    const token = getAccessToken();
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
+    const headers = authHeaders();
     const res = await fetch(
       `${API_BASE}/reports/sla?days=${days}&format=${format}`,
       { headers, cache: "no-store" }
@@ -1836,9 +1868,7 @@ export const api = {
   // Delivery-health CSV export (V14.4) — blob download, same pattern as
   // the alert-fatigue export below.
   downloadDeliveryHealthCsv: async (days: number) => {
-    const token = getAccessToken();
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
+    const headers = authHeaders();
     const res = await fetch(
       `${API_BASE}/analytics/delivery-health/export.csv?days=${days}`,
       { headers, cache: "no-store" }
@@ -1871,9 +1901,7 @@ export const api = {
 
   // Alert fatigue CSV export (V11.3) — blob download, same as the SLA report.
   downloadAlertFatigueCsv: async (days: number) => {
-    const token = getAccessToken();
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
+    const headers = authHeaders();
     const res = await fetch(`${API_BASE}/analytics/alert-fatigue/export.csv?days=${days}`, {
       headers,
       cache: "no-store",
@@ -1906,9 +1934,7 @@ export const api = {
 
   // Reliability scorecards CSV export (V12.3) — blob download, same pattern.
   downloadScorecardsCsv: async (weeks: number) => {
-    const token = getAccessToken();
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
+    const headers = authHeaders();
     const res = await fetch(`${API_BASE}/scorecards/export.csv?weeks=${weeks}`, {
       headers,
       cache: "no-store",

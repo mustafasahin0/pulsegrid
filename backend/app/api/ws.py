@@ -27,7 +27,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.core import events
 from app.core.database import AsyncSessionLocal
 from app.core.security import decode_token
-from app.models import Membership, User
+from app.models import Membership, Organization, User
 
 logger = logging.getLogger("pulsegrid.ws")
 
@@ -57,13 +57,22 @@ def _subprotocol_credential(ws: WebSocket) -> str | None:
     return candidate
 
 
-async def _resolve_org_id(token: str | None) -> int | None:
+async def _resolve_org_id(
+    token: str | None, org_slug: str | None = None
+) -> int | None:
     """Map an access token to its user's org id; None when invalid.
 
     Mirrors the HTTP auth deps (deps.get_current_user / get_current_membership)
     but runs outside the request lifecycle: WebSocket connections carry no
     Authorization header, so the JWT arrives via the Sec-WebSocket-Protocol
     handshake header (issue #79 — never as a query parameter).
+
+    ``org_slug`` (from the ``?org=`` query parameter — a slug, never a
+    credential, so #79's log-hygiene rule does not apply to it) selects
+    one of the caller's orgs (issue #80). A slug the caller is not a
+    member of resolves to None (close 1008) rather than silently falling
+    back to another org's stream; without the parameter the first
+    membership remains the default, as before.
     """
     if not token:
         return None
@@ -82,11 +91,15 @@ async def _resolve_org_id(token: str | None) -> int | None:
         user = await db.get(User, user_id)
         if user is None:
             return None
-        membership = await db.scalar(
-            select(Membership)
-            .where(Membership.user_id == user.id)
-            .order_by(Membership.id)
-        )
+        query = select(Membership).where(Membership.user_id == user.id)
+        if org_slug:
+            query = (
+                query.join(Organization, Organization.id == Membership.org_id)
+                .where(Organization.slug == org_slug)
+            )
+        else:
+            query = query.order_by(Membership.id)
+        membership = await db.scalar(query)
         if membership is None:
             return None
         return membership.org_id
@@ -128,9 +141,16 @@ async def org_events_ws(ws: WebSocket) -> None:
     credentials are accepted-then-closed with code 1008 so clients always
     observe the close code (rejecting before accept would surface as a
     failed handshake).
+
+    An optional ``?org=<slug>`` query parameter selects one of the
+    caller's orgs (issue #80); a slug they are not a member of is also
+    closed with 1008 — the stream is never silently bound to a different
+    org than the one requested. The slug is not a credential, so unlike
+    the JWT it may ride in the URL.
     """
     token = _subprotocol_credential(ws)
-    org_id = await _resolve_org_id(token)
+    org_slug = ws.query_params.get("org", "").strip() or None
+    org_id = await _resolve_org_id(token, org_slug)
 
     # Echo the offered subprotocol so the browser handshake completes; only
     # the charset-verified credential (or None) is ever echoed. Without a

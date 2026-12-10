@@ -147,6 +147,17 @@ class MeResponse(BaseModel):
     role: Role
 
 
+class UserOrgRead(BaseModel):
+    """One of the caller's org memberships (issue #80 org switcher).
+
+    Returned by ``GET /auth/orgs``; the ``organization.slug`` is what the
+    ``X-Org-Slug`` header (and the WS ``?org=`` parameter) select on.
+    """
+
+    organization: OrgRead
+    role: Role
+
+
 # --- Orgs ----------------------------------------------------------------------
 class OrgUpdateRequest(BaseModel):
     # #61: ``plan``/``max_monitors`` are billing-owned and deliberately not
