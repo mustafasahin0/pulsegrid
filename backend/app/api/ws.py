@@ -4,12 +4,18 @@ Streams org-scoped events (``check.completed``, ``incident.opened``,
 ``incident.resolved``) published by the worker and the check-now endpoint
 to connected dashboard clients.
 
-Auth is via ``?token=<access JWT>``; missing or invalid tokens are rejected
-with close code 1008 (policy violation). The endpoint is mounted at the
-absolute path ``/api/ws`` — no ``/api/v1`` prefix.
+Auth: the client offers its access JWT as the ``Sec-WebSocket-Protocol``
+handshake header value (a single subprotocol) and the server echoes it back
+on accept. The JWT is never accepted as a ``?token=`` query parameter —
+URLs with query strings land in nginx/uvicorn access logs, which would
+persist a still-valid bearer credential (issue #79). Missing or invalid
+credentials are accepted-then-closed with close code 1008 (policy
+violation). The endpoint is mounted at the absolute path ``/api/ws`` — no
+``/api/v1`` prefix.
 """
 import contextlib
 import logging
+import re
 
 import anyio
 import jwt as pyjwt
@@ -27,13 +33,37 @@ logger = logging.getLogger("pulsegrid.ws")
 
 router = APIRouter()
 
+# RFC 6455 subprotocol values are tokens: printable ASCII without spaces or
+# separators. Only echo a credential back into the handshake response header
+# when it satisfies this — access JWTs (base64url chars + ".") always do.
+_SAFE_SUBPROTOCOL = re.compile(r"^[\x21-\x7e]{1,4096}$")
+
+
+def _subprotocol_credential(ws: WebSocket) -> str | None:
+    """Return the access JWT offered via ``Sec-WebSocket-Protocol``, if any.
+
+    Browsers pass subprotocols to ``new WebSocket(url, [token])``; the
+    handshake header may list several comma-separated offers, but this
+    client sends exactly one, so the first entry is the credential.
+    Returns None when absent or when the value is not a safe token to echo
+    back — the connection then stays unauthenticated and is closed 1008.
+    """
+    raw = ws.headers.get("sec-websocket-protocol")
+    if not raw:
+        return None
+    candidate = raw.split(",", 1)[0].strip()
+    if not candidate or not _SAFE_SUBPROTOCOL.fullmatch(candidate):
+        return None
+    return candidate
+
 
 async def _resolve_org_id(token: str | None) -> int | None:
     """Map an access token to its user's org id; None when invalid.
 
     Mirrors the HTTP auth deps (deps.get_current_user / get_current_membership)
     but runs outside the request lifecycle: WebSocket connections carry no
-    Authorization header, so the JWT arrives as a query parameter.
+    Authorization header, so the JWT arrives via the Sec-WebSocket-Protocol
+    handshake header (issue #79 — never as a query parameter).
     """
     if not token:
         return None
@@ -92,13 +122,21 @@ async def _watch_disconnect(ws: WebSocket) -> None:
 async def org_events_ws(ws: WebSocket) -> None:
     """Stream realtime events for the caller's organization.
 
-    Query params: ``token`` — a valid access JWT. Missing/invalid tokens are
-    accepted-then-closed with code 1008 so clients always observe the close
-    code (rejecting before accept would surface as a failed handshake).
+    The access JWT is offered as the ``Sec-WebSocket-Protocol`` handshake
+    header and echoed back on accept (issue #79 — a ``?token=`` query
+    parameter would leak the credential into access logs). Missing/invalid
+    credentials are accepted-then-closed with code 1008 so clients always
+    observe the close code (rejecting before accept would surface as a
+    failed handshake).
     """
-    org_id = await _resolve_org_id(ws.query_params.get("token"))
+    token = _subprotocol_credential(ws)
+    org_id = await _resolve_org_id(token)
 
-    await ws.accept()
+    # Echo the offered subprotocol so the browser handshake completes; only
+    # the charset-verified credential (or None) is ever echoed. Without a
+    # usable credential we accept subprotocol-less — the 1008 close below
+    # still reaches the client.
+    await ws.accept(subprotocol=token)
     if org_id is None:
         await ws.close(code=1008)
         return

@@ -435,7 +435,19 @@ async def test_ws_missing_token_rejected_1008(client):
 
 
 async def test_ws_invalid_token_rejected_1008(client):
-    with TestClient(app).websocket_connect("/api/ws?token=not-a-jwt") as ws:
+    with TestClient(app).websocket_connect("/api/ws", subprotocols=["not-a-jwt"]) as ws:
+        assert _receive_close(ws)["code"] == 1008
+
+
+async def test_ws_query_token_rejected_1008(client):
+    """Issue #79 regression: the access JWT is never accepted as a
+    ``?token=`` query parameter — URLs land in nginx/uvicorn access logs,
+    so the credential must ride in the Sec-WebSocket-Protocol header only.
+    """
+    resp = await client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
+    assert resp.status_code == 201
+    token = resp.json()["access_token"]
+    with TestClient(app).websocket_connect(f"/api/ws?token={token}") as ws:
         assert _receive_close(ws)["code"] == 1008
 
 
@@ -443,7 +455,7 @@ async def test_ws_refresh_token_rejected_1008(client):
     resp = await client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
     assert resp.status_code == 201
     refresh = resp.json()["refresh_token"]
-    with TestClient(app).websocket_connect(f"/api/ws?token={refresh}") as ws:
+    with TestClient(app).websocket_connect("/api/ws", subprotocols=[refresh]) as ws:
         assert _receive_close(ws)["code"] == 1008
 
 
@@ -471,7 +483,10 @@ async def test_ws_streams_org_events(client, monkeypatch):
     )
     monkeypatch.setattr(events_mod, "create_pubsub", lambda: fake)
 
-    with TestClient(app).websocket_connect(f"/api/ws?token={token}") as ws:
+    # Issue #79: the JWT is offered as the WebSocket subprotocol (handshake
+    # header) and echoed back on accept — never in the URL query string.
+    with TestClient(app).websocket_connect("/api/ws", subprotocols=[token]) as ws:
+        assert ws.accepted_subprotocol == token
         assert ws.receive_json() == {"event": "connected", "org_id": 1}
         assert ws.receive_json() == payload
 
