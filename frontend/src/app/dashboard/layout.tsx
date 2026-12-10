@@ -48,8 +48,16 @@ import {
 } from "lucide-react";
 
 import { useOrgEvents } from "@/hooks/useOrgEvents";
-import { api, clearTokens, errorMessage, isAuthenticated } from "@/lib/api";
-import type { MeResponse } from "@/lib/types";
+import {
+  api,
+  ApiError,
+  clearTokens,
+  errorMessage,
+  getActiveOrgSlug,
+  isAuthenticated,
+  setActiveOrgSlug,
+} from "@/lib/api";
+import type { MeResponse, UserOrgRead } from "@/lib/types";
 
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -99,6 +107,7 @@ export default function DashboardLayout({
   const router = useRouter();
   const pathname = usePathname();
   const [me, setMe] = useState<MeResponse | null>(null);
+  const [orgs, setOrgs] = useState<UserOrgRead[]>([]);
   const [ready, setReady] = useState(false);
   const { connected } = useOrgEvents();
 
@@ -107,10 +116,29 @@ export default function DashboardLayout({
       router.replace("/login");
       return;
     }
+    // Org switcher data (#80): a failure here is non-fatal — the dashboard
+    // still works on the default org, just without a switcher.
+    api
+      .listMyOrgs()
+      .then(setOrgs)
+      .catch(() => setOrgs([]));
     api
       .me()
       .then(setMe)
-      .catch((err) => {
+      .catch(async (err: unknown) => {
+        const status = err instanceof ApiError ? err.status : undefined;
+        // A stale selected org (membership since revoked, #80) 403s every
+        // request: clear it once and fall back to the default org instead
+        // of locking the user out.
+        if (status === 403 && getActiveOrgSlug()) {
+          setActiveOrgSlug(null);
+          try {
+            setMe(await api.me());
+            return;
+          } catch {
+            // Retry failed — fall through to the sign-out path below.
+          }
+        }
         // 401s already redirect via the API client; surface other errors.
         if (!(err instanceof Error) || !("status" in err) || (err as { status?: number }).status !== 401) {
           console.error(errorMessage(err));
@@ -132,6 +160,15 @@ export default function DashboardLayout({
   function logout() {
     clearTokens();
     router.replace("/login");
+  }
+
+  function switchOrg(slug: string) {
+    if (!slug || slug === me?.organization.slug) return;
+    setActiveOrgSlug(slug);
+    // Full reload: every page's data and the realtime stream are scoped to
+    // the selected org, so an in-place refetch would leave stale cross-org
+    // data behind.
+    window.location.reload();
   }
 
   return (
@@ -194,9 +231,27 @@ export default function DashboardLayout({
         <div className="border-t border-zinc-800 p-3">
           {me ? (
             <div className="mb-2 rounded-lg bg-zinc-900/70 px-3 py-2">
-              <p className="truncate text-xs font-medium text-zinc-200">
-                {me.organization.name}
-              </p>
+              {orgs.length > 1 ? (
+                // Issue #80: users with memberships in several orgs can
+                // switch context; the selection rides as X-Org-Slug.
+                <select
+                  value={me.organization.slug}
+                  onChange={(e) => switchOrg(e.target.value)}
+                  aria-label="Switch organization"
+                  title="Switch organization"
+                  className="mb-1 w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-xs font-medium text-zinc-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                >
+                  {orgs.map((row) => (
+                    <option key={row.organization.id} value={row.organization.slug}>
+                      {row.organization.name} ({row.role})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="truncate text-xs font-medium text-zinc-200">
+                  {me.organization.name}
+                </p>
+              )}
               <p className="truncate text-[11px] text-zinc-500">
                 {me.user.email} ·{" "}
                 <span className="capitalize">{me.role}</span> ·{" "}

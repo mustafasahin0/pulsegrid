@@ -30,6 +30,14 @@ from app.models import ApiKey, Membership, Organization, ProbeAgent, User
 #: HTTP methods that never mutate state; a read-scoped API key may use them.
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
+#: Optional request header (human JWT callers only) selecting which of the
+#: caller's org memberships scopes the request (issue #80). Without it the
+#: first membership wins, as before; with it, a slug the caller is not a
+#: member of is a 403 — never a silent fall-through to another org's
+#: context. API-key principals ignore the header: a key is bound to its own
+#: org (#64).
+ORG_SLUG_HEADER = "X-Org-Slug"
+
 oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl="/api/v1/auth/login", auto_error=False
 )
@@ -203,7 +211,14 @@ async def get_current_membership(
 ) -> Membership:
     """Resolve the caller's organization membership.
 
-    Human (JWT) callers resolve to their first membership, as before.
+    Human (JWT) callers resolve to their first membership, unless an
+    ``X-Org-Slug`` header selects one of their other orgs (issue #80 —
+    a user invited to a second org must be able to reach it instead of
+    being trapped in the first). A slug the caller has no membership in
+    — or that does not exist — is a 403, never a silent fall-through,
+    because serving the wrong org's context would misattribute every
+    read and mutation.
+
     API-key callers get a transient synthetic membership scoped to the
     key's own org — never to a membership row — so keys keep working
     when members are removed and removing the first member cannot
@@ -211,7 +226,8 @@ async def get_current_membership(
     scopes (``write`` → admin-equivalent for ``WriterRole`` checks,
     otherwise member) and unsafe methods additionally require the
     ``write`` scope here, which also covers member-level mutations
-    that have no role gate.
+    that have no role gate. The ``X-Org-Slug`` header is ignored for
+    key principals: a key is bound to its own org.
     """
     key = _api_key_principal(request)
     if key is not None:
@@ -227,6 +243,21 @@ async def get_current_membership(
             user_id=None,
             role="admin" if "write" in scopes else "member",
         )
+    slug = request.headers.get(ORG_SLUG_HEADER, "").strip()
+    if slug:
+        membership = await db.scalar(
+            select(Membership)
+            .join(Organization, Organization.id == Membership.org_id)
+            .where(Membership.user_id == user.id, Organization.slug == slug)
+        )
+        if membership is None:
+            # Same response for unknown and non-member slugs: no oracle
+            # for which orgs exist.
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"You are not a member of organization '{slug}'",
+            )
+        return membership
     membership = await db.scalar(
         select(Membership).where(Membership.user_id == user.id).order_by(Membership.id)
     )
