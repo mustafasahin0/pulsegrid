@@ -24,10 +24,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import WriterRole, get_current_membership, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.models import ConfigSnapshot, Monitor, Organization, SloTarget
+from app.core.redact import is_writer_role, redact_headers
+from app.models import (
+    ConfigSnapshot,
+    Membership,
+    Monitor,
+    Organization,
+    SloTarget,
+)
 from app.schemas import (
     ConfigExport,
     ConfigImportItem,
@@ -49,8 +56,24 @@ EXPORT_VERSION = 1
 SloValues = tuple[float, int, float]
 
 
-def _monitor_export(monitor: Monitor) -> ConfigMonitorExport:
-    """One monitor row → portable export entry (headers parsed to a dict)."""
+def _monitor_export(
+    monitor: Monitor, *, reveal_secrets: bool = False
+) -> ConfigMonitorExport:
+    """One monitor row → portable export entry (headers parsed to a dict).
+
+    Issue #70: the export is a member-readable read that serialises the
+    parsed ``request_headers_json`` — the credential map itself. Every
+    header value is masked unless the caller is a writer role, so an
+    exported document a read-only member pulls never carries the
+    target's credentials.
+    """
+    headers = (
+        json.loads(monitor.request_headers_json)
+        if monitor.request_headers_json
+        else None
+    )
+    if not reveal_secrets and isinstance(headers, dict):
+        headers = redact_headers(headers)
     return ConfigMonitorExport(
         name=monitor.name,
         url=monitor.url,
@@ -63,11 +86,7 @@ def _monitor_export(monitor: Monitor) -> ConfigMonitorExport:
         dns_record_type=monitor.dns_record_type,
         dns_expected_value=monitor.dns_expected_value,
         ssl_expiry_warn_days=monitor.ssl_expiry_warn_days,
-        request_headers=(
-            json.loads(monitor.request_headers_json)
-            if monitor.request_headers_json
-            else None
-        ),
+        request_headers=headers if isinstance(headers, dict) else None,
         request_body=monitor.request_body,
         json_path_assertion=monitor.json_path_assertion,
         degraded_threshold_ms=monitor.degraded_threshold_ms,
@@ -139,9 +158,14 @@ def _slo_values(slo: SloTarget) -> SloValues:
 @router.get("/export", response_model=ConfigExport)
 async def export_config(
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
 ) -> ConfigExport:
-    """The org's full monitor + SLO configuration as a portable document."""
+    """The org's full monitor + SLO configuration as a portable document.
+
+    Member-facing read: monitor custom-header credentials are masked for
+    everyone but the writer roles (#70).
+    """
     monitors = list(
         (
             await db.scalars(
@@ -162,7 +186,12 @@ async def export_config(
     return ConfigExport(
         version=EXPORT_VERSION,
         exported_at=datetime.now(UTC),
-        monitors=[_monitor_export(m) for m in monitors],
+        # Full header values only for the writer roles that import and
+        # rotate them; everyone else gets a masked document (#70).
+        monitors=[
+            _monitor_export(m, reveal_secrets=is_writer_role(membership.role))
+            for m in monitors
+        ],
         # SLOs reference their monitor by name; a row whose monitor is
         # gone is skipped (the FK cascade should make those impossible).
         slos=[
