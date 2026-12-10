@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import WriterRole, get_current_org, require_human_principal
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.models import Membership, Organization, OrgInvite, User
@@ -47,7 +47,9 @@ async def update_current_organization(
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
     _writer: None = Depends(WriterRole),
-    actor_id: int = Depends(get_actor_id),
+    # Org settings are team administration: human-only, never API keys (#64).
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
 ) -> Organization:
     if body.name is not None:
         org.name = body.name
@@ -80,6 +82,9 @@ async def update_current_organization(
 @router.get("/members", response_model=OrgMembersResponse)
 async def list_org_members(
     org: Organization = Depends(get_current_org),
+    # Member roster + pending invites (token-bearing) is team
+    # administration: human-only, never API keys (#64).
+    _human: None = Depends(require_human_principal),
     db: AsyncSession = Depends(get_db),
 ) -> OrgMembersResponse:
     rows = (
@@ -121,7 +126,9 @@ async def create_invite(
     body: InviteCreateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
-    actor_id: int = Depends(get_actor_id),
+    # Inviting members is team administration: human-only (#64).
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> InviteRead:

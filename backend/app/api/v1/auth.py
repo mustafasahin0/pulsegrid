@@ -12,6 +12,7 @@ from app.api.deps import (
     get_current_membership,
     get_current_user,
     get_current_user_optional,
+    require_human_principal,
 )
 from app.api.v1.audit import client_ip, record_audit
 from app.core.database import get_db
@@ -194,6 +195,8 @@ async def refresh(body: RefreshRequest) -> TokenPair:
 async def me(
     user: User = Depends(get_current_user),
     membership: Membership = Depends(get_current_membership),
+    # /me returns a human identity; API keys have none (#64).
+    _human: None = Depends(require_human_principal),
     db: AsyncSession = Depends(get_db),
 ) -> MeResponse:
     org = await db.get(Organization, membership.org_id)

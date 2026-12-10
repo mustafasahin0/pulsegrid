@@ -214,8 +214,40 @@ class AcceptInviteRequest(BaseModel):
 
 
 # --- API keys ---------------------------------------------------------------------
+#: Scope vocabulary for API keys (issue #64). Keys are read-only unless a
+#: human explicitly grants ``write``; ``write`` implies ``read``.
+ApiKeyScope = Literal["read", "write"]
+API_KEY_SCOPES: tuple[str, ...] = ("read", "write")
+
+
+def normalize_api_key_scopes(scopes: list[str] | None) -> list[str]:
+    """Canonicalize a requested/granted scope list.
+
+    Unknown values are dropped, ``write`` implies ``read``, duplicates
+    collapse, and the result is ordered read-then-write. An empty
+    result falls back to read-only (the least-privilege default).
+    """
+    granted = {scope for scope in (scopes or []) if scope in API_KEY_SCOPES}
+    if "write" in granted:
+        granted.add("read")
+    if not granted:
+        granted = {"read"}
+    return [scope for scope in API_KEY_SCOPES if scope in granted]
+
+
 class ApiKeyCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    # Optional explicit scopes; omitted means read-only. Unknown scopes
+    # and an empty list are rejected (422) so a typo cannot silently
+    # mint a key with broader (or no) privileges than intended.
+    scopes: list[ApiKeyScope] | None = Field(default=None, min_length=1)
+
+    @field_validator("scopes", mode="after")
+    @classmethod
+    def _normalize_scopes(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return normalize_api_key_scopes(value)
 
 
 class ApiKeyRead(BaseModel):
@@ -224,6 +256,7 @@ class ApiKeyRead(BaseModel):
     org_id: int
     name: str
     key_prefix: str
+    scopes: list[str] = Field(default_factory=list)
     last_used_at: datetime | None
     created_at: datetime
 
