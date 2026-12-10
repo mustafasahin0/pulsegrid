@@ -72,6 +72,21 @@ class Settings(BaseSettings):
     rate_limit_auth_per_minute: int = 20
     rate_limit_window_seconds: int = 60
 
+    # Trusted reverse proxies (comma-separated IPs/CIDRs via
+    # TRUSTED_PROXY_HOSTS; "*" trusts any peer and is development-only).
+    # Forwarding headers (X-Forwarded-For) are honoured for client-IP rate
+    # limiting/audit only when the immediate peer is trusted; empty (the
+    # default) trusts no proxy, so the peer IP is always used and a spoofed
+    # header cannot mint a fresh rate-limit bucket (issue #68).
+    trusted_proxy_hosts: str = ""
+
+    @property
+    def trusted_proxy_list(self) -> list[str]:
+        text = self.trusted_proxy_hosts.strip()
+        if not text:
+            return []
+        return [part.strip() for part in text.split(",") if part.strip()]
+
     # SSRF guard (app.core.ssrf): tenant-supplied URLs/hosts must resolve
     # to public IPs. The opt-in below is for self-hosted deployments whose
     # tenants are trusted to point monitors at internal targets; the
@@ -130,6 +145,13 @@ class Settings(BaseSettings):
                 "CORS_ORIGINS must not contain '*' outside development: "
                 "a wildcard origin combined with credentials lets any "
                 "website make credentialed cross-origin API calls"
+            )
+
+        if not is_development and "*" in self.trusted_proxy_list:
+            raise ValueError(
+                "TRUSTED_PROXY_HOSTS must not contain '*' outside "
+                "development: trusting every peer lets any client spoof "
+                "X-Forwarded-For and bypass per-IP rate limiting"
             )
 
         if not is_development:

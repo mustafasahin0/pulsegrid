@@ -52,7 +52,11 @@ async def test_ping_get_records_checkin(auth_client):
     row = await _get_heartbeat(hb["id"])
     assert row.status == "up"
     assert row.last_ping_at is not None
-    assert row.last_ping_ip == "203.0.113.9"
+    # The spoofed X-Forwarded-For value is ignored: the direct peer is not
+    # a configured trusted proxy, so the recorded ping IP is the peer
+    # (issue #68 — previously the left-most XFF value was trusted verbatim).
+    assert row.last_ping_ip != "203.0.113.9"
+    assert row.last_ping_ip in {"127.0.0.1", "testclient"}
 
 
 async def test_ping_post_stores_body_snippet(auth_client):

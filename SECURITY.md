@@ -63,8 +63,13 @@ to remain anonymous.
 - `/api/v1/auth/*` (login, register, refresh, accept-invite) is rate
   limited to **20 requests/minute per client IP** (configurable via
   `RATE_LIMIT_AUTH_PER_MINUTE` / `RATE_LIMIT_WINDOW_SECONDS`).
-- The client IP honours `X-Forwarded-For` (the left-most value), since
-  nginx terminates TLS and forwards the real client address.
+- The client IP honours `X-Forwarded-For` only from configured trusted
+  proxies (`TRUSTED_PROXY_HOSTS`): the immediate peer must be trusted and
+  the client is the first untrusted hop from the right of the chain, so a
+  client-supplied left-most value can never mint a fresh rate-limit bucket
+  or poison audit rows. nginx replaces `X-Forwarded-For` with the actual
+  peer address instead of appending to the client-supplied chain, and the
+  backend's published port is loopback-only in the compose deployment.
 - Counters are Redis fixed-window keys; exceeding the limit returns
   **`429 Too Many Requests`** with a **`Retry-After`** header.
 - **Fail-open by design**: if Redis is unavailable, requests are allowed

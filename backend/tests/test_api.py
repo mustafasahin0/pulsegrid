@@ -1462,9 +1462,11 @@ async def test_auth_rate_limit_enforced_with_in_memory_counter(monkeypatch, clie
     retry_after = int(blocked.headers["retry-after"])
     assert 1 <= retry_after <= 60
 
-    # A different client IP (via X-Forwarded-For) gets its own window.
-    other_ip = await probe(headers={"X-Forwarded-For": "203.0.113.9"})
-    assert other_ip.status_code == 401
+    # A spoofed X-Forwarded-For from the (untrusted) direct peer does NOT
+    # mint a fresh bucket: forwarding headers are honoured only when the
+    # peer is a configured trusted proxy (issue #68).
+    spoofed = await probe(headers={"X-Forwarded-For": "203.0.113.9"})
+    assert spoofed.status_code == 429
 
     # The original IP is still blocked within the same window.
     still_blocked = await probe()

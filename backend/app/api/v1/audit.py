@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_org, get_current_user, require_role
 from app.core.database import get_db
+from app.core.ratelimit import resolve_client_ip
 from app.models import AuditLog, Organization, User
 from app.schemas import AuditLogListResponse, AuditLogRead
 
@@ -92,17 +93,16 @@ AUDIT_ACTIONS = (
 
 
 def client_ip(request: Request) -> str | None:
-    """Best-effort client IP: left-most X-Forwarded-For value, else peer.
+    """Best-effort client IP, resolved exactly like rate limiting keys
+    (``app.core.ratelimit.resolve_client_ip``, issue #68): forwarding
+    headers are honoured only from configured trusted proxies, so audit
+    rows cannot be poisoned with a spoofed left-most XFF value.
 
     Usable directly as a FastAPI dependency (``Depends(client_ip)``) or
     called inline where a Request is already at hand.
     """
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
-    return request.client.host if request.client else None
+    resolved = resolve_client_ip(request.scope)
+    return resolved if resolved != "unknown" else None
 
 
 async def get_actor_id(user: User = Depends(get_current_user)) -> int:

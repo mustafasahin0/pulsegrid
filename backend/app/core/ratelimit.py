@@ -4,14 +4,18 @@ Design goals:
 
 - Fixed-window counters per client IP for ``/api/v1/auth/*`` (default
   20 requests/minute, configurable via settings).
-- ``X-Forwarded-For`` aware: nginx terminates TLS and forwards the real
-  client IP, so the left-most XFF value is used when present.
+- ``X-Forwarded-For`` aware, but only from configured trusted proxies
+  (``TRUSTED_PROXY_HOSTS``): forwarding headers from any other peer are
+  ignored, and behind a trusted proxy the client is the first untrusted
+  hop from the right of the chain — never a client-supplied left-most
+  value (issue #68).
 - **Fail-open**: if Redis is unreachable or errors, requests are allowed
   through — rate limiting is an abuse deterrent, never a single point of
   failure. A short circuit breaker avoids hammering a dead Redis.
 - The counter backend is swappable through :func:`get_rate_limiter`, so
   tests can verify 429 enforcement with an in-memory counter.
 """
+import ipaddress
 import math
 import time
 from typing import Protocol
@@ -132,17 +136,66 @@ def get_rate_limiter() -> RateLimiter:
     return _limiter
 
 
+def _is_trusted_proxy(host: str) -> bool:
+    """True when ``host`` (immediate peer or forwarding-chain hop) is a
+    configured trusted proxy: an exact match, an IP inside a configured
+    CIDR range, or any host when ``*`` is configured (development only —
+    ``Settings`` rejects ``*`` outside development environments)."""
+    trusted = settings.trusted_proxy_list
+    if "*" in trusted or host in trusted:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    for entry in trusted:
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            continue
+        if ip.version == network.version and ip in network:
+            return True
+    return False
+
+
 def _client_ip(scope: dict) -> str:
-    """Best-effort client IP: left-most X-Forwarded-For value, else peer."""
+    """Client IP for rate limiting / audit (issue #68).
+
+    Forwarding headers are honoured only when the immediate ASGI peer is a
+    configured trusted proxy (``TRUSTED_PROXY_HOSTS``); from any other peer
+    they are client-supplied and ignored, so a spoofed ``X-Forwarded-For``
+    cannot mint a fresh rate-limit bucket. Behind a trusted peer the chain
+    is walked from the right: the client is the first untrusted hop (the
+    right-most XFF entry appended by nginx) and everything left of it is
+    untrusted client-supplied data. If every hop is trusted, fall back to
+    the left-most XFF entry, else the peer.
+    """
+    client = scope.get("client")
+    peer = str(client[0]) if client else ""
+    if not peer:
+        return "unknown"
+    if not _is_trusted_proxy(peer):
+        return peer
+    forwarded: list[str] = []
     for raw_key, raw_value in scope.get("headers") or []:
         if raw_key.lower() == b"x-forwarded-for":
-            first = raw_value.decode("latin-1").split(",")[0].strip()
-            if first:
-                return first
-    client = scope.get("client")
-    if client:
-        return str(client[0])
-    return "unknown"
+            forwarded = [
+                part.strip()
+                for part in raw_value.decode("latin-1").split(",")
+                if part.strip()
+            ]
+            break
+    for hop in reversed(forwarded):
+        if not _is_trusted_proxy(hop):
+            return hop
+    if forwarded:
+        return forwarded[0]
+    return peer
+
+
+#: Public alias shared with the audit helper (``app.api.v1.audit.client_ip``)
+#: so rate limiting and audit rows always resolve the same client IP.
+resolve_client_ip = _client_ip
 
 
 def _rate_limit_key(scope: dict) -> str | None:
