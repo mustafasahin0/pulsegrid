@@ -346,6 +346,7 @@ async def patch_maintenance_window(
     window_id: int,
     body: MaintenanceWindowPatchRequest,
     org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
