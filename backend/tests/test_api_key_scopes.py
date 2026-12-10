@@ -12,7 +12,8 @@ Expected behaviour after the fix:
 - A write-scoped key (``["read", "write"]``) can perform member-level
   and writer-level resource mutations, but credential/team-admin
   endpoints (mint/revoke API keys, invites, org PATCH, probe agents,
-  ``/auth/me``, personal saved searches) stay human-JWT-only.
+  ``/auth/me``, personal saved searches, webhook secret reveal) stay
+  human-JWT-only.
 - Audit rows written under an API key have ``actor_user_id is None``.
 - A key keeps working for its org even if the org's first member is
   removed (the org comes from the key, never from a membership).
@@ -169,6 +170,31 @@ async def test_key_survives_removal_of_first_member(auth_client):
     async with await _keyed_client(created["key"]) as keyed:
         monitors = await keyed.get("/api/v1/monitors")
         assert monitors.status_code == 200, monitors.text
+
+
+async def test_write_scoped_key_cannot_reveal_webhook_secret(auth_client):
+    created = await _create_key(auth_client, scopes=["read", "write"])
+
+    hook = await auth_client.post(
+        "/api/v1/webhooks",
+        json={
+            "url": "https://example.com/hook",
+            "name": "key-scope hook",
+            "secret": "whsec_test-secret-value",
+        },
+    )
+    assert hook.status_code == 201, hook.text
+    hook_id = hook.json()["id"]
+
+    # The human owner can still reveal the secret on demand.
+    reveal = await auth_client.get(f"/api/v1/webhooks/{hook_id}/secret")
+    assert reveal.status_code == 200, reveal.text
+    assert reveal.json()["secret"] == "whsec_test-secret-value"
+
+    # A write-scoped key must not harvest stored signing secrets.
+    async with await _keyed_client(created["key"]) as keyed:
+        denied = await keyed.get(f"/api/v1/webhooks/{hook_id}/secret")
+        assert denied.status_code == 403, denied.text
 
 
 async def test_api_key_cannot_use_personal_saved_searches(auth_client):

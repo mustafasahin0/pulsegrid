@@ -9,7 +9,8 @@ do — ``read`` (the default) allows safe methods only, ``write`` (which
 implies ``read``) additionally allows resource mutations at writer
 level. Credential/team-administration surfaces (API-key CRUD, org
 settings, invites/members, probe-agent admin, ``/auth/me``, personal
-saved searches) are human-JWT-only via ``require_human_principal``.
+saved searches, webhook secret reveal) are human-JWT-only via
+``require_human_principal``.
 Audit rows written under a key carry ``actor_user_id=None`` because the
 synthetic key user has no id.
 """
@@ -126,7 +127,8 @@ async def require_human_principal(
 
     Applied to credential/team-administration and personal surfaces —
     API-key CRUD, org PATCH, invites/members, probe-agent admin,
-    ``/auth/me`` and saved searches — which a scoped integration key
+    ``/auth/me``, saved searches and webhook secret reveal — which a
+    scoped integration key
     must never reach, even with the ``write`` scope (issue #64).
     """
     if _api_key_principal(request) is not None:

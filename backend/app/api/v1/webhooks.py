@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import WriterRole, get_current_org, require_human_principal
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.models import Organization, WebhookDelivery, WebhookEndpoint
@@ -161,6 +161,7 @@ async def reveal_secret(
     webhook_id: int,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    _human: None = Depends(require_human_principal),
     db: AsyncSession = Depends(get_db),
 ) -> WebhookSecret:
     """Full signing secret, fetched on demand (the list/create responses
