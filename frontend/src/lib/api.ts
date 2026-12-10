@@ -88,9 +88,9 @@ import type {
   OnCallOverride,
   OnCallParticipant,
   OnCallSchedule,
+  OrgInviteCreated,
   OrgMembersResponse,
   Organization,
-  OrgInvite,
   OrgQuota,
   Postmortem,
   ProbeAgent,
@@ -971,7 +971,7 @@ export const api = {
   // Team: invites & members (V2.3)
   listMembers: () => request<OrgMembersResponse>("/orgs/members"),
   createInvite: (email: string, role: "admin" | "member" = "member") =>
-    request<OrgInvite>("/orgs/invites", {
+    request<OrgInviteCreated>("/orgs/invites", {
       method: "POST",
       body: JSON.stringify({ email, role }),
     }),

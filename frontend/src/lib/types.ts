@@ -557,15 +557,22 @@ export interface DashboardStats {
 }
 
 // --- Team: invites & members (V2.3) ---------------------------------------------
+/** Pending invite as returned by the members listing — never carries the
+ * invite token (issue #75): the listing is readable by every org member,
+ * including read-only ones. */
 export interface OrgInvite {
   id: number;
   org_id: number;
   email: string;
   role: "admin" | "member";
-  token: string;
   expires_at: string;
   accepted_at: string | null;
   created_at: string;
+}
+
+/** Creation response — carries the invite token exactly once. */
+export interface OrgInviteCreated extends OrgInvite {
+  token: string;
 }
 
 export interface OrgMember {

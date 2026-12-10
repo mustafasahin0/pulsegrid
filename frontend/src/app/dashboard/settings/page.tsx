@@ -38,7 +38,7 @@ import type {
   AuditLog,
   MeResponse,
   NotificationDelivery,
-  OrgInvite,
+  OrgInviteCreated,
   OrgMembersResponse,
   WebhookEndpoint,
   WebhookTestResult,
@@ -193,7 +193,7 @@ export default function SettingsPage() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"admin" | "member">("member");
   const [inviting, setInviting] = useState(false);
-  const [newInvite, setNewInvite] = useState<OrgInvite | null>(null);
+  const [newInvite, setNewInvite] = useState<OrgInviteCreated | null>(null);
 
   // API keys: create form + copy-once banner
   const [showAddKey, setShowAddKey] = useState(false);
