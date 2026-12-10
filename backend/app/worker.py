@@ -1231,6 +1231,21 @@ async def apply_check_results(
     transitions and incident lifecycle changes) plus live events streamed
     to connected dashboards over the org's realtime channel.
     """
+    # Issue #82: serialize check application per monitor. Lock the Monitor
+    # row for the lifetime of this transaction so a concurrent apply for the
+    # SAME monitor — the check-now API, a worker cycle or a probe-agent
+    # result post — blocks here instead of each reading "no open incident"
+    # and then all inserting one (duplicate incidents and double-dispatched
+    # alerts/webhooks/remediation). Both entry points run the HTTP checks
+    # before calling this function and commit right after it returns, so the
+    # lock is never held across network I/O. On SQLite (the test suite's
+    # engine) ``FOR UPDATE`` compiles to a plain SELECT; there the post-flush
+    # re-check in the open path below is the safety net. Same pattern as the
+    # #78 monitor-quota lock.
+    await db.execute(
+        select(Monitor.id).where(Monitor.id == monitor.id).with_for_update()
+    )
+
     previous_status = monitor.last_status
     events = CheckEvents()
     # Incident lifecycle only reacts to up/down transitions: "degraded"
@@ -1312,63 +1327,86 @@ async def apply_check_results(
                 )
                 db.add(incident)
                 await db.flush()
-                # V11.2: fingerprint + cluster upsert (same transaction).
-                await record_incident_recurrence(db, monitor.org_id, incident)
-                message = (
-                    "Automated check detected DOWN: "
-                    f"{aggregate.error_message or 'unhealthy response'}"
-                )
-                if threshold > 1:
-                    message += (
-                        f" (confirmed after {failures} consecutive"
-                        " failed checks)"
+                # Issue #82 safety net (engines without row locks — SQLite
+                # compiles the FOR UPDATE above to a plain SELECT): if a
+                # competitor committed an open incident between the check
+                # above and this flush, abandon ours instead of stacking a
+                # duplicate — the competitor's incident and its single
+                # dispatch stand, so we skip the recurrence fingerprint, the
+                # update note and every opened event. Under the monitor-row
+                # lock on PostgreSQL this can never fire (a competitor cannot
+                # commit until this transaction ends), exactly like #78's
+                # post-flush re-count.
+                competitor_id = await db.scalar(
+                    select(Incident.id)
+                    .where(
+                        Incident.monitor_id == monitor.id,
+                        Incident.status != "resolved",
+                        Incident.title != ssl_incident_title(monitor),
+                        Incident.id != incident.id,
                     )
-                if down_dependencies:
-                    message += (
-                        " (suppressed: upstream dependency"
-                        f" {', '.join(sorted(down_dependencies))} is down —"
-                        " alerts, webhooks and remediation skipped)"
-                    )
-                db.add(
-                    IncidentUpdate(
-                        incident_id=incident.id,
-                        message=message,
-                        status="investigating",
-                    )
+                    .limit(1)
                 )
-                opened: WorkerEvent = (
-                    "incident.opened",
-                    {
-                        "event": "incident.opened",
-                        "incident": {
-                            "id": incident.id,
-                            "title": incident.title,
-                            "severity": incident.severity,
-                            "status": incident.status,
-                            "monitor": monitor_payload,
-                        },
-                        "timestamp": aggregate.checked_at.isoformat(),
-                    },
-                )
-                if not suppressed_by_dependency:
-                    events.webhook_events.append(
-                        (
-                            "check.status_changed",
-                            {
-                                "event": "check.status_changed",
-                                "monitor": monitor_payload,
-                                "previous_status": previous_status,
-                                "status": "down",
-                                "latency_ms": aggregate.latency_ms,
-                                "status_code": aggregate.status_code,
-                                "error": aggregate.error_message,
-                                "incident_id": incident.id,
-                                "timestamp": aggregate.checked_at.isoformat(),
-                            },
+                if competitor_id is not None:
+                    await db.delete(incident)
+                else:
+                    # V11.2: fingerprint + cluster upsert (same transaction).
+                    await record_incident_recurrence(db, monitor.org_id, incident)
+                    message = (
+                        "Automated check detected DOWN: "
+                        f"{aggregate.error_message or 'unhealthy response'}"
+                    )
+                    if threshold > 1:
+                        message += (
+                            f" (confirmed after {failures} consecutive"
+                            " failed checks)"
+                        )
+                    if down_dependencies:
+                        message += (
+                            " (suppressed: upstream dependency"
+                            f" {', '.join(sorted(down_dependencies))} is down —"
+                            " alerts, webhooks and remediation skipped)"
+                        )
+                    db.add(
+                        IncidentUpdate(
+                            incident_id=incident.id,
+                            message=message,
+                            status="investigating",
                         )
                     )
-                    events.webhook_events.append(opened)
-                events.live_events.append(opened)
+                    opened: WorkerEvent = (
+                        "incident.opened",
+                        {
+                            "event": "incident.opened",
+                            "incident": {
+                                "id": incident.id,
+                                "title": incident.title,
+                                "severity": incident.severity,
+                                "status": incident.status,
+                                "monitor": monitor_payload,
+                            },
+                            "timestamp": aggregate.checked_at.isoformat(),
+                        },
+                    )
+                    if not suppressed_by_dependency:
+                        events.webhook_events.append(
+                            (
+                                "check.status_changed",
+                                {
+                                    "event": "check.status_changed",
+                                    "monitor": monitor_payload,
+                                    "previous_status": previous_status,
+                                    "status": "down",
+                                    "latency_ms": aggregate.latency_ms,
+                                    "status_code": aggregate.status_code,
+                                    "error": aggregate.error_message,
+                                    "incident_id": incident.id,
+                                    "timestamp": aggregate.checked_at.isoformat(),
+                                },
+                            )
+                        )
+                        events.webhook_events.append(opened)
+                    events.live_events.append(opened)
 
     elif not suppressed and aggregate.status == "up" and previous_status == "down":
         # SSL expiry incidents are managed separately below — resolving them
