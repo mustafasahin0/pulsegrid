@@ -50,10 +50,15 @@ app = FastAPI(
 # Redis-backed fixed-window counters; fails open when Redis is unavailable.
 app.add_middleware(RateLimitMiddleware)
 
+# CORS origins come from settings (CORS_ORIGINS env var, comma-separated);
+# the default is a restrictive local-dev origin. Credentials are only
+# enabled when origins are explicit — a wildcard origin must never be
+# combined with credentials (Settings also rejects "*" outside dev).
+_cors_origin_is_wildcard = "*" in settings.cors_origin_list
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # tightened per-tenant in production deployments
-    allow_credentials=True,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=not _cors_origin_is_wildcard,
     allow_methods=["*"],
     allow_headers=["*"],
 )

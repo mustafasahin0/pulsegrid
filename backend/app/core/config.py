@@ -1,4 +1,5 @@
 """Application settings loaded from environment / .env (pydantic-settings)."""
+import json
 from functools import lru_cache
 
 from pydantic import model_validator
@@ -43,6 +44,30 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
 
+    # CORS origins (CORSMiddleware in app/main.py), comma-separated via
+    # CORS_ORIGINS; empty disables cross-origin access entirely. Stored as
+    # a raw string (a list[str] field would be JSON-decoded by
+    # pydantic-settings) and exposed parsed via `cors_origin_list`. The
+    # default is a restrictive local-dev origin, never "*": a wildcard
+    # origin must not be combined with credentials (enforced below,
+    # outside development). Programmatic callers may pass a list; the
+    # pre-validator normalizes it to the comma-joined string form.
+    cors_origins: str = "http://localhost:3000"
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        text = self.cors_origins.strip()
+        if not text:
+            return []
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if str(item).strip()]
+        return [part.strip() for part in text.split(",") if part.strip()]
+
     # Rate limiting (auth endpoints — /api/v1/auth/*)
     rate_limit_auth_per_minute: int = 20
     rate_limit_window_seconds: int = 60
@@ -71,6 +96,21 @@ class Settings(BaseSettings):
     # (which creates a known demo/owner login) only in development.
     seed_demo_data: bool | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_cors_origins_input(cls, data: object) -> object:
+        # Accept a programmatic list for the raw-string CORS field.
+        if isinstance(data, dict):
+            value = data.get("cors_origins")
+            if isinstance(value, (list, tuple)):
+                data = {
+                    **data,
+                    "cors_origins": ",".join(
+                        str(item).strip() for item in value if str(item).strip()
+                    ),
+                }
+        return data
+
     @model_validator(mode="after")
     def _reject_known_public_defaults(self):
         env = self.environment.strip().lower()
@@ -83,6 +123,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 "seed_demo_data must be False in production "
                 "(it creates a known demo owner account)"
+            )
+
+        if not is_development and "*" in self.cors_origin_list:
+            raise ValueError(
+                "CORS_ORIGINS must not contain '*' outside development: "
+                "a wildcard origin combined with credentials lets any "
+                "website make credentialed cross-origin API calls"
             )
 
         if not is_development:
