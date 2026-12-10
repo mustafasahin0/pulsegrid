@@ -20,6 +20,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
+import { safeHttpUrl } from "@/lib/safe-url";
 import type {
   DependencyRelationship,
   Monitor,
@@ -152,6 +153,8 @@ export default function ServicesPage() {
   const selected = selectedId != null ? nodesById.get(selectedId) ?? null : null;
   const selectedService =
     selectedId != null ? services.find((s) => s.id === selectedId) ?? null : null;
+  // Defensive: only render the repo link for absolute http(s) URLs (#81).
+  const selectedRepoHref = safeHttpUrl(selectedService?.repo_url);
 
   function openCreate() {
     setEditing(null);
@@ -392,11 +395,11 @@ export default function ServicesPage() {
                       {selectedService.owner_email
                         ? ` · owner: ${selectedService.owner_email}`
                         : ""}
-                      {selectedService.repo_url ? (
+                      {selectedRepoHref ? (
                         <>
                           {" · "}
                           <a
-                            href={selectedService.repo_url}
+                            href={selectedRepoHref}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 text-zinc-500 transition hover:text-emerald-400"

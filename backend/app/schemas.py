@@ -97,6 +97,39 @@ def _valid_headers_json(raw: str | None) -> bool:
     )
 
 
+# repo_url (service catalog) and status_url (external dependency) values are
+# rendered verbatim as <a href> targets in the dashboard, so only absolute
+# http(s) URLs may be stored (issue #81):
+# - javascript:/data:/vbscript:/file: schemes would execute or navigate in
+#   the dashboard origin (stored click-XSS -> session theft),
+# - scheme-relative values (//host/path) resolve against the dashboard
+#   origin's protocol in the browser,
+# - whitespace / control characters are rejected outright because browsers
+#   strip tabs and newlines inside URLs ("java\nscript:" still executes) —
+#   what is validated here must be exactly what navigates.
+_URL_FORBIDDEN_CHARS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+
+
+def _require_http_url(value: str | None) -> str | None:
+    """Validate an absolute http(s) URL destined for dashboard hrefs.
+
+    ``None`` (the clearable case) passes through untouched. Anything else
+    must start with ``http://`` or ``https://`` (case-insensitive), contain
+    no whitespace or control characters, and carry a non-empty remainder
+    after the scheme.
+    """
+    if value is None:
+        return None
+    if _URL_FORBIDDEN_CHARS_RE.search(value):
+        raise ValueError("URL must not contain whitespace or control characters")
+    scheme, sep, rest = value.partition("://")
+    if sep != "://" or scheme.lower() not in ("http", "https"):
+        raise ValueError("URL must start with http:// or https://")
+    if not rest:
+        raise ValueError("URL must include a host after the scheme")
+    return value
+
+
 # --- Auth ---------------------------------------------------------------------
 class RegisterRequest(BaseModel):
     email: EmailStr
@@ -2235,6 +2268,12 @@ class ServiceCreateRequest(BaseModel):
     repo_url: str | None = Field(default=None, max_length=2048)
     description: str | None = Field(default=None, max_length=500)
 
+    @field_validator("repo_url")
+    @classmethod
+    def _repo_url_must_be_http(cls, value: str | None) -> str | None:
+        # Rendered as an <a href> in the dashboard — http(s) only (#81).
+        return _require_http_url(value)
+
 
 class ServicePatchRequest(BaseModel):
     """Partial update — only the fields present in the payload change.
@@ -2249,6 +2288,12 @@ class ServicePatchRequest(BaseModel):
     owner_email: str | None = Field(default=None, max_length=255)
     repo_url: str | None = Field(default=None, max_length=2048)
     description: str | None = Field(default=None, max_length=500)
+
+    @field_validator("repo_url")
+    @classmethod
+    def _repo_url_must_be_http(cls, value: str | None) -> str | None:
+        # Rendered as an <a href> in the dashboard — http(s) only (#81).
+        return _require_http_url(value)
 
     @model_validator(mode="after")
     def _no_null_required(self) -> "ServicePatchRequest":
@@ -2606,6 +2651,12 @@ class ExternalDependencyCreateRequest(BaseModel):
     provider: str = Field(default="custom", min_length=1, max_length=30)
     status_url: str | None = Field(default=None, max_length=500)
 
+    @field_validator("status_url")
+    @classmethod
+    def _status_url_must_be_http(cls, value: str | None) -> str | None:
+        # Rendered as an <a href> in the dashboard — http(s) only (#81).
+        return _require_http_url(value)
+
 
 class ExternalDependencyPatchRequest(BaseModel):
     """Partial update. ``name`` / ``provider`` are NOT NULL columns, so an
@@ -2616,6 +2667,12 @@ class ExternalDependencyPatchRequest(BaseModel):
     provider: str | None = Field(default=None, min_length=1, max_length=30)
     status_url: str | None = Field(default=None, max_length=500)
     last_note: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("status_url")
+    @classmethod
+    def _status_url_must_be_http(cls, value: str | None) -> str | None:
+        # Rendered as an <a href> in the dashboard — http(s) only (#81).
+        return _require_http_url(value)
 
     @model_validator(mode="after")
     def _no_null_required_fields(self) -> "ExternalDependencyPatchRequest":
