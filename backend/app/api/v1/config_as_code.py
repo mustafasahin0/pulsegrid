@@ -19,8 +19,8 @@ requires owner/admin.
 import json
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Request
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -237,6 +237,18 @@ async def import_config(
     transaction and one ``config_snapshots`` row records the payload
     and the counts.
     """
+    if not body.dry_run:
+        # Issue #78: serialize the plan-quota check per org (same lock as
+        # monitor create). Holding the Organization row until commit stops a
+        # concurrent import/create from committing new monitors between this
+        # request's read of ``existing`` and its commit — which would push
+        # the org past ``max_monitors``. Dry runs write nothing, so they skip
+        # the lock.
+        await db.execute(
+            select(Organization.id)
+            .where(Organization.id == org.id)
+            .with_for_update()
+        )
     existing = {
         m.name: m
         for m in (
@@ -303,6 +315,25 @@ async def import_config(
     if not body.dry_run and monitors_created:
         # Assign PKs so the SLO pass can reference the new monitors.
         await db.flush()
+        # Issue #78 safety net: re-read the count now that the new monitors
+        # are staged. The in-process ``projected`` plan already caps a single
+        # import at the limit; under the org-row lock this re-read always
+        # agrees with it. On engines without row locks it catches a concurrent
+        # commit that landed after ``existing`` was read and aborts the whole
+        # import (atomically) instead of exceeding the plan limit.
+        staged = await db.scalar(
+            select(func.count()).select_from(Monitor).where(Monitor.org_id == org.id)
+        )
+        # Capture the limit before the rollback expires the ORM row: reading
+        # ``org.max_monitors`` after a rollback would lazy-reload outside a
+        # greenlet context (MissingGreenlet) on the error path.
+        limit = org.max_monitors
+        if staged > limit:
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Plan monitor limit reached (max {limit})",
+            )
 
     for spec in body.slos:
         monitor = existing.get(spec.monitor)
