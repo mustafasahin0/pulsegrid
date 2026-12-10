@@ -9,10 +9,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import WriterRole, get_current_membership, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.models import AlertChannel, NotificationDelivery, Organization
+from app.models import (
+    AlertChannel,
+    Membership,
+    NotificationDelivery,
+    Organization,
+)
 from app.schemas import (
     AlertChannelCreateRequest,
     AlertChannelPatchRequest,
@@ -25,11 +30,30 @@ from app.worker import deliver_alert_notification
 router = APIRouter(prefix="/alert-channels", tags=["alert-channels"])
 
 
-def _channel_read(channel: AlertChannel) -> AlertChannelRead:
+# Config keys holding third-party credentials: Slack/Discord/Teams
+# incoming-webhook capability URLs and the Telegram bot token. A
+# read-only member must never receive them (issue #69) — only the
+# writer roles (owner/admin, mirroring WriterRole above) that create
+# and rotate channels see the full config; everyone else sees a mask.
+_SECRET_CONFIG_KEYS = ("webhook_url", "bot_token")
+_REDACTED_SECRET = "********"
+_WRITER_ROLES = ("owner", "admin")
+
+
+def _channel_read(
+    channel: AlertChannel, *, reveal_secrets: bool = False
+) -> AlertChannelRead:
     try:
-        config = json.loads(channel.config_json)
+        parsed = json.loads(channel.config_json)
     except (TypeError, ValueError):
-        config = {}
+        parsed = {}
+    config = parsed if isinstance(parsed, dict) else {}
+    if not reveal_secrets:
+        # Copy before masking so nothing downstream sees a mutated dict.
+        config = {
+            key: (_REDACTED_SECRET if key in _SECRET_CONFIG_KEYS else value)
+            for key, value in config.items()
+        }
     return AlertChannelRead(
         id=channel.id,
         org_id=channel.org_id,
@@ -53,6 +77,7 @@ async def _get_org_channel(
 @router.get("", response_model=list[AlertChannelRead])
 async def list_alert_channels(
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
 ) -> list[AlertChannelRead]:
     channels = (
@@ -62,7 +87,10 @@ async def list_alert_channels(
             .order_by(AlertChannel.id)
         )
     ).all()
-    return [_channel_read(c) for c in channels]
+    # Member-facing read: full credentials only for owner/admin;
+    # read-only members get masked webhook_url/bot_token values.
+    reveal_secrets = membership.role in _WRITER_ROLES
+    return [_channel_read(c, reveal_secrets=reveal_secrets) for c in channels]
 
 
 @router.post(
@@ -97,7 +125,9 @@ async def create_alert_channel(
         ip_address=ip_addr,
     )
     await db.commit()
-    return _channel_read(channel)
+    # WriterRole-gated: the caller may rotate these credentials, so the
+    # create response echoes the full config back to them.
+    return _channel_read(channel, reveal_secrets=True)
 
 
 @router.get(
@@ -241,7 +271,8 @@ async def update_alert_channel(
     for field, value in updates.items():
         setattr(channel, field, value)
     await db.commit()
-    return _channel_read(channel)
+    # WriterRole-gated, like create: full config back to the caller.
+    return _channel_read(channel, reveal_secrets=True)
 
 
 @router.delete("/{channel_id}", status_code=status.HTTP_204_NO_CONTENT)
