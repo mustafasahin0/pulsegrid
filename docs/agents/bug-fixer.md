@@ -1,7 +1,7 @@
 # PulseGrid bug-fixer - neutral prompt bundle
 
-> Harness-neutral copy of `.opencode/agents/bug-fixer.md` (the canonical
-> OpenCode definition). Before running, resolve the bindings in
+> Harness-neutral copy of `.claude/agents/bug-fixer.md` (the canonical
+> Claude Code definition). Before running, resolve the bindings in
 > [README.md](README.md) for your harness. `{{FIX_WORKTREE}}` below must
 > be resolved to the absolute isolated fix-worktree path for your
 > harness/machine before running. The process body is otherwise
@@ -114,7 +114,7 @@ the PR is BEHIND.
    `bash scripts/e2e-smoke.sh <issue-or-pr-slug> [regression-test-args...]`
    passing the issue's regression test file(s) as pytest args, e.g.
    `bash scripts/e2e-smoke.sh 62 tests/test_ssrf_protection.py -q`. The
-   script encapsulates the cloud/hc skills' rollout + live-smoke order,
+   script encapsulates the repo's rollout + live-smoke order,
    hardened for isolation: unique Compose project/ports/container names
    (never the default `pulsegrid` project or ports 80/8000), test-only env
    overrides (it creates a repo-root `.env` from `.env.example` only if
