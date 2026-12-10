@@ -175,12 +175,37 @@ class InviteCreateRequest(BaseModel):
 
 
 class InviteRead(BaseModel):
+    """Creation response only (WriterRole-gated): carries the token once.
+
+    #75: the token is the shareable secret — it must never appear in
+    member-facing listings. Use ``PendingInviteRead`` for those.
+    """
+
     model_config = ORM
     id: int
     org_id: int
     email: EmailStr
     role: str
     token: str
+    expires_at: datetime
+    accepted_at: datetime | None
+    created_at: datetime
+
+
+class PendingInviteRead(BaseModel):
+    """Token-free pending-invite view for the members listing (#75).
+
+    ``GET /orgs/members`` is open to every human org member, including the
+    read-only ``member`` role. Serializing the invite token there let a
+    read-only member steal a pending admin invite and escalate; the token
+    is returned exactly once, in the WriterRole-gated creation response.
+    """
+
+    model_config = ORM
+    id: int
+    org_id: int
+    email: EmailStr
+    role: str
     expires_at: datetime
     accepted_at: datetime | None
     created_at: datetime
@@ -197,7 +222,7 @@ class MemberRead(BaseModel):
 
 class OrgMembersResponse(BaseModel):
     members: list[MemberRead]
-    pending_invites: list[InviteRead]
+    pending_invites: list[PendingInviteRead]
 
 
 class AcceptInviteRequest(BaseModel):

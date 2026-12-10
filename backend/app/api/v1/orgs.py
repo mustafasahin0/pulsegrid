@@ -82,8 +82,10 @@ async def update_current_organization(
 @router.get("/members", response_model=OrgMembersResponse)
 async def list_org_members(
     org: Organization = Depends(get_current_org),
-    # Member roster + pending invites (token-bearing) is team
-    # administration: human-only, never API keys (#64).
+    # Member roster + pending invites is team administration: human-only,
+    # never API keys (#64). Pending invites serialize through the
+    # token-free PendingInviteRead (#75) — the invite token is returned
+    # exactly once, in the WriterRole-gated creation response.
     _human: None = Depends(require_human_principal),
     db: AsyncSession = Depends(get_db),
 ) -> OrgMembersResponse:
