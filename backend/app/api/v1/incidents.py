@@ -20,6 +20,7 @@ from app.api.v1.runbooks import auto_attach_runbooks
 from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.core.recurrence import record_incident_recurrence
+from app.core.remediation import run_remediation_from_events
 from app.models import (
     Heartbeat,
     Incident,
@@ -108,6 +109,16 @@ async def _dispatch_incident_event(
 
     Builds the same event shape the worker emits so Slack/email alerts read
     identically whether the incident came from a check or a manual action.
+
+    Issue #115: also runs the org's remediation actions, the parity the
+    worker's ``_process_monitor`` and probe-agent ingestion already have.
+    Used by manual create and template declare, both of which open an
+    ``incident.opened`` that no worker cycle would ever re-emit (an incident
+    only opens here, and ``apply_check_results`` skips monitors with one
+    already open), so skipping remediation here lost it permanently.
+    ``run_remediation_from_events`` only acts on ``incident.opened``, so the
+    ``incident.resolved`` dispatch in ``patch_incident`` stays a no-op for
+    actions.
     """
     payload: dict[str, Any] = {
         "event": event_name,
@@ -124,6 +135,11 @@ async def _dispatch_incident_event(
     await dispatch_alerts(db, org.id, events)
     # V5.3: manually opened/resolved incidents reach org webhooks too.
     await fire_webhook(db, org.id, event_name, payload)
+    # Issue #115: fire enabled remediation actions for an opened incident,
+    # matching the worker's _process_monitor (webhooks -> alerts ->
+    # remediation). No-op for incident.resolved — only incident_opened is a
+    # supported trigger.
+    await run_remediation_from_events(db, org.id, events.webhook_events)
 
 
 async def _get_org_incident(

@@ -30,6 +30,7 @@ from app.api.v1.monitor_revisions import (
 from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.core.redact import can_reveal_credentials, redact_headers_json
+from app.core.remediation import run_remediation_from_events
 from app.core.ssrf import (
     validate_dns_hostname,
     validate_http_url,
@@ -616,6 +617,14 @@ async def check_now(
     # Deliver signed webhooks for any transitions this check caused (V5.3).
     for event_name, payload in events.webhook_events:
         await fire_webhook(db, org.id, event_name, payload)
+    # Issue #115: fire enabled remediation actions for incidents this check
+    # opened, matching the worker's ``_process_monitor`` and probe-agent
+    # ingestion order (webhooks -> alerts -> remediation -> live events).
+    # Without it a check-now-opened incident silently skipped every
+    # configured action, and permanently so: ``apply_check_results`` only
+    # opens an incident when none is already open, so later worker cycles
+    # never re-emit ``incident.opened``.
+    await run_remediation_from_events(db, org.id, events.webhook_events)
     # Stream the outcome to connected dashboards (no-op when Redis is down).
     for event_name, payload in events.live_events:
         await publish_org_event(org.id, event_name, payload)
