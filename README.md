@@ -113,7 +113,9 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 - **Rate limiting** on `/api/v1/auth/*` and public status-subscription
   endpoints — Redis fixed-window counters, 20 req/min per client IP
   (X-Forwarded-For aware), `429` + `Retry-After`, fails open when Redis is down
-- Prometheus metrics (`/api/metrics`), health/readiness probes
+- Prometheus metrics (`/api/metrics`) behind a `METRICS_TOKEN` scrape secret
+  (`401` for anonymous scrapes, `403` while the token is unset); health and
+  readiness probes (`/api/health`, `/api/ready`) stay public
 - Demo tenant auto-seeded on first start (`SEED_DEMO_DATA`, on by default)
 - CI on every push/PR to `main`: ruff + pytest, frontend build, and
   `docker compose` validation/build — see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)

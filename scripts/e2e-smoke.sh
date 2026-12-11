@@ -118,6 +118,20 @@ http_get() {
     printf '%s' "$code"
 }
 
+# http_get_auth <path> <outfile> <authorization-header> ; prints status code.
+# Same as http_get but for checks that must present a credential (issue #94's
+# sanctioned metrics scrape). The value is never echoed or logged.
+http_get_auth() {
+    out_file="$2"
+    code=$(curl -sS -o "$out_file" -w '%{http_code}' --max-time 10 \
+        -H "Authorization: $3" \
+        "http://127.0.0.1:${NGINX_PORT}$1" 2>/dev/null || true)
+    if [ -z "$code" ]; then
+        code=000
+    fi
+    printf '%s' "$code"
+}
+
 # json_field <file> <dotted.path> ; prints the value or empty string
 json_field() {
     python3 -c '
@@ -217,6 +231,13 @@ else
 fi
 BASE_URL="http://127.0.0.1:${NGINX_PORT}"
 
+# Test-only scrape secret for the metrics gate (issue #94): generated per run
+# and injected into the backend container through the override file, so the
+# run can prove both halves of the contract (anonymous rejected, sanctioned
+# token served). Never printed.
+E2E_METRICS_TOKEN="e2e-metrics-$(openssl rand -hex 16 2>/dev/null || printf '%s%s' "$$" "$RANDOM")"
+export E2E_METRICS_TOKEN
+
 # Temp workspace + isolation override (unique container names only; the
 # published ports come from the exported BACKEND_PORT/NGINX_PORT vars).
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/pulsegrid-e2e.XXXXXX") \
@@ -231,6 +252,11 @@ services:
     container_name: ${PROJECT}-redis
   backend:
     container_name: ${PROJECT}-backend
+    environment:
+      # Test-only METRICS_TOKEN (issue #94). Compose's `environment` wins
+      # over the repo-root .env `env_file`, so this override applies even
+      # when a developer's real .env leaves METRICS_TOKEN empty.
+      METRICS_TOKEN: ${E2E_METRICS_TOKEN}
   worker:
     container_name: ${PROJECT}-worker
   frontend:
@@ -308,11 +334,27 @@ if [ "$code" != "200" ] || [ "$health_status" != "ok" ]; then
 fi
 echo "E2E_HEALTH=pass"
 
-code=$(http_get "/api/metrics" "$TMP/metrics.txt")
-if [ "$code" != "200" ]; then
-    fail "metrics-check"
+# Issue #94: the Prometheus scrape endpoint is gated, so the public nginx
+# path must NOT serve it to an anonymous client — and the sanctioned scraper
+# that presents METRICS_TOKEN must still get the full exposition. (This check
+# used to assert an unauthenticated 200, i.e. the vulnerability itself.)
+code=$(http_get "/api/metrics" "$TMP/metrics-anon.txt")
+case "$code" in
+    401|403) echo "E2E_METRICS_ANON=pass code=$code" ;;
+    *) fail "metrics-anon-check" ;;
+esac
+if grep -qE '^# (HELP|TYPE)' "$TMP/metrics-anon.txt" 2>/dev/null; then
+    fail "metrics-anon-leak"
 fi
-echo "E2E_METRICS=pass"
+echo "E2E_METRICS_NO_LEAK=pass"
+
+code=$(http_get_auth "/api/metrics" "$TMP/metrics-auth.txt" \
+    "Bearer ${E2E_METRICS_TOKEN}")
+if [ "$code" != "200" ] \
+    || ! grep -qE '^# (HELP|TYPE)' "$TMP/metrics-auth.txt" 2>/dev/null; then
+    fail "metrics-auth-check"
+fi
+echo "E2E_METRICS_AUTH=pass"
 
 code=$(http_get "/nginx/healthz" "$TMP/nginx-healthz.txt")
 if [ "$code" != "200" ]; then

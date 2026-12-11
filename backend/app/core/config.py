@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
 
+    # Scrape secret for the Prometheus endpoint /api/metrics (issue #94).
+    # Callers present it as `Authorization: Bearer <token>`; the endpoint
+    # answers 401 without it and 403 while it is unset. Empty (the default)
+    # therefore *disables* the endpoint — unconfigured fails closed and
+    # never means "open to every client that can reach the proxy".
+    metrics_token: str = ""
+
     # CORS origins (CORSMiddleware in app/main.py), comma-separated via
     # CORS_ORIGINS; empty disables cross-origin access entirely. Stored as
     # a raw string (a list[str] field would be JSON-decoded by

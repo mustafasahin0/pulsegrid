@@ -1,5 +1,6 @@
 """Password hashing (bcrypt), JWT access/refresh tokens, API key helpers."""
 import hashlib
+import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -79,3 +80,39 @@ def generate_probe_agent_token() -> str:
 
 def hash_probe_agent_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+# --- Metrics scrape token (issue #94) ------------------------------------------
+#: The only auth scheme the Prometheus endpoint accepts for its scrape
+#: secret. Bearer only, and header only: a query-string token would persist
+#: in nginx/uvicorn access logs and proxy history — the same reason issue
+#: #79 keeps credentials out of URLs.
+METRICS_AUTH_SCHEME = "bearer"
+
+
+def metrics_token_configured() -> bool:
+    """True when a ``METRICS_TOKEN`` scrape secret is configured.
+
+    Callers must fail *closed* on False: with no secret configured the
+    metrics endpoint is disabled, never anonymous (issue #94).
+    """
+    return bool(settings.metrics_token.strip())
+
+
+def verify_metrics_token(authorization: str | None) -> bool:
+    """Validate an ``Authorization: Bearer <METRICS_TOKEN>`` header.
+
+    The comparison is constant-time so a wrong token cannot be recovered by
+    timing responses. Returns False for a missing header, a non-Bearer
+    scheme, an empty credential, and for an unconfigured secret.
+    """
+    expected = settings.metrics_token.strip()
+    if not expected or not authorization:
+        return False
+    scheme, _, presented = authorization.partition(" ")
+    if scheme.strip().lower() != METRICS_AUTH_SCHEME:
+        return False
+    presented = presented.strip()
+    if not presented:
+        return False
+    return hmac.compare_digest(presented, expected)

@@ -14,6 +14,7 @@ from starlette.testclient import TestClient
 
 from app import worker
 from app.core import events as events_mod
+from app.core.config import settings
 from app.main import app
 from app.models import Monitor
 from tests.conftest import REGISTER_PAYLOAD
@@ -36,8 +37,17 @@ async def test_ready_reports_components(client):
         assert body["status"] == "ready"
 
 
-async def test_metrics_prometheus(client):
-    resp = await client.get("/api/metrics")
+async def test_metrics_prometheus(client, monkeypatch):
+    # Issue #94: the scrape endpoint is gated by METRICS_TOKEN, so the
+    # sanctioned caller presents it as a bearer token (anonymous scrapes are
+    # covered by tests/test_issue94_metrics_endpoint_auth.py).
+    monkeypatch.setattr(
+        settings, "metrics_token", "test-metrics-scrape-token", raising=False
+    )
+    resp = await client.get(
+        "/api/metrics",
+        headers={"Authorization": "Bearer test-metrics-scrape-token"},
+    )
     assert resp.status_code == 200
     assert "text/plain" in resp.headers["content-type"]
 

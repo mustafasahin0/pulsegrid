@@ -95,6 +95,16 @@ to remain anonymous.
   configured, email alerts fall back to log-only delivery (development
   mode) rather than failing silently.
 
+### Metrics endpoint
+
+- `/api/metrics` requires the `METRICS_TOKEN` scrape secret, presented as
+  `Authorization: Bearer <token>`. Only that scheme is accepted and only in
+  the header: a query-string token would persist in nginx/uvicorn access logs
+  and proxy history. While `METRICS_TOKEN` is unset the endpoint fails closed
+  with `403`; a missing or wrong credential gets `401`. `/api/health` and
+  `/api/ready` stay public so container healthchecks and orchestrators keep
+  working.
+
 ## Known limitations / hardening notes
 
 - CORS origins come from the `CORS_ORIGINS` env var (comma-separated) and
