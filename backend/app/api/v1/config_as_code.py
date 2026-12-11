@@ -8,16 +8,20 @@ document back: monitors match existing rows by name, SLOs by
 without writing anything; a real apply is idempotent — unchanged items
 are skipped — and records a ``config_snapshots`` row so every applied
 config becomes history. ``GET /config/snapshots`` lists that history,
-newest first, payload included (snapshots are re-importable as-is).
+newest first, payload included.
 
 Items that cannot be applied — a plan monitor limit, an SLO whose
 monitor is unknown to the org — are reported as ``error`` items and
 skipped; the rest of the payload still applies. Reads (export,
 snapshots) are open to all org members; the import mutates and
-requires owner/admin.
+requires owner/admin. Both reads mask the monitored target's header
+credentials for everyone but a *human* writer role (#70 for the export,
+#117 for the snapshot payload), so an open read never hands a member a
+credential they have no business reaching.
 """
 import json
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
@@ -32,7 +36,11 @@ from app.api.deps import (
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.core.redact import can_reveal_credentials, redact_headers
+from app.core.redact import (
+    REDACTED_VALUE,
+    can_reveal_credentials,
+    redact_headers,
+)
 from app.models import (
     ConfigSnapshot,
     Membership,
@@ -59,6 +67,105 @@ EXPORT_VERSION = 1
 # (target_pct, window_days, burn_rate_threshold) — the SLO fields an
 # import can create or change (the name is the match key, not a value).
 SloValues = tuple[float, int, float]
+
+#: The stored-payload field whose values are credentials for the
+#: monitored target (issue #117). It is the same free-form header map
+#: #70 masks on the monitor's current reads and #112 masks on revision
+#: snapshots — but a config snapshot retains it *verbatim inside the
+#: whole import document*, and ``GET /config/snapshots`` is open to every
+#: org member, so a member could otherwise recover the value of a
+#: credential an admin rotated out of the live monitor (revocation by
+#: editing the monitor does not remove member access to the old secret,
+#: and the history has no retention limit on the read path). Masking
+#: follows the shared policy
+#: (:func:`~app.core.redact.can_reveal_credentials`): full values go only
+#: to a *human* writer role — everyone else, API keys of either scope
+#: included, receives the key-preserving mask, so a member can still see
+#: which headers a payload monitor sent without learning any of them.
+#:
+#: ``request_body`` is deliberately left visible: #70 (``MonitorRead``
+#: and ``/config/export``) and #112 (revision snapshots) both classify the
+#: probe payload as *not* a member-facing credential surface, and a member
+#: can read the live monitor's body anyway — masking it here alone would
+#: add no protection and would make the three surfaces disagree.
+#:
+#: The mask is response-only and the payload is never redacted at persist
+#: time: only ``WriterRole`` callers can create a snapshot and only a
+#: human writer can read the full document back, so storing the real
+#: values is what keeps a snapshot re-importable as-is (the module's
+#: documented purpose). Redacting on write would replace every stored
+#: credential with ``********`` for everyone, writers included.
+_CREDENTIAL_PAYLOAD_FIELD = "request_headers"
+
+
+def _mask_payload_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """One payload monitor entry with its header values masked.
+
+    Copies rather than mutates: the dict comes from the parsed stored
+    payload and must never be written back.
+    """
+    masked = dict(entry)
+    headers = masked.get(_CREDENTIAL_PAYLOAD_FIELD)
+    if headers is None:
+        # A payload monitor that never had custom headers must not grow a
+        # masked one (#70's convention, same as ``redact_headers_json``).
+        return masked
+    if not isinstance(headers, dict):
+        # Only reachable through a hand-edited row; the raw value may
+        # itself carry a credential, so it is masked whole.
+        masked[_CREDENTIAL_PAYLOAD_FIELD] = REDACTED_VALUE
+        return masked
+    masked[_CREDENTIAL_PAYLOAD_FIELD] = redact_headers(headers)
+    return masked
+
+
+def _mask_snapshot_payload(payload_json: str) -> str:
+    """A response-safe copy of a stored import document.
+
+    Anything whose shape is not the document ``import_config`` writes —
+    unparseable text, a non-object root, a ``monitors`` value that is not
+    a list, or an entry that is not an object — is masked *whole*. Such a
+    row could only have come from a hand-edited database, its text may
+    carry a credential anywhere in it, and it cannot be proven safe field
+    by field; that is the same defensive stance
+    :func:`~app.core.redact.redact_headers_json` documents for a
+    malformed header column. Snapshot metadata (name, format, counts,
+    author, timestamp) lives in its own columns and is never masked.
+    """
+    if not payload_json:
+        return payload_json
+    try:
+        document = json.loads(payload_json)
+    except ValueError:
+        return REDACTED_VALUE
+    monitors = document.get("monitors") if isinstance(document, dict) else None
+    if not isinstance(monitors, list):
+        return REDACTED_VALUE
+    masked_monitors: list[dict[str, Any]] = []
+    for entry in monitors:
+        if not isinstance(entry, dict):
+            return REDACTED_VALUE
+        masked_monitors.append(_mask_payload_entry(entry))
+    masked_document = dict(document)
+    masked_document["monitors"] = masked_monitors
+    return json.dumps(masked_document)
+
+
+def _snapshot_read(
+    snapshot: ConfigSnapshot, *, reveal_secrets: bool
+) -> ConfigSnapshotRead:
+    """Serialize a snapshot row, masking payload credentials.
+
+    Issue #117: mirrors ``monitor_revisions._revision_read`` — the mask
+    is applied to the response object, never to the ORM row. Writing it
+    back would dirty the live instance and could persist ``********``
+    over the real stored document, silently destroying the snapshot's
+    re-importable payload for the writers who depend on it.
+    """
+    read = ConfigSnapshotRead.model_validate(snapshot)
+    if not reveal_secrets:
+        read.payload_json = _mask_snapshot_payload(read.payload_json)
+    return read
 
 
 def _monitor_export(
@@ -397,7 +504,12 @@ async def import_config(
     snapshot_id: int | None = None
     if not body.dry_run:
         # One transaction: the upserts above + the snapshot row + the
-        # audit entry. The payload is stored re-importable as-is.
+        # audit entry. The payload is stored re-importable as-is — with
+        # the real header values, deliberately. #117's mask is
+        # response-only (see ``_mask_snapshot_payload``): redacting here
+        # would store ``********`` as the credential for everyone, the
+        # human writers who may read it back included, and destroy the
+        # snapshot's re-importable purpose.
         payload = {
             "version": EXPORT_VERSION,
             "monitors": [m.model_dump() for m in body.monitors],
@@ -447,13 +559,33 @@ async def import_config(
 
 @router.get("/snapshots", response_model=list[ConfigSnapshotRead])
 async def list_config_snapshots(
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[ConfigSnapshot]:
-    """Snapshot history, newest first (id tie-breaks same-second applies)."""
-    rows = await db.scalars(
-        select(ConfigSnapshot)
-        .where(ConfigSnapshot.org_id == org.id)
-        .order_by(ConfigSnapshot.created_at.desc(), ConfigSnapshot.id.desc())
+) -> list[ConfigSnapshotRead]:
+    """Snapshot history, newest first (id tie-breaks same-second applies).
+
+    Member-facing read: the stored import document's monitor header
+    credentials are masked for everyone but a human writer role (#117),
+    exactly as ``/config/export`` masks them for the live monitors (#70).
+    The read stays open to members — only the credential *values* are
+    masked, so the history, its metadata and every non-credential payload
+    field remain readable.
+    """
+    rows = list(
+        (
+            await db.scalars(
+                select(ConfigSnapshot)
+                .where(ConfigSnapshot.org_id == org.id)
+                .order_by(ConfigSnapshot.created_at.desc(), ConfigSnapshot.id.desc())
+            )
+        ).all()
     )
-    return list(rows.all())
+    # Full header values only for the human writer roles that import and
+    # rotate them; everyone else — members and API keys of either scope —
+    # gets a masked payload (#117).
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+    return [_snapshot_read(row, reveal_secrets=reveal_secrets) for row in rows]
