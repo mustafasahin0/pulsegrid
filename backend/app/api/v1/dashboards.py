@@ -9,6 +9,14 @@ Two routers live here:
   dashboards both 404 with the same detail, so the token never becomes an
   oracle for "exists but switched off".
 
+``share_token`` is the sole capability credential for that public view, so
+the org-scoped reads (list/get) mask it for everyone but a *human* writer
+role — the same policy the heartbeat ping / inbound ingest capability
+tokens follow (#76) and the alert-channel / header credentials (#69/#70).
+The ``WriterRole``-gated create echoes the freshly minted token (the
+capture moment); patch re-echoes only to human writers, since the stored
+token was never submitted by the caller (issue #92).
+
 Widget specs are stored as JSON and never trusted: every spec is
 re-validated through :class:`DashboardWidget` at compute time, and
 malformed entries are skipped rather than failing the whole response.
@@ -17,19 +25,26 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.api.v1.slos import compute_slo_metrics
 from app.core.database import get_db
+from app.core.redact import REDACTED_VALUE, can_reveal_credentials
 from app.models import (
     CheckResult,
     CustomDashboard,
     Incident,
+    Membership,
     Monitor,
     MonitorGroup,
     Organization,
@@ -363,11 +378,43 @@ async def _compute_widget(
     )
 
 
+def _dashboard_read(
+    dashboard: CustomDashboard, *, reveal_secrets: bool
+) -> CustomDashboardRead:
+    """Serialize a dashboard row, masking ``share_token`` when not revealed.
+
+    Issue #92: ``share_token`` is the sole credential for the public
+    ``/api/v1/public/dashboards/{share_token}`` view, and the member-facing
+    reads (list/get) are open to every org member while all mutations are
+    ``WriterRole``-gated. Full values go only to a *human* writer role
+    (:func:`~app.core.redact.can_reveal_credentials`) — the tier that
+    creates and shares dashboards; read-only members and API keys of
+    either scope receive the shared mask, mirroring the heartbeat ping /
+    inbound ingest capability tokens (#76).
+
+    The mask is applied to the response object, never to the ORM row —
+    writing it back would dirty the live instance and could persist the
+    mask over the real token, silently breaking the public share URL (the
+    public endpoint must keep working after any member read).
+    """
+    read = CustomDashboardRead.model_validate(dashboard)
+    if not reveal_secrets:
+        read.share_token = REDACTED_VALUE
+    return read
+
+
 @router.get("", response_model=list[CustomDashboardRead])
 async def list_dashboards(
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[CustomDashboard]:
+) -> list[CustomDashboardRead]:
+    """The org's dashboards — member-facing read.
+
+    Issue #92: ``share_token`` is masked for everyone but a human writer
+    role (a write-scoped key's synthetic admin membership is masked too).
+    """
     dashboards = (
         await db.scalars(
             select(CustomDashboard)
@@ -375,7 +422,13 @@ async def list_dashboards(
             .order_by(CustomDashboard.created_at.desc(), CustomDashboard.id.desc())
         )
     ).all()
-    return list(dashboards)
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+    return [
+        _dashboard_read(dashboard, reveal_secrets=reveal_secrets)
+        for dashboard in dashboards
+    ]
 
 
 @router.post(
@@ -388,7 +441,7 @@ async def create_dashboard(
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
-) -> CustomDashboard:
+) -> CustomDashboardRead:
     await _validate_widget_scopes(db, org, body.widgets)
     dashboard = CustomDashboard(
         org_id=org.id,
@@ -413,28 +466,42 @@ async def create_dashboard(
     )
     await db.commit()
     await db.refresh(dashboard)
-    return dashboard
+    # Capture moment (issue #92, mirroring #76): the WriterRole-gated
+    # create returns the freshly minted share token — the caller's own
+    # request just generated it, so nothing pre-existing is revealed.
+    return _dashboard_read(dashboard, reveal_secrets=True)
 
 
 @router.get("/{dashboard_id}", response_model=CustomDashboardRead)
 async def get_dashboard(
     dashboard_id: int,
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> CustomDashboard:
-    return await _get_org_dashboard(db, org, dashboard_id)
+) -> CustomDashboardRead:
+    # Issue #92: member-facing read — same share-token mask as the list.
+    dashboard = await _get_org_dashboard(db, org, dashboard_id)
+    return _dashboard_read(
+        dashboard,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
+    )
 
 
 @router.patch("/{dashboard_id}", response_model=CustomDashboardRead)
 async def update_dashboard(
     dashboard_id: int,
     body: CustomDashboardPatchRequest,
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
-) -> CustomDashboard:
+) -> CustomDashboardRead:
     dashboard = await _get_org_dashboard(db, org, dashboard_id)
     updates = body.model_dump(exclude_unset=True)
     # name and is_public are NOT NULL — an explicit null is a client error,
@@ -465,7 +532,17 @@ async def update_dashboard(
     )
     await db.commit()
     await db.refresh(dashboard)
-    return dashboard
+    # Issue #92: the stored share token was not submitted by this caller,
+    # so a write-scoped API key gets the mask here — only a human writer
+    # role (which can read the full token via list/get anyway) sees it
+    # echoed back. Mirrors the inbound/heartbeat patch rule (#76); without
+    # this the PATCH response would be a harvest channel for the token.
+    return _dashboard_read(
+        dashboard,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
+    )
 
 
 @router.delete("/{dashboard_id}", status_code=status.HTTP_204_NO_CONTENT)
