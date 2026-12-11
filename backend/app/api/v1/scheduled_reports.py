@@ -1,9 +1,16 @@
 """V7.4: scheduled reports & executive digests.
 
-CRUD for recurring report definitions plus an on-demand run endpoint:
-POST ``/scheduled-reports/{id}/run`` computes a live digest for the
-cadence's trailing period (daily = 1 day, weekly = 7, monthly = 30),
-stores it as a ``report_runs`` row and stamps ``last_sent_at``.
+CRUD for recurring report definitions plus an on-demand run endpoint. The
+digest is delivered to the report's recipients and the run is recorded:
+
+- POST ``/scheduled-reports/{id}/run`` computes a live digest for the
+  cadence's trailing period (daily = 1 day, weekly = 7, monthly = 30),
+  emails it to the report's recipients, stores it as a ``report_runs`` row
+  and stamps ``last_sent_at`` — but only when the digest actually reached
+  them (a failed send raises 502 and leaves no run / no stamp, issue #126).
+- The worker (``app.worker.run_due_reports``) runs every active report whose
+  cadence has elapsed on that same schedule, sharing the digest computation
+  and email rendering in ``app.core.reports``.
 
 Digest payloads (stored in ``report_runs.summary_json``):
 
@@ -17,31 +24,28 @@ Digest payloads (stored in ``report_runs.summary_json``):
 Mutations are writer-gated (owner/admin) and audited.
 """
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.reports import compute_report_digest, render_report_email, report_period
 from app.models import (
-    CheckResult,
-    Incident,
-    Monitor,
     Organization,
     ReportRun,
     ScheduledReport,
-    SloTarget,
 )
 from app.schemas import (
-    CADENCE_PERIOD_DAYS,
     ReportRunRead,
     ScheduledReportCreateRequest,
     ScheduledReportPatchRequest,
     ScheduledReportRead,
 )
+from app.worker import send_email_alert
 
 router = APIRouter(prefix="/scheduled-reports", tags=["scheduled-reports"])
 
@@ -67,164 +71,6 @@ def _run_read(run: ReportRun) -> ReportRunRead:
         status=run.status,
         created_at=run.created_at,
     )
-
-
-async def _uptime_rows(
-    db: AsyncSession,
-    org_id: int,
-    period_start: datetime,
-    period_end: datetime,
-) -> list[dict]:
-    """Per-monitor uptime / downtime / incident rows over the period —
-    same formulas as the V3.4 SLA export (app/api/v1/reports.py)."""
-    monitors = (
-        await db.scalars(
-            select(Monitor).where(Monitor.org_id == org_id).order_by(Monitor.name)
-        )
-    ).all()
-    counts: dict[int, dict[str, int]] = {}
-    incident_counts: dict[int, int] = {}
-    if monitors:
-        ids = [m.id for m in monitors]
-        check_rows = (
-            await db.execute(
-                select(CheckResult.monitor_id, CheckResult.status, func.count())
-                .where(
-                    CheckResult.monitor_id.in_(ids),
-                    CheckResult.checked_at >= period_start,
-                    CheckResult.checked_at < period_end,
-                )
-                .group_by(CheckResult.monitor_id, CheckResult.status)
-            )
-        ).all()
-        for monitor_id, status_, count in check_rows:
-            counts.setdefault(monitor_id, {})[status_] = count
-
-        incident_rows = (
-            await db.execute(
-                select(Incident.monitor_id, func.count())
-                .where(
-                    Incident.org_id == org_id,
-                    Incident.started_at >= period_start,
-                    Incident.started_at < period_end,
-                )
-                .group_by(Incident.monitor_id)
-            )
-        ).all()
-        incident_counts = {
-            monitor_id: count for monitor_id, count in incident_rows if monitor_id
-        }
-
-    rows: list[dict] = []
-    for m in monitors:
-        c = counts.get(m.id, {})
-        total = sum(c.values())
-        down = c.get("down", 0)
-        good = c.get("up", 0) + c.get("degraded", 0)
-        rows.append(
-            {
-                "monitor_id": m.id,
-                "name": m.name,
-                "total_checks": total,
-                "uptime_percent": round(100.0 * good / total, 2) if total else None,
-                "downtime_minutes": round(down * m.interval_seconds / 60.0, 1),
-                "incident_count": incident_counts.get(m.id, 0),
-            }
-        )
-    return rows
-
-
-async def _compute_digest(
-    db: AsyncSession, org: Organization, report: ScheduledReport
-) -> dict:
-    """Render the digest payload for the report's cadence period."""
-    period_end = datetime.now(UTC)
-    period_start = period_end - timedelta(days=CADENCE_PERIOD_DAYS[report.cadence])
-
-    if report.report_type == "uptime_summary":
-        rows = await _uptime_rows(db, org.id, period_start, period_end)
-        uptimes = [r["uptime_percent"] for r in rows if r["uptime_percent"] is not None]
-        summary = {
-            "monitor_count": len(rows),
-            "total_checks": sum(r["total_checks"] for r in rows),
-            "avg_uptime_percent": round(sum(uptimes) / len(uptimes), 2)
-            if uptimes
-            else None,
-            "total_downtime_minutes": round(
-                sum(r["downtime_minutes"] for r in rows), 1
-            ),
-            "total_incidents": sum(r["incident_count"] for r in rows),
-        }
-        return {"monitors": rows, "summary": summary}
-
-    if report.report_type == "slo_compliance":
-        targets = (
-            await db.scalars(
-                select(SloTarget)
-                .where(SloTarget.org_id == org.id)
-                .order_by(SloTarget.name)
-            )
-        ).all()
-        uptime_by_monitor = {
-            r["monitor_id"]: r["uptime_percent"]
-            for r in await _uptime_rows(db, org.id, period_start, period_end)
-        }
-        rows = []
-        for slo in targets:
-            measured = uptime_by_monitor.get(slo.monitor_id)
-            rows.append(
-                {
-                    "slo_id": slo.id,
-                    "name": slo.name,
-                    "monitor_id": slo.monitor_id,
-                    "target_pct": slo.target_pct,
-                    "uptime_percent": measured,
-                    "met": measured is not None and measured >= slo.target_pct,
-                }
-            )
-        met = sum(1 for r in rows if r["met"])
-        summary = {
-            "slo_count": len(rows),
-            "met_count": met,
-            "compliance_rate": round(100.0 * met / len(rows), 2) if rows else None,
-        }
-        return {"slos": rows, "summary": summary}
-
-    # incident_digest
-    incidents = (
-        await db.scalars(
-            select(Incident)
-            .where(
-                Incident.org_id == org.id,
-                Incident.started_at >= period_start,
-                Incident.started_at < period_end,
-            )
-            .order_by(Incident.started_at.desc(), Incident.id.desc())
-        )
-    ).all()
-    by_severity = {"critical": 0, "major": 0, "minor": 0}
-    rows = []
-    for inc in incidents:
-        if inc.severity in by_severity:
-            by_severity[inc.severity] += 1
-        rows.append(
-            {
-                "id": inc.id,
-                "title": inc.title,
-                "severity": inc.severity,
-                "status": inc.status,
-                "started_at": inc.started_at.isoformat() if inc.started_at else None,
-                "resolved_at": inc.resolved_at.isoformat() if inc.resolved_at else None,
-            }
-        )
-    resolved = sum(1 for inc in incidents if inc.status == "resolved")
-    summary = {
-        "total_incidents": len(rows),
-        "resolved": resolved,
-        "open": len(rows) - resolved,
-        "by_severity": by_severity,
-    }
-    return {"incidents": rows, "summary": summary}
 
 
 @router.get("", response_model=list[ScheduledReportRead])
@@ -360,9 +206,24 @@ async def run_scheduled_report(
     db: AsyncSession = Depends(get_db),
 ) -> ReportRunRead:
     report = await _get_org_report(db, org, report_id)
-    period_end = datetime.now(UTC)
-    period_start = period_end - timedelta(days=CADENCE_PERIOD_DAYS[report.cadence])
-    digest = await _compute_digest(db, org, report)
+    now = datetime.now(UTC)
+    period_start, period_end = report_period(report, now)
+    digest = await compute_report_digest(db, org, report, period_start, period_end)
+    # Deliver the digest to the report's recipients before recording the run
+    # (issue #126). A report with no recipients has nobody to reach, so the
+    # run is still recorded — the digest is computed and stored for the
+    # dashboard's run history either way.
+    recipients = report.recipients
+    if recipients:
+        subject, body = render_report_email(report, digest)
+        sent = await send_email_alert(recipients, subject, body)
+        if not sent:
+            # Honest failure: do not stamp ``last_sent_at`` or persist a run
+            # for a digest that never reached anyone — the caller can retry.
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to deliver the report digest to its recipients",
+            )
     run = ReportRun(
         report_id=report.id,
         period_start=period_start,

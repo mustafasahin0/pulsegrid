@@ -2591,8 +2591,9 @@ ReportCadence = Literal["daily", "weekly", "monthly"]
 
 ReportType = Literal["uptime_summary", "slo_compliance", "incident_digest"]
 
-# Trailing window (in days) each cadence covers when a run computes its digest.
-CADENCE_PERIOD_DAYS = {"daily": 1, "weekly": 7, "monthly": 30}
+# CADENCE_PERIOD_DAYS (the trailing window each cadence covers) lives in
+# app.core.reports — not here — so the worker can compute a report's due
+# window without importing the schema layer.
 
 
 class ScheduledReportCreateRequest(BaseModel):
