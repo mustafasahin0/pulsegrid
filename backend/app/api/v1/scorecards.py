@@ -38,7 +38,6 @@ Grade from the rounded score: A >= 90, B >= 80, C >= 70, D >= 60, else F.
 ``GET /scorecards/export.csv`` renders the same data as a flat CSV. All
 queries are org-scoped; any member may read (no writer role needed).
 """
-import csv
 import io
 from datetime import UTC, datetime, timedelta
 
@@ -48,6 +47,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_org
+from app.core.csv_sanitize import SanitizingCsvWriter
 from app.core.database import get_db
 from app.models import (
     CheckResult,
@@ -380,7 +380,7 @@ def _render_csv(report: ScorecardReport, org: Organization) -> str:
     """Flat CSV: meta rows (incl. the component weights), then one row per
     (scorecard, week) with the per-week trend delta vs the previous bucket."""
     buf = io.StringIO()
-    writer = csv.writer(buf)
+    writer = SanitizingCsvWriter(buf)
     writer.writerow(["scorecards_report", org.name])
     writer.writerow(["weeks", report.weeks])
     writer.writerow(["window_start", report.window_start.isoformat()])

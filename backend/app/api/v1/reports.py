@@ -12,7 +12,6 @@ the caller's org over the trailing ``days`` window:
 CSV is served as an attachment (Content-Disposition) with a per-monitor row
 per line plus a summary row; JSON returns the SlaReport schema.
 """
-import csv
 import io
 from datetime import UTC, datetime, timedelta
 
@@ -22,6 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_org
+from app.core.csv_sanitize import SanitizingCsvWriter
 from app.core.database import get_db
 from app.models import CheckResult, Incident, Monitor, Organization
 from app.schemas import SlaMonitorRow, SlaReport, SlaSummary
@@ -110,7 +110,7 @@ async def export_sla_report(
         return Response(content=report.model_dump_json(), media_type="application/json")
 
     buf = io.StringIO()
-    writer = csv.writer(buf)
+    writer = SanitizingCsvWriter(buf)
     writer.writerow(
         [
             "monitor_id",
