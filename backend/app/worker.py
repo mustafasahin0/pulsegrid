@@ -924,6 +924,16 @@ def ssl_incident_title(monitor: Monitor) -> str:
     return f"{monitor.name}: SSL certificate expiring soon"
 
 
+def monitor_down_incident_title(monitor: Monitor) -> str:
+    """Title of the incident ``apply_check_results`` opens on a down cycle.
+
+    Single source of truth (Issue #140): the auto-resolve branch matches on
+    this exact title to tell a worker-opened incident apart from an
+    operator-declared one, so the open path must keep producing it.
+    """
+    return f"{monitor.name} is down"
+
+
 async def _maintenance_suppresses(db, monitor: Monitor) -> bool:
     """True when an active maintenance window covers this monitor (V3.2).
 
@@ -1363,7 +1373,7 @@ async def apply_check_results(
                 incident = Incident(
                     org_id=monitor.org_id,
                     monitor_id=monitor.id,
-                    title=f"{monitor.name} is down",
+                    title=monitor_down_incident_title(monitor),
                     severity="major",
                     status="investigating",
                     started_at=aggregate.checked_at,
@@ -1452,17 +1462,52 @@ async def apply_check_results(
                         events.webhook_events.append(opened)
                     events.live_events.append(opened)
 
-    elif not suppressed and aggregate.status == "up" and previous_status == "down":
+    elif not suppressed and aggregate.status == "up":
         # SSL expiry incidents are managed separately below — resolving them
         # here would cause resolve/reopen churn within a single cycle.
-        open_incidents = (
-            await db.scalars(
-                select(Incident).where(
-                    Incident.monitor_id == monitor.id,
-                    Incident.status != "resolved",
-                    Incident.title != ssl_incident_title(monitor),
-                )
+        #
+        # Issue #140: this branch used to be gated on ``previous_status ==
+        # "down"``, but ``monitor.last_status`` is overwritten with the
+        # aggregate on EVERY cycle above, so recovery is not always a direct
+        # down->up transition. Two sequences left an incident open forever
+        # while the monitor was healthy, escalating and skewing MTTR:
+        #
+        #   * down -> degraded -> up: the degraded cycle overwrites
+        #     ``last_status`` without touching the open incident (degraded
+        #     neither opens nor resolves one), so the up cycle saw
+        #     ``previous_status == "degraded"`` and never resolved;
+        #   * down -> recovery swallowed by a maintenance window -> up:
+        #     during the window ``suppressed`` skips the resolve, but
+        #     ``monitor.last_status = aggregate.status`` still runs, so once
+        #     the window ends every up cycle sees ``previous_status ==
+        #     "up"`` and the gate never fires again.
+        #
+        # Resolve whenever the aggregate is up and an incident this worker
+        # opened is still open, regardless of the previous cycle.
+        #
+        # Over-resolution guard: the branch still requires
+        # ``aggregate.status == "up"``, so a monitor that is actually down
+        # can never reach it — recovery is only ever recorded for a monitor
+        # that just checked healthy. Within the branch, when the previous
+        # cycle was NOT a down cycle only the worker's own deterministic
+        # ``"<monitor name> is down"`` incident is eligible: an
+        # operator-declared incident (manual ``POST /incidents`` or a
+        # template declare) carries its own title and must not be silently
+        # closed because the next automated check happened to be up, which
+        # would drop a real declared outage. The historical down->up
+        # behaviour (resolve every open non-SSL incident for the monitor) is
+        # left untouched, so this change only widens coverage.
+        resolve_filters = [
+            Incident.monitor_id == monitor.id,
+            Incident.status != "resolved",
+            Incident.title != ssl_incident_title(monitor),
+        ]
+        if previous_status != "down":
+            resolve_filters.append(
+                Incident.title == monitor_down_incident_title(monitor)
             )
+        open_incidents = (
+            await db.scalars(select(Incident).where(*resolve_filters))
         ).all()
         # V12.2 resolution symmetry: an incident that opened suppressed
         # also resolves silently — consumers never saw it open, so they
@@ -1497,7 +1542,15 @@ async def apply_check_results(
             if not suppressed_resolve:
                 events.webhook_events.append(resolved)
             events.live_events.append(resolved)
-        if not suppressed_resolve:
+        # Emit the status-change webhook only on a genuine down->up
+        # transition, exactly as before. The branch above now also runs on
+        # steady healthy cycles (that is the point of Issue #140), so
+        # emitting unconditionally would push a ``check.status_changed``
+        # carrying ``previous_status == "up"`` on every single check of every
+        # healthy monitor — webhook spam, not signal. ``degraded`` is not a
+        # lifecycle status in this worker, so a degraded->up recovery reaches
+        # consumers through the ``incident.resolved`` event above instead.
+        if not suppressed_resolve and previous_status == "down":
             events.webhook_events.append(
                 (
                     "check.status_changed",
