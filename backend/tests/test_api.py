@@ -1578,12 +1578,30 @@ async def test_status_subscribe_unsubscribe_flow(auth_client):
     )
     assert resp.status_code == 422
 
-    # First subscribe -> 201 (email is lowercased).
+    # First subscribe -> 201 (email is lowercased) and PENDING until the
+    # address owner confirms via the emailed link (issue #98 double opt-in).
     resp = await auth_client.post(
         "/api/v1/status/test-org/subscribe", json={"email": "Sub@Test.io"}
     )
     assert resp.status_code == 201
-    assert resp.json()["status"] == "subscribed"
+    assert resp.json()["status"] == "confirmation_sent"
+
+    # The tokens live in the DB only — grab them directly.
+    sub = await _get_subscriber("sub@test.io")
+    assert sub is not None
+    assert sub.is_active is False
+    token = sub.unsubscribe_token
+    assert token
+    assert sub.confirm_token
+
+    # Confirming activates the subscription.
+    resp = await auth_client.get(
+        "/api/v1/status/test-org/subscribe/confirm",
+        params={"token": sub.confirm_token},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "confirmed"
+    assert (await _get_subscriber("sub@test.io")).is_active is True
 
     # Duplicate subscribe -> 200 already_subscribed.
     resp = await auth_client.post(
@@ -1591,13 +1609,6 @@ async def test_status_subscribe_unsubscribe_flow(auth_client):
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "already_subscribed"
-
-    # The unsubscribe token lives in the DB only — grab it directly.
-    sub = await _get_subscriber("sub@test.io")
-    assert sub is not None
-    assert sub.is_active is True
-    token = sub.unsubscribe_token
-    assert token
 
     # Unknown token -> 404.
     resp = await auth_client.get(
@@ -1619,14 +1630,17 @@ async def test_status_subscribe_unsubscribe_flow(auth_client):
     )
     assert resp.status_code == 200
 
-    # Re-subscribe reactivates the same row (same token), status 201.
+    # Re-subscribe does NOT silently reactivate the opt-out (issue #98):
+    # same row + same token, still pending, fresh confirmation issued.
     resp = await auth_client.post(
         "/api/v1/status/test-org/subscribe", json={"email": "sub@test.io"}
     )
     assert resp.status_code == 201
+    assert resp.json()["status"] == "confirmation_sent"
     sub = await _get_subscriber("sub@test.io")
-    assert sub.is_active is True
+    assert sub.is_active is False
     assert sub.unsubscribe_token == token
+    assert sub.confirm_token
 
 
 async def test_status_subscribe_endpoint_is_rate_limited(monkeypatch, client):
@@ -1785,6 +1799,14 @@ async def test_incident_open_resolve_notifies_status_subscribers(
     await auth_client.post(
         "/api/v1/status/test-org/subscribe", json={"email": "ops@test.io"}
     )
+    # Issue #98: email subscriptions are pending until confirmed — confirm
+    # so this test's incident fan-out expectations hold.
+    sub = await _get_subscriber("ops@test.io")
+    confirm = await auth_client.get(
+        "/api/v1/status/test-org/subscribe/confirm",
+        params={"token": sub.confirm_token},
+    )
+    assert confirm.status_code == 200, confirm.text
     mon = await _create_monitor(auth_client)
     inc = await auth_client.post(
         "/api/v1/incidents",

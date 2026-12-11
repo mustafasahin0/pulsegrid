@@ -28,6 +28,15 @@ V13.3 additions (public, unauthenticated):
 - GET /public/status/{slug}/maintenance.ics — RFC 5545 text/calendar feed
   of is_public windows (30 days back to 180 days ahead); nginx maps the
   pretty /status/{slug}/maintenance.ics URL onto it
+
+Issue #98 (double opt-in for email subscriptions):
+- POST /status/{slug}/subscribe creates or re-subscribes a PENDING email
+  row (is_active=False) and emails a confirmation link — it never
+  activates the row directly and never silently reactivates an address
+  the owner previously unsubscribed
+- GET /status/{slug}/subscribe/confirm?token=... — the single-use
+  activation link (rate-limited like subscribe/unsubscribe)
+- GET /status/{slug}/unsubscribe also consumes any pending confirm token
 """
 import secrets
 from datetime import UTC, date, datetime, timedelta
@@ -38,6 +47,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.status_subscribers import send_subscription_confirmation
 from app.core.database import get_db
 from app.core.maintenance import IcsEvent, as_utc, to_ics
 from app.models import (
@@ -402,26 +412,74 @@ async def subscribe(
                 status="already_subscribed",
                 message="This email is already subscribed to status updates.",
             )
-        # Reactivate a previous subscription (keeps the original token).
-        existing.is_active = True
+        # Issue #98: never silently reactivate. Whether the row is a plain
+        # unsubscribe or an earlier pending subscription, re-subscribing
+        # only rotates the confirmation token (killing any stale link) —
+        # the address stays inactive until its owner proves ownership via
+        # the freshly emailed confirm link.
+        existing.confirm_token = secrets.token_urlsafe(32)
         await db.commit()
+        await send_subscription_confirmation(org, existing)
         return SubscribeResponse(
-            status="subscribed",
-            message="Subscribed — you'll be emailed when incidents open or resolve.",
+            status="confirmation_sent",
+            message=(
+                "Confirmation sent — follow the link we just emailed "
+                "to activate status updates."
+            ),
         )
 
-    db.add(
-        StatusSubscriber(
-            org_id=org.id,
-            channel="email",
-            endpoint=email,
-            unsubscribe_token=secrets.token_urlsafe(32),
+    # Issue #98: brand-new email subscriptions start pending (double
+    # opt-in) — the row is activated only by the confirmation link.
+    sub = StatusSubscriber(
+        org_id=org.id,
+        channel="email",
+        endpoint=email,
+        unsubscribe_token=secrets.token_urlsafe(32),
+        confirm_token=secrets.token_urlsafe(32),
+        is_active=False,
+    )
+    db.add(sub)
+    await db.commit()
+    await send_subscription_confirmation(org, sub)
+    return SubscribeResponse(
+        status="confirmation_sent",
+        message=(
+            "Confirmation sent — follow the link we just emailed "
+            "to activate status updates."
+        ),
+    )
+
+
+@router.get("/{slug}/subscribe/confirm", response_model=SubscribeResponse)
+async def confirm_subscription(
+    slug: str, token: str, db: AsyncSession = Depends(get_db)
+) -> SubscribeResponse:
+    """Issue #98 double opt-in: activate a pending email subscription.
+
+    GET with the single-use token from the confirmation email (mirrors the
+    legacy GET unsubscribe so the link is clickable from any mail client,
+    regardless of which subscribe endpoint created the row). The token is
+    consumed on success — a replay 404s — and unsubscribing clears it, so
+    a stale link can never undo an opt-out.
+    """
+    org = await _get_org(db, slug)
+    sub = await db.scalar(
+        select(StatusSubscriber).where(
+            StatusSubscriber.org_id == org.id,
+            StatusSubscriber.confirm_token == token,
         )
     )
+    if sub is None:
+        raise HTTPException(status_code=404, detail="Invalid confirmation token")
+    sub.is_active = True
+    sub.confirm_token = None
     await db.commit()
     return SubscribeResponse(
-        status="subscribed",
-        message="Subscribed — you'll be emailed when incidents open or resolve.",
+        status="confirmed",
+        message=(
+            "Subscription confirmed — you'll be emailed when incidents "
+            "open or resolve."
+        ),
     )
 
 
@@ -438,9 +496,11 @@ async def unsubscribe(
     )
     if sub is None:
         raise HTTPException(status_code=404, detail="Invalid unsubscribe token")
-    if sub.is_active:
-        sub.is_active = False
-        await db.commit()
+    # Issue #98: opt-out also consumes any pending confirmation, so a stale
+    # confirm link can never reactivate the address later.
+    sub.is_active = False
+    sub.confirm_token = None
+    await db.commit()
     return UnsubscribeResponse(
         status="unsubscribed",
         message="You have been unsubscribed from status updates.",

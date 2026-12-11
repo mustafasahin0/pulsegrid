@@ -44,6 +44,7 @@ SUBSCRIBERS = "/api/v1/status-subscribers"
 NOTIFICATIONS = f"{SUBSCRIBERS}/notifications"
 SUBSCRIBE_URL = "/api/v1/public/status/test-org/subscribe"
 UNSUBSCRIBE_URL = "/api/v1/public/status/test-org/unsubscribe"
+CONFIRM_URL = "/api/v1/status/test-org/subscribe/confirm"
 
 #: Stand-in the backend substitutes for a masked value.
 MASK = REDACTED_VALUE
@@ -75,8 +76,16 @@ async def _subscribe(client, endpoint: str, channel: str | None = None) -> None:
 
 
 async def _seed_subscribers(auth_client) -> None:
-    """Both third-party subscriber shapes the issue names."""
+    """Both third-party subscriber shapes the issue names — the email one
+    CONFIRMED, because issue #98 makes brand-new email subscriptions
+    pending until the address owner clicks the emailed confirm link (these
+    tests are about endpoint masking, not the confirmation flow)."""
     await _subscribe(auth_client, THIRD_PARTY_EMAIL)
+    sub = await _get_subscriber(THIRD_PARTY_EMAIL)
+    confirm = await auth_client.get(
+        CONFIRM_URL, params={"token": sub.confirm_token}
+    )
+    assert confirm.status_code == 200, confirm.text
     await _subscribe(auth_client, THIRD_PARTY_WEBHOOK, channel="webhook")
 
 
