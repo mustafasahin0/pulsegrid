@@ -266,9 +266,13 @@ services:
   backend:
     container_name: ${PROJECT}-backend
     environment:
-      # Test-only METRICS_TOKEN (issue #94). Compose's `environment` wins
-      # over the repo-root .env `env_file`, so this override applies even
-      # when a developer's real .env leaves METRICS_TOKEN empty.
+      # Test-only METRICS_TOKEN (issue #94). Compose gives a service's
+      # environment block precedence over the repo-root .env used via
+      # env_file, so this override applies even when a developer's real
+      # .env leaves METRICS_TOKEN empty.
+      # NOTE: this heredoc delimiter is unquoted, so a backtick or a
+      # command-substitution sequence written in here would be executed by
+      # bash on every run — keep this block free of both.
       METRICS_TOKEN: ${E2E_METRICS_TOKEN}
   worker:
     container_name: ${PROJECT}-worker
