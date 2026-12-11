@@ -32,6 +32,7 @@ The operator escape hatches (``SSRF_ALLOW_PRIVATE_TARGETS``,
 deployment that deliberately monitors internal names is an explicit,
 documented exception rather than a silent allowance.
 """
+import json
 import socket
 
 import pytest
@@ -40,7 +41,7 @@ from sqlalchemy import select
 from app import worker
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
-from app.models import Monitor, Organization
+from app.models import Monitor, MonitorRevision, Organization
 
 MONITORS = "/api/v1/monitors"
 CONFIG_IMPORT = "/api/v1/config/import"
@@ -153,6 +154,29 @@ async def _write_legacy_dns_monitor(url: str) -> int:
         await db.commit()
         await db.refresh(monitor)
         return monitor.id
+
+
+async def _latest_revision_id(auth_client, monitor_id: int) -> int:
+    resp = await auth_client.get(f"{MONITORS}/{monitor_id}/revisions")
+    assert resp.status_code == 200, resp.text
+    return resp.json()[0]["id"]
+
+
+async def _hand_edit_snapshot_url(revision_id: int, url: str) -> None:
+    """Rewrite a recorded snapshot's url, as a pre-guard/hand-edited row.
+
+    Mirrors ``tests/test_v16_agent_ssrf.py::_edit_snapshot_url``: a
+    snapshot taken before the DNS guard existed (or edited in the
+    database by hand) can carry a target every save-time path now
+    rejects, and restore is the one write path that re-applies it.
+    """
+    async with AsyncSessionLocal() as db:
+        row = await db.get(MonitorRevision, revision_id)
+        assert row is not None
+        snapshot = dict(row.snapshot)
+        snapshot["url"] = url
+        row.snapshot_json = json.dumps(snapshot)
+        await db.commit()
 
 
 # --- Save time: create --------------------------------------------------------
@@ -312,6 +336,52 @@ async def test_config_import_accepts_public_dns_target(
     assert resp.status_code == 200, resp.text
 
 
+# --- Save time: revision restore ----------------------------------------------
+
+
+async def test_restore_dns_snapshot_with_internal_target_rejected(
+    auth_client, ssrf_strict, monkeypatch
+):
+    # Restore is the fifth save-time write path for url + monitor_type:
+    # a snapshot taken before the guard existed can carry a target that
+    # create / PATCH / import now all reject.
+    _stub_dns(monkeypatch, {"example.com": [PUBLIC_IP]})
+    created = await auth_client.post(MONITORS, json=_dns_payload())
+    assert created.status_code == 201, created.text
+    monitor_id = created.json()["id"]
+
+    revision_id = await _latest_revision_id(auth_client, monitor_id)
+    await _hand_edit_snapshot_url(revision_id, "db.internal")
+
+    resp = await auth_client.post(
+        f"{MONITORS}/{monitor_id}/revisions/{revision_id}/restore"
+    )
+    assert resp.status_code == 422, resp.text
+    assert "SSRF" in resp.json()["detail"]
+    # The rejected restore must not have been applied.
+    current = await auth_client.get(f"{MONITORS}/{monitor_id}")
+    assert current.json()["url"] == "example.com"
+
+
+async def test_restore_dns_snapshot_with_public_target_ok(
+    auth_client, ssrf_strict, monkeypatch
+):
+    # Non-regression: restoring a legitimate dns snapshot still works.
+    _stub_dns(monkeypatch, {"example.com": [PUBLIC_IP], "www.example.com": [PUBLIC_IP]})
+    created = await auth_client.post(MONITORS, json=_dns_payload())
+    assert created.status_code == 201, created.text
+    monitor_id = created.json()["id"]
+
+    revision_id = await _latest_revision_id(auth_client, monitor_id)
+    await _hand_edit_snapshot_url(revision_id, "www.example.com")
+
+    resp = await auth_client.post(
+        f"{MONITORS}/{monitor_id}/revisions/{revision_id}/restore"
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["url"] == "www.example.com"
+
+
 # --- Check time: worker DNS checks --------------------------------------------
 
 
@@ -401,6 +471,37 @@ async def test_dns_check_allows_internal_target_under_opt_in(monkeypatch):
         _dns_monitor(url="database", dns_expected_value="172.20")
     )
     assert result.status == "up", result.error_message
+
+
+async def test_dns_check_honours_allowed_hosts_at_check_time(
+    ssrf_strict, monkeypatch
+):
+    # The second escape hatch, pinned at CHECK time: ``SSRF_ALLOWED_HOSTS``
+    # is an operator opt-in that has to mean the same thing to the worker
+    # as it does to the save-time guards, or allowlisting a host at create
+    # would leave its legacy rows blocked on every check.
+    monkeypatch.setattr(settings, "ssrf_allowed_hosts", "database")
+    _stub_resolver(monkeypatch, ["172.20.0.2"])
+    result = await worker._dns_check(
+        _dns_monitor(url="database", dns_expected_value="172.20")
+    )
+    assert result.status == "up", result.error_message
+
+
+async def test_dns_check_echoes_allowed_host_answers_at_check_time(
+    ssrf_strict, monkeypatch
+):
+    # Same opt-in, mismatch shape: an allowlisted host keeps its answer
+    # echo (the mismatch message is the debugging aid the operator opted
+    # into), which the strict-path tests above prove is suppressed
+    # otherwise.
+    monkeypatch.setattr(settings, "ssrf_allowed_hosts", "database")
+    _stub_resolver(monkeypatch, ["172.20.0.2"])
+    result = await worker._dns_check(
+        _dns_monitor(url="database", dns_expected_value="1.2.3.4")
+    )
+    assert result.status == "down"
+    assert "172.20.0.2" in (result.error_message or "")
 
 
 async def test_dns_check_non_address_record_type_still_works(

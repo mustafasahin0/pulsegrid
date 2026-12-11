@@ -32,7 +32,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import WriterRole, get_current_org
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.core.ssrf import validate_http_url, validate_tcp_target
+from app.core.ssrf import (
+    validate_dns_hostname,
+    validate_http_url,
+    validate_tcp_target,
+)
 from app.models import (
     EscalationPolicy,
     Monitor,
@@ -325,6 +329,16 @@ async def restore_revision(
                 validate_http_url(effective_url)
             elif effective_type == "tcp":
                 validate_tcp_target(effective_url)
+            elif effective_type == "dns":
+                # Issue #96 (SSRF): restore is a fifth save-time write
+                # path for url + monitor_type, and a snapshot can predate
+                # the guard or be hand-edited. Without this branch a
+                # restored dns row could park an internal target that the
+                # create/PATCH/import guards all reject. It also closes
+                # the shape gap this path never had: unlike create and
+                # PATCH, restore never ran ``_valid_dns_hostname``, so a
+                # port- or userinfo-dressed value could be restored too.
+                validate_dns_hostname(effective_url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     # Fields missing from a (hand-edited) snapshot are left untouched

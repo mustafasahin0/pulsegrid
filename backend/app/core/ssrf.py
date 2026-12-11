@@ -312,11 +312,14 @@ def validate_dns_hostname(target: str) -> None:
     *target* is the monitor's ``url``: a bare hostname, optionally with a
     ``scheme://`` prefix and one trailing root dot (``app.schemas
     ._dns_hostname`` accepts those and the worker strips both). Only the
-    hostname is assessed. A target carrying anything else — a port,
-    userinfo, a path, whitespace — is rejected rather than quietly
-    trimmed, so this helper cannot be talked into assessing a dressed
-    value if a caller ever skips the shape validation that runs before it
-    at every call site.
+    hostname is assessed. A target carrying a port, userinfo, query,
+    fragment or whitespace is rejected outright. A ``/``-remainder is
+    *trimmed* to the hostname rather than rejected, because the schemed
+    root-slash form (``http://example.com/``) has to assess as
+    ``example.com``; the shape gate that runs before this helper at every
+    call site is what rejects a non-root path (``_dns_hostname`` admits a
+    root slash only after a scheme), so do not rely on this function to
+    catch one.
     """
     if getattr(settings, "ssrf_allow_private_targets", False):
         return
