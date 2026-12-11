@@ -32,7 +32,17 @@ context — but not the address. Masks are response-only and never written
 back to the ORM row, so public subscribe/unsubscribe and worker broadcast
 delivery keep working with the real endpoint after any member read
 (issue #97).
+
+Issue #137 (one row per subscriber): both public subscribe routers deduped by
+check-then-insert with no DB constraint behind the check, so two concurrent
+subscribes for the same address both observed "no row" and both inserted —
+duplicate incident broadcasts, and an opt-out through one copy's token leaving
+the other active. ``uq_status_subscribers_org_channel_endpoint`` is now the
+backstop; :func:`find_subscriber` / :func:`apply_existing_subscription` are
+shared by both routers *and* by the loser's ``IntegrityError`` fallback, so the
+race path and the sequential path cannot drift apart.
 """
+import logging
 import secrets
 
 from fastapi import (
@@ -45,6 +55,7 @@ from fastapi import (
     status,
 )
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -74,6 +85,24 @@ from app.worker import send_email_alert
 
 router = APIRouter(prefix="/status-subscribers", tags=["status-subscribers"])
 public_router = APIRouter(prefix="/public/status", tags=["status-subscribers"])
+
+logger = logging.getLogger("pulsegrid.api.status_subscribers")
+
+#: Subscribe outcomes, shared so the sequential path and the #137 race-loser
+#: fallback return byte-identical responses (``SubscribeResponse``'s docstring
+#: enumerates the full set). The ``already_subscribed`` wording differs per
+#: router and is passed in by each caller.
+SUBSCRIBED_MESSAGE = "Subscribed — you'll get status updates when incidents are posted."
+CONFIRMATION_SENT_MESSAGE = (
+    "Confirmation sent — follow the link we just emailed to activate status updates."
+)
+#: The ``already_subscribed`` wording is router-specific (the legacy router
+#: speaks of "email", the public one of "subscriber"), so
+#: :func:`apply_existing_subscription` takes it as a parameter rather than
+#: hard-coding one audience into the shared path.
+ALREADY_SUBSCRIBED_MESSAGE = (
+    "This subscriber is already on the list for status updates."
+)
 
 
 async def _get_public_org(db: AsyncSession, slug: str) -> Organization:
@@ -126,6 +155,154 @@ async def send_subscription_confirmation(
     )
 
 
+# --- Shared subscribe plumbing (both public routers + the #137 fallback) -----------
+async def find_subscriber(
+    db: AsyncSession, org_id: int, channel: str, endpoint: str
+) -> StatusSubscriber | None:
+    """The org's subscriber row for this (channel, endpoint), if any.
+
+    The fast path of the subscribe dedup. It is *not* the guarantee: without a
+    constraint behind it, two concurrent subscribes can both read ``None`` and
+    both insert (#137). ``uq_status_subscribers_org_channel_endpoint`` is — and
+    the loser settles through :func:`settle_race_loser`.
+
+    Takes ``org_id`` rather than the ``Organization`` so the #137 fallback can
+    call it with the id captured *before* the rollback that follows an
+    ``IntegrityError`` (a rollback expires ORM instances, and re-loading them
+    from plain coroutine code would need a greenlet sync — the same reason
+    :func:`~app.api.v1.usage._get_or_provision_quota` captures ``org.id``
+    first).
+    """
+    return await db.scalar(
+        select(StatusSubscriber).where(
+            StatusSubscriber.org_id == org_id,
+            StatusSubscriber.channel == channel,
+            StatusSubscriber.endpoint == endpoint,
+        )
+    )
+
+
+async def apply_existing_subscription(
+    db: AsyncSession,
+    org: Organization,
+    existing: StatusSubscriber,
+    response: Response,
+    already_subscribed_message: str,
+) -> SubscribeResponse:
+    """Settle a subscribe against a row that already exists (#98 opt-out rules).
+
+    Shared by both public subscribe routers *and* by the ``IntegrityError``
+    race-loser fallback (#137), so a concurrent subscriber gets exactly the
+    sequential path's answer for the winner's state instead of a collapsed
+    generic 200:
+
+    - active row -> ``already_subscribed``, downgraded to 200 on ``response``
+    - inactive email row -> rotate ``confirm_token`` (killing any stale link),
+      re-send the confirmation, ``confirmation_sent``; the row stays pending
+      because an opt-out is never silently undone (#98)
+    - inactive webhook row -> reactivate, ``subscribed`` (#98 scopes the
+      confirmation requirement to the email opt-out)
+
+    The row is committed before the confirmation mail goes out, so a failed
+    SMTP send can never leave a rotated token unpersisted.
+    """
+    if existing.is_active:
+        response.status_code = 200
+        return SubscribeResponse(
+            status="already_subscribed", message=already_subscribed_message
+        )
+    if existing.channel == "email":
+        existing.confirm_token = secrets.token_urlsafe(32)
+        await db.commit()
+        await send_subscription_confirmation(org, existing)
+        return SubscribeResponse(
+            status="confirmation_sent", message=CONFIRMATION_SENT_MESSAGE
+        )
+    # Webhook rows keep the historical reactivation behaviour: #98 scopes the
+    # confirmation requirement to the email opt-out.
+    existing.is_active = True
+    await db.commit()
+    return SubscribeResponse(status="subscribed", message=SUBSCRIBED_MESSAGE)
+
+
+async def settle_race_loser(
+    db: AsyncSession,
+    org_id: int,
+    channel: str,
+    endpoint: str,
+    response: Response,
+    already_subscribed_message: str,
+    conflict: IntegrityError,
+) -> SubscribeResponse | None:
+    """Answer a subscribe whose INSERT lost a race (#137), or ``None``.
+
+    The caller has already rolled back, so the loser's row is gone and the
+    competitor's is committed. The truthful answer is whatever the sequential
+    path would return for *that* row's state — which is precisely
+    :func:`apply_existing_subscription`, reusing it rather than re-deriving it
+    so the two can never drift.
+
+    ``None`` means "this was not the subscriber race": the re-read succeeded
+    and found no (org_id, channel, endpoint) row. The only other unique
+    columns on the table are 256-bit random tokens, so such a collision is a
+    genuine constraint failure; answering it with a success would tell the
+    caller they are subscribed with no row to deliver to. The caller re-raises
+    the original ``IntegrityError`` so it stays visible and retryable.
+
+    Fails **open** if the re-read itself raises: the ``IntegrityError`` is
+    positive evidence a conflicting row exists, so "you are on the list" is
+    far likelier true than false, and on an alerting path a subscription that
+    is silently discarded behind a 200 is the worse failure — the address
+    never learns to retry, whereas a 500 does.
+    """
+    try:
+        winner = await find_subscriber(db, org_id, channel, endpoint)
+    except SQLAlchemyError as exc:
+        # The endpoint is deliberately NOT logged: it is subscriber contact
+        # data (#97), and on PostgreSQL the driver's own message embeds the
+        # value (``Key (endpoint)=(...) already exists``) — hence the exception
+        # type only, no ``exc_info`` and no ``str(exc)``.
+        logger.warning(
+            "Subscriber-conflict re-read failed after a duplicate-key error "
+            "(org_id=%s channel=%s conflict=%s re-read=%s); answering the "
+            "subscribe as accepted rather than discarding it.",
+            org_id,
+            channel,
+            type(conflict).__name__,
+            type(exc).__name__,
+        )
+        return _fail_open_response(channel, response)
+    if winner is None:
+        return None
+    org = await db.get(Organization, org_id)
+    if org is None:
+        # The org row vanished mid-request; nothing to settle against, and no
+        # confirmation mail can be addressed. Same re-raise as above.
+        return None
+    return await apply_existing_subscription(
+        db, org, winner, response, already_subscribed_message
+    )
+
+
+def _fail_open_response(channel: str, response: Response) -> SubscribeResponse:
+    """The accepted-state response used when the winner row cannot be re-read.
+
+    The row's state is unknown here, so this is the one branch that cannot
+    reuse :func:`apply_existing_subscription`. It answers per channel rather
+    than collapsing to a single generic 200: for email the only thing that can
+    activate a pending row is a confirm link, so ``confirmation_sent`` keeps
+    the pending-state contract (the subscriber expects no delivery yet) where
+    ``already_subscribed`` would falsely promise it; for a webhook,
+    ``subscribed`` needs no further step from the subscriber at all.
+    """
+    response.status_code = 200
+    if channel == "email":
+        return SubscribeResponse(
+            status="confirmation_sent", message=CONFIRMATION_SENT_MESSAGE
+        )
+    return SubscribeResponse(status="subscribed", message=SUBSCRIBED_MESSAGE)
+
+
 @public_router.post(
     "/{org_slug}/subscribe",
     response_model=SubscribeResponse,
@@ -139,43 +316,10 @@ async def public_subscribe(
 ) -> SubscribeResponse:
     org = await _get_public_org(db, org_slug)
 
-    existing = await db.scalar(
-        select(StatusSubscriber).where(
-            StatusSubscriber.org_id == org.id,
-            StatusSubscriber.channel == body.channel,
-            StatusSubscriber.endpoint == body.endpoint,
-        )
-    )
+    existing = await find_subscriber(db, org.id, body.channel, body.endpoint)
     if existing is not None:
-        if existing.is_active:
-            response.status_code = 200
-            return SubscribeResponse(
-                status="already_subscribed",
-                message="This subscriber is already on the list for status updates.",
-            )
-        if existing.channel == "email":
-            # Issue #98: an email opt-out is never silently undone. Whether
-            # the row is a plain unsubscribe or an earlier pending
-            # subscription, re-subscribing only rotates the confirmation
-            # token (killing any stale link) — the address stays inactive
-            # until its owner proves ownership via the emailed link.
-            existing.confirm_token = secrets.token_urlsafe(32)
-            await db.commit()
-            await send_subscription_confirmation(org, existing)
-            return SubscribeResponse(
-                status="confirmation_sent",
-                message=(
-                    "Confirmation sent — follow the link we just emailed "
-                    "to activate status updates."
-                ),
-            )
-        # Webhook rows keep the historical reactivation behaviour: #98
-        # scopes the confirmation requirement to the email opt-out.
-        existing.is_active = True
-        await db.commit()
-        return SubscribeResponse(
-            status="subscribed",
-            message="Subscribed — you'll get status updates when incidents are posted.",
+        return await apply_existing_subscription(
+            db, org, existing, response, ALREADY_SUBSCRIBED_MESSAGE
         )
 
     # Issue #98: email subscriptions start pending (double opt-in); webhook
@@ -191,20 +335,40 @@ async def public_subscribe(
         is_active=not is_email,
     )
     db.add(sub)
-    await db.commit()
+    # Captured before the commit below: the rollback that follows an
+    # IntegrityError expires ORM instances, and re-loading ``org`` from here
+    # would need a greenlet sync (see :func:`find_subscriber`).
+    org_id = org.id
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        # Issue #137: the SELECT above and this INSERT are not atomic. A
+        # concurrent subscribe for the same address committed in between, so
+        # the unique constraint rejected this row instead of stacking a
+        # duplicate — roll back and settle against the winner's row with the
+        # sequential path's own semantics. ``settle_race_loser`` returns None
+        # when the collision was not this race, and the original error is
+        # re-raised so a genuine constraint failure stays visible.
+        await db.rollback()
+        settled = await settle_race_loser(
+            db,
+            org_id,
+            body.channel,
+            body.endpoint,
+            response,
+            ALREADY_SUBSCRIBED_MESSAGE,
+            exc,
+        )
+        if settled is not None:
+            return settled
+        raise
+
     if is_email:
         await send_subscription_confirmation(org, sub)
         return SubscribeResponse(
-            status="confirmation_sent",
-            message=(
-                "Confirmation sent — follow the link we just emailed "
-                "to activate status updates."
-            ),
+            status="confirmation_sent", message=CONFIRMATION_SENT_MESSAGE
         )
-    return SubscribeResponse(
-        status="subscribed",
-        message="Subscribed — you'll get status updates when incidents are posted.",
-    )
+    return SubscribeResponse(status="subscribed", message=SUBSCRIBED_MESSAGE)
 
 
 @public_router.post(

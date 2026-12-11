@@ -45,9 +45,16 @@ from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import case, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.status_subscribers import send_subscription_confirmation
+from app.api.v1.status_subscribers import (
+    CONFIRMATION_SENT_MESSAGE,
+    apply_existing_subscription,
+    find_subscriber,
+    send_subscription_confirmation,
+    settle_race_loser,
+)
 from app.core.database import get_db
 from app.core.maintenance import IcsEvent, as_utc, to_ics
 from app.models import (
@@ -86,6 +93,11 @@ public_router = APIRouter(prefix="/public/status", tags=["status"])
 
 DAILY_BUCKET_DAYS = 90
 _WORST_RANK = {"up": 0, "degraded": 1, "down": 2}
+
+# This router is email-only, so its ``already_subscribed`` wording names the
+# address; the shared settle path takes it as a parameter (see
+# :mod:`~app.api.v1.status_subscribers`).
+EMAIL_ALREADY_SUBSCRIBED_MESSAGE = "This email is already subscribed to status updates."
 
 # Badge palette (shields.io-ish).
 _BADGE_OK = "#3fb950"
@@ -398,34 +410,15 @@ async def subscribe(
     org = await _get_org(db, slug)
     email = body.email.lower()
 
-    existing = await db.scalar(
-        select(StatusSubscriber).where(
-            StatusSubscriber.org_id == org.id,
-            StatusSubscriber.channel == "email",
-            StatusSubscriber.endpoint == email,
-        )
-    )
+    existing = await find_subscriber(db, org.id, "email", email)
     if existing is not None:
-        if existing.is_active:
-            response.status_code = 200
-            return SubscribeResponse(
-                status="already_subscribed",
-                message="This email is already subscribed to status updates.",
-            )
         # Issue #98: never silently reactivate. Whether the row is a plain
         # unsubscribe or an earlier pending subscription, re-subscribing
         # only rotates the confirmation token (killing any stale link) —
         # the address stays inactive until its owner proves ownership via
         # the freshly emailed confirm link.
-        existing.confirm_token = secrets.token_urlsafe(32)
-        await db.commit()
-        await send_subscription_confirmation(org, existing)
-        return SubscribeResponse(
-            status="confirmation_sent",
-            message=(
-                "Confirmation sent — follow the link we just emailed "
-                "to activate status updates."
-            ),
+        return await apply_existing_subscription(
+            db, org, existing, response, EMAIL_ALREADY_SUBSCRIBED_MESSAGE
         )
 
     # Issue #98: brand-new email subscriptions start pending (double
@@ -439,14 +432,36 @@ async def subscribe(
         is_active=False,
     )
     db.add(sub)
-    await db.commit()
+    # Captured before the commit below: the rollback that follows an
+    # IntegrityError expires ORM instances, and re-loading ``org`` from here
+    # would need a greenlet sync (see :func:`find_subscriber`).
+    org_id = org.id
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        # Issue #137: the SELECT above and this INSERT are not atomic. A
+        # concurrent subscribe for the same address committed in between, so
+        # the unique constraint rejected this row instead of stacking a
+        # duplicate — roll back and settle against the winner's row with the
+        # sequential path's own semantics. ``settle_race_loser`` returns None
+        # when the collision was not this race, and the original error is
+        # re-raised so a genuine constraint failure stays visible.
+        await db.rollback()
+        settled = await settle_race_loser(
+            db,
+            org_id,
+            "email",
+            email,
+            response,
+            EMAIL_ALREADY_SUBSCRIBED_MESSAGE,
+            exc,
+        )
+        if settled is not None:
+            return settled
+        raise
     await send_subscription_confirmation(org, sub)
     return SubscribeResponse(
-        status="confirmation_sent",
-        message=(
-            "Confirmation sent — follow the link we just emailed "
-            "to activate status updates."
-        ),
+        status="confirmation_sent", message=CONFIRMATION_SENT_MESSAGE
     )
 
 
