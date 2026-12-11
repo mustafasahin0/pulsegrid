@@ -52,6 +52,7 @@ from app.schemas import (
     MonitorStats,
     MonitorUpdateRequest,
     _valid_dns_hostname,
+    _valid_tcp_target,
 )
 from app.worker import (
     _aggregate_results,
@@ -455,8 +456,8 @@ async def update_monitor(
     # valid hostname target; switching away (or patching DNS fields on
     # a non-DNS monitor) clears the DNS fields to their defaults.
     effective_type = updates.get("monitor_type") or monitor.monitor_type
+    effective_url = updates.get("url") or monitor.url
     if effective_type == "dns":
-        effective_url = updates.get("url") or monitor.url
         if not _valid_dns_hostname(effective_url):
             raise HTTPException(
                 status_code=422,
@@ -468,6 +469,23 @@ async def update_monitor(
     else:
         updates["dns_record_type"] = DNS_DEFAULT_RECORD_TYPE
         updates["dns_expected_value"] = None
+    # Issue #90: TCP targets are host:port, and the update schema can
+    # only check one when the patch itself carries BOTH monitor_type=tcp
+    # and a url. Two realistic patches therefore committed a target the
+    # worker cannot parse (every later check reported "Invalid TCP
+    # target" and opened incidents for a configuration error that
+    # creation rejects with 422): a url-only patch on a stored TCP
+    # monitor, and switching an http monitor to TCP with no url in the
+    # patch (the stored http(s) URL became the target). Validate the
+    # effective target here, mirroring the DNS check above.
+    if effective_type == "tcp" and not _valid_tcp_target(effective_url):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "TCP monitors require a host:port target "
+                "(e.g. db.example.com:5432)"
+            ),
+        )
     # V16.2: validate the *effective* assignment (patch over stored
     # values) — DNS monitors cannot be agent-assigned (422), whether
     # the patch assigns an agent to a DNS monitor or switches an
@@ -497,7 +515,6 @@ async def update_monitor(
     if effective_agent_id is None and (
         "url" in updates or "probe_agent_id" in updates
     ):
-        effective_url = updates.get("url") or monitor.url
         try:
             if effective_type == "http":
                 validate_http_url(effective_url)
