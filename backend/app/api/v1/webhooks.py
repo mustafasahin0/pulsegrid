@@ -5,20 +5,38 @@ sha256=<hmac_hex>`` (HMAC-SHA256 over the JSON payload bytes using the
 endpoint secret) and carry ``X-PulseGrid-Event: <event_type>``. Every
 delivery attempt — automatic or manual test fire — is logged as a
 ``WebhookDelivery`` row visible via ``GET /{id}/deliveries``.
+
+Issue #124: the endpoint ``url`` is itself a capability secret — a
+Slack/Discord/Teams incoming-webhook URL authorises posting to that
+channel by possession alone, and any receiver URL may carry a token in
+its path or query. ``GET /webhooks`` is open to every org member while
+create/patch/delete and the signing-secret reveal are ``WriterRole``-gated,
+so the member-facing read masks the URL with the shared ``REDACTED_VALUE``
+for everyone but a *human* writer role
+(:func:`~app.core.redact.can_reveal_credentials`). The mask is
+response-only and never written back to the ORM row, so signed delivery
+keeps working with the real URL after any member read (#97's trap).
 """
 import hashlib
 import hmac
 import secrets
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org, require_human_principal
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+    require_human_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.models import Organization, WebhookDelivery, WebhookEndpoint
+from app.core.redact import REDACTED_VALUE, can_reveal_credentials
+from app.models import Membership, Organization, WebhookDelivery, WebhookEndpoint
 from app.schemas import (
     WebhookCreateRequest,
     WebhookDeliveryRead,
@@ -32,8 +50,26 @@ from app.worker import deliver_webhook
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 
-def _webhook_read(hook: WebhookEndpoint) -> WebhookRead:
-    return WebhookRead(
+def _webhook_read(hook: WebhookEndpoint, *, reveal_secrets: bool) -> WebhookRead:
+    """Serialize a webhook endpoint, masking the URL when not revealed.
+
+    Issue #124: ``url`` is a capability secret (possession of a Slack-style
+    incoming-webhook URL authorises posting to the channel; a receiver URL
+    may embed a token), and the member-facing list read is open to every org
+    member while create/patch/delete are ``WriterRole``-gated. Full values go
+    only to a *human* writer role
+    (:func:`~app.core.redact.can_reveal_credentials`) — the tier that creates
+    and rotates endpoints; read-only members and API keys of either scope
+    (a synthetic admin membership included) receive the shared mask,
+    mirroring the signing-secret hint (#64), alert-channel config (#69),
+    heartbeat tokens (#76) and subscriber endpoints (#97).
+
+    The mask is applied to the response object, never to the ORM row —
+    writing it back would dirty the live instance and could persist the mask
+    over the real URL, silently breaking every signed delivery (the worker
+    must keep POSTing to the real endpoint after any member read).
+    """
+    read = WebhookRead(
         id=hook.id,
         org_id=hook.org_id,
         url=hook.url,
@@ -44,6 +80,36 @@ def _webhook_read(hook: WebhookEndpoint) -> WebhookRead:
         max_attempts=hook.max_attempts if hook.max_attempts is not None else 5,
         created_at=hook.created_at,
     )
+    if not reveal_secrets:
+        read.url = REDACTED_VALUE
+    return read
+
+
+def _reject_masked_url(value: str | None) -> None:
+    """Refuse a masked value submitted back as the endpoint URL.
+
+    Issue #124: masking ``url`` on the member-facing read creates a
+    round-trip that did not exist before — a read-modify-write client (the
+    natural way to toggle ``is_active``: read the row, send the whole object
+    back) can overwrite the real capability URL with ``********``, silently
+    breaking every signed delivery without surfacing an error. A write-scoped
+    API key is the principal that can both read the mask and pass the
+    ``WriterRole`` gate. The save-time SSRF validation only rejects it while
+    ``ssrf_allow_private_targets`` is off —
+    :func:`~app.core.ssrf.validate_http_url` early-returns otherwise, and
+    the repo's own test conftest turns that opt-in on suite-wide — so the
+    guard has to be config-independent. ``REDACTED_VALUE`` is exactly 8
+    characters, so it also clears ``WebhookCreateRequest.url``'s
+    ``min_length=8`` and would otherwise reach the worker as a real
+    destination. 422 matches how every other rejected save-time URL is
+    reported (``SSRFBlocked`` is a ``ValueError`` raised from the schema
+    validator, which FastAPI renders as 422).
+    """
+    if value == REDACTED_VALUE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="url cannot be set to a redacted value",
+        )
 
 
 async def _get_org_webhook(
@@ -61,9 +127,14 @@ def sign_payload(secret: str, body: str) -> str:
 
 @router.get("", response_model=list[WebhookRead])
 async def list_webhooks(
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
 ) -> list[WebhookRead]:
+    """Issue #124: member-facing read — the endpoint URL is masked for
+    everyone but a human writer role that configures the receiver (a
+    write-scoped key's synthetic admin membership is masked too)."""
     hooks = (
         await db.scalars(
             select(WebhookEndpoint)
@@ -71,7 +142,10 @@ async def list_webhooks(
             .order_by(WebhookEndpoint.id)
         )
     ).all()
-    return [_webhook_read(h) for h in hooks]
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+    return [_webhook_read(h, reveal_secrets=reveal_secrets) for h in hooks]
 
 
 @router.post(
@@ -85,6 +159,8 @@ async def create_webhook(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> WebhookRead:
+    # Issue #124: never store the mask as a destination (see the helper).
+    _reject_masked_url(body.url)
     hook = WebhookEndpoint(
         org_id=org.id,
         url=body.url,
@@ -107,19 +183,29 @@ async def create_webhook(
         ip_address=ip_addr,
     )
     await db.commit()
-    return _webhook_read(hook)
+    # Capture moment (issue #124): the WriterRole-gated create echoes back
+    # the URL the caller's own request just submitted, so nothing
+    # pre-existing is revealed — mirroring the heartbeat-token create (#76)
+    # and the alert-channel create (#69).
+    return _webhook_read(hook, reveal_secrets=True)
 
 
 @router.patch("/{webhook_id}", response_model=WebhookRead)
 async def update_webhook(
     webhook_id: int,
     body: WebhookPatchRequest,
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     db: AsyncSession = Depends(get_db),
 ) -> WebhookRead:
     hook = await _get_org_webhook(db, org, webhook_id)
     updates = body.model_dump(exclude_unset=True)
+    # Issue #124: refuse a round-tripped mask before it can overwrite the
+    # real endpoint (see the helper) — this runs regardless of the SSRF
+    # opt-in, so a read-modify-write PATCH can never destroy the URL.
+    _reject_masked_url(updates.get("url"))
     if updates.get("max_attempts") is None:
         # max_attempts is NOT NULL; an explicit null means "leave unchanged".
         updates.pop("max_attempts", None)
@@ -129,7 +215,20 @@ async def update_webhook(
     for field, value in updates.items():
         setattr(hook, field, value)
     await db.commit()
-    return _webhook_read(hook)
+    # Issue #124: a PATCH need not carry a url at all (e.g. toggling
+    # ``is_active``), so the URL echoed back here is pre-existing rather than
+    # submitted by this caller — a write-scoped key's PATCH response must not
+    # become a harvest channel, so only a human writer role sees it (#76's
+    # PATCH rule). A caller that round-trips the mask it read back into
+    # ``url`` is refused up front by ``_reject_masked_url`` rather than left
+    # to the save-time SSRF validation, which only fires while
+    # ``ssrf_allow_private_targets`` is off.
+    return _webhook_read(
+        hook,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
+    )
 
 
 @router.delete("/{webhook_id}", status_code=status.HTTP_204_NO_CONTENT)

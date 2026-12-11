@@ -539,6 +539,30 @@ def _channel_label(channel: AlertChannel) -> str:
     return "Email"
 
 
+def _endpoint_label(endpoint: WebhookEndpoint) -> str:
+    """Non-secret delivery-analytics label for an outbound webhook endpoint.
+
+    Issue #124: ``endpoint.url`` is a capability secret — a Slack/Discord/
+    Teams incoming-webhook URL authorises posting to that channel by
+    possession alone, and any receiver URL may carry a token in its path or
+    query — and the labels built here flow into ``/analytics/delivery-health``
+    (plus its CSV export) and ``/analytics/deliveries/dead-letter``, all
+    readable by *any* org member. Falling back to the raw URL therefore
+    re-created, on the analytics side, exactly the exposure that
+    ``GET /webhooks`` masking (#124) and the alert-channel/subscriber labels
+    (#114, and Discord/Teams before it) close.
+
+    A user-chosen ``name`` is not a secret and stays — it is the
+    human-meaningful label the console shows. An unnamed endpoint falls back
+    to its id using the same convention as the monitor and runbook labels
+    (``Monitor #<id>``, ``Runbook #<id>``), so a target row is still
+    identifiable and replayable without ever quoting the destination.
+    """
+    if endpoint.name:
+        return endpoint.name
+    return f"Webhook #{endpoint.id}"
+
+
 class _HealthBucket:
     """Mutable per-target counters while aggregating window rows."""
 
@@ -616,7 +640,9 @@ async def _build_delivery_health(
         )
     ).all()
     for ep in endpoints:
-        bucket("webhook", ep.id, ep.name or ep.url)
+        # Issue #124: never label with the endpoint URL (a capability
+        # secret); the helper falls back to the endpoint id.
+        bucket("webhook", ep.id, _endpoint_label(ep))
     channels = (
         await db.scalars(
             select(AlertChannel)
@@ -653,7 +679,9 @@ async def _build_delivery_health(
             .order_by(WebhookDelivery.delivered_at, WebhookDelivery.id)
         )
     ).all()
-    endpoint_labels = {ep.id: ep.name or ep.url for ep in endpoints}
+    # Issue #124: labels come from the non-secret name/id, never ep.url
+    # (a capability secret) — see ``_endpoint_label``.
+    endpoint_labels = {ep.id: _endpoint_label(ep) for ep in endpoints}
     latest_webhook: dict[tuple[int, str], WebhookDelivery] = {}
     for row in webhook_rows:
         key = (row.endpoint_id, _group_key(row.group_id, row.id))
@@ -868,7 +896,9 @@ async def _dead_letter_items(
             .order_by(WebhookEndpoint.id)
         )
     ).all()
-    endpoint_labels = {ep.id: ep.name or ep.url for ep in endpoints}
+    # Issue #124: labels come from the non-secret name/id, never ep.url
+    # (a capability secret) — see ``_endpoint_label``.
+    endpoint_labels = {ep.id: _endpoint_label(ep) for ep in endpoints}
     webhook_rows = (
         await db.scalars(
             select(WebhookDelivery)
