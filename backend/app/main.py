@@ -7,7 +7,7 @@ import logging
 from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
-from fastapi import FastAPI
+from fastapi import FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -19,6 +19,7 @@ from app.core.accesslog import install_credential_log_filters
 from app.core.config import settings
 from app.core.database import engine
 from app.core.ratelimit import RateLimitMiddleware
+from app.core.security import metrics_token_configured, verify_metrics_token
 from app.seed import seed_demo_data
 
 logger = logging.getLogger("pulsegrid.api")
@@ -120,6 +121,28 @@ async def ready() -> Response:
 
 
 @app.get("/api/metrics", tags=["ops"])
-async def metrics() -> Response:
-    """Prometheus scrape endpoint."""
+async def metrics(authorization: str | None = Header(default=None)) -> Response:
+    """Prometheus scrape endpoint — requires ``METRICS_TOKEN`` (issue #94).
+
+    nginx proxies every ``/api/`` path and the backend port is published on
+    loopback, so an unguarded handler here was reachable anonymously from
+    both entry points and leaked the default collector series (GC counters
+    and ``python_info``'s implementation/version — fingerprinting and
+    capacity-probing material).
+
+    The guard lives in the handler rather than in the proxy so a request is
+    checked no matter how it arrived. Unconfigured fails closed (403): an
+    empty ``METRICS_TOKEN`` disables the endpoint instead of opening it.
+    """
+    if not metrics_token_configured():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Metrics endpoint is disabled: METRICS_TOKEN is not configured",
+        )
+    if not verify_metrics_token(authorization):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
