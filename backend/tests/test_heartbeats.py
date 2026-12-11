@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app import worker
 from app.core.database import AsyncSessionLocal
-from app.models import Heartbeat, Incident
+from app.models import Heartbeat, Incident, MaintenanceWindow
 
 
 async def _create_heartbeat(client, name="Nightly backup", **kwargs):
@@ -38,6 +38,39 @@ async def _open_incidents(heartbeat_id: int) -> list[Incident]:
                 )
             ).all()
         )
+
+
+async def _open_org_wide_window(client, title="Org-wide drain") -> int:
+    """Active org-wide window (``monitor_id`` omitted => NULL) right now."""
+    now = datetime.now(UTC)
+    resp = await client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "title": title,
+            "starts_at": (now - timedelta(hours=1)).isoformat(),
+            "ends_at": (now + timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
+
+
+async def _expire_window(window_id: int) -> None:
+    """End a window by moving ``ends_at`` into the past (naive UTC — SQLite
+    strips tz).
+
+    Written on the row directly, like ``_set_last_ping``, rather than through
+    ``PATCH /maintenance-windows/{id}``: ``_org_wide_maintenance_active``
+    reads only ``starts_at``/``ends_at``, and re-scheduling through the API
+    would also re-materialize occurrences and re-plan notices that have
+    nothing to do with the heartbeat path under test.
+    """
+    async with AsyncSessionLocal() as db:
+        window = await db.get(MaintenanceWindow, window_id)
+        window.ends_at = (datetime.now(UTC) - timedelta(minutes=1)).replace(
+            tzinfo=None
+        )
+        await db.commit()
 
 
 # --- Ping ingestion (public, no auth) ------------------------------------------
@@ -210,21 +243,6 @@ async def test_worker_dedupes_open_incident(auth_client):
     assert len(await _open_incidents(hb["id"])) == 1
 
 
-async def _open_org_wide_window(client, title="Org-wide drain") -> int:
-    """Active org-wide window (``monitor_id`` omitted => NULL) right now."""
-    now = datetime.now(UTC)
-    resp = await client.post(
-        "/api/v1/maintenance-windows",
-        json={
-            "title": title,
-            "starts_at": (now - timedelta(hours=1)).isoformat(),
-            "ends_at": (now + timedelta(hours=1)).isoformat(),
-        },
-    )
-    assert resp.status_code == 201, resp.text
-    return resp.json()["id"]
-
-
 async def test_worker_does_not_reemit_heartbeat_down_during_maintenance(auth_client):
     """Issue #121: an overdue heartbeat under an active org-wide maintenance
     window flips to ``down`` and emits ``heartbeat.down`` exactly once — every
@@ -264,9 +282,17 @@ async def test_worker_does_not_reemit_heartbeat_down_during_maintenance(auth_cli
 
 
 async def test_worker_opens_incident_once_maintenance_window_ends(auth_client):
-    """Issue #121 guard: the dedupe above must not leak past the window — once
-    no active org-wide window covers the org, the still-overdue heartbeat
-    opens its incident like the plain path does."""
+    """Issue #121 guard: the in-window dedupe must not leak past the window.
+
+    The heartbeat goes down *inside* an active org-wide window (one
+    ``heartbeat.down``, no incident, later cycles silent), the window then
+    ends, and the next cycle must still open the incident — followed by the
+    ordinary open-incident dedupe on the cycle after that.
+
+    This is what makes the guard safe to add: a condition that suppressed on
+    ``heartbeat.status == "down"`` alone would leak past the window and return
+    ``[]`` on the third scan below, opening no incident ever.
+    """
     hb = await _create_heartbeat(
         auth_client,
         name="Post-window job",
@@ -274,29 +300,42 @@ async def test_worker_opens_incident_once_maintenance_window_ends(auth_client):
         grace_seconds=60,
     )
     await _set_last_ping(hb["id"], datetime.now(UTC) - timedelta(hours=2))
-    now = datetime.now(UTC)
-    # Window that already finished (ends_at in the past) => not active.
-    resp = await auth_client.post(
-        "/api/v1/maintenance-windows",
-        json={
-            "title": "Finished drain",
-            "starts_at": (now - timedelta(hours=3)).isoformat(),
-            "ends_at": (now - timedelta(hours=1)).isoformat(),
-        },
-    )
-    assert resp.status_code == 201, resp.text
+    window_id = await _open_org_wide_window(auth_client)
 
+    # Scan 1 — inside the window: the state flips, the down event fires once,
+    # and maintenance suppresses the incident.
     async with AsyncSessionLocal() as db:
-        results = await worker.check_heartbeats(db)
+        inside = await worker.check_heartbeats(db)
+    assert [org_id for org_id, _ in inside] == [hb["org_id"]]
+    assert [name for name, _ in inside[0][1].live_events] == ["heartbeat.down"]
+    assert (await _get_heartbeat(hb["id"])).status == "down"
+    assert await _open_incidents(hb["id"]) == []
 
-    assert [org_id for org_id, _ in results] == [hb["org_id"]]
-    assert [name for name, _ in results[0][1].live_events] == [
+    # Scan 2 — still inside the window: silent (the #121 fix itself).
+    async with AsyncSessionLocal() as db:
+        quiet = await worker.check_heartbeats(db)
+    assert quiet == [], quiet
+
+    # The window ends.
+    await _expire_window(window_id)
+
+    # Scan 3 — outside the window: the incident opens, so a guard that leaked
+    # past the window would fail right here.
+    async with AsyncSessionLocal() as db:
+        after = await worker.check_heartbeats(db)
+    assert [org_id for org_id, _ in after] == [hb["org_id"]]
+    assert [name for name, _ in after[0][1].live_events] == [
         "heartbeat.down",
         "incident.opened",
     ]
     incidents = await _open_incidents(hb["id"])
     assert len(incidents) == 1
     assert incidents[0].status == "investigating"
+
+    # Scan 4 — the incident is open now, so the ordinary dedupe takes over.
+    async with AsyncSessionLocal() as db:
+        settled = await worker.check_heartbeats(db)
+    assert settled == [], settled
 
 
 async def test_recovery_ping_resolves_incident(auth_client):
