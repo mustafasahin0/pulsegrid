@@ -111,6 +111,13 @@ def _valid_headers_json(raw: str | None) -> bool:
 # - whitespace / control characters are rejected outright because browsers
 #   strip tabs and newlines inside URLs ("java\nscript:" still executes) —
 #   what is validated here must be exactly what navigates.
+#
+# org logo_url (#132) is validated by the same helper because it is likewise a
+# browser-loaded value, but its sink differs: an <img src> on the public,
+# unauthenticated status page. javascript: does not execute in an <img src>,
+# so the exposure there is not click-XSS — it is a request every visitor's
+# browser makes to a host the org writer chose (IP/User-Agent/referrer
+# disclosure), plus data:/file: URIs fetched from visitor browsers.
 _URL_FORBIDDEN_CHARS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 
 
