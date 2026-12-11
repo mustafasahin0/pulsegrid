@@ -15,7 +15,11 @@ from pydantic import (
 )
 
 from app.core.maintenance import normalize_days_csv
-from app.core.ssrf import validate_http_url, validate_tcp_target
+from app.core.ssrf import (
+    validate_dns_hostname,
+    validate_http_url,
+    validate_tcp_target,
+)
 
 ORM = ConfigDict(from_attributes=True)
 
@@ -766,6 +770,16 @@ class MonitorCreateRequest(BaseModel):
                 validate_http_url(self.url)
             elif self.monitor_type == "tcp":
                 validate_tcp_target(self.url)
+        # Issue #96 (SSRF): a dns target is *resolved* by the cloud
+        # worker's resolver, which inside the deployment reaches docker
+        # service names and internal suffixes, and a mismatching
+        # dns_expected_value echoes up to five answers back to tenant
+        # readers — an internal-DNS oracle. DNS monitors are never
+        # agent-assigned (rejected below), so there is no probe-agent
+        # exemption to honour here and the guard always applies. The
+        # worker re-assesses the name and the answers at check time.
+        if self.monitor_type == "dns":
+            validate_dns_hostname(self.url)
         if not _valid_headers_json(self.request_headers_json):
             raise ValueError(
                 "request_headers_json must be a JSON object of string "
@@ -882,6 +896,14 @@ class MonitorUpdateRequest(BaseModel):
                 "DNS monitors require a valid hostname "
                 "(e.g. example.com — no spaces, port or path)"
             )
+        # Issue #96 (SSRF): the same guard as create, for a patch that
+        # carries both the type and a target. Everything else — a url-only
+        # patch, or a type switch with no url — is re-validated against
+        # the *effective* row in the monitors API, which can see the
+        # stored url/type. A dns monitor can never be agent-assigned (the
+        # handler rejects that with 422), so no exemption applies here.
+        if self.monitor_type == "dns" and self.url is not None:
+            validate_dns_hostname(self.url)
         # Issue #62 (SSRF): validate a patched url against the patch's
         # explicit type when present; when the type is not in the patch
         # the shape of the url picks the interpretation here and the
@@ -3459,6 +3481,10 @@ class ConfigMonitorImport(BaseModel):
             validate_http_url(self.url)
         elif self.monitor_type == "tcp":
             validate_tcp_target(self.url)
+        elif self.monitor_type == "dns":
+            # Issue #96 (SSRF): an import has no probe-agent field, so
+            # every imported dns monitor is resolved by the cloud worker.
+            validate_dns_hostname(self.url)
         return self
 
     @model_validator(mode="after")
