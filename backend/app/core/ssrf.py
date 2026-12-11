@@ -224,16 +224,22 @@ def _parse_url(url: str, schemes: tuple[str, ...]):
         # the bot token, and webhook/status-subscriber endpoints carry
         # capability tokens in the path or query — and the delivery
         # callers store ``str(exc)`` verbatim into member-readable error
-        # columns and worker logs. The scheme is no safer substitute:
-        # ``urlparse`` accepts any ``alpha *(alnum | + | - | .)`` run as a
-        # scheme, so ``legacy.example.com:NOTAPORT/<token>`` puts the host
-        # in the scheme position and the bad port raises right here.
+        # columns and worker logs.
         raise SSRFBlocked(
             "SSRF guard: invalid URL (malformed, or port out of range)"
         ) from exc
     if parsed.scheme.lower() not in schemes:
+        # The scheme token is no safer substitute, and this is the branch a
+        # *schemeless* destination actually reaches: ``urlparse`` accepts any
+        # ``alpha *(alnum | + | - | .)`` run before the first ``:`` as a
+        # scheme, so ``hooks.example.com:NOTAPORT/<token>`` puts the host in
+        # the scheme position — there is no netloc, so ``.port`` never raises
+        # and the branch above does not fire — while ``<token>:hook`` puts
+        # the token there, lowercased (``urlparse`` normalises the scheme).
+        # Quoting either defeats ``app.core.redact.strip_urls`` too: these
+        # messages contain no ``scheme://`` run for it to match.
         raise SSRFBlocked(
-            f"SSRF guard: URL scheme {parsed.scheme!r} is not allowed "
+            "SSRF guard: URL scheme is not allowed "
             f"(expected {'/'.join(schemes)})"
         )
     if not hostname:

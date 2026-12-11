@@ -29,13 +29,16 @@ the leak reached past the logs. Two mechanisms put those URLs there:
    embed the request URL too.
 
 Mechanism 2 needed closing at the source, not only in the scrubber: a
-destination with no ``scheme://`` run — ``//host:NOTAPORT/<token>`` or
-``http:/<token>/hook``, both storable in a row created before #62 —
-produces a guard message no ``scheme://`` pattern can match, and
-``repr`` switches to ``"`` delimiters when the URL contains an
-apostrophe, which truncated the old pattern mid-URL. ``_parse_url`` now
-stops quoting the destination, and ``strip_urls`` stays as the second
-layer for any other exception text that embeds a URL.
+destination with no ``scheme://`` run — ``//host:NOTAPORT/<token>``,
+``http:/<token>/hook`` or the schemeless ``host:NOTAPORT/<token>``, all
+storable in a row created before #62 — produces a guard message no
+``scheme://`` pattern can match, and ``repr`` switches to ``"``
+delimiters when the URL contains an apostrophe, which truncated the old
+pattern mid-URL. ``_parse_url`` now stops quoting the destination on
+*every* branch — the schemeless shapes reach the scheme branch, whose
+quoted token was the host, or the secret itself when it sat first — and
+``strip_urls`` stays as the second layer for any other exception text
+that embeds a URL.
 
 The fix follows the pattern ``_post_json_alert`` already established for
 Telegram/Discord/Teams: logs carry the row id and the exception *type*
@@ -338,6 +341,12 @@ def test_strip_urls_leaves_the_guard_message_it_replaces_intact():
         # An apostrophe in the path plus an out-of-range port, so ``repr``
         # quotes with ``"`` and the old pattern truncated mid-URL.
         "https://status.example.com:99999/a'SUBSEKRIT89",
+        # Schemeless: the host lands in the *scheme* position and there is
+        # no netloc, so ``.port`` never raises — the scheme branch fires.
+        "hooks.example.com:NOTAPORT/HOOKEKRIT89",
+        # Schemeless with the secret first: the token itself becomes the
+        # (lowercased) scheme token.
+        "ACTSEKRIT89:hook",
         # Control: the scheme-anchored shape the scrubber always covered.
         "https://hooks.example.com:NOTAPORT/HOOKSECRET89",
     ],
@@ -348,13 +357,17 @@ async def test_ssrf_guard_message_never_quotes_the_destination(url):
     ``pin_http_url`` runs ``_parse_url`` *before* the
     ``ssrf_allow_private_targets`` opt-out, so these raise under the
     suite-wide opt-in too — the config a self-hosted deployment uses. All
-    four shapes are storable in a row created before #62, and the
+    of these shapes are storable in a row created before #62, and the
     delivery paths store ``str(exc)`` verbatim.
     """
     with pytest.raises(SSRFBlocked) as excinfo:
         await pin_http_url(url)
     message = str(excinfo.value)
     assert "SSRF" in message
+    # Compared case-insensitively on purpose: ``urlparse`` lowercases the
+    # scheme, so a message quoting ``<token>:hook`` carries the secret in a
+    # case the caller's own value does not match.
+    lowered = message.lower()
     for fragment in (
         "hooks.example.com",
         "status.example.com",
@@ -365,7 +378,9 @@ async def test_ssrf_guard_message_never_quotes_the_destination(url):
         "NOTAPORT",
         "99999",
     ):
-        assert fragment not in message, f"{fragment!r} leaked into {message!r}"
+        assert fragment.lower() not in lowered, (
+            f"{fragment!r} leaked into {message!r}"
+        )
 
 
 # --- Generic webhook delivery (worker.deliver_webhook) -----------------------------
@@ -435,6 +450,27 @@ async def test_webhook_scheme_relative_destination_omits_url(auth_client, logs):
     quote the whole thing into ``error_message`` and the worker log.
     """
     url = f"//hooks.example.com:NOTAPORT/{HOOK_SECRET}"
+    async with AsyncSessionLocal() as db:
+        hook = await _make_hook(db, url)
+        delivery = await deliver_webhook(db, hook, "webhook.test", {})
+    assert delivery.status == "dead"
+    assert "SSRF" in (delivery.error_message or "")
+    assert "hooks.example.com" not in (delivery.error_message or "")
+    _assert_no_url([delivery.error_message], url, HOOK_SECRET)
+    _assert_no_url(logs, url, HOOK_SECRET)
+    assert "hooks.example.com" not in "\n".join(logs)
+
+
+async def test_webhook_schemeless_destination_omits_url(auth_client, logs):
+    """``host:NOTAPORT/<token>`` puts the host in the *scheme* position.
+
+    There is no netloc, so ``.port`` never raises and ``_parse_url``
+    rejects on the scheme branch — whose message used to quote the host
+    (and, for a ``<token>:hook`` destination, the token itself) into
+    ``error_message`` and the worker log. Neither message has a
+    ``scheme://`` run for ``strip_urls`` to match.
+    """
+    url = f"hooks.example.com:NOTAPORT/{HOOK_SECRET}"
     async with AsyncSessionLocal() as db:
         hook = await _make_hook(db, url)
         delivery = await deliver_webhook(db, hook, "webhook.test", {})
