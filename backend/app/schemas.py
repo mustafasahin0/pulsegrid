@@ -2149,6 +2149,12 @@ class CustomDashboardRead(BaseModel):
     description: str | None
     widgets: list[DashboardWidget]
     is_public: bool
+    # The sole capability credential for the public
+    # /public/dashboards/{share_token} view — returned in full only to a
+    # *human* writer role; member-facing reads mask it for everyone else,
+    # API keys of either scope included (issue #92, mirroring the heartbeat
+    # ping / inbound ingest capability tokens, #76). The response shape is
+    # unchanged (still a string), so no frontend/type changes are needed.
     share_token: str
     created_by_id: int | None
     created_at: datetime
