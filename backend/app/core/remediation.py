@@ -135,9 +135,10 @@ async def execute_remediation_action(
         run.duration_ms = int((time.monotonic() - started) * 1000)
         run.status = RUN_FAILED
         run.response_code = None
-        # Issue #89: the guard's message quotes the destination
+        # Issue #89: the guard used to quote the destination it refused
         # ("invalid URL <url!r>") and ``error`` is returned to every org
-        # member, so the URL is stripped before it is stored.
+        # member. It no longer does, but the summary is still URL-stripped
+        # before it is stored.
         run.error = f"SSRFBlocked: {strip_urls(str(exc))}"
     except httpx.HTTPError as exc:
         run.duration_ms = int((time.monotonic() - started) * 1000)

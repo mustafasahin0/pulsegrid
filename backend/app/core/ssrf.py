@@ -218,14 +218,29 @@ def _parse_url(url: str, schemes: tuple[str, ...]):
         hostname = parsed.hostname
         port = parsed.port
     except ValueError as exc:
-        raise SSRFBlocked(f"SSRF guard: invalid URL {url!r}") from exc
+        # Issue #89: never quote *url* in a guard message. A destination
+        # URL is a credential — a Slack/Discord/Teams incoming webhook
+        # authorises posting by possession alone, a Telegram URL embeds
+        # the bot token, and webhook/status-subscriber endpoints carry
+        # capability tokens in the path or query — and the delivery
+        # callers store ``str(exc)`` verbatim into member-readable error
+        # columns and worker logs. The scheme is no safer substitute:
+        # ``urlparse`` accepts any ``alpha *(alnum | + | - | .)`` run as a
+        # scheme, so ``legacy.example.com:NOTAPORT/<token>`` puts the host
+        # in the scheme position and the bad port raises right here.
+        raise SSRFBlocked(
+            "SSRF guard: invalid URL (malformed, or port out of range)"
+        ) from exc
     if parsed.scheme.lower() not in schemes:
         raise SSRFBlocked(
             f"SSRF guard: URL scheme {parsed.scheme!r} is not allowed "
             f"(expected {'/'.join(schemes)})"
         )
     if not hostname:
-        raise SSRFBlocked(f"SSRF guard: URL {url!r} has no host")
+        # Same reasoning: a single-slash destination (``http:/<token>/hook``)
+        # parses to a scheme with no host, so quoting it would put the
+        # path's token straight into the message.
+        raise SSRFBlocked("SSRF guard: URL has no host")
     return parsed, hostname, port
 
 

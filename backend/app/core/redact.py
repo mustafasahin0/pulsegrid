@@ -117,12 +117,17 @@ def redact_headers_json(raw: str | None) -> str | None:
 
 
 #: A ``scheme://…`` run: the scheme per RFC 3986 (alpha, then
-#: alphanumerics/+/-/.), then the remainder of the URL up to whitespace
-#: or a quote. Stopping at a quote keeps the delimiter error messages
-#: usually wrap the URL in (``invalid URL 'https://…'``) intact rather
-#: than swallowing it; a valid URL cannot contain a space or a quote, so
-#: nothing of the destination survives the match.
-_URL_IN_TEXT = re.compile(r"[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s'\"]*")
+#: alphanumerics/+/-/.), then everything up to the next whitespace.
+#:
+#: The run is deliberately **not** stopped at a quote, and an optional
+#: leading delimiter is consumed with it. ``'`` is a legal RFC 3986
+#: sub-delim and ``urlparse`` accepts it in a path, and ``repr`` switches
+#: to ``"`` delimiters when the string contains a ``'`` — so a quote can
+#: sit *inside* the destination (``invalid URL "https://h/a'<token>"``).
+#: Stopping at the first quote truncates the match there and leaves the
+#: remainder of the URL, token included, behind. Over-matching a closing
+#: delimiter is cosmetic; under-matching is a leak.
+_URL_IN_TEXT = re.compile(r"[\"']?[a-zA-Z][a-zA-Z0-9+.\-]*://\S*")
 
 
 def strip_urls(text: str | None) -> str | None:
@@ -136,9 +141,14 @@ def strip_urls(text: str | None) -> str | None:
     strings:
 
     * httpx error strings can embed the request URL;
-    * the SSRF guard quotes it — :func:`app.core.ssrf._parse_url` raises
-      ``SSRF guard: invalid URL <url!r>`` — and the paths store
-      ``f"SSRFBlocked: {exc}"`` verbatim.
+    * the SSRF guard used to quote it — :func:`app.core.ssrf._parse_url`
+      raised ``SSRF guard: invalid URL <url!r>`` — and the paths store
+      ``f"SSRFBlocked: {exc}"`` verbatim. Verification of this issue
+      caught that reaching these columns through destinations no
+      ``scheme://`` pattern can match (``//host:NOTAPORT/<token>``,
+      ``http:/<token>/hook``), so the guard now stops quoting the
+      destination at the source; this scrubber stays as the second layer
+      for any other exception text that embeds a URL.
 
     The destinations here are credentials, not just addresses: Slack/
     Discord/Teams incoming-webhook URLs authorise posting to a channel by

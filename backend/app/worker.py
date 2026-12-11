@@ -1695,9 +1695,11 @@ async def deliver_webhook(
     except SSRFBlocked as exc:
         ssrf_blocked = True
         delivery.success = False
-        # The guard's own message quotes the destination
-        # ("SSRF guard: invalid URL <url!r>"), and this column is returned
-        # to every org member by the delivery read endpoint.
+        # Issue #89: the guard used to quote the destination it refused
+        # ("invalid URL <url!r>") and this column is returned to every org
+        # member by the delivery read endpoint. It no longer does, but the
+        # summary is still URL-stripped before it is stored so a guard
+        # message that ever does quote a destination cannot leak it.
         delivery.error_message = f"SSRFBlocked: {strip_urls(str(exc))}"
         logger.warning(
             "webhook delivery to endpoint %s blocked by SSRF guard", hook.id
@@ -2659,11 +2661,12 @@ async def deliver_subscriber_webhooks(
                     error_message = f"HTTP {resp.status_code}"
             except SSRFBlocked as exc:
                 ssrf_blocked = True
-                # Issue #89: the guard quotes the destination it refused
-                # ("invalid URL <url!r>") and ``last_error`` is returned
-                # to every org member by the notification read endpoint,
-                # so the URL is stripped before it is stored (and, below,
-                # before it is logged).
+                # Issue #89: the guard used to quote the destination it
+                # refused ("invalid URL <url!r>") and ``last_error`` is
+                # returned to every org member by the notification read
+                # endpoint. It no longer does, but the summary is still
+                # URL-stripped before it is stored (and, below, before it
+                # is logged).
                 error_message = f"SSRFBlocked: {strip_urls(str(exc))}"[:500]
             except httpx.HTTPError as exc:
                 error_message = (

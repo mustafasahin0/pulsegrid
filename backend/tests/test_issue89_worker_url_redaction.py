@@ -23,10 +23,19 @@ the leak reached past the logs. Two mechanisms put those URLs there:
 1. The ``logger`` calls passed the URL (or the raw exception, whose
    string can carry it) as a format argument.
 2. ``f"SSRFBlocked: {exc}"`` and ``f"{type(exc).__name__}: {exc}"``
-   persist the exception text, and the SSRF guard's own messages quote
-   the destination (:func:`app.core.ssrf._parse_url` raises
+   persist the exception text, and the SSRF guard's own messages used to
+   quote the destination (:func:`app.core.ssrf._parse_url` raised
    ``SSRF guard: invalid URL <url!r>``), while httpx error strings can
    embed the request URL too.
+
+Mechanism 2 needed closing at the source, not only in the scrubber: a
+destination with no ``scheme://`` run — ``//host:NOTAPORT/<token>`` or
+``http:/<token>/hook``, both storable in a row created before #62 —
+produces a guard message no ``scheme://`` pattern can match, and
+``repr`` switches to ``"`` delimiters when the URL contains an
+apostrophe, which truncated the old pattern mid-URL. ``_parse_url`` now
+stops quoting the destination, and ``strip_urls`` stays as the second
+layer for any other exception text that embeds a URL.
 
 The fix follows the pattern ``_post_json_alert`` already established for
 Telegram/Discord/Teams: logs carry the row id and the exception *type*
@@ -51,6 +60,7 @@ from sqlalchemy import select
 from app.core.database import AsyncSessionLocal
 from app.core.redact import REDACTED_URL, strip_urls
 from app.core.remediation import execute_remediation_action
+from app.core.ssrf import SSRFBlocked, pin_http_url
 from app.models import (
     Incident,
     Organization,
@@ -287,6 +297,77 @@ def test_strip_urls_is_scheme_agnostic():
     assert "PGPASS" not in out and "db.internal" not in out
 
 
+def test_strip_urls_does_not_truncate_at_a_quote_inside_the_destination():
+    """``repr`` switches to ``"`` delimiters when the URL contains ``'``.
+
+    ``'`` is a legal RFC 3986 sub-delim and ``urlparse`` accepts it in a
+    path, so the destination can carry one. Stopping the match at the
+    first quote ends it at the apostrophe and leaves the rest of the URL
+    — token included — behind.
+    """
+    url = "https://status.example.com:99999/a'SUBSECRET"
+    raw = f"SSRF guard: invalid URL {url!r}"
+    # The repr form is what the message used to look like; assert on it
+    # rather than hand-escaping the delimiters.
+    assert raw.startswith("SSRF guard: invalid URL \"")
+    cleaned = strip_urls(raw)
+    assert "SUBSECRET" not in cleaned
+    assert "status.example.com" not in cleaned
+    assert "99999" not in cleaned
+
+
+def test_strip_urls_leaves_the_guard_message_it_replaces_intact():
+    """The source fix keeps the diagnosis readable, so stripping is a no-op."""
+    raw = "SSRFBlocked: SSRF guard: invalid URL (malformed, or port out of range)"
+    assert strip_urls(raw) == raw
+    assert strip_urls("SSRFBlocked: SSRF guard: URL has no host") == (
+        "SSRFBlocked: SSRF guard: URL has no host"
+    )
+
+
+# --- The guard's own messages (the source of mechanism 2) ---------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Scheme-relative: ``urlparse`` accepts it and ``.port`` raises.
+        "//hooks.example.com:NOTAPORT/HOOKEKRIT89",
+        # A single slash: a scheme with no host at all.
+        "http:/ACTSEKRIT89/restart",
+        # An apostrophe in the path plus an out-of-range port, so ``repr``
+        # quotes with ``"`` and the old pattern truncated mid-URL.
+        "https://status.example.com:99999/a'SUBSEKRIT89",
+        # Control: the scheme-anchored shape the scrubber always covered.
+        "https://hooks.example.com:NOTAPORT/HOOKSECRET89",
+    ],
+)
+async def test_ssrf_guard_message_never_quotes_the_destination(url):
+    """The guard must not put the destination in the exception text.
+
+    ``pin_http_url`` runs ``_parse_url`` *before* the
+    ``ssrf_allow_private_targets`` opt-out, so these raise under the
+    suite-wide opt-in too — the config a self-hosted deployment uses. All
+    four shapes are storable in a row created before #62, and the
+    delivery paths store ``str(exc)`` verbatim.
+    """
+    with pytest.raises(SSRFBlocked) as excinfo:
+        await pin_http_url(url)
+    message = str(excinfo.value)
+    assert "SSRF" in message
+    for fragment in (
+        "hooks.example.com",
+        "status.example.com",
+        "HOOKEKRIT89",
+        "ACTSEKRIT89",
+        "SUBSEKRIT89",
+        "HOOKSECRET89",
+        "NOTAPORT",
+        "99999",
+    ):
+        assert fragment not in message, f"{fragment!r} leaked into {message!r}"
+
+
 # --- Generic webhook delivery (worker.deliver_webhook) -----------------------------
 
 
@@ -330,11 +411,11 @@ async def test_webhook_transport_error_omits_url_from_log_and_stored_error(
 
 
 async def test_webhook_ssrf_stored_error_omits_endpoint_url(auth_client, logs):
-    """``SSRFBlocked`` messages quote the URL; the stored error must not.
+    """A blocked delivery's stored error and log must not carry the URL.
 
-    A malformed port makes the SSRF guard raise
-    ``SSRF guard: invalid URL <url!r>`` before any request, which is how
-    a pre-fix stored row could already carry an unparseable destination.
+    A malformed port makes the SSRF guard reject the destination before
+    any request, which is how a pre-fix stored row could already carry an
+    unparseable one.
     """
     url = f"https://hooks.example.com:NOTAPORT/{HOOK_SECRET}"
     async with AsyncSessionLocal() as db:
@@ -344,6 +425,25 @@ async def test_webhook_ssrf_stored_error_omits_endpoint_url(auth_client, logs):
     assert "SSRF" in (delivery.error_message or "")
     _assert_no_url([delivery.error_message], url, HOOK_SECRET)
     _assert_no_url(logs, url, HOOK_SECRET)
+
+
+async def test_webhook_scheme_relative_destination_omits_url(auth_client, logs):
+    """``//host:NOTAPORT/<token>`` has no ``scheme://`` run to match.
+
+    A row created before #62 can hold a scheme-relative destination;
+    ``_parse_url`` rejects it on the port and the guard's message used to
+    quote the whole thing into ``error_message`` and the worker log.
+    """
+    url = f"//hooks.example.com:NOTAPORT/{HOOK_SECRET}"
+    async with AsyncSessionLocal() as db:
+        hook = await _make_hook(db, url)
+        delivery = await deliver_webhook(db, hook, "webhook.test", {})
+    assert delivery.status == "dead"
+    assert "SSRF" in (delivery.error_message or "")
+    assert "hooks.example.com" not in (delivery.error_message or "")
+    _assert_no_url([delivery.error_message], url, HOOK_SECRET)
+    _assert_no_url(logs, url, HOOK_SECRET)
+    assert "hooks.example.com" not in "\n".join(logs)
 
 
 # --- Slack alert (worker.send_slack_alert) -----------------------------------------
@@ -398,6 +498,24 @@ async def test_remediation_transport_error_omits_url_from_log_and_stored_error(
 
 async def test_remediation_ssrf_stored_error_omits_action_url(auth_client, logs):
     url = f"https://hooks.example.com:NOTAPORT/{ACTION_SECRET}"
+    async with AsyncSessionLocal() as db:
+        action = await _make_action(db, url)
+        run = await execute_remediation_action(db, action)
+    assert run.status == "failed"
+    assert "SSRF" in (run.error or "")
+    _assert_no_url([run.error], url, ACTION_SECRET)
+    _assert_no_url(logs, url, ACTION_SECRET)
+
+
+async def test_remediation_host_less_destination_omits_url(auth_client, logs):
+    """``http:/<token>/restart`` parses to a scheme with no host.
+
+    The guard's "has no host" message used to quote the destination, so
+    the path's token reached ``run.error`` — which
+    ``GET /remediation-actions/{id}/runs`` and the ``…/test`` response
+    both return to every org member — and the worker log.
+    """
+    url = f"http:/{ACTION_SECRET}/restart"
     async with AsyncSessionLocal() as db:
         action = await _make_action(db, url)
         run = await execute_remediation_action(db, action)
@@ -468,6 +586,28 @@ async def test_subscriber_ssrf_stored_error_omits_endpoint_url(auth_client, logs
     assert "SSRF" in (row.last_error or "")
     _assert_no_url([row.last_error], endpoint, SUB_SECRET)
     _assert_no_url(logs, endpoint, SUB_SECRET)
+
+
+async def test_subscriber_quote_bearing_destination_omits_url(auth_client, logs):
+    """An apostrophe in the endpoint path used to truncate the scrubber.
+
+    ``repr`` switches to ``"`` delimiters when the string contains ``'``,
+    and the old pattern stopped at the first quote — so the match ended at
+    the apostrophe and stored, and logged, the remainder of the endpoint,
+    token included.
+    """
+    endpoint = f"https://status.example.com:99999/a'{SUB_SECRET}"
+    async with AsyncSessionLocal() as db:
+        sub = await _make_subscriber(db, endpoint)
+        row = await _queued_row(db, sub.id)
+        assert await deliver_subscriber_webhooks(db, now=NOW) == 1
+        await db.refresh(row)
+    assert row.status == "failed"
+    assert "SSRF" in (row.last_error or "")
+    assert "status.example.com" not in (row.last_error or "")
+    _assert_no_url([row.last_error], endpoint, SUB_SECRET)
+    _assert_no_url(logs, endpoint, SUB_SECRET)
+    assert "status.example.com" not in "\n".join(logs)
 
 
 # --- The delivery paths must stay otherwise intact ---------------------------------
