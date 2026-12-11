@@ -22,6 +22,19 @@ Two enforcement points:
   name), so a DNS-rebinding answer cannot swap the destination between
   validation and connect. Callers re-run this for every redirect hop.
 
+``dns`` monitors are covered by the same guard (issue #96), at both
+points, because their target is *resolved* by the worker's resolver
+rather than dialed:
+
+* save time — ``validate_dns_hostname`` applies the hostname rules to the
+  monitor target (create, PATCH and config import).
+* check time — ``assess_dns_resolution`` re-assesses the name *and* the
+  answers the resolver actually returned, so a row written before the
+  guard existed, or a name that flips to a non-public address after save
+  (DNS rebinding), fails closed. A DNS probe has no separate connect
+  step, so validating the answers it already holds is both authoritative
+  and free: no second lookup, no window between check and use.
+
 Escape hatches for self-hosted deployments whose tenants are trusted to
 target internal services:
 
@@ -29,6 +42,11 @@ target internal services:
   (``settings.ssrf_allow_private_targets``).
 * ``SSRF_ALLOWED_HOSTS=diag.internal.example.com,...`` allowlists
   individual hostnames (a leading ``*.`` matches subdomains).
+
+Both opt-outs are honoured at save *and* check time for DNS monitors, so
+a deployment that deliberately monitors internal names (``database``,
+``db.internal``, ...) keeps working once the operator says so — the
+exception is explicit configuration, never a silent allowance.
 """
 import asyncio
 import ipaddress
@@ -45,6 +63,8 @@ class SSRFBlocked(ValueError):
 
 _BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".intranet", ".home.arpa")
 _NUMERIC_PART_RE = re.compile(r"^(0[xX][0-9a-fA-F]+|\d+)$")
+#: DNS record types whose answers are address literals (issue #96).
+_DNS_ADDRESS_RECORD_TYPES = frozenset({"A", "AAAA"})
 
 
 def _allowed_hosts() -> set[str]:
@@ -286,6 +306,34 @@ def validate_tcp_target(target: str) -> None:
     _assess_host(host, port, fail_on_dns_error=False)
 
 
+def validate_dns_hostname(target: str) -> None:
+    """Save-time SSRF validation for a DNS monitor target (issue #96).
+
+    *target* is the monitor's ``url``: a bare hostname, optionally with a
+    ``scheme://`` prefix and one trailing root dot (``app.schemas
+    ._dns_hostname`` accepts those and the worker strips both). Only the
+    hostname is assessed. A target carrying a port, userinfo, query,
+    fragment or whitespace is rejected outright. A ``/``-remainder is
+    *trimmed* to the hostname rather than rejected, because the schemed
+    root-slash form (``http://example.com/``) has to assess as
+    ``example.com``; the shape gate that runs before this helper at every
+    call site is what rejects a non-root path (``_dns_hostname`` admits a
+    root slash only after a scheme), so do not rely on this function to
+    catch one.
+    """
+    if getattr(settings, "ssrf_allow_private_targets", False):
+        return
+    host = (target or "").strip()
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    host = host.split("/", 1)[0]
+    if not host or any(ch in host for ch in "?#@:[]\\") or any(
+        ch.isspace() for ch in host
+    ):
+        raise SSRFBlocked("SSRF guard: DNS target is not a bare hostname")
+    _assess_host(host, None, fail_on_dns_error=False)
+
+
 async def pin_http_url(url: str) -> tuple[str, str | None, str | None]:
     """Connect-time validation + DNS pinning for an http(s) URL.
 
@@ -343,3 +391,68 @@ async def validated_tcp_ip(host: str, port: int) -> str:
         return host
     ips = await asyncio.to_thread(_assess_host, cleaned, port, fail_on_dns_error=True)
     return str(ips[0])
+
+
+def _parse_answer_address(answer: str):
+    """The IP an A/AAAA answer denotes, or None when it is not one."""
+    try:
+        return _unwrap(ipaddress.ip_address((answer or "").strip()))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def assess_dns_resolution(host: str, record_type: str, answers: list[str]) -> None:
+    """Check-time SSRF validation for a DNS monitor lookup (issue #96).
+
+    Re-assesses the *configured name* and the answers the resolver
+    actually returned instead of trusting the save-time verdict:
+
+    * the hostname rules (localhost / single-label / internal suffix /
+      literal non-public address) fail closed, so a row written before
+      the guard existed — or one whose operator opt-in has since been
+      turned off — cannot be probed at all;
+    * for ``A``/``AAAA`` every answer must be a globally routable
+      address, which closes the rebinding window: a name that was public
+      at save time and answers loopback / RFC1918 / 169.254.169.254 at
+      check time is blocked. An answer that is not an address literal at
+      all is blocked too — it cannot be proven public.
+
+    ``CNAME``/``MX``/``TXT``/``NS`` answers are names or text rather than
+    addresses, so the name rules above are the whole check-time
+    guarantee for those record types. That bound is deliberate: those
+    answers are zone data of a name that already passed the public-name
+    rules, not a way to reach an internal resolver.
+
+    Raises :class:`SSRFBlocked` — the caller must not echo *answers* when
+    it does, and quotes only the configured name (never an answer), so a
+    blocked message cannot itself become the oracle. Pure computation:
+    the answers are already in hand, so this adds no lookup and no
+    latency to the check.
+    """
+    cleaned = _clean_host(host)
+    if _host_opted_out(cleaned):
+        return
+    literal = _literal_ip(cleaned)
+    if literal is not None:
+        if not _is_public(literal):
+            raise SSRFBlocked(
+                f"SSRF guard: DNS target {cleaned!r} is a non-public address"
+            )
+        return
+    reason = _syntax_block(cleaned)
+    if reason:
+        raise SSRFBlocked(f"SSRF guard: {reason}")
+    rtype = (record_type or "").upper()
+    if rtype not in _DNS_ADDRESS_RECORD_TYPES:
+        return
+    for answer in answers or []:
+        ip = _parse_answer_address(answer)
+        if ip is None:
+            raise SSRFBlocked(
+                f"SSRF guard: DNS {rtype} answer for {cleaned!r} is not an address"
+            )
+        if not _is_public(ip):
+            raise SSRFBlocked(
+                f"SSRF guard: DNS {rtype} answer for {cleaned!r} is a "
+                "non-public address"
+            )

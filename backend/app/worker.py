@@ -42,7 +42,12 @@ from app.core.maintenance import RECURRING_RECURRENCES, expand_occurrences
 from app.core.recurrence import record_incident_recurrence
 from app.core.redact import strip_urls
 from app.core.remediation import run_remediation_from_events
-from app.core.ssrf import SSRFBlocked, pin_http_url, validated_tcp_ip
+from app.core.ssrf import (
+    SSRFBlocked,
+    assess_dns_resolution,
+    pin_http_url,
+    validated_tcp_ip,
+)
 from app.models import (
     AlertChannel,
     AlertSilence,
@@ -450,6 +455,11 @@ async def _dns_check(monitor: Monitor) -> CheckResult:
     result latency exactly like tcp/http, including the degraded
     threshold. NXDOMAIN / timeout / empty answer / mismatch are down
     with a clear ``error_message``.
+
+    Issue #96 (SSRF): the name and the answers are re-assessed with
+    :func:`app.core.ssrf.assess_dns_resolution` before any of that is
+    reported, so an internal target or a rebinding answer is blocked
+    (``down`` + ``SSRFBlocked:``) instead of resolved and echoed.
     """
     started = time.perf_counter()
     timeout = max(monitor.timeout_ms, 100) / 1000.0
@@ -524,6 +534,25 @@ async def _dns_check(monitor: Monitor) -> CheckResult:
             checked_at=datetime.now(UTC),
         )
     latency_ms = int((time.perf_counter() - started) * 1000)
+    # Issue #96 (SSRF): validate what the probe *actually resolved*
+    # before reporting or echoing anything. The save-time guard cannot
+    # see a row written before it existed (or one whose operator opt-in
+    # has since been turned off), and a public name can flip to a
+    # loopback/private/metadata answer between save and check. Fail
+    # closed, and never quote an answer in the blocked message — that
+    # message is member-readable through the monitor history, so echoing
+    # it is exactly the internal-DNS oracle this closes.
+    try:
+        assess_dns_resolution(hostname, record_type, answers)
+    except SSRFBlocked as exc:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"SSRFBlocked: {exc}",
+            checked_at=datetime.now(UTC),
+        )
     if not answers:
         return CheckResult(
             monitor_id=monitor.id,

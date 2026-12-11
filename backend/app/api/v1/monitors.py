@@ -30,7 +30,11 @@ from app.api.v1.monitor_revisions import (
 from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.core.redact import can_reveal_credentials, redact_headers_json
-from app.core.ssrf import validate_http_url, validate_tcp_target
+from app.core.ssrf import (
+    validate_dns_hostname,
+    validate_http_url,
+    validate_tcp_target,
+)
 from app.models import (
     CheckResult,
     EscalationPolicy,
@@ -512,6 +516,9 @@ async def update_monitor(
     # Trigger parity with #91: only patches touching url or the
     # assignment are re-validated (unrelated patches on legacy rows
     # stay untouched).
+    # Issue #96 (SSRF): dns joins the same re-validation — the cloud
+    # worker resolves its target, and a dns monitor can never carry an
+    # agent assignment, so ``effective_agent_id`` is always None here.
     if effective_agent_id is None and (
         "url" in updates or "probe_agent_id" in updates
     ):
@@ -520,6 +527,8 @@ async def update_monitor(
                 validate_http_url(effective_url)
             elif effective_type == "tcp":
                 validate_tcp_target(effective_url)
+            elif effective_type == "dns":
+                validate_dns_hostname(effective_url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     if updates.get("escalation_policy_id") is not None:
