@@ -25,7 +25,7 @@ dashboard month-calendar view.
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org, get_current_user
@@ -477,6 +477,47 @@ async def patch_maintenance_window(
         await materialize_maintenance_occurrences(db)
         # Re-plan the subscriber notices against the new schedule (V13.2).
         await plan_maintenance_notices(db)
+    else:
+        # Non-schedule fields (title, is_public, notify_subscribers) changed.
+        # Propagate them to future occurrences so they don't keep stale values
+        # (#131). Without this, a template edit only updates the template row
+        # and leaves every already-materialized future occurrence with the old
+        # title / flags.
+        propagatable = {"title", "is_public", "notify_subscribers"}
+        if propagatable & changes.keys():
+            # Update future occurrences with the new template values.
+            await db.execute(
+                update(MaintenanceWindow)
+                .where(
+                    MaintenanceWindow.parent_id == window.id,
+                    MaintenanceWindow.starts_at > datetime.now(UTC),
+                )
+                .values(
+                    title=window.title,
+                    is_public=window.is_public,
+                    notify_subscribers=window.notify_subscribers,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            # If notify_subscribers changed, replan notices for template and
+            # future occurrences: delete pending notices so the planner can
+            # recreate them from the new flag state.
+            if "notify_subscribers" in changes:
+                await db.execute(
+                    delete(MaintenanceNotice).where(
+                        or_(
+                            MaintenanceNotice.window_id == window.id,
+                            MaintenanceNotice.window_id.in_(
+                                select(MaintenanceWindow.id).where(
+                                    MaintenanceWindow.parent_id == window.id,
+                                    MaintenanceWindow.starts_at > datetime.now(UTC),
+                                )
+                            ),
+                        )
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                await plan_maintenance_notices(db)
     await db.commit()
     await db.refresh(window)
     return _window_read(window, datetime.now(UTC))
