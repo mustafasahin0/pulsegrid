@@ -101,10 +101,11 @@ class Settings(BaseSettings):
     ssrf_allow_private_targets: bool = False
     ssrf_allowed_hosts: str = ""
 
-    # Worker
+    # Worker. There is no global check-timeout knob: every check is bounded
+    # by its monitor's own timeout_ms (issue #127 removed the dead
+    # check_timeout_seconds setting, which no application code ever read).
     worker_concurrency: int = 10
     check_interval_seconds: int = 30
-    check_timeout_seconds: int = 10
 
     # Alerting (SMTP). When smtp_host is unset (the default), email alerts
     # fall back to log-only delivery for local development.
