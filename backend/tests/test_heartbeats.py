@@ -210,6 +210,95 @@ async def test_worker_dedupes_open_incident(auth_client):
     assert len(await _open_incidents(hb["id"])) == 1
 
 
+async def _open_org_wide_window(client, title="Org-wide drain") -> int:
+    """Active org-wide window (``monitor_id`` omitted => NULL) right now."""
+    now = datetime.now(UTC)
+    resp = await client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "title": title,
+            "starts_at": (now - timedelta(hours=1)).isoformat(),
+            "ends_at": (now + timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
+
+
+async def test_worker_does_not_reemit_heartbeat_down_during_maintenance(auth_client):
+    """Issue #121: an overdue heartbeat under an active org-wide maintenance
+    window flips to ``down`` and emits ``heartbeat.down`` exactly once — every
+    later cycle inside the window must stay silent and still open no incident.
+
+    The open-incident dedupe cannot cover this path: maintenance suppresses
+    incident creation, so ``open_incident_id`` is always None and each scan
+    re-emitted the live event for the whole window.
+    """
+    hb = await _create_heartbeat(
+        auth_client,
+        name="Draining job",
+        expected_interval_seconds=3600,
+        grace_seconds=60,
+    )
+    # Last ping two hours ago: past interval + grace.
+    await _set_last_ping(hb["id"], datetime.now(UTC) - timedelta(hours=2))
+    await _open_org_wide_window(auth_client)
+
+    async with AsyncSessionLocal() as db:
+        first = await worker.check_heartbeats(db)
+
+    # First cycle: the state flips and the down event is emitted once...
+    assert [org_id for org_id, _ in first] == [hb["org_id"]]
+    assert [name for name, _ in first[0][1].live_events] == ["heartbeat.down"]
+    assert [name for name, _ in first[0][1].webhook_events] == []
+    row = await _get_heartbeat(hb["id"])
+    assert row.status == "down"
+    assert await _open_incidents(hb["id"]) == []
+
+    # ...and every later cycle inside the window emits nothing at all.
+    for _ in range(3):
+        async with AsyncSessionLocal() as db:
+            again = await worker.check_heartbeats(db)
+        assert again == [], again
+    assert await _open_incidents(hb["id"]) == []
+
+
+async def test_worker_opens_incident_once_maintenance_window_ends(auth_client):
+    """Issue #121 guard: the dedupe above must not leak past the window — once
+    no active org-wide window covers the org, the still-overdue heartbeat
+    opens its incident like the plain path does."""
+    hb = await _create_heartbeat(
+        auth_client,
+        name="Post-window job",
+        expected_interval_seconds=3600,
+        grace_seconds=60,
+    )
+    await _set_last_ping(hb["id"], datetime.now(UTC) - timedelta(hours=2))
+    now = datetime.now(UTC)
+    # Window that already finished (ends_at in the past) => not active.
+    resp = await auth_client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "title": "Finished drain",
+            "starts_at": (now - timedelta(hours=3)).isoformat(),
+            "ends_at": (now - timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert resp.status_code == 201, resp.text
+
+    async with AsyncSessionLocal() as db:
+        results = await worker.check_heartbeats(db)
+
+    assert [org_id for org_id, _ in results] == [hb["org_id"]]
+    assert [name for name, _ in results[0][1].live_events] == [
+        "heartbeat.down",
+        "incident.opened",
+    ]
+    incidents = await _open_incidents(hb["id"])
+    assert len(incidents) == 1
+    assert incidents[0].status == "investigating"
+
+
 async def test_recovery_ping_resolves_incident(auth_client):
     hb = await _create_heartbeat(
         auth_client, name="Recovering job", expected_interval_seconds=3600
