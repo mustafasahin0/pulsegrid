@@ -99,6 +99,38 @@ async def _incident_target_payloads(
     }
 
 
+def _incident_event_payload(
+    incident: Incident, event_name: str, targets: dict[str, Any]
+) -> dict[str, Any]:
+    """Assemble one incident lifecycle event payload.
+
+    ``targets`` is the ``monitor``/``heartbeat`` pair spread inside the
+    ``incident`` object: :func:`_incident_target_payloads` for the check,
+    manual and template paths, or an explicit null pair for callers that
+    know the incident has neither (inbound ingest, issue #125). Shared so
+    every ``incident.opened`` raised by an *API path* carries an identical
+    shape, and Slack/email alerts and dashboards read the same wherever the
+    incident came from.
+
+    The worker is deliberately not a caller: it builds its payloads inline
+    and ``app.worker`` may not import ``app.api.*`` (see
+    ``app/core/recurrence.py``), so its ``incident.opened`` omits the
+    ``heartbeat`` key. Consumers already tolerate that (the dashboard reads
+    ``monitor?.id ?? null``).
+    """
+    return {
+        "event": event_name,
+        "incident": {
+            "id": incident.id,
+            "title": incident.title,
+            "severity": incident.severity,
+            "status": incident.status,
+            **targets,
+        },
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
+
+
 async def _dispatch_incident_event(
     db: AsyncSession,
     org: Organization,
@@ -120,17 +152,9 @@ async def _dispatch_incident_event(
     ``incident.resolved`` dispatch in ``patch_incident`` stays a no-op for
     actions.
     """
-    payload: dict[str, Any] = {
-        "event": event_name,
-        "incident": {
-            "id": incident.id,
-            "title": incident.title,
-            "severity": incident.severity,
-            "status": incident.status,
-            **await _incident_target_payloads(db, incident),
-        },
-        "timestamp": datetime.now(UTC).isoformat(),
-    }
+    payload = _incident_event_payload(
+        incident, event_name, await _incident_target_payloads(db, incident)
+    )
     events = CheckEvents(webhook_events=[(event_name, payload)])
     await dispatch_alerts(db, org.id, events)
     # V5.3: manually opened/resolved incidents reach org webhooks too.

@@ -9,13 +9,18 @@ Two surfaces:
   It stores an ``inbound_events`` row (extracted title/severity/
   external_id + raw payload), bumps ``events_received`` and — when the
   integration has ``auto_create_incident`` — opens an incident in the
-  integration's org and links it to the event.
+  integration's org and links it to the event. Issue #125: that incident
+  is then dispatched on every channel the worker and the manual path use
+  (outbound webhooks, alert channels + status subscribers, remediation
+  actions, the live dashboard stream) and carries an opening timeline
+  row — previously it was committed and nothing downstream fired.
 
 The ingest body is free-form JSON: ``title``/``severity``/``external_id``
 are picked out with sensible fallbacks (integration name / default
 severity / none), and the raw body is stored truncated for debugging.
 """
 import json
+import logging
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -29,14 +34,18 @@ from app.api.deps import (
     is_api_key_principal,
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.api.v1.incidents import _incident_event_payload
 from app.core.database import get_db
+from app.core.events import publish_org_event
 from app.core.recurrence import record_incident_recurrence
-from app.core.redact import REDACTED_VALUE, can_reveal_credentials
+from app.core.redact import REDACTED_VALUE, can_reveal_credentials, strip_urls
+from app.core.remediation import run_remediation_from_events
 from app.core.request_body import read_bounded_request_body
 from app.models import (
     InboundEvent,
     InboundIntegration,
     Incident,
+    IncidentUpdate,
     Membership,
     Organization,
 )
@@ -49,9 +58,12 @@ from app.schemas import (
     InboundIntegrationRead,
     IngestResponse,
 )
+from app.worker import CheckEvents, dispatch_alerts, fire_webhook
 
 router = APIRouter(prefix="/inbound-integrations", tags=["inbound-integrations"])
 ingest_router = APIRouter(prefix="/ingest", tags=["inbound-integrations"])
+
+logger = logging.getLogger("pulsegrid.api.inbound")
 
 # Ingest bodies are stored truncated — enough to debug/replay an alert.
 INGEST_BODY_LIMIT = 8000
@@ -278,6 +290,92 @@ async def list_inbound_integration_events(
     return list(rows)
 
 
+# --- Incident dispatch for the public ingest path (issue #125) -----------------------
+def _log_dispatch_failure(
+    channel: str, org_id: int, incident_id: int, exc: BaseException
+) -> None:
+    """Log one channel-group dispatch fault without leaking the destination.
+
+    Issue #89 discipline: an exception string can embed a webhook or alert
+    channel URL (those *are* the credentials), so URLs are stripped before
+    logging and no ``exc_info`` is attached.
+    """
+    logger.warning(
+        "inbound incident dispatch failed (%s, org %s, incident %s): %s",
+        channel,
+        org_id,
+        incident_id,
+        strip_urls(f"{type(exc).__name__}: {exc}"),
+    )
+
+
+async def _dispatch_incident_opened(
+    db: AsyncSession, org_id: int, incident: Incident
+) -> None:
+    """Deliver a freshly opened inbound incident on every notification path.
+
+    Issue #125: ``ingest_alert`` used to commit the incident and stop, so an
+    auto-created incident reached nobody — no alert channel or status
+    subscriber, no outbound webhook, no remediation action and no live
+    dashboard event — and the ``incident.opened`` transition was never
+    re-emitted later: inbound incidents have no monitor, so the worker's
+    ``_process_monitor`` never sees them. The loss was permanent.
+
+    Mirrors the worker's ``_process_monitor`` and probe-agent ingestion
+    order — webhooks, alert channels, remediation, then live events — and
+    reuses ``_incident_event_payload`` so the envelope is identical to the
+    manual and template paths.
+
+    The target pair is ``monitor: None, heartbeat: None``: this path never
+    sets either column. ``_incident_target_payloads`` is deliberately *not*
+    reused here — for a monitor-less incident it fabricates a placeholder
+    ``{"id": None, "name": "?"}`` monitor object, which would tell webhook
+    consumers and the dashboard that an inbound alert belongs to a monitor.
+
+    ``auto_attach_runbooks`` is deliberately *not* called either: it returns
+    0 for any incident whose ``monitor_id`` is NULL (runbooks trigger on a
+    monitor), which is every inbound incident.
+
+    Best-effort, and guarded **per channel group** rather than once around all
+    four. Each helper already logs and skips its own transport failures, and
+    the event and incident are committed before this runs — a notification
+    fault must not turn the ingest into a 500, which would make the sender
+    retry and duplicate the incident. The per-group split matters because a
+    fault escaping one group (a DB error on ``fire_webhook``'s endpoint
+    select, say) would otherwise silently drop the other three: nothing
+    re-emits ``incident.opened`` for a monitor-less incident, and a channel
+    that never ran writes no ledger row for either retry sweep — which is
+    precisely the permanent-loss class this fix closes, narrowed to one
+    escaping exception.
+    """
+    payload = _incident_event_payload(
+        incident, "incident.opened", {"monitor": None, "heartbeat": None}
+    )
+    events = CheckEvents(
+        webhook_events=[("incident.opened", payload)],
+        live_events=[("incident.opened", payload)],
+    )
+    try:
+        for event_name, event_payload in events.webhook_events:
+            await fire_webhook(db, org_id, event_name, event_payload)
+    except Exception as exc:  # noqa: BLE001 — dispatch never breaks ingest
+        _log_dispatch_failure("webhooks", org_id, incident.id, exc)
+    try:
+        await dispatch_alerts(db, org_id, events)
+    except Exception as exc:  # noqa: BLE001
+        _log_dispatch_failure("alert channels", org_id, incident.id, exc)
+    try:
+        # V12.1: enabled incident_opened actions fire for ingest incidents too.
+        await run_remediation_from_events(db, org_id, events.webhook_events)
+    except Exception as exc:  # noqa: BLE001
+        _log_dispatch_failure("remediation", org_id, incident.id, exc)
+    try:
+        for event_name, event_payload in events.live_events:
+            await publish_org_event(org_id, event_name, event_payload)
+    except Exception as exc:  # noqa: BLE001
+        _log_dispatch_failure("live events", org_id, incident.id, exc)
+
+
 # --- Public ingest (no auth — the token is the secret) ---------------------------------
 @ingest_router.post(
     "/{ingest_token}", response_model=IngestResponse, status_code=status.HTTP_200_OK
@@ -342,6 +440,7 @@ async def ingest_alert(
     )
     db.add(event)
 
+    incident: Incident | None = None
     incident_id: int | None = None
     if integration.auto_create_incident:
         incident = Incident(
@@ -353,12 +452,30 @@ async def ingest_alert(
         await db.flush()  # assign incident.id before linking the event
         # V11.2: fingerprint + cluster upsert (no monitor/heartbeat here).
         await record_incident_recurrence(db, integration.org_id, incident)
+        # Issue #125: every other incident-opening path adds the opening
+        # timeline row (manual POST /incidents, the worker's monitor and
+        # heartbeat transitions, template declare); inbound ingest committed
+        # an incident with an empty timeline.
+        db.add(
+            IncidentUpdate(
+                incident_id=incident.id,
+                message=f"Incident opened by inbound integration '{integration.name}'.",
+                status=incident.status,
+            )
+        )
         incident_id = incident.id
         event.incident_id = incident.id
 
     integration.events_received += 1
     await db.commit()
     await db.refresh(event)
+
+    # Issue #125: the event and incident are durable now — tell every
+    # channel about it. Nothing downstream would re-emit incident.opened for
+    # a monitor-less incident, so this is the only chance.
+    if incident is not None:
+        await _dispatch_incident_opened(db, integration.org_id, incident)
+
     return IngestResponse(
         received=True, event_id=event.id, incident_id=incident_id
     )
