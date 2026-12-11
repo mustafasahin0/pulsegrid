@@ -2253,12 +2253,20 @@ class RoutingRule(Base):
 
 
 class OrgQuota(Base):
-    """An org's plan tier and resource limits (V9.4).
+    """An org's informational metering limits (V9.4, #93).
 
     One row per org (``org_id`` is UNIQUE) — auto-provisioned with the
-    default &ldquo;pro&rdquo; limits the first time ``GET /usage/summary``
-    reads it. ``GET /usage/summary`` reports live counts against these
-    limits; ``PATCH /usage/quotas`` (writer/admin) adjusts them.
+    metering defaults the first time ``GET /usage/summary`` reads it. The
+    summary reports live counts against these limits; ``PATCH
+    /usage/quotas`` (writer/admin) adjusts them.
+
+    Issue #93: the plan tier and the monitor limit are *not* stored here.
+    They live on the billing-owned ``Organization`` row (``plan`` /
+    ``max_monitors`` — the columns monitor creation and config import
+    enforce), and the summary derives them from there, so the displayed
+    limits can never diverge from the enforced ones. This row's former
+    ``plan_tier`` / ``max_monitors`` mirror was dropped in migration
+    0054.
     """
 
     __tablename__ = "org_quotas"
@@ -2268,12 +2276,6 @@ class OrgQuota(Base):
     # lookup index, so no separate index=True here.
     org_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), unique=True
-    )
-    plan_tier: Mapped[str] = mapped_column(
-        String(20), default="pro", server_default="pro"
-    )
-    max_monitors: Mapped[int] = mapped_column(
-        Integer, default=50, server_default="50"
     )
     max_members: Mapped[int] = mapped_column(
         Integer, default=20, server_default="20"
