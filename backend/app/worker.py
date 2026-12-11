@@ -42,6 +42,7 @@ from app.core.maintenance import RECURRING_RECURRENCES, expand_occurrences
 from app.core.recurrence import record_incident_recurrence
 from app.core.redact import strip_urls
 from app.core.remediation import run_remediation_from_events
+from app.core.reports import compute_report_digest, render_report_email, report_period
 from app.core.ssrf import (
     SSRFBlocked,
     assess_dns_resolution,
@@ -63,6 +64,8 @@ from app.models import (
     MonitorDependency,
     NotificationDelivery,
     Organization,
+    ReportRun,
+    ScheduledReport,
     StatusSubscriber,
     SubscriberNotification,
     SyntheticRun,
@@ -3624,6 +3627,87 @@ async def run_due_workflows(client: httpx.AsyncClient, db) -> int:
     return len(due)
 
 
+def report_is_due(report: ScheduledReport, now: datetime) -> bool:
+    """True when an active *report* has never been sent or its cadence window
+    has elapsed since ``last_sent_at`` (V7.4 / issue #126).
+
+    Mirrors :func:`workflow_is_due` / :func:`monitor_is_due`: a report with no
+    ``last_sent_at`` is due immediately; otherwise it is due once the trailing
+    window implied by its cadence has fully elapsed (``last_sent_at`` falls at
+    or before the start of that window). Inactive (paused) reports are never
+    due.
+    """
+    if not report.is_active:
+        return False
+    if report.last_sent_at is None:
+        return True
+    period_start, _ = report_period(report, now)
+    return _as_utc(report.last_sent_at) <= period_start
+
+
+async def run_due_reports(db, now: datetime | None = None) -> int:
+    """Run every active scheduled report whose cadence has elapsed (V7.4).
+
+    For each due report: compute the digest for the cadence's trailing window
+    (:func:`app.core.reports.compute_report_digest`), email it to the report's
+    recipients, persist one ``ReportRun`` and stamp ``last_sent_at`` — but
+    only when the digest actually reached the recipients (or the report has
+    none to reach). A failed send leaves no run and no stamp, so the report
+    stays due and retries on a later cycle instead of being falsely marked
+    sent (issue #126). Never raises out of the sweep — a failure on one report
+    is logged and skipped, the rest still go out. Returns the number of
+    reports run.
+    """
+    now = _as_utc(now if now is not None else datetime.now(UTC))
+    reports = (
+        await db.scalars(
+            select(ScheduledReport).where(ScheduledReport.is_active.is_(True))
+        )
+    ).all()
+    due = [r for r in reports if report_is_due(r, now)]
+    ran = 0
+    for report in due:
+        try:
+            org = await db.get(Organization, report.org_id)
+            if org is None:
+                # Org deleted but the report row survived (SQLite does not
+                # enforce the FK cascade in tests) — nothing to digest for.
+                continue
+            period_start, period_end = report_period(report, now)
+            digest = await compute_report_digest(
+                db, org, report, period_start, period_end
+            )
+            recipients = report.recipients
+            sent = True
+            if recipients:
+                subject, body = render_report_email(report, digest)
+                sent = await send_email_alert(recipients, subject, body)
+            if not sent:
+                # Do not stamp last_sent_at or persist a run: the digest never
+                # reached anyone, so the report stays due and retries next
+                # cycle rather than being falsely marked sent (issue #126).
+                logger.warning(
+                    "scheduled report %s delivery failed — will retry", report.id
+                )
+                continue
+            db.add(
+                ReportRun(
+                    report_id=report.id,
+                    period_start=period_start,
+                    period_end=period_end,
+                    summary_json=json.dumps(digest),
+                    status="completed",
+                )
+            )
+            report.last_sent_at = period_end
+            ran += 1
+        except Exception as exc:  # noqa: BLE001 — one bad report never blocks
+            logger.warning("scheduled report %s failed: %s", report.id, exc)
+    if ran:
+        await db.commit()
+    return ran
+
+
 async def _process_monitor(
     client: httpx.AsyncClient, monitor_id: int, semaphore: asyncio.Semaphore
 ) -> None:
@@ -3765,6 +3849,14 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
         executed = await run_due_workflows(client, db)
     if executed:
         logger.info("ran %d due synthetic workflow(s)", executed)
+    # V7.4: scheduled reports — run every due active report on its cadence and
+    # email the digest to its recipients, stamping last_sent_at only on a real
+    # send (issue #126). Runs after the check pass so a report's digest sees
+    # this cycle's fresh check results.
+    async with AsyncSessionLocal() as db:
+        sent_reports = await run_due_reports(db)
+    if sent_reports:
+        logger.info("sent %d scheduled report(s)", sent_reports)
     return len(due_ids)
 
 
