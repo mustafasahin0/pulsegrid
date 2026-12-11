@@ -108,6 +108,50 @@ class Membership(Base):
     organization: Mapped["Organization"] = relationship(back_populates="memberships")
 
 
+class RefreshToken(Base):
+    """Server-side rotation state for one refresh token (issue #116).
+
+    One row per issued refresh token, keyed by the JWT's ``jti``. ``/auth/
+    refresh`` spends the presented row (``consumed_at``) and mints its
+    replacement inside the same ``family_id`` chain; presenting a row that is
+    already consumed or revoked means the chain was replayed, so the whole
+    family is revoked — the stolen token *and* everything minted from it stop
+    working, which is also what makes theft detectable at all.
+    """
+
+    __tablename__ = "refresh_tokens"
+    __table_args__ = (
+        UniqueConstraint("jti", name="uq_refresh_tokens_jti"),
+        Index("ix_refresh_tokens_family_id", "family_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    #: The JWT's ``jti`` claim — this token's identity in the table. The token
+    #: string itself is deliberately never stored: a DB read must not hand out
+    #: a replayable credential.
+    jti: Mapped[str] = mapped_column(String(36))
+    #: One chain per login; each rotation continues it, so replay detection
+    #: can revoke an entire stolen lineage at once.
+    family_id: Mapped[str] = mapped_column(String(36))
+    #: Mirrors the token's own ``exp``, read from the same clock instant that
+    #: signed it, so the row cannot drift from the JWT it describes.
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    #: Set when the token is exchanged. Non-null => already spent.
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: Set when the family is revoked after a replay, or the user is gone.
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class Monitor(Base):
     __tablename__ = "monitors"
 

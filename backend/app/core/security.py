@@ -28,26 +28,49 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 # --- JWT ----------------------------------------------------------------------
-def _create_token(user_id: int, token_type: str, expires_delta: timedelta) -> str:
+def _create_token(
+    user_id: int, token_type: str, expires_delta: timedelta, jti: str | None = None
+) -> tuple[str, datetime]:
+    """Encode a JWT and return ``(token, expires_at)``.
+
+    ``expires_at`` is returned alongside the token so a caller that persists
+    server-side state *about* the token (the ``refresh_tokens`` rotation row,
+    issue #116) can store the token's own ``exp`` from the same clock reading
+    instead of re-deriving one a few microseconds later.
+    """
     now = datetime.now(UTC)
+    expires_at = now + expires_delta
     payload: dict[str, Any] = {
         "sub": str(user_id),
         "type": token_type,
         "iat": now,
-        "exp": now + expires_delta,
+        "exp": expires_at,
     }
-    return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
+    if jti is not None:
+        payload["jti"] = jti
+    token = jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
+    return token, expires_at
 
 
 def create_access_token(user_id: int) -> str:
-    return _create_token(
+    token, _ = _create_token(
         user_id, "access", timedelta(minutes=settings.access_token_expire_minutes)
     )
+    return token
 
 
-def create_refresh_token(user_id: int) -> str:
+def create_refresh_token(user_id: int, jti: str) -> tuple[str, datetime]:
+    """Mint a refresh token bound to the server-side rotation record ``jti``.
+
+    ``jti`` is required, not optional (issue #116): a refresh token without
+    one has no identity the server can spend, so nothing could mark it
+    consumed and a stolen token stayed replayable for its whole 7-day window.
+    It is also what makes two tokens minted for the same user in the same
+    second distinct — ``iat``/``exp`` only have second granularity, so without
+    a random ``jti`` those tokens were byte-identical.
+    """
     return _create_token(
-        user_id, "refresh", timedelta(days=settings.refresh_token_expire_days)
+        user_id, "refresh", timedelta(days=settings.refresh_token_expire_days), jti=jti
     )
 
 
