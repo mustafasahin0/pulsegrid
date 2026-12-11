@@ -25,6 +25,7 @@ from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.core.redact import REDACTED_VALUE, can_reveal_credentials
+from app.core.request_body import read_bounded_request_body
 from app.models import (
     Heartbeat,
     Incident,
@@ -45,6 +46,14 @@ ping_router = APIRouter(tags=["heartbeats"])
 
 # POST ping bodies are stored truncated — enough to debug a failed job.
 PING_BODY_SNIPPET_LIMIT = 2000
+# Issue #83: hard cap on the request body the public ping endpoint will
+# buffer into memory. The stored snippet is 2000 *chars*; UTF-8 chars take
+# up to 4 bytes, so 16 KiB is the snippet limit plus 2x headroom. Bytes
+# past the cap are never buffered: the handler stream-reads under the cap
+# (inclusive) and answers 413 once it is passed. The directly published
+# backend port bypasses nginx's client_max_body_size, so this cap is the
+# only bound on the direct path.
+PING_MAX_BODY_BYTES = 1 << 14  # 16 KiB
 
 
 async def _get_org_heartbeat(
@@ -108,18 +117,27 @@ async def heartbeat_ping(
     heartbeat = await db.scalar(select(Heartbeat).where(Heartbeat.token == token))
     if heartbeat is None or not heartbeat.is_active:
         raise HTTPException(status_code=404, detail="Heartbeat not found")
+
+    # Issue #83: read (and bound) the POST body *before* any check-in
+    # mutation, so an oversized body is rejected with 413 without recording
+    # a partial check-in. GET pings carry no body and leave last_payload
+    # untouched, exactly as before.
+    payload_snippet: str | None = None
+    if request.method == "POST":
+        body = await read_bounded_request_body(request, max_bytes=PING_MAX_BODY_BYTES)
+        payload_snippet = (
+            body.decode("utf-8", errors="replace")[:PING_BODY_SNIPPET_LIMIT]
+            if body
+            else None
+        )
+
     now = datetime.now(UTC)
     previous_status = heartbeat.status
     heartbeat.last_ping_at = now
     heartbeat.last_ping_ip = client_ip(request)
     heartbeat.status = "up"
     if request.method == "POST":
-        body = await request.body()
-        heartbeat.last_payload = (
-            body.decode("utf-8", errors="replace")[:PING_BODY_SNIPPET_LIMIT]
-            if body
-            else None
-        )
+        heartbeat.last_payload = payload_snippet
 
     # A check-in recovers the heartbeat: auto-resolve its open incidents.
     open_incidents = (

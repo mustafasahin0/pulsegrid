@@ -32,6 +32,7 @@ from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.recurrence import record_incident_recurrence
 from app.core.redact import REDACTED_VALUE, can_reveal_credentials
+from app.core.request_body import read_bounded_request_body
 from app.models import (
     InboundEvent,
     InboundIntegration,
@@ -54,6 +55,14 @@ ingest_router = APIRouter(prefix="/ingest", tags=["inbound-integrations"])
 
 # Ingest bodies are stored truncated — enough to debug/replay an alert.
 INGEST_BODY_LIMIT = 8000
+# Issue #83: hard cap on the request body the public ingest endpoint will
+# buffer into memory. The stored limit is 8000 *chars*; UTF-8 chars take up
+# to 4 bytes, so 64 KiB is the stored limit plus JSON-structure/parse
+# headroom. Bytes past the cap are never buffered: the handler stream-reads
+# under the cap (inclusive) and answers 413 once it is passed. The directly
+# published backend port bypasses nginx's client_max_body_size, so this cap
+# is the only bound on the direct path.
+INGEST_MAX_BODY_BYTES = 1 << 16  # 64 KiB
 # Recent-events listing cap for the dashboard.
 EVENTS_LIST_LIMIT = 100
 
@@ -294,7 +303,10 @@ async def ingest_alert(
     if not integration.is_active:
         raise HTTPException(status_code=403, detail="Inbound integration is inactive")
 
-    raw = (await request.body()).decode("utf-8", errors="replace")
+    # Issue #83: bounded stream read — the body is never buffered past the
+    # cap, and an oversized body gets a 413 before anything is stored.
+    body = await read_bounded_request_body(request, max_bytes=INGEST_MAX_BODY_BYTES)
+    raw = body.decode("utf-8", errors="replace")
     try:
         payload = json.loads(raw) if raw else None
     except ValueError:
