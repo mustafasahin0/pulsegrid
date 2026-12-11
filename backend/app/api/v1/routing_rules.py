@@ -17,16 +17,26 @@ number of rules per org is small).
 
 Reads are open to every authenticated org member; mutations (and the
 simulator's writes — there are none) require owner/admin. Simulation is
-read-only, so members may run it too.
+read-only, so members may run it too. Issue #87: because reads are
+member-open while ``target_config`` holds channel credentials (the same
+reasoning as the audit metadata below and alert channels, #69), the
+member-facing reads mask the credential keys for everyone but a *human*
+writer role — API keys of either scope included.
 """
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.models import Organization, RoutingRule
+from app.core.redact import REDACTED_VALUE, can_reveal_credentials
+from app.models import Membership, Organization, RoutingRule
 from app.schemas import (
     RouteSimulateRequest,
     RoutingRuleCreateRequest,
@@ -38,6 +48,51 @@ router = APIRouter(prefix="/routing-rules", tags=["routing-rules"])
 
 #: Rules are reported in this order — lower priority fires first, ties on id.
 _ORDER = (RoutingRule.priority.asc(), RoutingRule.id.asc())
+
+#: ``target_config`` keys holding third-party credentials: the channel
+#: webhook capability URL and the Telegram bot token — the same credential
+#: set #69 masks for alert-channel config. A read-only member (and an API
+#: key of either scope — #87, mirroring #64/#69/#70) must never receive
+#: them on a member-facing read; only the writer roles that create and
+#: rotate routing targets do.
+_SECRET_CONFIG_KEYS = ("webhook_url", "bot_token")
+
+
+def _rule_read(rule: RoutingRule, *, reveal_secrets: bool) -> RoutingRuleRead:
+    """Serialize a rule row, masking credential values in ``target_config``.
+
+    Issue #87: ``target_config`` holds webhook URLs / bot tokens, and the
+    member-facing reads (list/get/simulate) are open to every org member
+    while mutations are ``WriterRole``-gated. Full values go only to a
+    *human* writer role (``can_reveal_credentials``); everyone else sees
+    the mask, keys included, so the routing table's shape stays readable.
+    The ``WriterRole``-gated create/update responses are the separate
+    echo-back case and do not mask.
+
+    The mask is applied to the response object, never to the ORM row —
+    writing it back would mark the live instance dirty and could persist
+    the mask over the real credential.
+    """
+    read = RoutingRuleRead.model_validate(rule)
+    if not reveal_secrets:
+        # Copy before masking so nothing downstream sees a mutated dict.
+        read.target_config = {
+            key: (REDACTED_VALUE if key in _SECRET_CONFIG_KEYS else value)
+            for key, value in read.target_config.items()
+        }
+    return read
+
+
+def _reveal_for(request: Request, membership: Membership) -> bool:
+    """May this caller see full ``target_config`` credential values?
+
+    A human writer role only — a write-scoped API key's synthetic
+    ``admin`` membership passes ``WriterRole`` but must not harvest the
+    org's stored channel credentials (#87; see ``can_reveal_credentials``).
+    """
+    return can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
 
 
 async def _get_org_rule(
@@ -82,12 +137,20 @@ def _audit_metadata(rule: RoutingRule) -> dict[str, object]:
 # --- CRUD ---------------------------------------------------------------------
 @router.get("", response_model=list[RoutingRuleRead])
 async def list_routing_rules(
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[RoutingRule]:
-    """The routing table — active and inactive, priority ascending."""
+) -> list[RoutingRuleRead]:
+    """The routing table — active and inactive, priority ascending.
+
+    Issue #87: member-facing read — ``target_config`` credential values
+    are masked for everyone but a human writer role that configures them.
+    """
     query = select(RoutingRule).where(RoutingRule.org_id == org.id)
-    return list((await db.scalars(query.order_by(*_ORDER))).all())
+    rules = list((await db.scalars(query.order_by(*_ORDER))).all())
+    reveal_secrets = _reveal_for(request, membership)
+    return [_rule_read(rule, reveal_secrets=reveal_secrets) for rule in rules]
 
 
 @router.post(
@@ -132,15 +195,21 @@ async def create_routing_rule(
 # is never captured by that route's int path converter.
 @router.post("/simulate", response_model=list[RoutingRuleRead])
 async def simulate_routing(
+    request: Request,
     body: RouteSimulateRequest,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[RoutingRule]:
+) -> list[RoutingRuleRead]:
     """Return the rules that would fire for a candidate alert payload.
 
     Active rules only, priority ascending (ties on id) — the order a real
     dispatch would walk them. An empty payload (no severity, no tags)
     matches exactly the rules whose filters are all unset.
+
+    Issue #87: the simulation serializes the same member-facing read
+    schema, so ``target_config`` credential values are masked under the
+    same rule as the list/get endpoints.
     """
     rules = (
         await db.scalars(
@@ -149,16 +218,25 @@ async def simulate_routing(
             .order_by(*_ORDER)
         )
     ).all()
-    return [rule for rule in rules if _rule_matches(rule, body.severity, body.tags)]
+    reveal_secrets = _reveal_for(request, membership)
+    return [
+        _rule_read(rule, reveal_secrets=reveal_secrets)
+        for rule in rules
+        if _rule_matches(rule, body.severity, body.tags)
+    ]
 
 
 @router.get("/{rule_id}", response_model=RoutingRuleRead)
 async def get_routing_rule(
+    request: Request,
     rule_id: int,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> RoutingRule:
-    return await _get_org_rule(db, org, rule_id)
+) -> RoutingRuleRead:
+    # Issue #87: member-facing read — same credential mask as the list.
+    rule = await _get_org_rule(db, org, rule_id)
+    return _rule_read(rule, reveal_secrets=_reveal_for(request, membership))
 
 
 @router.patch("/{rule_id}", response_model=RoutingRuleRead)
