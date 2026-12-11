@@ -196,7 +196,9 @@ if [ -n "${E2E_BACKEND_PORT:-}" ] || [ -n "${E2E_NGINX_PORT:-}" ]; then
     fi
 else
     BACKEND_PORT=""
-    candidate=$((18200 + ($$ % 400) * 2))
+    # Randomized start so concurrent runs do not deterministically collide on
+    # the same port pair (the port_free scan below still avoids busy ports).
+    candidate=$((18200 + (RANDOM % 400) * 2))
     tries=0
     while [ $tries -lt 100 ]; do
         cand_nginx=$((candidate + 1))
