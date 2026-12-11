@@ -162,6 +162,15 @@ def _https_target(url: str) -> tuple[str, int] | None:
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECTS = 10
 
+# Issue #120: credential-bearing request headers stripped when a redirect
+# crosses hosts or downgrades https->http — a different host or a
+# plaintext next hop must never receive tenant credentials. Mirrors the
+# probe agent's _SENSITIVE_HEADERS (tools/pulsegrid_agent.py); keep the
+# two sets in sync.
+_SENSITIVE_REDIRECT_HEADERS = frozenset(
+    {"authorization", "cookie", "proxy-authorization", "x-api-key"}
+)
+
 # Issue #77: hard cap on the response body a single HTTP check or workflow
 # step will buffer into memory. Keyword / JSON-path / assert_contains
 # evaluation only needs a bounded prefix of the body; without a cap, a
@@ -308,9 +317,10 @@ async def _ssrf_guarded_request(
                 if key.lower() not in ("content-length", "content-type")
             }
         next_url = urljoin(current_url, location)
-        # Match httpx native redirect hygiene: never leak credentials to
-        # a different host, and drop Authorization on https->http
-        # downgrade even to the same host.
+        # Issue #120: never leak tenant credentials to a different host
+        # or over plaintext — the full sensitive-header set is stripped
+        # when a redirect crosses hosts or downgrades https->http, even
+        # to the same host.
         current_parsed = urlparse(current_url)
         next_parsed = urlparse(next_url)
         cross_host = (current_parsed.hostname or "").lower() != (
@@ -321,11 +331,10 @@ async def _ssrf_guarded_request(
             and next_parsed.scheme.lower() == "http"
         )
         if cross_host or downgrade:
-            strip = {"authorization", "cookie"} if cross_host else {"authorization"}
             current_headers = {
                 key: value
                 for key, value in current_headers.items()
-                if key.lower() not in strip
+                if key.lower() not in _SENSITIVE_REDIRECT_HEADERS
             }
         current_url = next_url
     assert resp is not None  # loop always returns or raises
