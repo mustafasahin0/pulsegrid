@@ -69,6 +69,33 @@ latest contractor comment is `verification-requested: bug-hunter` with no
      unchanged from the previously verified diff and the integration touched
      none of the PR's files; if so, approve by reference to the prior verdict
      SHA and the integrated `main` SHA.
+
+### Held-out test (required before VERDICT: APPROVED)
+
+The fixer's own tests and evidence are visible inputs — a fix can pass
+all of them and still break on a case it never saw. Before approving:
+
+1. Derive at least one NEW test case from the issue description itself —
+   not from the fixer's PR, diff, or added tests. Pick a variation the
+   fixer did not address: a boundary value, an adjacent input shape, a
+   second caller of the changed code, or the same bug through a
+   different entry point.
+2. Run it against the fix. The hunter is read-only: write the test to a
+   scratch location or run it as a one-off command — do not commit it
+   to the fixer's branch.
+3. Report it in the verdict as held-out evidence: the case, why it was
+   chosen, and the result.
+
+Rules:
+- If the held-out case fails, the verdict is CHANGES REQUESTED, even if
+  every visible test passes. Quote the failing output.
+- If you cannot construct a held-out case (e.g. the fix is a pure
+  rename or config value), say so explicitly in the verdict and why —
+  silence is not approval.
+- Never reuse a case the fixer already tested, and never tell the fixer
+  the held-out case in advance. Once reported in a verdict, that case is
+  burned: the next verification round needs a fresh one.
+
 4. Post one comment on the PR whose first line is exactly
    `VERDICT: APPROVED` or `VERDICT: CHANGES REQUESTED`, followed by evidence
    bullets (including the E2E result/evidence status at that head) and the
