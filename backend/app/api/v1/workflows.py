@@ -6,23 +6,38 @@ CRUD for the org's workflows (``/api/v1/workflows``), on-demand execution
 worker (:func:`app.worker.run_due_workflows`), which runs every active
 workflow whose interval has elapsed and persists one ``SyntheticRun`` per
 execution with per-step results.
+
+Issue #113: a step's ``headers`` / ``body`` carry the credentials for the
+API under test, and ``GET /workflows`` is open to every org member while
+every mutation — run-now included — is ``WriterRole``-gated. The
+member-facing read therefore masks them for everyone but a *human* writer
+role (:func:`app.core.redact.can_reveal_credentials`), mirroring #70
+(custom monitor headers), #87 (routing targets) and #97 (subscriber
+endpoints). See :func:`_workflow_read`.
 """
 import json
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.models import Organization, SyntheticRun, SyntheticWorkflow
+from app.core.redact import REDACTED_VALUE, can_reveal_credentials, redact_headers
+from app.models import Membership, Organization, SyntheticRun, SyntheticWorkflow
 from app.schemas import (
     SyntheticRunRead,
     SyntheticWorkflowCreateRequest,
     SyntheticWorkflowRead,
     SyntheticWorkflowUpdateRequest,
+    WorkflowStep,
 )
 from app.worker import run_synthetic_workflow
 
@@ -38,20 +53,105 @@ async def _get_org_workflow(
     return workflow
 
 
+# --- Credential redaction (issue #113) --------------------------------------------
+
+
+def _masked_step(step: WorkflowStep) -> WorkflowStep:
+    """A copy of *step* with its two credential-bearing fields masked.
+
+    ``headers`` loses every *value* and keeps its keys (``redact_headers``),
+    and ``body`` is replaced whole. ``None``/``""`` mean the step simply
+    has no headers or no body, so those pass through untouched rather than
+    growing a mask — ``redact_headers_json``'s "no value yet" convention.
+
+    ``model_copy`` rather than a rebuild: the remaining fields stay
+    byte-exact and no validator re-runs, so a legacy or hand-edited row
+    (the ORM's ``steps`` property already tolerates corrupt JSON) reads
+    back instead of failing validation on a member-facing GET.
+    """
+    headers = step.headers if not step.headers else redact_headers(step.headers)
+    body = step.body if not step.body else REDACTED_VALUE
+    return step.model_copy(update={"headers": headers, "body": body})
+
+
+def _workflow_read(
+    workflow: SyntheticWorkflow, *, reveal_secrets: bool
+) -> SyntheticWorkflowRead:
+    """Serialize a workflow row, masking step credentials when not revealed.
+
+    Issue #113: ``WorkflowStep.headers`` / ``WorkflowStep.body`` carry the
+    credentials for the API under test — static ``Authorization`` /
+    ``X-API-Key`` headers, and login-step bodies holding usernames,
+    passwords or tokens — while ``GET /workflows`` depends only on
+    ``get_current_org`` and every mutation, run-now included, is
+    ``WriterRole``-gated. A read-only member could therefore harvest
+    third-party credentials it could never create or rotate.
+
+    Full steps go only to a *human* writer role
+    (:func:`~app.core.redact.can_reveal_credentials`) — the tier that
+    configures them. Everyone else, API keys of either scope included (a
+    ``write``-scoped key's synthetic ``admin`` membership passes
+    ``WriterRole`` but is a stored credential itself), receives the shared
+    mask.
+
+    Every header *value* is masked and the body is masked whole, because
+    both are arbitrary user-chosen free text: #70's reasoning applies with
+    full force here, since a deny-list of header or body *field names*
+    (``Authorization``, ``password``, ``client_secret`` …) is bypassed by
+    the first non-standard name (``X-Auth-Token``, ``{"x": "…"}``, a
+    form-encoded or raw payload). Masking values while keeping the keys —
+    and keeping the rest of the step — preserves the response shape, so a
+    member can still see what each step does without learning any of it.
+
+    The mask is applied to the response object, never to the ORM row:
+    writing it back would dirty the live instance and could persist the
+    mask over the real credential, silently breaking the worker's
+    scheduled runs and run-now, both of which authenticate with these
+    headers and bodies.
+    """
+    read = SyntheticWorkflowRead.model_validate(workflow)
+    if not reveal_secrets:
+        read.steps = [_masked_step(step) for step in read.steps]
+    return read
+
+
+def _reveal_for(request: Request, membership: Membership) -> bool:
+    """May this caller see full workflow step credentials?
+
+    A human writer role only — mirroring ``routing_rules._reveal_for``
+    (#87) and the monitor (#70) and subscriber (#97) member reads.
+    """
+    return can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+
+
 # --- Authenticated CRUD ----------------------------------------------------------
 
 
 @router.get("", response_model=list[SyntheticWorkflowRead])
 async def list_workflows(
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[SyntheticWorkflow]:
+) -> list[SyntheticWorkflowRead]:
+    """The org's workflows — member-facing read.
+
+    Issue #113: step header/body credentials are masked for everyone but a
+    human writer role; a write-scoped API key's synthetic admin membership
+    is masked too.
+    """
     result = await db.scalars(
         select(SyntheticWorkflow)
         .where(SyntheticWorkflow.org_id == org.id)
         .order_by(SyntheticWorkflow.id)
     )
-    return list(result.all())
+    reveal_secrets = _reveal_for(request, membership)
+    return [
+        _workflow_read(workflow, reveal_secrets=reveal_secrets)
+        for workflow in result.all()
+    ]
 
 
 @router.post(
@@ -64,7 +164,7 @@ async def create_workflow(
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
-) -> SyntheticWorkflow:
+) -> SyntheticWorkflowRead:
     workflow = SyntheticWorkflow(
         org_id=org.id,
         name=body.name,
@@ -87,7 +187,11 @@ async def create_workflow(
         ip_address=ip_addr,
     )
     await db.commit()
-    return workflow
+    # WriterRole-gated echo-back — the asymmetry #70/#87/#97 already
+    # encode: this caller just submitted these credentials, and the
+    # dashboard edit form is populated from this response, so masking it
+    # would let a writer's next save persist masks over the real values.
+    return _workflow_read(workflow, reveal_secrets=True)
 
 
 @router.patch("/{workflow_id}", response_model=SyntheticWorkflowRead)
@@ -97,7 +201,7 @@ async def update_workflow(
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
     db: AsyncSession = Depends(get_db),
-) -> SyntheticWorkflow:
+) -> SyntheticWorkflowRead:
     workflow = await _get_org_workflow(db, org, workflow_id)
     updates = body.model_dump(exclude_unset=True)
     if "steps" in updates:
@@ -106,7 +210,10 @@ async def update_workflow(
     for field, value in updates.items():
         setattr(workflow, field, value)
     await db.commit()
-    return workflow
+    # WriterRole-gated echo-back (see ``create_workflow``): a writer that
+    # just replaced the steps gets the real values back, so the edit form
+    # round-trips.
+    return _workflow_read(workflow, reveal_secrets=True)
 
 
 @router.delete("/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
