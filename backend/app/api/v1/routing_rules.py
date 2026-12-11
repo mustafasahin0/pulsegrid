@@ -15,6 +15,11 @@ catch-all. Matching runs after the priority-ordered fetch so the
 "NULL means any" semantics stay readable and dialect-independent (the
 number of rules per org is small).
 
+Issue #129: the matcher and the fire order live in :mod:`app.core.routing`,
+shared with the real dispatch path (``app.worker.dispatch_alerts``) — the
+simulator reports the rules a dispatch *would* walk, and since #129 it
+reports exactly the ones it does.
+
 Reads are open to every authenticated org member; mutations (and the
 simulator's writes — there are none) require owner/admin. Simulation is
 read-only, so members may run it too. Issue #87: because reads are
@@ -24,7 +29,6 @@ member-facing reads mask the credential keys for everyone but a *human*
 writer role — API keys of either scope included.
 """
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -36,6 +40,7 @@ from app.api.deps import (
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.redact import REDACTED_VALUE, can_reveal_credentials
+from app.core.routing import org_rules, rules_firing
 from app.models import Membership, Organization, RoutingRule
 from app.schemas import (
     RouteSimulateRequest,
@@ -45,9 +50,6 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/routing-rules", tags=["routing-rules"])
-
-#: Rules are reported in this order — lower priority fires first, ties on id.
-_ORDER = (RoutingRule.priority.asc(), RoutingRule.id.asc())
 
 #: ``target_config`` keys holding third-party credentials: the channel
 #: webhook capability URL and the Telegram bot token — the same credential
@@ -104,22 +106,6 @@ async def _get_org_rule(
     return rule
 
 
-def _rule_matches(rule: RoutingRule, severity: str | None, tags: list[str]) -> bool:
-    """Would ``rule`` fire for this candidate alert payload?
-
-    Every filter that is *set* must be satisfied; an unset filter matches
-    anything, so a rule with neither set is the catch-all. Inactive rules
-    never match.
-    """
-    if not rule.is_active:
-        return False
-    if rule.match_severity is not None and rule.match_severity != severity:
-        return False
-    if rule.match_tag is not None and rule.match_tag not in tags:
-        return False
-    return True
-
-
 def _audit_metadata(rule: RoutingRule) -> dict[str, object]:
     """Audit fields for a rule.
 
@@ -147,8 +133,7 @@ async def list_routing_rules(
     Issue #87: member-facing read — ``target_config`` credential values
     are masked for everyone but a human writer role that configures them.
     """
-    query = select(RoutingRule).where(RoutingRule.org_id == org.id)
-    rules = list((await db.scalars(query.order_by(*_ORDER))).all())
+    rules = await org_rules(db, org.id)
     reveal_secrets = _reveal_for(request, membership)
     return [_rule_read(rule, reveal_secrets=reveal_secrets) for rule in rules]
 
@@ -211,18 +196,11 @@ async def simulate_routing(
     schema, so ``target_config`` credential values are masked under the
     same rule as the list/get endpoints.
     """
-    rules = (
-        await db.scalars(
-            select(RoutingRule)
-            .where(RoutingRule.org_id == org.id)
-            .order_by(*_ORDER)
-        )
-    ).all()
+    rules = await org_rules(db, org.id)
     reveal_secrets = _reveal_for(request, membership)
     return [
         _rule_read(rule, reveal_secrets=reveal_secrets)
-        for rule in rules
-        if _rule_matches(rule, body.severity, body.tags)
+        for rule in rules_firing(rules, body.severity, body.tags)
     ]
 
 

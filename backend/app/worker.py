@@ -43,6 +43,7 @@ from app.core.recurrence import record_incident_recurrence
 from app.core.redact import strip_urls
 from app.core.remediation import run_remediation_from_events
 from app.core.reports import compute_report_digest, render_report_email, report_period
+from app.core.routing import org_rules, rules_firing
 from app.core.ssrf import (
     SSRFBlocked,
     assess_dns_resolution,
@@ -65,6 +66,7 @@ from app.models import (
     NotificationDelivery,
     Organization,
     ReportRun,
+    RoutingRule,
     ScheduledReport,
     StatusSubscriber,
     SubscriberNotification,
@@ -2929,16 +2931,140 @@ async def is_alert_silenced(
     return await db.scalar(stmt.order_by(AlertSilence.id).limit(1))
 
 
+async def _monitor_tags(db, org_id: int, incident: dict[str, Any]) -> list[str]:
+    """The tags of an incident's monitor (issue #129), ``[]`` when it has none.
+
+    A routing rule's ``match_tag`` must be "one of the payload's tags", but
+    the ``monitor`` object inside an incident event carries only
+    id/name/url/method — ``monitor_payload`` in :func:`_process_monitor` and
+    ``_incident_target_payloads`` on the API paths both omit tags — so the
+    tag filter cannot be evaluated from the payload alone. The Monitor row is
+    re-read here, scoped to *org_id* as well as id: a monitor-less incident
+    (a heartbeat or an inbound-ingest alert) and a monitor id belonging to
+    another tenant both yield ``[]`` rather than somebody else's tag set.
+    """
+    monitor_id = (incident.get("monitor") or {}).get("id")
+    if not isinstance(monitor_id, int):
+        return []
+    monitor = await db.scalar(
+        select(Monitor).where(Monitor.id == monitor_id, Monitor.org_id == org_id)
+    )
+    return list(monitor.tags) if monitor is not None else []
+
+
+async def _deliver_rule_target(
+    rule: RoutingRule, event_name: str, payload: dict[str, Any]
+) -> None:
+    """Deliver one incident event to the destinations in a rule's ``target_config``.
+
+    The destinations are whichever keys *actually* address somewhere, exactly
+    as the model documents ``target_config`` (``{"emails": [...]}`` for email,
+    ``{"webhook_url": ...}`` for a hook). ``target_channel`` is an
+    unconstrained string on both the API and the dashboard, so it cannot
+    select a sender — it is logged as metadata only. A webhook target
+    receives the *same* event body an outbound webhook endpoint would,
+    unsigned: a routing rule carries no signing secret.
+
+    Every usable destination gets the event exactly once, so a rule holding
+    both an ``emails`` list and a ``webhook_url`` sends both rather than
+    silently dropping one (an unrouted page is worse than a duplicated one).
+
+    Issue #87/#89: ``target_config`` holds a webhook capability URL and an
+    email list, so every log line here names the rule by **id** and never
+    quotes a destination; :func:`_post_json_alert` already pins the URL to a
+    validated public IP (#62) and logs only the label and the exception type.
+
+    A rule whose config addresses nothing (``{}``, a non-string URL, an empty
+    or non-string recipient list, or stored JSON that degraded to ``{}``) is
+    skipped with a warning — nothing is sent and nothing is raised.
+    """
+    config = rule.target_config  # defensive property: {} on NULL/invalid JSON
+    sent_to = 0
+    emails = config.get("emails")
+    if isinstance(emails, list):
+        addrs = [addr for addr in emails if isinstance(addr, str) and addr.strip()]
+        if addrs:
+            subject, body = _alert_subject_and_body(event_name, payload)
+            sent = await send_email_alert(addrs, subject, body)
+            sent_to += 1
+            logger.info(
+                "routing rule %s (%s) -> email %s: %s",
+                rule.id,
+                rule.target_channel,
+                event_name,
+                "sent" if sent else "failed",
+            )
+    url = config.get("webhook_url")
+    if isinstance(url, str) and url.strip():
+        response_status = await _post_json_alert(url, payload, "routing-rule")
+        sent_to += 1
+        logger.info(
+            "routing rule %s (%s) -> webhook %s: %s",
+            rule.id,
+            rule.target_channel,
+            event_name,
+            "delivered"
+            if response_status is not None and 200 <= response_status < 300
+            else "failed",
+        )
+    if not sent_to:
+        logger.warning(
+            "routing rule %s has no usable target_config — skipped", rule.id
+        )
+
+
+async def _dispatch_routing_rules(
+    db, org_id: int, delivered: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """Issue #129: deliver each event to the routing rules that fire for it.
+
+    The org's rules are fetched once per dispatch and matched per event in
+    Python (an org's routing table is small), so the priority order the route
+    simulator reports is the order the deliveries actually happen in.
+    Best-effort: a fault on one rule is logged and the remaining rules still
+    run, and nothing here raises into :func:`dispatch_alerts`.
+    """
+    if not delivered:
+        return
+    rules = await org_rules(db, org_id)
+    if not rules:
+        return
+    for event_name, payload in delivered:
+        incident = payload.get("incident") or {}
+        firing = rules_firing(
+            rules,
+            incident.get("severity"),
+            await _monitor_tags(db, org_id, incident),
+        )
+        for rule in firing:
+            try:
+                await _deliver_rule_target(rule, event_name, payload)
+            except Exception as exc:  # noqa: BLE001 — one bad rule target
+                # #89: an exception string can embed the destination, so the
+                # logged summary is URL-stripped (type + reason stay).
+                logger.warning(
+                    "routing rule %s delivery failed (%s): %s",
+                    rule.id,
+                    event_name,
+                    strip_urls(f"{type(exc).__name__}: {exc}"),
+                )
+
+
 async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
-    """Deliver incident open/resolve events to the org's active alert channels
-    and public status-page subscribers (V3.3).
+    """Deliver incident open/resolve events to the org's active alert channels,
+    its notification routing rules, and public status-page subscribers (V3.3).
 
     V6.1: events matched by an active :class:`AlertSilence` are dropped —
     the silence's ``suppressed_count`` is incremented instead of notifying
-    anyone (channels *and* subscribers).
+    anyone (channels, routing rules *and* subscribers).
 
-    Best-effort: any channel/subscriber failure is logged and skipped, never
-    raised.
+    Issue #129: the org's routing rules are matched against each surviving
+    event and their ``target_config`` destinations notified. That is
+    **additive, never a gate** — the AlertChannel fan-out below stays
+    unconditional (see the call site).
+
+    Best-effort: any channel/subscriber/rule failure is logged and skipped,
+    never raised.
     """
     try:
         relevant = [
@@ -3001,6 +3127,27 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
             logger.warning(
                 "status subscriber notify error (org %s): %s", org_id, exc
             )
+        # Issue #129: routing rules were a contract no dispatch path read —
+        # the simulator reported which rules "would fire" while every incident
+        # went to every active AlertChannel and a rule's `target_config`
+        # destinations received nothing at all. Notify the targets of the
+        # rules that fire for this incident.
+        #
+        # Additive by design, never a gate: the AlertChannel fan-out below
+        # stays unconditional, so an org with no rules — or only
+        # non-matching ones — keeps exactly today's delivery. Gating the
+        # channels on rule matches would turn "no rule fired" into a silently
+        # dropped page, and a missed page in an uptime monitor is worse than
+        # the over-delivery this closes (`channel_active_now` fails open for
+        # the same reason). Silences above still apply — only events that
+        # survived them reach here, so a silenced incident is never
+        # rule-routed either.
+        try:
+            await _dispatch_routing_rules(db, org_id, delivered)
+        except Exception as exc:  # noqa: BLE001 — rules never block alerts
+            logger.warning(
+                "routing rule dispatch error (org %s): %s", org_id, exc
+            )
         channels = (
             await db.scalars(
                 select(AlertChannel).where(
@@ -3014,10 +3161,11 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
         for event_name, payload in delivered:
             subject, body = _alert_subject_and_body(event_name, payload)
             # V14.2: every send goes through the ledger helper. Silences
-            # above (and routing, which does not gate dispatch today)
-            # already filtered `delivered`, so silenced events create
+            # above already filtered `delivered`, so silenced events create
             # no ledger rows. Invalid channel configs keep the old skip
-            # behaviour inside the helper (no row, nothing sent).
+            # behaviour inside the helper (no row, nothing sent). Routing
+            # rules (#129) are additive and never gate this fan-out, so
+            # every active channel still receives every non-silenced event.
             # V15.3: per-channel active hours gate inside the helper
             # the same way (outside its windows = no row, nothing sent).
             raw_incident_id = (payload.get("incident") or {}).get("id")
