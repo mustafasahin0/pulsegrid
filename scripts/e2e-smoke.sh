@@ -132,6 +132,19 @@ http_get_auth() {
     printf '%s' "$code"
 }
 
+# http_get_backend <path> <outfile> ; prints HTTP status code (000 on curl
+# error) from the loopback-published *backend* port, i.e. straight to uvicorn
+# without nginx — issue #94's second anonymous entry point.
+http_get_backend() {
+    out_file="$2"
+    code=$(curl -sS -o "$out_file" -w '%{http_code}' --max-time 10 \
+        "http://127.0.0.1:${BACKEND_PORT}$1" 2>/dev/null || true)
+    if [ -z "$code" ]; then
+        code=000
+    fi
+    printf '%s' "$code"
+}
+
 # json_field <file> <dotted.path> ; prints the value or empty string
 json_field() {
     python3 -c '
@@ -355,6 +368,21 @@ if [ "$code" != "200" ] \
     fail "metrics-auth-check"
 fi
 echo "E2E_METRICS_AUTH=pass"
+
+# Issue #94 names a second anonymous entry point: docker-compose publishes the
+# backend port on 127.0.0.1, which reaches uvicorn without nginx. The guard
+# lives in the handler, so that path must reject an anonymous scrape too —
+# this pins it against a future refactor that moves the check back into the
+# proxy (where a direct :8000 request would bypass it).
+code=$(http_get_backend "/api/metrics" "$TMP/metrics-anon-direct.txt")
+case "$code" in
+    401|403) echo "E2E_METRICS_ANON_DIRECT=pass code=$code" ;;
+    *) fail "metrics-anon-direct-check" ;;
+esac
+if grep -qE '^# (HELP|TYPE)' "$TMP/metrics-anon-direct.txt" 2>/dev/null; then
+    fail "metrics-anon-direct-leak"
+fi
+echo "E2E_METRICS_NO_LEAK_DIRECT=pass"
 
 code=$(http_get "/nginx/healthz" "$TMP/nginx-healthz.txt")
 if [ "$code" != "200" ]; then

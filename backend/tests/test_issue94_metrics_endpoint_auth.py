@@ -25,6 +25,7 @@ the same check; the live nginx path is covered by ``scripts/e2e-smoke.sh``.
 from httpx import ASGITransport, AsyncClient
 
 from app.core.config import settings
+from app.core.security import verify_metrics_token
 from app.main import app
 
 SCRAPE_TOKEN = "issue94-test-scrape-token-0123456789abcdef"
@@ -136,3 +137,53 @@ async def test_probe_endpoints_stay_public(client, monkeypatch):
 
     ready = await client.get("/api/ready")
     assert ready.status_code in (200, 503), ready.text
+
+
+async def test_non_ascii_credential_is_rejected_not_a_server_error(monkeypatch):
+    """A raw non-ASCII credential answers 401 — it must not crash the handler.
+
+    h11 accepts obs-text (0x80-0xFF) in header field values and Starlette
+    decodes header bytes as latin-1, so a client sending
+    ``Authorization: Bearer <0xE9>`` reaches ``verify_metrics_token`` with a
+    non-ASCII ``str``. ``hmac.compare_digest`` raises ``TypeError`` on
+    non-ASCII str operands, which surfaced as an unhandled 500 (plus a logged
+    traceback — the same class of failure ``scripts/e2e-smoke.sh`` scans for)
+    for any anonymous caller willing to send one byte.
+
+    httpx refuses to *send* a non-ASCII str header value, so the wire case is
+    expressed with the bytes form (which httpx transmits verbatim), and
+    ``raise_app_exceptions=False`` lets a 500 be observed as a status code
+    instead of propagating out of the transport.
+    """
+    monkeypatch.setattr(settings, "metrics_token", SCRAPE_TOKEN, raising=False)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://testserver",
+    ) as ac:
+        for raw in (b"Bearer \xe9", b"Bearer \xe9\xe4\xb8\xad", b"\xe9", b"Bearer "):
+            resp = await ac.get("/api/metrics", headers={b"Authorization": raw})
+
+            assert resp.status_code == 401, (raw, resp.status_code, resp.text)
+            assert "# HELP" not in resp.text
+            assert "# TYPE" not in resp.text
+
+
+def test_verify_metrics_token_is_total_for_non_ascii_input(monkeypatch):
+    """Unit-level pin: the constant-time comparison must not raise.
+
+    Covers both sides — a non-ASCII credential presented by a caller, and a
+    non-ASCII ``METRICS_TOKEN`` configured by an operator (which must not
+    break the sanctioned scrape).
+    """
+    monkeypatch.setattr(settings, "metrics_token", SCRAPE_TOKEN, raising=False)
+
+    assert verify_metrics_token(_bearer(SCRAPE_TOKEN)["Authorization"]) is True
+    assert verify_metrics_token("Bearer é") is False
+    assert verify_metrics_token("Bearer é中") is False
+    assert verify_metrics_token("é") is False
+    assert verify_metrics_token(None) is False
+
+    monkeypatch.setattr(settings, "metrics_token", "scrape-é中", raising=False)
+    assert verify_metrics_token("Bearer scrape-é中") is True
+    assert verify_metrics_token("Bearer scrape-é") is False
