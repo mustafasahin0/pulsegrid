@@ -3169,16 +3169,23 @@ class RouteSimulateRequest(BaseModel):
 
 
 class OrgQuotaPatchRequest(BaseModel):
-    """Partial update of the org's quota row (``PATCH /usage/quotas``).
+    """Partial update of the org's metering limits (``PATCH /usage/quotas``).
 
     Every field is optional; an omitted field is left untouched. The
     columns are all NOT NULL, so an *explicit* null is rejected — there
     is no &ldquo;clear a limit&rdquo; semantics here (unlike the V9.3
     routing-rule filters, which are nullable by design).
+
+    Issue #93 / #61: ``plan_tier`` and ``max_monitors`` are deliberately
+    absent — the plan tier and the enforced monitor limit are
+    billing-owned (``Organization.plan`` / ``Organization.max_monitors``)
+    and not tenant-writable. ``extra="forbid"`` makes attempts to send
+    them fail with 422 instead of silently rewriting a displayed limit.
     """
 
-    plan_tier: str | None = Field(default=None, min_length=1, max_length=20)
-    max_monitors: int | None = Field(default=None, ge=0, le=100000)
+    # #93: billing-owned fields must be rejected, not silently ignored.
+    model_config = ConfigDict(extra="forbid")
+
     max_members: int | None = Field(default=None, ge=0, le=100000)
     max_webhooks: int | None = Field(default=None, ge=0, le=100000)
     max_status_subscribers: int | None = Field(default=None, ge=0, le=1000000)
@@ -3186,8 +3193,6 @@ class OrgQuotaPatchRequest(BaseModel):
     @model_validator(mode="after")
     def _no_null_fields(self) -> "OrgQuotaPatchRequest":
         for field_name in (
-            "plan_tier",
-            "max_monitors",
             "max_members",
             "max_webhooks",
             "max_status_subscribers",
@@ -3198,14 +3203,19 @@ class OrgQuotaPatchRequest(BaseModel):
 
 
 class OrgQuotaRead(BaseModel):
-    """The org's quota row as stored (response of ``PATCH /usage/quotas``)."""
+    """The org's metering limits as stored (response of ``PATCH
+    /usage/quotas``).
+
+    Issue #93: no ``plan_tier`` / ``max_monitors`` — the plan tier and the
+    enforced monitor limit live on the billing-owned Organization row and
+    are surfaced by ``GET /usage/summary`` / ``GET /orgs/current``, not by
+    this quotas-row view.
+    """
 
     model_config = ORM
 
     id: int
     org_id: int
-    plan_tier: str
-    max_monitors: int
     max_members: int
     max_webhooks: int
     max_status_subscribers: int
@@ -3222,7 +3232,14 @@ class UsageResource(BaseModel):
 
 
 class UsageSummary(BaseModel):
-    """The org's plan tier plus every metered resource's utilization."""
+    """The org's plan tier plus every metered resource's utilization.
+
+    Issue #93: ``plan_tier`` is the org's billing-owned plan (derived from
+    ``Organization.plan`` — the same value ``GET /orgs/current`` reports),
+    and the monitors resource's limit is ``Organization.max_monitors``,
+    the column monitor creation enforces. The other limits are the
+    informational metering values from the org's ``org_quotas`` row.
+    """
 
     plan_tier: str
     updated_at: datetime
