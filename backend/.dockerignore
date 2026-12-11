@@ -1,0 +1,81 @@
+# backend/.dockerignore — build-context exclusions for the backend image.
+#
+# Why this file exists (issue #95): the backend image is built from the
+# ./backend context (docker-compose.yml x-backend-common) with a bare
+# `COPY . .` (backend/Dockerfile), so *everything* in this directory at build
+# time lands in an image layer. backend/app/core/config.py loads settings
+# with env_file=".env" — the file a developer has after running the backend
+# locally without Docker — so before this file existed a local backend/.env
+# was baked into /app/.env and survived in the image (and in any registry it
+# was pushed to) even after it was deleted from the working tree.
+# frontend/.dockerignore already excluded `.env*`; this is the backend
+# equivalent, structured after the secret/artifact sections of .gitignore.
+#
+# Pattern semantics — verified empirically against the local BuildKit, do not
+# "simplify" these away: patterns are matched with Go filepath.Match rules
+# relative to the context root, and `*` does NOT cross `/`. A bare `.env`
+# therefore only excludes the context root's `.env`; `app/.env` or
+# `alembic/.env` would still be copied. The `**/` prefixes are what make the
+# exclusions hold at every depth (`**/.env` matches the root `.env` too).
+# A pattern that matches a directory excludes that directory's contents.
+#
+# Deliberately NOT excluded — these are what the image has to keep working
+# with, and dropping any of them breaks a documented workflow:
+#   app/              the API and the worker (CMD uvicorn, `python -m app.worker`)
+#   alembic/ +        `alembic upgrade head` runs inside this image
+#   alembic.ini       (CLAUDE.md deploy order; scripts/e2e-smoke.sh migrate step)
+#   requirements.txt  COPYed at backend/Dockerfile:14
+#   tests/ +          `make test` and scripts/e2e-smoke.sh run pytest inside
+#   pytest.ini        the backend container, so the suite is part of the
+#                     supported runtime surface (pytest is in requirements.txt)
+#   ruff.toml         lint config, for parity with the CI backend job
+#   .dockerignore     kept on purpose so the in-container pytest can verify
+#                     this very control inside the built image
+# Only test *artifacts* are excluded below (.pytest_cache, coverage, *.pyc),
+# never the test tree itself.
+
+# --- Secrets & local config (the #95 exposure) ------------------------------
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+
+# --- Version control --------------------------------------------------------
+.git
+.gitignore
+
+# --- Python caches, build artifacts, local virtualenvs ----------------------
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.eggs
+**/build
+**/dist
+**/.venv
+**/venv
+**/.python-version
+**/.mypy_cache
+**/.pytest_cache
+**/.ruff_cache
+**/.coverage
+**/coverage.xml
+**/htmlcov
+
+# --- Logs & local data ------------------------------------------------------
+**/*.log
+**/logs
+
+# --- Editors / OS -----------------------------------------------------------
+**/.idea
+**/.vscode
+**/*.swp
+**/.DS_Store
+**/Thumbs.db
+
+# --- Local compose override. Inert in a ./backend context (the override file
+#     lives at the repo root); kept so this file stays correct if the build
+#     context is ever widened. ------------------------------------------------
+docker-compose.override.yml
+
+# --- Build input, not runtime content --------------------------------------
+Dockerfile
