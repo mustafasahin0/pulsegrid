@@ -131,8 +131,15 @@ async def _revoke_family(db: AsyncSession, family_id: str) -> None:
 async def register(
     body: RegisterRequest, db: AsyncSession = Depends(get_db)
 ) -> TokenPair:
+    # Split once and branch on the *parts*, not on the string (#136). A
+    # whitespace-only full_name is truthy but ``.split()`` returns [], so
+    # indexing [0] raised IndexError and 500'd a public, unauthenticated
+    # registration. With no first word the name falls through to the email
+    # local part — what an omitted field already produced, and what the issue
+    # asks a blank-ish field to produce too.
+    name_parts = body.full_name.split()
     org_name = body.org_name or (
-        f"{body.full_name.split()[0]}'s Workspace" if body.full_name
+        f"{name_parts[0]}'s Workspace" if name_parts
         else f"{body.email.split('@')[0]} Workspace"
     )
     base_slug = _slugify(org_name)
