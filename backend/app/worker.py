@@ -3114,9 +3114,12 @@ async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
     (deduped on the open incident). While an active org-wide maintenance
     window covers the org, the state still flips to ``down`` but the
     incident lifecycle and derived alerts are suppressed — mirroring the
-    monitor path. Returns ``(org_id, events)`` per org with activity and
-    commits; callers dispatch webhooks/alerts/live events in fresh sessions
-    like ``_process_monitor``.
+    monitor path. A scan that finds the heartbeat already ``down`` inside
+    such a window is silent: no incident is ever created there, so the
+    open-incident dedupe cannot cover it and repeat cycles would otherwise
+    re-emit ``heartbeat.down`` for the whole window (issue #121). Returns
+    ``(org_id, events)`` per org with activity and commits; callers dispatch
+    webhooks/alerts/live events in fresh sessions like ``_process_monitor``.
     """
     now = datetime.now(UTC)
     heartbeats = (
@@ -3133,6 +3136,18 @@ async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
         )
         if open_incident_id is not None:
             continue  # already down with an open incident — don't duplicate
+        maintenance_active = await _org_wide_maintenance_active(db, heartbeat.org_id)
+        if maintenance_active and heartbeat.status == "down":
+            # Issue #121: a repeat scan inside an active org-wide maintenance
+            # window. Maintenance suppresses incident creation, so the
+            # open-incident dedupe above can never fire here, and
+            # ``heartbeat_is_overdue`` keeps returning True for the whole
+            # window (neither ``last_ping_at`` nor the interval changes).
+            # Without this guard every cycle re-pushed ``heartbeat.down`` to
+            # the live stream. The state is already ``down`` and no incident
+            # is owed, so there is nothing to report — skip the cycle exactly
+            # like the dedupe above does.
+            continue
         heartbeat.status = "down"
         heartbeat_payload = {"id": heartbeat.id, "name": heartbeat.name}
         events = CheckEvents()
@@ -3146,7 +3161,7 @@ async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
                 },
             )
         )
-        if not await _org_wide_maintenance_active(db, heartbeat.org_id):
+        if not maintenance_active:
             incident = Incident(
                 org_id=heartbeat.org_id,
                 heartbeat_id=heartbeat.id,
