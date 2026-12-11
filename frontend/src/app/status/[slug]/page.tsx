@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { API_BASE, api, errorMessage } from "@/lib/api";
+import { safeHttpUrl } from "@/lib/safe-url";
 import type {
   StatusDailyBucket,
   StatusPage as StatusPageData,
@@ -98,6 +99,12 @@ export default function StatusPage() {
   // Brand accent (validated 6-digit hex on the backend, so `${brand}1a`
   // style alpha suffixes are safe).
   const brand = data?.brand_color || DEFAULT_BRAND;
+  // Defensive: render the logo only for an absolute http(s) URL (#132). The
+  // API validates logo_url on write, but this is the public, unauthenticated
+  // status page and rows stored before that validation may still carry
+  // data:/file:/scheme-relative values, which would be loaded in every
+  // visitor's browser. Anything else falls through to the monogram below.
+  const logoHref = safeHttpUrl(data?.logo_url);
 
   return (
     <div className="min-h-screen">
@@ -105,10 +112,10 @@ export default function StatusPage() {
       <header className="border-b border-zinc-800">
         <div className="mx-auto flex h-14 max-w-3xl items-center justify-between px-4">
           <Link href="/" className="flex items-center gap-2 text-sm font-semibold">
-            {data?.logo_url ? (
+            {logoHref ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={data.logo_url}
+                src={logoHref}
                 alt=""
                 className="h-7 w-7 rounded-md object-contain"
               />

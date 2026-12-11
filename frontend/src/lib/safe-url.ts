@@ -8,6 +8,11 @@
  * values, so the dashboard re-checks defensively before rendering a link.
  * Whitespace and control characters fail the check because browsers strip
  * tabs/newlines inside URLs.
+ *
+ * The public status page's `logo_url` is guarded by the same helper (#132).
+ * Its sink is an `<img src>` on an unauthenticated page rather than an
+ * `<a href>`, so the exposure there is a request the visitor's browser makes
+ * to a host the org writer chose — not script execution.
  */
 export function safeHttpUrl(url: string | null | undefined): string | undefined {
   if (!url) return undefined;
