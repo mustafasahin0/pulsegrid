@@ -108,8 +108,15 @@ def _incident_event_payload(
     ``incident`` object: :func:`_incident_target_payloads` for the check,
     manual and template paths, or an explicit null pair for callers that
     know the incident has neither (inbound ingest, issue #125). Shared so
-    every ``incident.opened`` carries an identical shape and Slack/email
-    alerts and dashboards read the same wherever the incident came from.
+    every ``incident.opened`` raised by an *API path* carries an identical
+    shape, and Slack/email alerts and dashboards read the same wherever the
+    incident came from.
+
+    The worker is deliberately not a caller: it builds its payloads inline
+    and ``app.worker`` may not import ``app.api.*`` (see
+    ``app/core/recurrence.py``), so its ``incident.opened`` omits the
+    ``heartbeat`` key. Consumers already tolerate that (the dashboard reads
+    ``monitor?.id ?? null``).
     """
     return {
         "event": event_name,

@@ -291,6 +291,24 @@ async def list_inbound_integration_events(
 
 
 # --- Incident dispatch for the public ingest path (issue #125) -----------------------
+def _log_dispatch_failure(
+    channel: str, org_id: int, incident_id: int, exc: BaseException
+) -> None:
+    """Log one channel-group dispatch fault without leaking the destination.
+
+    Issue #89 discipline: an exception string can embed a webhook or alert
+    channel URL (those *are* the credentials), so URLs are stripped before
+    logging and no ``exc_info`` is attached.
+    """
+    logger.warning(
+        "inbound incident dispatch failed (%s, org %s, incident %s): %s",
+        channel,
+        org_id,
+        incident_id,
+        strip_urls(f"{type(exc).__name__}: {exc}"),
+    )
+
+
 async def _dispatch_incident_opened(
     db: AsyncSession, org_id: int, incident: Incident
 ) -> None:
@@ -318,10 +336,17 @@ async def _dispatch_incident_opened(
     0 for any incident whose ``monitor_id`` is NULL (runbooks trigger on a
     monitor), which is every inbound incident.
 
-    Best-effort. Each helper already logs and skips its own failures, and
+    Best-effort, and guarded **per channel group** rather than once around all
+    four. Each helper already logs and skips its own transport failures, and
     the event and incident are committed before this runs — a notification
     fault must not turn the ingest into a 500, which would make the sender
-    retry and duplicate the incident.
+    retry and duplicate the incident. The per-group split matters because a
+    fault escaping one group (a DB error on ``fire_webhook``'s endpoint
+    select, say) would otherwise silently drop the other three: nothing
+    re-emits ``incident.opened`` for a monitor-less incident, and a channel
+    that never ran writes no ledger row for either retry sweep — which is
+    precisely the permanent-loss class this fix closes, narrowed to one
+    escaping exception.
     """
     payload = _incident_event_payload(
         incident, "incident.opened", {"monitor": None, "heartbeat": None}
@@ -333,20 +358,22 @@ async def _dispatch_incident_opened(
     try:
         for event_name, event_payload in events.webhook_events:
             await fire_webhook(db, org_id, event_name, event_payload)
+    except Exception as exc:  # noqa: BLE001 — dispatch never breaks ingest
+        _log_dispatch_failure("webhooks", org_id, incident.id, exc)
+    try:
         await dispatch_alerts(db, org_id, events)
+    except Exception as exc:  # noqa: BLE001
+        _log_dispatch_failure("alert channels", org_id, incident.id, exc)
+    try:
         # V12.1: enabled incident_opened actions fire for ingest incidents too.
         await run_remediation_from_events(db, org_id, events.webhook_events)
+    except Exception as exc:  # noqa: BLE001
+        _log_dispatch_failure("remediation", org_id, incident.id, exc)
+    try:
         for event_name, event_payload in events.live_events:
             await publish_org_event(org_id, event_name, event_payload)
-    except Exception as exc:  # noqa: BLE001 — dispatch never breaks ingest
-        # Issue #89 discipline: an exception string can embed a webhook or
-        # channel URL (those *are* the credentials), so strip before logging.
-        logger.warning(
-            "inbound incident dispatch failed (org %s, incident %s): %s",
-            org_id,
-            incident.id,
-            strip_urls(f"{type(exc).__name__}: {exc}"),
-        )
+    except Exception as exc:  # noqa: BLE001
+        _log_dispatch_failure("live events", org_id, incident.id, exc)
 
 
 # --- Public ingest (no auth — the token is the secret) ---------------------------------

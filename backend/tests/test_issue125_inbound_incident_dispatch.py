@@ -353,12 +353,14 @@ async def test_ingest_fires_each_channel_once_per_incident(
 async def test_monitor_scoped_action_does_not_fire_for_inbound_incident(
     auth_client, receiver, fake_remediation_http, slack, live
 ):
-    """Scoping guard, not a dispatch assertion.
+    """Scoping guard for the new dispatch, not a pre-fix-passing guard.
 
     An action narrowed to a monitor must not fire for an inbound incident:
     ``maybe_run_remediation`` matches org-wide (``monitor_id`` NULL) actions
-    only when the incident has no monitor. This passes before *and* after the
-    fix — it exists so the dispatch added here cannot over-fire.
+    only when the incident has no monitor. The *scoped* half of this assertion
+    holds before the fix too (nothing fired at all), but the test as a whole
+    **fails at the merge-base** — it also asserts the monitor-less channels do
+    fire, which is exactly what #125 was missing.
     """
     monitor = await _create_monitor(auth_client, "ScopedTarget")
     channel = await _create_channel(auth_client)
@@ -446,3 +448,56 @@ async def test_ingest_succeeds_when_dispatch_raises(
     # The URL in the exception text is stripped from the log line.
     assert "inbound incident dispatch failed" in caplog.text
     assert REMEDIATION_URL not in caplog.text
+
+
+async def test_webhook_fault_does_not_suppress_the_other_channels(
+    auth_client,
+    receiver,
+    fake_remediation_http,
+    slack,
+    live,
+    caplog,
+    monkeypatch,
+):
+    """A fault in one channel group must not silently drop the other three.
+
+    ``fire_webhook`` is made to raise. The realistic escape is a DB error on
+    its endpoint select or on ``deliver_webhook``'s own commit — both outside
+    the ``SSRFBlocked`` / ``httpx.HTTPError`` pair ``deliver_webhook`` catches.
+    Alert channels, remediation and the live stream must still deliver: nothing
+    re-emits ``incident.opened`` for a monitor-less incident, and a channel
+    that never ran writes no ledger row for either retry sweep.
+    """
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("webhook endpoint select blew up")
+
+    monkeypatch.setattr(inbound_mod, "fire_webhook", boom)
+    channel = await _create_channel(auth_client)
+    hook = await _create_hook(auth_client, receiver, name="Ops")
+    action = await _create_action(auth_client, "Page on-call")
+    integration = await _create_integration(auth_client, "Datadog")
+
+    with caplog.at_level("WARNING", logger="pulsegrid.api.inbound"):
+        resp = await _ingest(
+            integration["ingest_token"],
+            {"title": "Partial fan-out", "severity": "critical"},
+        )
+
+    assert resp.status_code == 200, resp.text
+    incident_id = resp.json()["incident_id"]
+    assert incident_id is not None
+
+    # The other three channels delivered despite the webhook fault...
+    assert len(slack) == 1
+    assert len(await _rows(NotificationDelivery, channel_id=channel["id"])) == 1
+    assert len(fake_remediation_http.calls) == 1
+    runs = await _rows(RemediationRun, action_id=action["id"])
+    assert len(runs) == 1
+    assert runs[0].incident_id == incident_id
+    assert len(live) == 1
+
+    # ...the webhook group is the one that failed, and it is logged as such.
+    assert _webhook_posts == []
+    assert await _rows(WebhookDelivery, endpoint_id=hook["id"]) == []
+    assert "inbound incident dispatch failed (webhooks" in caplog.text
