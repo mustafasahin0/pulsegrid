@@ -1665,10 +1665,10 @@ export const api = {
   // Organization quotas & usage metering (V9.4)
   /** Plan tier + live counts vs. limits (auto-provisions the org's row). */
   getUsageSummary: () => request<UsageSummary>("/usage/summary"),
-  /** Adjust plan tier / limits — owner/admin only, audit-logged. */
+  /** Adjust the informational metering limits — owner/admin only,
+   *  audit-logged. The plan tier and monitors limit are billing-owned
+   *  (#93) and rejected by the API if sent. */
   patchUsageQuotas: (payload: {
-    plan_tier?: string;
-    max_monitors?: number;
     max_members?: number;
     max_webhooks?: number;
     max_status_subscribers?: number;

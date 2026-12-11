@@ -1692,12 +1692,12 @@ export interface RoutingRule {
 
 // --- Organization quotas & usage metering (V9.4) ------------------------------------
 
-/** An org's plan tier and resource limits (one row per org). */
+/** An org's informational metering limits (one row per org).
+ *  The plan tier and monitors limit are billing-owned (#93) and live on
+ *  the organization itself — see UsageSummary / Organization.max_monitors. */
 export interface OrgQuota {
   id: number;
   org_id: number;
-  plan_tier: string;
-  max_monitors: number;
   max_members: number;
   max_webhooks: number;
   max_status_subscribers: number;

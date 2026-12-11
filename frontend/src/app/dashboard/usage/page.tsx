@@ -42,8 +42,6 @@ function barColor(pct: number): string {
 }
 
 interface QuotaModalState {
-  planTier: string;
-  maxMonitors: string;
   maxMembers: string;
   maxWebhooks: string;
   maxStatusSubscribers: string;
@@ -95,7 +93,8 @@ export default function UsagePage() {
     };
   }, [refresh, loading]);
 
-  /** Pre-fill the quota editor from the current summary. */
+  /** Pre-fill the quota editor from the current summary. The plan tier and
+   *  monitors limit are billing-owned (#93) and not editable here. */
   function openQuotaEditor() {
     if (!summary) return;
     const limit = (name: string): string => {
@@ -103,8 +102,6 @@ export default function UsagePage() {
       return found ? String(found.limit) : "";
     };
     setQuotaModal({
-      planTier: summary.plan_tier,
-      maxMonitors: limit("monitors"),
       maxMembers: limit("members"),
       maxWebhooks: limit("webhooks"),
       maxStatusSubscribers: limit("status_subscribers"),
@@ -115,13 +112,7 @@ export default function UsagePage() {
   async function saveQuotas(e: React.FormEvent) {
     e.preventDefault();
     if (!quotaModal) return;
-    const planTier = quotaModal.planTier.trim();
-    if (!planTier || planTier.length > 20) {
-      setError("Plan tier must be 1–20 characters.");
-      return;
-    }
     const limits: Array<[string, string, number]> = [
-      ["max_monitors", quotaModal.maxMonitors, 100000],
       ["max_members", quotaModal.maxMembers, 100000],
       ["max_webhooks", quotaModal.maxWebhooks, 100000],
       ["max_status_subscribers", quotaModal.maxStatusSubscribers, 1000000],
@@ -137,8 +128,6 @@ export default function UsagePage() {
     setError(null);
     try {
       await api.patchUsageQuotas({
-        plan_tier: planTier,
-        max_monitors: Number(quotaModal.maxMonitors),
         max_members: Number(quotaModal.maxMembers),
         max_webhooks: Number(quotaModal.maxWebhooks),
         max_status_subscribers: Number(quotaModal.maxStatusSubscribers),
@@ -254,41 +243,12 @@ export default function UsagePage() {
       {quotaModal ? (
         <Modal title="Adjust quotas" onClose={() => setQuotaModal(null)}>
           <form onSubmit={saveQuotas} className="space-y-4">
-            <div>
-              <label className={labelCls} htmlFor="quota-plan">
-                Plan tier
-              </label>
-              <input
-                id="quota-plan"
-                type="text"
-                required
-                maxLength={20}
-                value={quotaModal.planTier}
-                onChange={(e) =>
-                  setQuotaModal({ ...quotaModal, planTier: e.target.value })
-                }
-                placeholder="pro"
-                className={`${inputCls} font-mono`}
-              />
-            </div>
+            <p className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-[11px] text-zinc-500">
+              Plan tier (<span className="font-mono">{summary?.plan_tier}</span>) and
+              the monitor limit are billing-owned and change with your plan —
+              they are not editable here.
+            </p>
             <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className={labelCls} htmlFor="quota-monitors">
-                  Max monitors
-                </label>
-                <input
-                  id="quota-monitors"
-                  type="number"
-                  min={0}
-                  max={100000}
-                  required
-                  value={quotaModal.maxMonitors}
-                  onChange={(e) =>
-                    setQuotaModal({ ...quotaModal, maxMonitors: e.target.value })
-                  }
-                  className={inputCls}
-                />
-              </div>
               <div>
                 <label className={labelCls} htmlFor="quota-members">
                   Max members

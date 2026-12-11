@@ -1,15 +1,20 @@
-"""Organization quotas & usage metering (V9.4).
+"""Organization quotas & usage metering (V9.4, #93).
 
 Two endpoints under ``/api/v1/usage``:
 
 * ``GET /summary`` — the org's plan tier plus live counts for monitors,
-  members, webhooks and status subscribers against the limits in the
-  org's ``org_quotas`` row, with utilization percentages. The quotas row
-  is auto-provisioned with the default &ldquo;pro&rdquo; limits the first
-  time it is read (the UNIQUE constraint on ``org_id`` makes concurrent
+  members, webhooks and status subscribers against their limits, with
+  utilization percentages. Issue #93: the plan tier and the monitor limit
+  are derived from the **billing-owned Organization row** (``plan`` /
+  ``max_monitors``) — the very columns monitor creation and config import
+  enforce — so the summary can never contradict enforcement. The other
+  three limits are informational metering values from the org's
+  ``org_quotas`` row, auto-provisioned with their defaults the first time
+  it is read (the UNIQUE constraint on ``org_id`` makes concurrent
   first-reads race-safe).
-* ``PATCH /quotas`` — adjust the plan tier and limits (owner/admin only,
-  audit-logged).
+* ``PATCH /quotas`` — adjust the informational metering limits
+  (owner/admin only, audit-logged). ``plan_tier`` / ``max_monitors`` are
+  billing-owned (#61, #93) and rejected with 422 if sent.
 
 Counting notes: monitors/members/webhooks are hard-deleted, so a plain
 count is the live usage. Status subscribers are *deactivated* on
@@ -47,8 +52,11 @@ router = APIRouter(prefix="/usage", tags=["usage"])
 
 #: (resource name, model, extra filters, limit attribute) — the order the
 #: summary reports resources in, and what the frontend renders bars for.
+#: A ``None`` limit attribute means the limit is the billing-owned
+#: ``Organization.max_monitors`` column (#93) — the same one monitor
+#: creation and config import enforce — never a per-org quotas-row copy.
 _RESOURCES = (
-    ("monitors", Monitor, {}, "max_monitors"),
+    ("monitors", Monitor, {}, None),
     ("members", Membership, {}, "max_members"),
     ("webhooks", WebhookEndpoint, {}, "max_webhooks"),
     (
@@ -115,7 +123,12 @@ async def get_usage_summary(
         for field, value in filters.items():
             query = query.where(getattr(model, field).is_(value))
         used = await db.scalar(query) or 0
-        limit = getattr(quota, limit_field)
+        # #93: the monitors limit is the billing-owned Organization column
+        # that monitor creation / config import enforce — reading it here
+        # is what keeps the displayed limit identical to the enforced one.
+        limit = (
+            org.max_monitors if limit_field is None else getattr(quota, limit_field)
+        )
         resources.append(
             UsageResource(
                 resource=name,
@@ -125,7 +138,8 @@ async def get_usage_summary(
             )
         )
     return UsageSummary(
-        plan_tier=quota.plan_tier,
+        # #93: the org's billing-owned plan — not a quotas-row copy.
+        plan_tier=org.plan,
         updated_at=quota.updated_at,
         resources=resources,
     )
@@ -140,7 +154,12 @@ async def update_quotas(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> OrgQuota:
-    """Adjust the org's plan tier and resource limits (owner/admin)."""
+    """Adjust the org's informational metering limits (owner/admin).
+
+    Issue #93 / #61: ``plan_tier`` and ``max_monitors`` are billing-owned
+    and rejected by the request schema (422) — the enforced monitor limit
+    lives on the Organization row and is not tenant-writable here.
+    """
     quota = await _get_or_provision_quota(db, org)
     updates = body.model_dump(exclude_unset=True)
     for field, value in updates.items():
@@ -154,8 +173,6 @@ async def update_quotas(
         actor_user_id=actor_id,
         metadata={
             "changed": sorted(updates),
-            "plan_tier": quota.plan_tier,
-            "max_monitors": quota.max_monitors,
             "max_members": quota.max_members,
             "max_webhooks": quota.max_webhooks,
             "max_status_subscribers": quota.max_status_subscribers,
