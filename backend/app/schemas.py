@@ -156,6 +156,32 @@ def normalize_account_email(value: str) -> str:
     return value.strip().lower()
 
 
+#: bcrypt only accepts passwords of at most 72 **bytes** (UTF-8) and raises
+#: ``ValueError`` beyond that (issue #119). Pydantic's ``max_length`` counts
+#: *characters*, so schema-valid passwords — 40 ``é`` characters (40 chars,
+#: 80 bytes), 100 ASCII characters — reached ``hash_password`` inside the
+#: register / accept-invite handlers, and neither call site caught the error,
+#: so signup returned HTTP 500 instead of a 422 policy error and the user
+#: could never create an account with that password. Enforcing the byte limit
+#: at the schema boundary rejects such passwords with 422 before hashing.
+BCRYPT_PASSWORD_MAX_BYTES = 72
+
+
+def _validate_password_bytes(value: str | None) -> str | None:
+    """Reject a password whose UTF-8 encoding exceeds bcrypt's 72-byte limit.
+
+    The bound is on encoded *bytes*, not characters: 72 ASCII characters
+    pass, 36 ``é`` characters (72 bytes) pass, and 37 (74 bytes) do not.
+    ``None`` (the not-provided case on invite acceptance) passes through.
+    """
+    if value is not None and len(value.encode("utf-8")) > BCRYPT_PASSWORD_MAX_BYTES:
+        raise ValueError(
+            f"password must be at most {BCRYPT_PASSWORD_MAX_BYTES} bytes "
+            "when UTF-8 encoded (bcrypt cannot hash longer passwords)"
+        )
+    return value
+
+
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
@@ -166,6 +192,13 @@ class RegisterRequest(BaseModel):
     @classmethod
     def _canonical_email(cls, value: str) -> str:
         return normalize_account_email(value)
+
+    @field_validator("password")
+    @classmethod
+    def _password_within_bcrypt_limit(cls, value: str) -> str:
+        # Issue #119: 422 on an over-72-byte password instead of letting
+        # bcrypt's ValueError surface as a 500 from the handler.
+        return _validate_password_bytes(value)
 
 
 class LoginRequest(BaseModel):
@@ -315,6 +348,13 @@ class AcceptInviteRequest(BaseModel):
     token: str
     password: str | None = Field(default=None, min_length=8, max_length=128)
     name: str | None = Field(default=None, max_length=120)
+
+    @field_validator("password")
+    @classmethod
+    def _password_within_bcrypt_limit(cls, value: str | None) -> str | None:
+        # Issue #119: the new-user path hashes this password too, so it gets
+        # the same 72-byte bound as RegisterRequest — 422 instead of a 500.
+        return _validate_password_bytes(value)
 
 
 # --- API keys ---------------------------------------------------------------------
