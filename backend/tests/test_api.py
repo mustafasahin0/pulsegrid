@@ -607,23 +607,28 @@ async def test_tcp_monitor_invalid_target_rejected(auth_client):
     assert "host:port" in resp.text
 
 
-async def test_tcp_monitor_invalid_target_at_check_time(auth_client):
-    # Flipping an existing https monitor to tcp bypasses the create-time
-    # validation; the check itself must degrade gracefully instead.
+async def test_tcp_monitor_invalid_target_rejected_on_type_switch(auth_client):
+    # Issue #90: flipping an existing https monitor to tcp without a
+    # host:port target is refused (422) against the *effective* row, so
+    # a monitor can no longer be left holding a target the worker would
+    # report as "Invalid TCP target" on every cycle. The worker still
+    # degrades gracefully on rows written before the fix — that path is
+    # covered at worker level in
+    # tests/test_issue90_tcp_effective_target_validation.py.
     created = await _create_monitor(
         auth_client, name="BadTcp", url="https://example.com"
     )
     patched = await auth_client.patch(
         f"/api/v1/monitors/{created['id']}", json={"monitor_type": "tcp"}
     )
-    assert patched.status_code == 200
-    assert patched.json()["monitor_type"] == "tcp"
+    assert patched.status_code == 422, patched.text
+    assert "host:port" in patched.text
 
-    resp = await auth_client.post(f"/api/v1/monitors/{created['id']}/check-now")
-    assert resp.status_code == 200
-    result = resp.json()
-    assert result["status"] == "down"
-    assert "Invalid TCP target" in result["error_message"]
+    # The refused patch left the monitor untouched.
+    stored = await auth_client.get(f"/api/v1/monitors/{created['id']}")
+    assert stored.status_code == 200
+    assert stored.json()["monitor_type"] == "http"
+    assert stored.json()["url"] == "https://example.com"
 
 
 async def test_ssl_expiry_warning_lifecycle(auth_client, monkeypatch):
