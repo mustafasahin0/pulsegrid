@@ -1458,6 +1458,17 @@ class WebhookCreateRequest(BaseModel):
 
 
 class WebhookPatchRequest(BaseModel):
+    """Partial update — omitted fields are untouched.
+
+    Only ``url`` and ``is_active`` are NOT NULL columns and so reject an
+    explicit ``null`` (#133). The others are deliberately nullable and
+    stay clearable: ``name`` (a nullable column), ``events`` (``events_json``
+    NULL means "subscribed to every event" — the pre-V5.3 dispatch
+    behaviour, and the way a caller unsubscribes from everything), and
+    ``max_attempts`` (the router pops an explicit null as "leave
+    unchanged" rather than rejecting it).
+    """
+
     url: str | None = Field(default=None, min_length=8, max_length=2048)
     name: str | None = Field(default=None, max_length=120)
     #: Replaces the subscription list wholesale; None subscribes to every event.
@@ -1465,6 +1476,15 @@ class WebhookPatchRequest(BaseModel):
     is_active: bool | None = None
     #: Total attempts per logical delivery (V14.1), bounded 1-10.
     max_attempts: int | None = Field(default=None, ge=1, le=10)
+
+    @model_validator(mode="after")
+    def _no_null_required(self) -> "WebhookPatchRequest":
+        # url / is_active only — see the class docstring for why name,
+        # events and max_attempts are intentionally absent.
+        for field in ("url", "is_active"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
     @model_validator(mode="after")
     def _check_events(self) -> "WebhookPatchRequest":
@@ -1698,10 +1718,25 @@ class HeartbeatCreateRequest(BaseModel):
 
 
 class HeartbeatUpdateRequest(BaseModel):
+    """Partial update — omitted fields are untouched.
+
+    Every patchable column is NOT NULL on ``Heartbeat`` (the status /
+    last-ping columns are owned by the ping ingest and the check worker),
+    so an explicit ``null`` is rejected with a 422 rather than being
+    written into the row and failing at commit (#133).
+    """
+
     name: str | None = Field(default=None, min_length=1, max_length=120)
     expected_interval_seconds: int | None = Field(default=None, ge=30, le=31_536_000)
     grace_seconds: int | None = Field(default=None, ge=0, le=86_400)
     is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_null_required(self) -> "HeartbeatUpdateRequest":
+        for field in ("name", "expected_interval_seconds", "grace_seconds", "is_active"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
 
 class HeartbeatRead(BaseModel):
@@ -1924,6 +1959,16 @@ class OnCallScheduleCreateRequest(BaseModel):
 
 
 class OnCallSchedulePatchRequest(BaseModel):
+    """Partial update — omitted fields are untouched. No field may be set
+    to an explicit ``null`` (#133): ``name``, ``timezone``, ``rotation_type``
+    and ``handoff_hour_utc`` are NOT NULL columns, and ``participants`` —
+    although its ``participants_json`` column *is* nullable — is assigned
+    through a property setter that does ``json.dumps(list(value))``, so a
+    null raises ``TypeError`` before the handler ever commits. A roster is
+    replaced wholesale or not at all; there is no "clear the roster"
+    meaning here (an empty roster is rejected at create time by
+    ``min_length=1``)."""
+
     name: str | None = Field(default=None, min_length=1, max_length=120)
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
     rotation_type: Literal["daily", "weekly"] | None = None
@@ -1931,6 +1976,19 @@ class OnCallSchedulePatchRequest(BaseModel):
     participants: list[OnCallParticipant] | None = Field(
         default=None, min_length=1, max_length=20
     )
+
+    @model_validator(mode="after")
+    def _no_null_fields(self) -> "OnCallSchedulePatchRequest":
+        for field in (
+            "name",
+            "timezone",
+            "rotation_type",
+            "handoff_hour_utc",
+            "participants",
+        ):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
 
 class OnCallScheduleRead(BaseModel):
@@ -2075,7 +2133,9 @@ class MonitorGroupCreateRequest(BaseModel):
 
 class MonitorGroupPatchRequest(BaseModel):
     """Partial update — omitted fields are untouched. ``description`` can be
-    cleared with null; ``slug`` and ``color`` cannot (both are NOT NULL)."""
+    cleared with null; ``name``, ``slug`` and ``color`` cannot (all three are
+    NOT NULL columns on ``MonitorGroup`` — #133 added ``name`` to the guard,
+    which previously covered only ``slug`` and ``color``)."""
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
     slug: str | None = Field(default=None, max_length=120, pattern=_SLUG_PATTERN)
@@ -2083,11 +2143,10 @@ class MonitorGroupPatchRequest(BaseModel):
     color: str | None = Field(default=None, pattern=_COLOR_PATTERN)
 
     @model_validator(mode="after")
-    def _no_null_slug_or_color(self) -> "MonitorGroupPatchRequest":
-        if "slug" in self.model_fields_set and self.slug is None:
-            raise ValueError("slug cannot be null")
-        if "color" in self.model_fields_set and self.color is None:
-            raise ValueError("color cannot be null")
+    def _no_null_required(self) -> "MonitorGroupPatchRequest":
+        for field in ("name", "slug", "color"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
         return self
 
 
