@@ -30,6 +30,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { API_BASE, api, errorMessage } from "@/lib/api";
+import { buildInviteAcceptUrl } from "@/lib/invite";
 import type {
   ActiveHoursWindow,
   AlertChannel,
@@ -220,6 +221,15 @@ export default function SettingsPage() {
   const [auditLoading, setAuditLoading] = useState(false);
 
   const isWriter = me?.role === "owner" || me?.role === "admin";
+
+  // Magic-link URL for the copy-once invite banner (issue #130). Resolved
+  // against the current origin only on the client (the banner renders after a
+  // user action); the token rides in the URL fragment so it is never sent to a
+  // server, leaked via Referer, or logged.
+  const inviteLink =
+    newInvite && typeof window !== "undefined"
+      ? buildInviteAcceptUrl(window.location.origin, newInvite.token)
+      : "";
 
   // Absolute badge URL (V3.3). API_BASE may be relative ("/api/v1", proxied
   // by nginx) — in that case resolve against the current origin.
@@ -1005,17 +1015,41 @@ export default function SettingsPage() {
 
             {isWriter ? (
               <>
-                {/* Copy-once invite banner */}
+                {/* Copy-once invite banner (issue #130): a real magic link the
+                    invitee can open — the token rides in the URL fragment so it
+                    is never sent to a server — with the raw token kept
+                    copy-once beneath it for manual paste. */}
                 {newInvite ? (
                   <div className="mt-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
                     <p className="text-sm font-medium text-emerald-300">
                       Invite created for {newInvite.email}
                     </p>
                     <p className="mt-1 text-xs text-zinc-400">
-                      Share this token — it works like a magic link and expires in
-                      7 days.
+                      Share this invite link — it works like a magic link and
+                      expires in 7 days. The token travels in the link&apos;s
+                      fragment, so it is never sent to any server.
                     </p>
                     <div className="mt-3 flex items-center gap-2">
+                      <code className="min-w-0 flex-1 truncate rounded bg-zinc-950 px-2 py-1.5 text-xs text-zinc-300">
+                        {inviteLink}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(inviteLink)}
+                        className="rounded-lg border border-emerald-500/40 p-1.5 text-emerald-400 transition hover:bg-emerald-500/10"
+                        title="Copy invite link"
+                      >
+                        {copied ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                    <p className="mt-3 text-[11px] uppercase tracking-wider text-zinc-500">
+                      Or copy the raw token
+                    </p>
+                    <div className="mt-1 flex items-center gap-2">
                       <code className="min-w-0 flex-1 truncate rounded bg-zinc-950 px-2 py-1.5 text-xs text-zinc-300">
                         {newInvite.token}
                       </code>
