@@ -21,17 +21,34 @@ a new revision and writes a ``monitor.restore`` audit row — the
 history stays a truthful timeline. Bulk actions (pause/resume/tags)
 go through the monitors bulk endpoint and are not revision-tracked;
 only config edits (PATCH) and restores are.
+
+The three read endpoints are member-facing (only restore is
+``WriterRole``-gated), and a snapshot retains ``request_headers_json``
+verbatim — including credentials an admin later rotated out of the
+live monitor. They therefore mask the credential values for everyone
+but a *human* writer role, mirroring the monitors' current reads
+(issue #112 on top of #70); see ``_revision_read``.
 """
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.redact import (
+    REDACTED_VALUE,
+    can_reveal_credentials,
+    redact_headers_json,
+)
 from app.core.ssrf import (
     validate_dns_hostname,
     validate_http_url,
@@ -39,6 +56,7 @@ from app.core.ssrf import (
 )
 from app.models import (
     EscalationPolicy,
+    Membership,
     Monitor,
     MonitorGroup,
     MonitorRevision,
@@ -82,6 +100,71 @@ MONITOR_CONFIG_FIELDS: tuple[str, ...] = (
     "tags",
     "is_active",
 )
+
+#: Snapshot fields whose stored values are credentials for the
+#: monitored target (issue #112). ``request_headers_json`` is the same
+#: free-form header map #70 masks on the monitor's current reads — but
+#: revision snapshots retain it verbatim and the history/diff reads are
+#: open to every org member, so a member could otherwise recover the
+#: previous value of a credential an admin rotated out of the live
+#: monitor (revocation by editing the monitor does not remove member
+#: access to the old secret, and the history has no retention limit on
+#: the read path). Masking follows the shared policy
+#: (:func:`~app.core.redact.can_reveal_credentials`): full values go
+#: only to a *human* writer role — everyone else, API keys of either
+#: scope included, receives the key-preserving mask, so a member can
+#: still see which headers a monitor sent without learning any of
+#: them. ``request_body`` stays visible exactly as ``MonitorRead``
+#: exposes it (#70's classification: the probe payload is not treated
+#: as a member-facing credential surface). The mask is response-only —
+#: snapshots are never rewritten, so restore still re-applies the real
+#: stored credential.
+_CREDENTIAL_SNAPSHOT_FIELDS: tuple[str, ...] = ("request_headers_json",)
+
+
+def _mask_snapshot_value(value: Any) -> Any:
+    """Mask one credential-bearing snapshot value (issue #112).
+
+    ``None`` passes through — a monitor that never had custom headers
+    must not grow a masked one (#70's convention, enforced by
+    :func:`~app.core.redact.redact_headers_json`). A non-string is only
+    reachable through a hand-edited ``snapshot_json``; it is masked
+    whole because the raw value may itself carry a credential.
+    """
+    if isinstance(value, str):
+        return redact_headers_json(value)
+    return value if value is None else REDACTED_VALUE
+
+
+def _mask_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """A response-safe copy of *snapshot* with credential values masked.
+
+    Copies rather than mutates: the dict comes from the ORM row's
+    ``snapshot`` property and must never be written back.
+    """
+    masked = dict(snapshot)
+    for field in _CREDENTIAL_SNAPSHOT_FIELDS:
+        if field in masked:
+            masked[field] = _mask_snapshot_value(masked[field])
+    return masked
+
+
+def _revision_read(
+    revision: MonitorRevision, *, reveal_secrets: bool
+) -> MonitorRevisionRead:
+    """Serialize a revision row, masking snapshot credentials.
+
+    Issue #112: mirrors ``monitors._monitor_read`` /
+    ``status_subscribers._subscriber_read`` — the mask is applied to
+    the response object, never to the ORM row. Writing it back would
+    dirty the live instance and could persist ``********`` over the
+    real stored credential, silently breaking a later restore (which
+    re-applies the snapshot) and the worker's probes.
+    """
+    read = MonitorRevisionRead.model_validate(revision)
+    if not reveal_secrets:
+        read.snapshot = _mask_snapshot(read.snapshot)
+    return read
 
 
 def monitor_snapshot(monitor: Monitor) -> dict[str, Any]:
@@ -194,15 +277,21 @@ async def _check_org_reference(
 
 @router.get("", response_model=list[MonitorRevisionRead])
 async def list_revisions(
+    request: Request,
     monitor_id: int,
     limit: int = Query(default=100, ge=1, le=500),
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[MonitorRevision]:
+) -> list[MonitorRevisionRead]:
     """Revision history for one monitor, newest first.
 
     ``limit`` caps the page — revisions accumulate one row per
     effective update, so long-lived monitors can have many.
+
+    Issue #112: member-facing read — snapshot header credentials are
+    masked for everyone but a human writer role (a write-scoped key's
+    synthetic admin membership is masked too).
     """
     await _get_org_monitor(db, org, monitor_id)
     rows = await db.scalars(
@@ -214,15 +303,23 @@ async def list_revisions(
         .order_by(MonitorRevision.version.desc())
         .limit(limit)
     )
-    return list(rows.all())
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+    return [
+        _revision_read(rev, reveal_secrets=reveal_secrets)
+        for rev in rows.all()
+    ]
 
 
 @router.get("/diff", response_model=RevisionDiffResponse)
 async def diff_revisions(
+    request: Request,
     monitor_id: int,
     from_version: int = Query(alias="from"),
     to_version: int = Query(alias="to"),
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
 ) -> RevisionDiffResponse:
     """Field-level diff between two revisions (``?from=&to=`` versions).
@@ -232,20 +329,36 @@ async def diff_revisions(
     swapping the two versions swaps the ``from_value`` / ``to_value``
     columns. Identical versions (or identical configs) yield an empty
     ``changes`` list.
+
+    Issue #112: member-facing read — for everyone but a human writer
+    role the credential field's ``from_value`` / ``to_value`` are
+    masked. The changed-field list itself stays truthful (a member may
+    learn that headers changed, never to or from what), and change
+    detection runs against the raw snapshots, so masking never alters
+    which fields are reported.
     """
     await _get_org_monitor(db, org, monitor_id)
     from_rev = await _get_revision_by_version(db, org, monitor_id, from_version)
     to_rev = await _get_revision_by_version(db, org, monitor_id, to_version)
     from_snapshot = from_rev.snapshot
     to_snapshot = to_rev.snapshot
-    changes = [
-        RevisionDiffChange(
-            field=field,
-            from_value=from_snapshot.get(field),
-            to_value=to_snapshot.get(field),
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+    changes = []
+    for field in changed_fields(from_snapshot, to_snapshot):
+        from_value = from_snapshot.get(field)
+        to_value = to_snapshot.get(field)
+        if not reveal_secrets and field in _CREDENTIAL_SNAPSHOT_FIELDS:
+            from_value = _mask_snapshot_value(from_value)
+            to_value = _mask_snapshot_value(to_value)
+        changes.append(
+            RevisionDiffChange(
+                field=field,
+                from_value=from_value,
+                to_value=to_value,
+            )
         )
-        for field in changed_fields(from_snapshot, to_snapshot)
-    ]
     return RevisionDiffResponse(
         monitor_id=monitor_id,
         from_version=from_rev.version,
@@ -258,14 +371,24 @@ async def diff_revisions(
 
 @router.get("/{revision_id}", response_model=MonitorRevisionRead)
 async def get_revision(
+    request: Request,
     monitor_id: int,
     revision_id: int,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> MonitorRevision:
-    """One revision, snapshot included."""
+) -> MonitorRevisionRead:
+    """One revision, snapshot included.
+
+    Issue #112: member-facing read — snapshot header credentials are
+    masked for everyone but a human writer role (see ``_revision_read``).
+    """
     await _get_org_monitor(db, org, monitor_id)
-    return await _get_org_revision(db, org, monitor_id, revision_id)
+    revision = await _get_org_revision(db, org, monitor_id, revision_id)
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+    return _revision_read(revision, reveal_secrets=reveal_secrets)
 
 
 @router.post("/{revision_id}/restore", response_model=MonitorRead)
