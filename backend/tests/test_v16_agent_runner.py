@@ -550,6 +550,43 @@ def test_cross_host_redirect_strips_sensitive_headers():
     assert landing_headers["x-trace"] == "keep-me"
 
 
+def test_https_to_http_downgrade_strips_sensitive_headers_same_host():
+    # Issue #120: a same-host https->http redirect must drop every
+    # sensitive header — the plaintext next hop must not receive tenant
+    # credentials. The cross-host path above already stripped them; the
+    # downgrade facet previously kept all of them. Direct handler
+    # invocation keeps this hermetic (no TLS server needed).
+    import email.message
+    import io
+
+    handler = agent._SensitiveHeaderRedirectHandler()
+    req = urllib.request.Request(
+        "https://example.com/start",
+        headers={
+            "Authorization": "Bearer secret",
+            "X-API-Key": "s3cret",
+            "Proxy-Authorization": "Basic proxy-secret",
+            "Cookie": "session=secret",
+            "X-Trace": "keep-me",
+        },
+    )
+    new_req = handler.redirect_request(
+        req,
+        io.BytesIO(b""),
+        302,
+        "Found",
+        email.message.Message(),
+        "http://example.com/final",
+    )
+    assert new_req is not None
+    for store in (new_req.headers, new_req.unredirected_hdrs):
+        names = {k.lower() for k in store}
+        for sensitive in ("authorization", "x-api-key", "cookie", "proxy-authorization"):
+            assert sensitive not in names, f"{sensitive} survived the downgrade"
+    # Non-sensitive headers still ride along to the plaintext hop.
+    assert any(k.lower() == "x-trace" for k in new_req.headers)
+
+
 # --- Token sources, insecure-server warning, poll validation ------------------------------
 
 

@@ -549,6 +549,100 @@ async def test_redirect_cross_host_strips_authorization(ssrf_strict, monkeypatch
     assert "authorization" not in seen[1]
 
 
+_CREDENTIAL_HEADERS = {
+    "Authorization": "Bearer secret",
+    "X-API-Key": "api-secret",
+    "Proxy-Authorization": "Basic proxy-secret",
+    "Cookie": "session=secret",
+    "X-Trace": "keep-me",
+}
+_CREDENTIAL_HEADER_NAMES = (
+    "authorization",
+    "x-api-key",
+    "proxy-authorization",
+    "cookie",
+)
+
+
+async def test_redirect_cross_host_strips_all_credential_headers(
+    ssrf_strict, monkeypatch
+):
+    # Issue #120: X-API-Key / Proxy-Authorization are tenant-supplied
+    # check credentials just like Authorization — a cross-host redirect
+    # must not receive any of them (previously only Authorization and
+    # Cookie were stripped, so the other two leaked to the new host).
+    _stub_dns(
+        monkeypatch,
+        {
+            "example.com": ["93.184.215.14"],
+            "other.example.com": ["93.184.215.15"],
+        },
+    )
+    monkeypatch.setattr(worker, "tls_cert_expiry_days", lambda *a, **kw: None)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.headers))
+        if request.url.path == "/start":
+            return httpx.Response(
+                302, headers={"Location": "https://other.example.com/final"}
+            )
+        return httpx.Response(200, text="ok")
+
+    monitor = _http_monitor(
+        "https://example.com/start",
+        keyword="ok",
+        request_headers_json=json.dumps(_CREDENTIAL_HEADERS),
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await worker._http_check(client, monitor)
+    assert result.status == "up", result.error_message
+    assert len(seen) == 2
+    # Sanity: the first (same-origin) hop carries every credential.
+    for name in _CREDENTIAL_HEADER_NAMES:
+        assert name in seen[0], f"{name} missing on first hop"
+    # None survives to the cross-host hop; non-sensitive headers do.
+    for name in _CREDENTIAL_HEADER_NAMES:
+        assert name not in seen[1], f"{name} leaked to cross-host redirect"
+    assert seen[1].get("x-trace") == "keep-me"
+
+
+async def test_redirect_https_downgrade_strips_all_credential_headers(
+    ssrf_strict, monkeypatch
+):
+    # Issue #120: an https->http downgrade to the *same* host must not
+    # carry credentials over plaintext (previously only Authorization
+    # was stripped on downgrade, so Cookie / X-API-Key /
+    # Proxy-Authorization all survived to the http hop).
+    _stub_dns(monkeypatch, {"example.com": ["93.184.215.14"]})
+    monkeypatch.setattr(worker, "tls_cert_expiry_days", lambda *a, **kw: None)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.headers))
+        if request.url.path == "/start":
+            return httpx.Response(
+                302, headers={"Location": "http://example.com/final"}
+            )
+        return httpx.Response(200, text="ok")
+
+    monitor = _http_monitor(
+        "https://example.com/start",
+        keyword="ok",
+        request_headers_json=json.dumps(_CREDENTIAL_HEADERS),
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await worker._http_check(client, monitor)
+    assert result.status == "up", result.error_message
+    assert len(seen) == 2
+    # Sanity: the https hop carried the credentials...
+    assert seen[0].get("authorization") == "Bearer secret"
+    # ...and the plaintext same-host hop carried none of them.
+    for name in _CREDENTIAL_HEADER_NAMES:
+        assert name not in seen[1], f"{name} leaked over plaintext downgrade"
+    assert seen[1].get("x-trace") == "keep-me"
+
+
 async def test_tls_probe_skipped_when_dns_flips_private(ssrf_strict, monkeypatch):
     # First resolution (the HTTP check) is public; the probe's separate
     # validation flips to a private answer and must skip the probe

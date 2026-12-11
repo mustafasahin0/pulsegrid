@@ -70,25 +70,33 @@ __all__ = [
 #: slow-drip bodies; the socket timeout alone is per-operation.
 MAX_RESPONSE_BYTES = 1_000_000
 
-#: Header names stripped when a redirect crosses to another host
-#: (mirrors the worker's sensitive-header set — urllib otherwise
-#: forwards *every* custom header across cross-host redirects,
-#: while the cloud worker's httpx client strips Authorization).
+#: Header names stripped when a redirect crosses to another host or
+#: downgrades https->http (mirrors the worker's sensitive-header set —
+#: urllib otherwise forwards *every* custom header across redirects).
 _SENSITIVE_HEADERS = frozenset(
     {"authorization", "x-api-key", "cookie", "proxy-authorization"}
 )
 
 
 class _SensitiveHeaderRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Drop sensitive headers when a redirect crosses hosts."""
+    """Drop sensitive headers on cross-host redirects and on https->http
+    downgrades (issue #120) — a different host or a plaintext next hop
+    must never receive tenant credentials."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is None:
             return None
-        old_host = urllib.parse.urlparse(req.full_url).netloc
-        new_host = urllib.parse.urlparse(newurl).netloc
-        if new_host != old_host:
+        old_parsed = urllib.parse.urlparse(req.full_url)
+        new_parsed = urllib.parse.urlparse(newurl)
+        cross_host = new_parsed.netloc != old_parsed.netloc
+        # Issue #120: an https->http downgrade to the *same* host must
+        # not carry credentials over plaintext either.
+        downgrade = (
+            old_parsed.scheme.lower() == "https"
+            and new_parsed.scheme.lower() == "http"
+        )
+        if cross_host or downgrade:
             for store in (new_req.headers, new_req.unredirected_hdrs):
                 for name in list(store):
                     if name.lower() in _SENSITIVE_HEADERS:
@@ -183,7 +191,8 @@ def execute_http(job: dict, opener=None) -> dict:
     HTTP-status responses, exactly like ``urllib.request.urlopen``).
     Redirects follow urllib defaults, except the default opener strips
     sensitive headers (Authorization, X-API-Key, Cookie, …) on
-    cross-host redirects — see _SensitiveHeaderRedirectHandler.
+    cross-host redirects and on https->http downgrades — see
+    _SensitiveHeaderRedirectHandler.
     """
     opener = opener or _default_opener()
     started = time.monotonic()
