@@ -31,7 +31,6 @@ dead-letter queue (latest terminal attempt per logical delivery,
 plus failed subscriber rows), each tagged with its ``source`` and the
 ids the V14.1/V14.2 replay endpoints need.
 """
-import csv
 import io
 import json
 from datetime import UTC, datetime, timedelta
@@ -45,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_org
 from app.api.v1.monitors import _percentile
 from app.api.v1.oncall import _current_slot, _utc
+from app.core.csv_sanitize import SanitizingCsvWriter
 from app.core.database import get_db
 from app.models import (
     AlertChannel,
@@ -435,7 +435,7 @@ def _render_csv(report: AlertFatigueReport, org: Organization) -> str:
     """Flat CSV rendering of the report: meta rows, then per-monitor and
     per-user sections separated by blank lines."""
     buf = io.StringIO()
-    writer = csv.writer(buf)
+    writer = SanitizingCsvWriter(buf)
     writer.writerow(["alert_fatigue_report", org.name])
     writer.writerow(["window_days", report.days])
     writer.writerow(["window_start", report.window_start.isoformat()])
@@ -794,7 +794,7 @@ async def _build_delivery_health(
 def _render_delivery_health_csv(report: DeliveryHealthReport, org: Organization) -> str:
     """Flat CSV rendering: meta/totals rows, then the per-target section."""
     buf = io.StringIO()
-    writer = csv.writer(buf)
+    writer = SanitizingCsvWriter(buf)
     writer.writerow(["delivery_health_report", org.name])
     writer.writerow(["window_days", report.days])
     writer.writerow(["window_start", report.window_start.isoformat()])
