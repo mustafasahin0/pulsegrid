@@ -8,18 +8,49 @@ Auth side (dashboard):
 - GET    /status-subscribers           — list the org's subscribers
 - DELETE /status-subscribers/{id}      — remove a subscriber (and its log)
 - GET    /status-subscribers/notifications — broadcast delivery log
+
+``endpoint`` / ``subscriber_endpoint`` are third-party contact data — a
+subscriber's personal email address, or a webhook URL that may embed a
+capability token — and the member-facing reads (list/notifications) are
+open to every org member while delete is ``WriterRole``-gated. Following
+the repo's credential rules (#64 webhook secrets, #69 alert channels,
+#70 custom headers, #76 capability tokens, #92 dashboard share tokens),
+those reads mask the endpoint with the shared ``REDACTED_VALUE`` for
+everyone but a *human* writer role
+(:func:`~app.core.redact.can_reveal_credentials`): read-only members and
+API keys of either scope (a synthetic admin membership included) still
+see the full row shape — channel, active flag, timestamps, delivery-log
+context — but not the address. Masks are response-only and never written
+back to the ORM row, so public subscribe/unsubscribe and worker broadcast
+delivery keep working with the real endpoint after any member read
+(issue #97).
 """
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.redact import REDACTED_VALUE, can_reveal_credentials
 from app.models import (
     Incident,
+    Membership,
     Organization,
     StatusSubscriber,
     SubscriberNotification,
@@ -128,17 +159,56 @@ async def public_unsubscribe(
 
 
 # --- Auth: subscriber management ----------------------------------------------------
+def _subscriber_read(
+    sub: StatusSubscriber, *, reveal_secrets: bool
+) -> StatusSubscriberRead:
+    """Serialize a subscriber row, masking ``endpoint`` when not revealed.
+
+    Issue #97: ``endpoint`` is a third-party personal email address or a
+    webhook URL that may embed a capability token, and the member-facing
+    list read is open to every org member while delete is ``WriterRole``-
+    gated. Full values go only to a *human* writer role
+    (:func:`~app.core.redact.can_reveal_credentials`) — the tier that
+    manages subscribers; read-only members and API keys of either scope
+    receive the shared mask, mirroring the dashboard share token (#92)
+    and the capability tokens (#76).
+
+    The mask is applied to the response object, never to the ORM row —
+    writing it back would dirty the live instance and could persist the
+    mask over the real endpoint, silently breaking public unsubscribe and
+    worker broadcast delivery (both must keep working after any member
+    read).
+    """
+    read = StatusSubscriberRead.model_validate(sub)
+    if not reveal_secrets:
+        read.endpoint = REDACTED_VALUE
+    return read
+
+
 @router.get("", response_model=list[StatusSubscriberRead])
 async def list_subscribers(
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[StatusSubscriber]:
+) -> list[StatusSubscriberRead]:
+    """The org's subscribers — member-facing read.
+
+    Issue #97: ``endpoint`` is masked for everyone but a human writer
+    role (a write-scoped key's synthetic admin membership is masked too).
+    """
     result = await db.scalars(
         select(StatusSubscriber)
         .where(StatusSubscriber.org_id == org.id)
         .order_by(StatusSubscriber.created_at.desc(), StatusSubscriber.id.desc())
     )
-    return list(result.all())
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
+    return [
+        _subscriber_read(sub, reveal_secrets=reveal_secrets)
+        for sub in result.all()
+    ]
 
 
 @router.delete(
@@ -169,10 +239,23 @@ async def delete_subscriber(
 
 @router.get("/notifications", response_model=list[SubscriberNotificationRead])
 async def list_notifications(
+    request: Request,
     limit: int = Query(50, ge=1, le=200),
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict]:
+    """Broadcast delivery log — member-facing read.
+
+    Issue #97: ``subscriber_endpoint`` carries the same third-party
+    contact data as the list read, so it is masked under the same policy
+    (human writer role only). The rest of the joined context — delivery
+    status, attempts, incident title, ``last_error`` (URL-stripped at
+    write time, #89) — stays readable for members.
+    """
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    )
     rows = (
         await db.execute(
             select(
@@ -201,7 +284,9 @@ async def list_notifications(
             "incident_id": n.incident_id,
             "status": n.status,
             "created_at": n.created_at,
-            "subscriber_endpoint": endpoint,
+            # Issue #97: third-party contact data — masked like the list
+            # read; the delivery-log context around it stays readable.
+            "subscriber_endpoint": endpoint if reveal_secrets else REDACTED_VALUE,
             "channel": channel,
             "incident_title": title,
             "event_type": n.event_type or "incident.opened",
