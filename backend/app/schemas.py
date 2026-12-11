@@ -210,6 +210,21 @@ class RegisterRequest(BaseModel):
         # bcrypt's ValueError surface as a 500 from the handler.
         return _validate_password_bytes(value)
 
+    @field_validator("full_name", mode="after")
+    @classmethod
+    def _strip_full_name(cls, value: str) -> str:
+        # Issue #136: trim the name the way ``email`` is canonicalized above.
+        # A whitespace-only value is truthy but carries no first word, and
+        # storing "   " verbatim defeats the ``full_name or email`` display
+        # fallbacks (incidents, action items, analytics) — they would render a
+        # blank label instead of the address. Stripping here makes the handler
+        # see "" and take its email fallback, and keeps the stored name clean.
+        # Rejected alternative: ``min_length=1`` does *not* fix this (a 3-space
+        # value still satisfies it) and would 422 every client that explicitly
+        # sends "" on a public endpoint, while an omitted field — which is not
+        # validated against its default — keeps passing.
+        return value.strip()
+
 
 class LoginRequest(BaseModel):
     email: EmailStr
