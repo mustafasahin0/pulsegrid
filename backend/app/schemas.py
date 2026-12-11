@@ -1522,7 +1522,9 @@ class SubscribeRequest(BaseModel):
 
 
 class SubscribeResponse(BaseModel):
-    status: str  # "subscribed" | "already_subscribed"
+    # "subscribed" (webhook, issue #98) | "already_subscribed" |
+    # "confirmation_sent" (email double opt-in pending) | "confirmed"
+    status: str
     message: str
 
 
