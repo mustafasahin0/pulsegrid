@@ -716,6 +716,22 @@ class AlertChannelPatchRequest(BaseModel):
             self.active_hours = validate_active_hours(self.active_hours)
         return self
 
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "AlertChannelPatchRequest":
+        """Issue #135: ``alert_channels.is_active`` is NOT NULL.
+
+        An explicit null reached the handler's ``exclude_unset`` setattr
+        loop and failed at commit with an unhandled IntegrityError (a 500
+        with a traceback). ``config`` is NOT NULL too but needs no guard
+        here: the endpoint pops it and runs ``validate_alert_channel_config``,
+        which rejects a non-dict with a 422 before any commit.
+        ``active_hours`` is nullable — an explicit null clears the schedule.
+        """
+        for field_name in ("is_active",):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
 
 class AlertChannelRead(BaseModel):
     model_config = ORM
@@ -1038,6 +1054,46 @@ class MonitorUpdateRequest(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "MonitorUpdateRequest":
+        """Issue #135: the NOT NULL ``monitors`` columns cannot be nulled.
+
+        ``regions`` / ``tags`` / ``failure_threshold`` already had their own
+        guards (``_check_regions`` / ``_check_tags``) and are deliberately not
+        repeated here — this extends the existing structure instead of adding
+        a competing validator. Everything else listed maps to a
+        ``Mapped[...]`` column without ``nullable=True``, so an explicit null
+        reached the handler's setattr loop and failed at commit with an
+        unhandled IntegrityError (500). The nullable columns (``keyword``,
+        ``request_headers_json``, ``request_body``, ``json_path_assertion``,
+        ``degraded_threshold_ms``, ``dns_expected_value``,
+        ``ssl_expiry_warn_days`` and the ``escalation_policy_id`` /
+        ``probe_agent_id`` / ``group_id`` links) are intentional clears and
+        stay unguarded.
+
+        Defined *after* ``_check_tcp_target`` on purpose: that validator
+        rewrites ``dns_record_type`` to ``DNS_DEFAULT_RECORD_TYPE`` when the
+        patch itself sets ``monitor_type`` to http/tcp, and this rewrite must
+        keep winning so the normalization path is unchanged. Where nothing
+        normalizes it — a stored DNS monitor, or a patch that does not carry
+        ``monitor_type`` — an explicit null now 422s instead of hitting the
+        NOT NULL column.
+        """
+        for field_name in (
+            "name",
+            "url",
+            "method",
+            "interval_seconds",
+            "timeout_ms",
+            "expected_status",
+            "monitor_type",
+            "dns_record_type",
+            "is_active",
+        ):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
 
 class MonitorRead(BaseModel):
     model_config = ORM
@@ -1166,6 +1222,22 @@ class IncidentPatchRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=255)
     severity: Severity | None = None
     status: IncidentStatus | None = None
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "IncidentPatchRequest":
+        """Issue #135: all three ``incidents`` columns are NOT NULL.
+
+        ``patch_incident`` applies ``model_dump(exclude_unset=True)`` through
+        a plain setattr loop, so an explicit null reached commit and raised an
+        unhandled IntegrityError (500). The nullable incident columns
+        (``monitor_id``, ``heartbeat_id``, ``fingerprint``,
+        ``suppressed_by_dependency``, the resolved/acknowledged/escalated
+        timestamps) are not patch fields here and are unaffected.
+        """
+        for field_name in ("title", "severity", "status"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
 
 
 class IncidentUpdateRead(BaseModel):
@@ -1320,6 +1392,38 @@ class MaintenanceWindowPatchRequest(BaseModel):
     @classmethod
     def _normalize_days(cls, value: str | None) -> str | None:
         return normalize_days_csv(value)
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "MaintenanceWindowPatchRequest":
+        """Issue #135: the NOT NULL ``maintenance_windows`` columns.
+
+        Two distinct failures are closed here:
+
+        * ``starts_at`` / ``ends_at`` — ``patch_maintenance_window`` merges
+          the patch onto the stored row and immediately calls
+          ``as_utc(merged["starts_at"])`` (``app/core/maintenance.py``), which
+          dereferences ``None.tzinfo`` and raises AttributeError. That crash
+          happens *before* any commit, so it was a 500 on a required bound
+          rather than the NOT NULL IntegrityError the other fields produce.
+        * ``title`` / ``recurrence`` / ``recurrence_interval`` / ``is_public``
+          / ``notify_subscribers`` — NOT NULL columns; an explicit null
+          reached commit and raised an unhandled IntegrityError (500).
+
+        ``monitor_id``, ``recurrence_days`` and ``recurrence_until`` are
+        nullable and stay clearable, as the class docstring documents.
+        """
+        for field_name in (
+            "title",
+            "starts_at",
+            "ends_at",
+            "recurrence",
+            "recurrence_interval",
+            "is_public",
+            "notify_subscribers",
+        ):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
 
 
 class MaintenanceWindowRead(BaseModel):
@@ -1869,6 +1973,28 @@ class SyntheticWorkflowUpdateRequest(BaseModel):
     steps: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=20)
     is_active: bool | None = None
 
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "SyntheticWorkflowUpdateRequest":
+        """Issue #135 — ``steps`` is the silent-data-loss half of this bug.
+
+        ``name`` / ``interval_seconds`` / ``is_active`` map to NOT NULL
+        columns and 500'd with an unhandled IntegrityError at commit, like
+        the other endpoints.
+
+        ``steps`` did **not** 500. ``update_workflow`` stores
+        ``json.dumps(updates["steps"])`` into the NOT NULL ``steps_json``
+        column, so ``{"steps": null}`` wrote the four-character string
+        ``"null"`` and returned **200**; the model's defensive ``steps``
+        property then parsed that as a non-list and fell back to ``[]``, so
+        the workflow silently lost every step and kept reporting success.
+        Rejecting the explicit null here is what preserves ``steps_json`` —
+        a 422 that still wiped the column would not fix the data loss.
+        """
+        for field_name in ("name", "interval_seconds", "steps", "is_active"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
 
 class SyntheticWorkflowRead(BaseModel):
     model_config = ORM
@@ -1914,6 +2040,29 @@ class SloTargetUpdateRequest(BaseModel):
     target_pct: float | None = Field(default=None, ge=90.0, le=99.999)
     window_days: int | None = Field(default=None, ge=1, le=365)
     burn_rate_threshold: float | None = Field(default=None, ge=1.0, le=100.0)
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "SloTargetUpdateRequest":
+        """Issue #135 — every ``slo_targets`` column is NOT NULL, so all five.
+
+        ``monitor_id`` failed differently from its siblings: ``update_slo``
+        resolves the target monitor for the response *before* applying
+        anything, so an explicit null reached ``_get_org_monitor`` with None,
+        found nothing and raised **404 "Monitor not found"** — blaming a
+        missing monitor for a malformed body, on a row whose monitor plainly
+        exists. It is a NOT NULL column, so the correct answer is 422. The
+        other four reached commit and raised an unhandled IntegrityError (500).
+        """
+        for field_name in (
+            "name",
+            "monitor_id",
+            "target_pct",
+            "window_days",
+            "burn_rate_threshold",
+        ):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
 
 
 class SloTargetRead(BaseModel):
@@ -2089,7 +2238,18 @@ class AlertSilenceCreateRequest(BaseModel):
 class AlertSilencePatchRequest(BaseModel):
     """Partial update — omitted fields are untouched; explicit nulls clear
     the optional scope filters (``monitor_id`` / ``match_severity`` /
-    ``reason``). Window bounds and name cannot be nulled."""
+    ``reason``).
+
+    ``name`` and ``is_active`` are NOT NULL columns and cannot be nulled: the
+    validator below rejects them with 422 (issue #135 — before that they
+    reached commit and raised an unhandled IntegrityError, so this docstring
+    was promising an enforcement the code did not have).
+
+    A null window bound is a *third* case and is deliberately not rejected
+    here: ``update_silence`` skips explicit nulls on ``starts_at`` /
+    ``ends_at`` ("a no-op, not a wipe"), so the stored bound survives and the
+    endpoint answers 200. ``test_v6_silences`` pins that convention.
+    """
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
     monitor_id: int | None = None
@@ -2098,6 +2258,20 @@ class AlertSilencePatchRequest(BaseModel):
     starts_at: datetime | None = None
     ends_at: datetime | None = None
     is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "AlertSilencePatchRequest":
+        """Issue #135: ``alert_silences.name`` / ``.is_active`` are NOT NULL.
+
+        Only these two. ``monitor_id`` / ``match_severity`` / ``reason`` are
+        nullable scope filters the docstring documents as clearable, and the
+        window bounds are handled by the endpoint's own no-op convention
+        rather than by a schema rejection — see the class docstring.
+        """
+        for field_name in ("name", "is_active"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
 
 
 class AlertSilenceRead(BaseModel):
@@ -4280,6 +4454,24 @@ class RemediationActionPatchRequest(BaseModel):
     def _check_url_ssrf(self) -> "RemediationActionPatchRequest":
         if self.url is not None:  # Issue #62 (SSRF)
             validate_http_url(self.url)
+        return self
+
+    @model_validator(mode="after")
+    def _no_null_required_fields(self) -> "RemediationActionPatchRequest":
+        """Issue #135: the NOT NULL ``remediation_actions`` columns.
+
+        ``update_action`` applies ``model_dump(exclude_unset=True)`` through a
+        setattr loop, so an explicit null reached commit and raised an
+        unhandled IntegrityError (500).
+
+        ``monitor_id`` (NULL = org-wide), ``headers`` and ``body_template``
+        are nullable and stay clearable, exactly as the field comments above
+        document — over-rejecting them would break org-wide scoping and the
+        documented "send no body" clear.
+        """
+        for field_name in ("name", "url", "method", "cooldown_seconds", "enabled"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
         return self
 
 
