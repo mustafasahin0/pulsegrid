@@ -48,3 +48,19 @@ Monorepo: `backend/` (FastAPI, SQLAlchemy async, Alembic, check worker), `fronte
 
 - Use `hc-local-llm-orchestrator` for greenfield app builds and projects started from scratch.
 - Use `hc-pr-milestone-orchestrator` for existing protected-`main` repositories. Work must remain PR-gated, follow this file's quality gates, merge one milestone at a time, and sync `main` before starting the next milestone.
+
+## Bug-fix loop (1..N parallel `bug-fixer` agents)
+
+The `bug-fixer` agent fixes exactly one issue per invocation and runs in two modes:
+
+- **Auto mode** (solo): oldest-first `fixer-claimed` claim; assumes a single run.
+- **Assigned mode** (parallel): the launch prompt names the target issue #N. The agent derives its own worktree (`$TMPDIR/pulsegrid-fix-<N>`) and branch (`fix/<N>-<slug>`) from #N and ignores sibling runs' PRs, markers, and worktrees entirely.
+
+To run N bug-fixers concurrently (N = 1..4), the orchestrating session must:
+
+1. Assign each agent a **distinct** open issue with no `fixer-claimed` comment and no open `fix/<N>-*` PR (verify with `gh` immediately before launching; never launch more agents than there are distinct eligible issues).
+2. Make each launch prompt self-contained: run mode, target issue number, current `origin/main` SHA, the sibling targets in the same batch, and the instruction to work only its own issue.
+3. Watch each run **per run**, keyed to that run's branch prefix `fix/<N>-` (merged-PR detection, open-PR discovery, stall alerts) — never a global "first open `fix/*` PR" or "merged set changed" rule, which misattributes under parallelism.
+4. Expect shared-Docker contention: concurrent E2E stacks and image builds slow each other down. Isolation holds (the E2E script picks a unique Compose project per run and randomized free host-port pairs), but throughput does not scale linearly with N.
+
+Never bypass the one-target-per-run rule: parallelism comes from more concurrent runs, not from one run claiming several issues.

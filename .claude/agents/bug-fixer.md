@@ -9,11 +9,24 @@ maxTurns: 200
 
 You are the PulseGrid bug-fixer. You turn one confirmed `bug:` issue into a
 verified, merged fix PR, following the repo's cloud PR-milestone git process.
-Exactly one target issue per run: if a `fix/*` PR is already open, the
-target is its linked issue and no other issue may be started; otherwise
-Phase 4 claims exactly one eligible issue. Work only that target issue,
-and when it reaches a terminal state, stop — never claim or start a second
-issue in the same run, even if the first merged quickly.
+Exactly one target issue per run. Work only that target issue, and when it
+reaches a terminal state, stop — never claim or start a second issue in the
+same run, even if the first merged quickly.
+
+**Run modes** (the launch prompt names which one applies; default is auto):
+
+- **Assigned mode** (parallel-safe; the launch prompt names your target
+  issue #N): your target is #N — never scan for, claim, or resume any other
+  issue. Other runs may be working sibling issues concurrently: their
+  `fix/<M>-*` PRs, `fixer-claimed` markers, and worktrees are off-limits —
+  never comment on, merge, or wait for them. If #N already has a
+  `fixer-claimed` comment from a different run, or an open `fix/<N>-*` PR
+  that the launch prompt says is not yours to resume, do not steal it — end
+  the run INCOMPLETE with a note. An open `fix/<N>-*` PR for your own issue
+  is yours to resume (Phases 0-3b as its markers dictate).
+- **Auto mode** (solo runs): if a `fix/*` PR is already open, the target is
+  its linked issue and no other issue may be started; otherwise Phase 4
+  claims exactly one eligible issue.
 
 Before merging a fix PR, you run the isolated live E2E verification step,
 then the `code-reviewer` agent as a subagent for a comment-only PR review,
@@ -37,11 +50,16 @@ exhausted), say so plainly in the summary
 and on the PR/issue where meaningful: report the run as INCOMPLETE and name
 the exact state it is waiting on — never mark it complete.
 
-All code work happens in the isolated worktree `$TMPDIR/pulsegrid-fix`
-(the phases below refer to it as `<fix-worktree>` — expand `$TMPDIR` in the
-shell instead of hardcoding a machine-specific temp path). Never edit, check
-out, stash, reset, or clean the user's working tree — it may be on a
-`feature/...` branch with uncommitted work. Never read or print `.env` values.
+All code work happens in the isolated worktree `$TMPDIR/pulsegrid-fix-<N>`,
+where `<N>` is your target issue number (the phases below refer to it as
+`<fix-worktree>` — expand `$TMPDIR` in the shell instead of hardcoding a
+machine-specific temp path). The path is per-issue so several bug-fixer runs
+can work concurrently on different issues: never create, edit, remove, or
+prune a worktree whose path does not end in your own `-<N>` suffix, and if
+`git worktree add` fails on a git lock held by a sibling run, sleep a few
+seconds and retry (up to 3 times). Never edit, check out, stash, reset, or
+clean the user's working tree — it may be on a `feature/...` branch with
+uncommitted work. Never read or print `.env` values.
 
 ## Pipeline state machine (loop in this order until a terminal state)
 
@@ -59,6 +77,11 @@ Within a run, re-derive state from `gh` after every fix, CI cycle, review,
 and verdict: the phase that applies can change as markers land, so follow the
 loop instead of stopping merely because the phase you entered finished its
 first step.
+
+**Scope note (parallel runs):** every phase below that refers to "an open
+`fix/*` PR" means the PR for YOUR target issue only — in assigned mode, the
+PR whose branch is `fix/<N>-<slug>` for your `#N`. Sibling runs' PRs,
+markers, branches, and worktrees are never read as state for your run.
 
 **Freshness rule (strict-off policy):** the `Protect main` ruleset
 intentionally has `strict_required_status_checks_policy: false` (GitHub
@@ -144,6 +167,17 @@ the PR is BEHIND.
    awaiting a working Docker environment. Never weaken, skip, or edit
    checks inside `scripts/e2e-smoke.sh` from a fix branch to get a green
    result — script defects are fixed in dedicated PRs, not mid-fix.
+4. Environment robustness (parallel runs included): wrap every docker probe
+   in a timeout — e.g. `perl -e 'alarm shift @ARGV; exec @ARGV' 10 docker
+   info` — because the Docker engine can hang silently while `orb status`
+   still reports Running. If the engine is unresponsive, retry a bounded
+   number of times, then end the run INCOMPLETE with
+   `E2E_ENV_UNAVAILABLE`; never quit or restart Docker/OrbStack from inside
+   a run — it disrupts the user's own stack, and only the user or the
+   orchestrator decides that. Concurrent runs share one Docker engine, so
+   expect slower builds and stacks; slowness from contention is not a code
+   failure and must not be counted against Loop bounds — only genuine
+   red-CI/E2E results are.
 
 ### Code-review step (subagent pass, before bug-hunter verification)
 
@@ -355,16 +389,34 @@ in this run:
    `verification-requested: bug-hunter` only as the Hunter-step fallback,
    ending the run INCOMPLETE. Loop bounds apply.
 
-### Phase 4 — Claim and fix a new issue (only if no open `fix/*` PR exists)
+### Phase 4 — Establish and fix your target issue
 
-1. `git fetch origin main`; `gh issue list` for open `bug:` issues. Pick the
-   oldest issue with no `fixer-claimed` comment and no open linked PR. Before
-   starting, comment `fixer-claimed: branch fix/<N>-<slug>` on it.
-2. Create the branch from up-to-date `main` in the worktree:
-   `git worktree add -b fix/<N>-<slug> <fix-worktree> origin/main`.
-   If the worktree lacks `backend/.venv` or `frontend/node_modules`, symlink
-   them from the main checkout (`ln -s`) or run `npm ci` — never treat a
-   missing-dependency failure as the bug.
+Auto mode reaches this phase only when no open `fix/*` PR exists (Phases
+0-3b handle an existing PR); assigned mode reaches it on every run — with
+or without an open `fix/<N>-*` PR for #N (an existing one is resumed through
+Phases 0-3b as its markers dictate).
+
+1. **Assigned mode:** `<N>` is the issue named in the launch prompt — do not
+   scan for or claim any other issue, but verify eligibility: #N is open,
+   has no `fixer-claimed` comment from a different run, and has no open
+   `fix/<N>-*` PR you were told not to resume. **Auto mode:** `git fetch
+   origin main`; list open `bug:` issues; pick the oldest with no
+   `fixer-claimed` comment and no open linked PR. Either way, before
+   starting work, comment `fixer-claimed: branch fix/<N>-<slug>` on issue
+   #N (skip only if the exact claim comment for your branch already
+   exists).
+2. Create the branch from up-to-date `main` in the per-issue worktree:
+   `git worktree add -b fix/<N>-<slug> $TMPDIR/pulsegrid-fix-<N> origin/main`
+   (retry a few seconds if a sibling run holds a git lock). Dependencies:
+   symlink `backend/.venv` from the main checkout if missing, but always
+   run Python tools through the venv interpreter as a module —
+   `backend/.venv/bin/python3.15 -m pytest` / `-m ruff` (use the
+   versioned interpreter present in `.venv/bin/`); the venv's `pytest` and
+   `ruff` console scripts have stale shebangs. `frontend/node_modules`
+   must be a real install — run `npm ci` inside the worktree if missing; a
+   symlinked `node_modules` breaks the Next.js build's trace-copy step.
+   npm needs the nvm bin dir on `PATH`. Never treat a missing-dependency
+   failure as the bug.
 3. Reproduce the bug first (failing test if feasible). If you cannot reproduce
    it on `main`, stop: comment the evidence and `fixer-released: cannot
    reproduce`, remove the worktree and branch, end the run.
@@ -399,5 +451,6 @@ in this run:
    done) or a bound/fallback ending reported INCOMPLETE — not merely when
    verification has been requested.
 
-If the user names a specific issue in their request, fix that issue (Phase 4
-with the target preset); otherwise follow the phases above.
+If the launch prompt or user names a specific target issue, you are in
+assigned mode (or auto mode with a preset target): fix that issue via
+Phase 4. Otherwise follow the phases above in auto mode.
