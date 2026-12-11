@@ -34,6 +34,7 @@ from app.schemas import (
     TokenPair,
     UserOrgRead,
     UserRead,
+    normalize_account_email,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -93,7 +94,13 @@ async def register(
     hashed_password = hash_password(body.password)
 
     for attempt in range(_REGISTER_MAX_ATTEMPTS):
-        existing = await db.scalar(select(User).where(User.email == body.email))
+        # Case-insensitive on purpose (#88): ``body.email`` is canonical
+        # lowercase, but rows written before the fix kept the address as
+        # typed, so an exact match would let this registration mint a second
+        # account for a mailbox that already owns one.
+        existing = await db.scalar(
+            select(User).where(func.lower(User.email) == body.email)
+        )
         if existing is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="Email already registered"
@@ -129,7 +136,7 @@ async def register(
             # slug collision retries with the next suffix; anything else is a
             # genuine integrity failure and propagates.
             raced_user = await db.scalar(
-                select(User).where(User.email == body.email)
+                select(User).where(func.lower(User.email) == body.email)
             )
             if raced_user is not None or _unique_violation_mentions(
                 exc, "users", "email"
@@ -162,8 +169,23 @@ async def register(
 
 @router.post("/login", response_model=TokenPair)
 async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)) -> TokenPair:
-    user = await db.scalar(select(User).where(User.email == body.email))
-    if user is None or not verify_password(body.password, user.hashed_password):
+    # Case-insensitive lookup (#88). ``body.email`` is already canonical
+    # lowercase and every account created since then is stored that way, but
+    # pre-fix rows kept the address as typed — an exact match would lock those
+    # owners out of their own account. More than one row can share a lowered
+    # address only when a pre-fix case-variant duplicate exists, so the
+    # supplied password decides which one signs in; ordering by id keeps that
+    # choice deterministic rather than database-dependent.
+    candidates = (
+        await db.scalars(
+            select(User).where(func.lower(User.email) == body.email).order_by(User.id)
+        )
+    ).all()
+    user = next(
+        (c for c in candidates if verify_password(body.password, c.hashed_password)),
+        None,
+    )
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password"
         )
@@ -272,8 +294,13 @@ async def accept_invite(
                 detail="Provide a password to create an account, "
                 "or sign in and retry to join an existing account",
             )
+        # Canonical form of the invited address (#88): ``orgs.py`` writes
+        # invites lowercase, but normalize again so a row predating that
+        # cannot spawn a mixed-case account, and so the duplicate check also
+        # catches pre-fix accounts stored under a different case.
+        invited_email = normalize_account_email(invite.email)
         existing = await db.scalar(
-            select(User).where(User.email == invite.email)
+            select(User).where(func.lower(User.email) == invited_email)
         )
         if existing is not None:
             raise HTTPException(
@@ -281,7 +308,7 @@ async def accept_invite(
                 detail="Email already registered — sign in, then accept the invite",
             )
         user = User(
-            email=invite.email,
+            email=invited_email,
             hashed_password=hash_password(body.password),
             full_name=body.name or "",
         )

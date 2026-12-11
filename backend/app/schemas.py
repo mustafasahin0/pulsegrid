@@ -131,16 +131,47 @@ def _require_http_url(value: str | None) -> str | None:
 
 
 # --- Auth ---------------------------------------------------------------------
+def normalize_account_email(value: str) -> str:
+    """Canonicalize an account email: trim surrounding space, lowercase.
+
+    ``EmailStr`` canonicalizes only the *domain*, so ``Alice@Example.com``
+    survives intact while local-parts are case-insensitive in practice at
+    every major provider. PulseGrid's identity invariant is therefore one
+    account per mailbox (#88): storing and comparing the address exactly as
+    typed let the same mailbox register twice under two case variants — two
+    accounts, two workspaces, two sets of invite/audit identities — and
+    locked an owner out of the variant they had not registered with. Other
+    email flows in this codebase already lowercase first (org invites,
+    status-page subscribers); account emails now do too.
+
+    Normalizing at the schema boundary means every handler sees one canonical
+    form. The ``strip`` is defensive for values that never passed through
+    ``EmailStr`` — e.g. an email read back off an invite row. Display names
+    are deliberately left alone.
+    """
+    return value.strip().lower()
+
+
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     full_name: str = Field(default="", max_length=120)
     org_name: str | None = Field(default=None, max_length=120)
 
+    @field_validator("email", mode="after")
+    @classmethod
+    def _canonical_email(cls, value: str) -> str:
+        return normalize_account_email(value)
+
 
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+
+    @field_validator("email", mode="after")
+    @classmethod
+    def _canonical_email(cls, value: str) -> str:
+        return normalize_account_email(value)
 
 
 class RefreshRequest(BaseModel):
