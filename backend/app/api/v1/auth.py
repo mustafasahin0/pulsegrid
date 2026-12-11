@@ -1,10 +1,11 @@
 """Authentication endpoints: register, login, refresh, me, accept-invite."""
 import re
 from datetime import UTC, datetime
+from uuid import uuid4
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,7 +24,7 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
-from app.models import Membership, Organization, OrgInvite, User
+from app.models import Membership, Organization, OrgInvite, RefreshToken, User
 from app.schemas import (
     AcceptInviteRequest,
     LoginRequest,
@@ -82,6 +83,50 @@ def _unique_violation_mentions(exc: IntegrityError, table: str, column: str) -> 
     )
 
 
+# --- Refresh-token rotation (issue #116) --------------------------------------
+# Refresh tokens are single-use. Every issuance records a ``refresh_tokens``
+# row keyed by the JWT's ``jti``; exchanging one spends that row and mints its
+# replacement inside the same ``family_id`` chain. Presenting a row that is
+# already spent or revoked is a replay, which revokes the whole chain — so a
+# stolen token *and* every token minted from it stop working, and theft becomes
+# detectable instead of leaving attacker and victim chains both valid.
+
+
+async def _issue_refresh_token(
+    db: AsyncSession, user_id: int, family_id: str
+) -> str:
+    """Mint a refresh token and persist its rotation state.
+
+    The caller owns the transaction: this only flushes, so a request that
+    fails afterwards rolls the row back with everything else instead of
+    leaving a rotation record for a token the client never received.
+    """
+    jti = str(uuid4())
+    token, expires_at = create_refresh_token(user_id, jti)
+    db.add(
+        RefreshToken(
+            user_id=user_id,
+            jti=jti,
+            family_id=family_id,
+            expires_at=expires_at,
+        )
+    )
+    await db.flush()
+    return token
+
+
+async def _revoke_family(db: AsyncSession, family_id: str) -> None:
+    """Revoke every unrevoked token in a rotation chain (issue #116)."""
+    await db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.family_id == family_id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+    )
+
+
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
 async def register(
     body: RegisterRequest, db: AsyncSession = Depends(get_db)
@@ -127,6 +172,11 @@ async def register(
             await db.flush()
             user_id = user.id
             db.add(Membership(user_id=user.id, org_id=org.id, role="owner"))
+            # A registration is its own rotation family (#116). Issuing inside
+            # the same transaction as the account means a raced or failed
+            # registration rolls the row back too, so no token can ever exist
+            # for a user that was not created.
+            refresh_token = await _issue_refresh_token(db, user.id, str(uuid4()))
             await db.commit()
         except IntegrityError as exc:
             await db.rollback()
@@ -163,7 +213,7 @@ async def register(
 
         return TokenPair(
             access_token=create_access_token(user_id),
-            refresh_token=create_refresh_token(user_id),
+            refresh_token=refresh_token,
         )
 
 
@@ -189,14 +239,30 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)) -> Token
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password"
         )
+    # Every login opens a new rotation family (#116), so revoking one stolen
+    # chain never signs out the user's other sessions.
+    refresh_token = await _issue_refresh_token(db, user.id, str(uuid4()))
+    await db.commit()
     return TokenPair(
         access_token=create_access_token(user.id),
-        refresh_token=create_refresh_token(user.id),
+        refresh_token=refresh_token,
     )
 
 
 @router.post("/refresh", response_model=TokenPair)
-async def refresh(body: RefreshRequest) -> TokenPair:
+async def refresh(
+    body: RefreshRequest, db: AsyncSession = Depends(get_db)
+) -> TokenPair:
+    """Exchange a refresh token for a new pair, spending the presented one.
+
+    Refresh tokens are single-use (issue #116). The presented token's rotation
+    row is marked consumed atomically and its replacement is minted in the
+    same family; a row that is already consumed or revoked means the chain was
+    replayed, so the whole family is revoked and neither the stolen token nor
+    anything minted from it works afterwards. The subject is re-read from the
+    database as well, so a deleted account's tokens die with it instead of
+    keeping their 7-day window.
+    """
     try:
         payload = decode_token(body.refresh_token)
     except jwt.PyJWTError:
@@ -207,10 +273,68 @@ async def refresh(body: RefreshRequest) -> TokenPair:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
         )
-    user_id = int(payload["sub"])
+    # ``sub`` is absent from a hand-built token; read it defensively rather
+    # than letting a KeyError surface as a 500 for an anonymous caller.
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
+        ) from None
+
+    # A refresh token with no ``jti`` has no rotation record and so can never
+    # be spent: reject it instead of replaying it. This is what retires tokens
+    # minted before rotation state existed (one re-login per live session).
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
+        )
+
+    user = await db.get(User, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
+        )
+
+    row = await db.scalar(select(RefreshToken).where(RefreshToken.jti == jti))
+    if row is None or row.user_id != user.id:
+        # Never issued here, already purged, or bound to a different subject:
+        # none of these may rotate.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
+        )
+    if row.revoked_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked",
+        )
+
+    now = datetime.now(UTC)
+    # Spend atomically: only the first caller to flip ``consumed_at`` wins.
+    # A loser is either a concurrent replay of the same token or one that
+    # arrived after it was already rotated out, and both take the reuse branch
+    # below instead of minting a second pair from a single token.
+    spent = await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.id == row.id, RefreshToken.consumed_at.is_(None))
+        .values(consumed_at=now)
+    )
+    if spent.rowcount != 1:
+        # Replay detected: kill the whole lineage, including the legitimate
+        # newest token, and make the caller sign in again.
+        await _revoke_family(db, row.family_id)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token was already used; session revoked",
+        )
+
+    refresh_token = await _issue_refresh_token(db, user.id, row.family_id)
+    await db.commit()
     return TokenPair(
-        access_token=create_access_token(user_id),
-        refresh_token=create_refresh_token(user_id),
+        access_token=create_access_token(user.id),
+        refresh_token=refresh_token,
     )
 
 
@@ -342,9 +466,13 @@ async def accept_invite(
         ip_address=client_ip(request),
     )
     invite.accepted_at = datetime.now(UTC)
+    # Joining opens its own rotation family (#116), issued in the same
+    # transaction as the membership and audit row so the token can never
+    # outlive the join that produced it.
+    refresh_token = await _issue_refresh_token(db, user.id, str(uuid4()))
     await db.commit()
 
     return TokenPair(
         access_token=create_access_token(user.id),
-        refresh_token=create_refresh_token(user.id),
+        refresh_token=refresh_token,
     )
