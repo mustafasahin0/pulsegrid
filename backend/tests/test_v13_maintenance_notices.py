@@ -17,6 +17,7 @@ NOTICES_URL = "/api/v1/maintenance-windows/notices"
 MAINTENANCE_URL = "/api/v1/public/status/test-org/maintenance"
 STATUS_PAGE_URL = "/api/v1/status/test-org"
 SUBSCRIBE_URL = "/api/v1/status/test-org/subscribe"
+CONFIRM_URL = "/api/v1/status/test-org/subscribe/confirm"
 
 
 # --- helpers -------------------------------------------------------------------
@@ -60,8 +61,22 @@ async def _create_window(client, now: datetime, **overrides):
 
 
 async def _subscribe(client, email):
-    """Subscribe an email address through the public status-page endpoint."""
-    return await client.post(SUBSCRIBE_URL, json={"email": email})
+    """Subscribe an email address through the public status-page endpoint
+    and confirm it. Issue #98 made brand-new email subscriptions pending
+    until the address owner clicks the emailed confirm link — these tests
+    are about maintenance-notice delivery, not the confirmation flow."""
+    resp = await client.post(SUBSCRIBE_URL, json={"email": email})
+    assert resp.status_code == 201, resp.text
+    async with AsyncSessionLocal() as db:
+        sub = await db.scalar(
+            select(StatusSubscriber).where(
+                StatusSubscriber.endpoint == email.lower()
+            )
+        )
+    assert sub is not None
+    confirm = await client.get(CONFIRM_URL, params={"token": sub.confirm_token})
+    assert confirm.status_code == 200, confirm.text
+    return resp
 
 
 async def _add_webhook_subscriber(endpoint):

@@ -967,7 +967,13 @@ export interface StatusCalendarResponse {
 }
 
 export interface SubscribeResponse {
-  status: "subscribed" | "already_subscribed";
+  // Issue #98: email subscriptions are double opt-in — "confirmation_sent"
+  // means the address must confirm via the emailed link before it is active.
+  status:
+    | "subscribed"
+    | "already_subscribed"
+    | "confirmation_sent"
+    | "confirmed";
   message: string;
 }
 

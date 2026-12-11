@@ -29,8 +29,11 @@ AUTH_PATH_PREFIX = "/api/v1/auth"
 
 #: V3.3: public status-page subscription endpoints are rate limited per IP.
 #: The status page itself and the badge SVG stay unlimited (they are polled).
+#: Issue #98 adds the double-opt-in confirm link to the same counter.
 STATUS_PATH_PREFIX = "/api/v1/status"
-STATUS_RATE_LIMITED_ACTIONS = frozenset({"subscribe", "unsubscribe"})
+STATUS_RATE_LIMITED_ACTIONS = frozenset(
+    {"subscribe", "unsubscribe", "confirm"}
+)
 
 #: V6.3: the channel-aware public endpoints share that same per-IP counter.
 #: Unsubscribe carries the token as the final segment, so its action is a
@@ -212,7 +215,8 @@ def _rate_limit_key(scope: dict) -> str | None:
         return None
     if path.startswith(STATUS_PATH_PREFIX):
         # scope["path"] excludes the query string; only the final segment
-        # matters (subscribe / unsubscribe), so badge.svg & the page stay open.
+        # matters (subscribe / unsubscribe / confirm), so badge.svg & the
+        # page stay open.
         action = path.rstrip("/").rsplit("/", 1)[-1]
         if action in STATUS_RATE_LIMITED_ACTIONS:
             return f"status:{_client_ip(scope)}"

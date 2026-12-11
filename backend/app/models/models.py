@@ -1089,11 +1089,17 @@ class StatusSubscriber(Base):
 
     Anyone can subscribe without an account; ``unsubscribe_token`` is the
     one-way secret carried in the unsubscribe link of incident emails.
-    Unsubscribing deactivates the row (``is_active = False``) rather than
-    deleting it, so re-subscribing keeps the same token. V6.3 adds
-    ``channel`` ('email' | 'webhook') and renames ``email`` to ``endpoint``
-    so webhook subscribers share the same table; legacy email rows keep
-    their address untouched.
+    Issue #98 (double opt-in for email): a brand-new or re-subscribed email
+    row starts ``is_active = False`` carrying a single-use ``confirm_token``
+    and is activated only by the confirmation link emailed to the address —
+    subscribing can never silently reactivate an address the owner
+    unsubscribed. Unsubscribing deactivates the row (``is_active = False``)
+    rather than deleting it and clears any pending ``confirm_token``, so a
+    stale confirm link can never undo an opt-out. V6.3 adds ``channel``
+    ('email' | 'webhook') and renames ``email`` to ``endpoint`` so webhook
+    subscribers share the same table; legacy email rows keep their address
+    untouched. Webhook rows are unaffected by #98 and stay active on
+    subscribe (``confirm_token`` is NULL for them and for confirmed rows).
     """
 
     __tablename__ = "status_subscribers"
@@ -1108,6 +1114,12 @@ class StatusSubscriber(Base):
     endpoint: Mapped[str] = mapped_column(String(500), index=True)
     unsubscribe_token: Mapped[str] = mapped_column(
         String(64), unique=True, index=True
+    )
+    #: Issue #98: single-use double-opt-in token. Pending email rows carry it
+    #: until the owner activates via the confirm link; consumed (NULL) on
+    #: confirmation and on unsubscribe. Webhook rows never carry one.
+    confirm_token: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"

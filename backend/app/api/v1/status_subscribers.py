@@ -4,6 +4,14 @@ Public side (no auth, rate-limited in RateLimitMiddleware):
 - POST /public/status/{slug}/subscribe — subscribe by email or webhook URL
 - POST /public/status/{slug}/unsubscribe/{token} — deactivate via token
 
+Issue #98 (double opt-in for email): an email-channel subscribe creates or
+re-subscribes a PENDING row (``is_active = False``) and emails a
+confirmation link — the legacy router's
+``GET /status/{slug}/subscribe/confirm?token=...`` is the only activation
+path, and unsubscribe consumes any pending confirm token so a stale link
+can never undo an opt-out. Webhook subscriptions are unaffected and stay
+immediately active.
+
 Auth side (dashboard):
 - GET    /status-subscribers           — list the org's subscribers
 - DELETE /status-subscribers/{id}      — remove a subscriber (and its log)
@@ -62,6 +70,7 @@ from app.schemas import (
     SubscriberNotificationRead,
     UnsubscribeResponse,
 )
+from app.worker import send_email_alert
 
 router = APIRouter(prefix="/status-subscribers", tags=["status-subscribers"])
 public_router = APIRouter(prefix="/public/status", tags=["status-subscribers"])
@@ -84,6 +93,39 @@ async def _get_org_subscriber(
 
 
 # --- Public subscribe / unsubscribe -------------------------------------------------
+async def send_subscription_confirmation(
+    org: Organization, sub: StatusSubscriber
+) -> bool:
+    """Email the double-opt-in confirmation link for a pending email row (#98).
+
+    Best-effort like every other outbound email in the repo:
+    :func:`~app.worker.send_email_alert` logs SMTP failures and returns
+    False instead of raising, and the row stays pending — a later subscribe
+    re-issues the token. The link targets the legacy router's GET confirm
+    route so it is clickable from any mail client regardless of which
+    subscribe endpoint created the row; the body uses a relative link like
+    the repo's other status emails. Shared with the legacy
+    :mod:`~app.api.v1.status` subscribe endpoint (imported there — this
+    module owns the subscriber domain).
+    """
+    confirm_url = (
+        f"/api/v1/status/{org.slug}/subscribe/confirm?token={sub.confirm_token}"
+    )
+    body = (
+        f"{sub.endpoint} was submitted to subscribe to {org.name}'s "
+        f"status updates.\n\n"
+        f"Confirm your subscription: {confirm_url}\n\n"
+        "You will not receive any emails until you confirm. If you did not "
+        "submit this address, you can ignore this message — nothing else "
+        "is needed."
+    )
+    return await send_email_alert(
+        [sub.endpoint],
+        f"Confirm your status subscription for {org.name}",
+        body,
+    )
+
+
 @public_router.post(
     "/{org_slug}/subscribe",
     response_model=SubscribeResponse,
@@ -111,7 +153,24 @@ async def public_subscribe(
                 status="already_subscribed",
                 message="This subscriber is already on the list for status updates.",
             )
-        # Reactivate a previous subscription (keeps the original token).
+        if existing.channel == "email":
+            # Issue #98: an email opt-out is never silently undone. Whether
+            # the row is a plain unsubscribe or an earlier pending
+            # subscription, re-subscribing only rotates the confirmation
+            # token (killing any stale link) — the address stays inactive
+            # until its owner proves ownership via the emailed link.
+            existing.confirm_token = secrets.token_urlsafe(32)
+            await db.commit()
+            await send_subscription_confirmation(org, existing)
+            return SubscribeResponse(
+                status="confirmation_sent",
+                message=(
+                    "Confirmation sent — follow the link we just emailed "
+                    "to activate status updates."
+                ),
+            )
+        # Webhook rows keep the historical reactivation behaviour: #98
+        # scopes the confirmation requirement to the email opt-out.
         existing.is_active = True
         await db.commit()
         return SubscribeResponse(
@@ -119,15 +178,29 @@ async def public_subscribe(
             message="Subscribed — you'll get status updates when incidents are posted.",
         )
 
-    db.add(
-        StatusSubscriber(
-            org_id=org.id,
-            channel=body.channel,
-            endpoint=body.endpoint,
-            unsubscribe_token=secrets.token_urlsafe(32),
-        )
+    # Issue #98: email subscriptions start pending (double opt-in); webhook
+    # subscribers activate immediately as before (their URL is the
+    # subscriber's own endpoint for the org's public status data).
+    is_email = body.channel == "email"
+    sub = StatusSubscriber(
+        org_id=org.id,
+        channel=body.channel,
+        endpoint=body.endpoint,
+        unsubscribe_token=secrets.token_urlsafe(32),
+        confirm_token=secrets.token_urlsafe(32) if is_email else None,
+        is_active=not is_email,
     )
+    db.add(sub)
     await db.commit()
+    if is_email:
+        await send_subscription_confirmation(org, sub)
+        return SubscribeResponse(
+            status="confirmation_sent",
+            message=(
+                "Confirmation sent — follow the link we just emailed "
+                "to activate status updates."
+            ),
+        )
     return SubscribeResponse(
         status="subscribed",
         message="Subscribed — you'll get status updates when incidents are posted.",
@@ -149,9 +222,11 @@ async def public_unsubscribe(
     )
     if sub is None:
         raise HTTPException(status_code=404, detail="Invalid unsubscribe token")
-    if sub.is_active:
-        sub.is_active = False
-        await db.commit()
+    # Issue #98: opt-out also consumes any pending confirmation, so a stale
+    # confirm link can never reactivate the address later.
+    sub.is_active = False
+    sub.confirm_token = None
+    await db.commit()
     return UnsubscribeResponse(
         status="unsubscribed",
         message="You have been unsubscribed from status updates.",
