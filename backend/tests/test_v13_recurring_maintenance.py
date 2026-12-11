@@ -4,6 +4,7 @@ series semantics, validation) and the worker materializer's idempotency +
 suppression behavior."""
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
@@ -16,7 +17,7 @@ from app.core.maintenance import (
     normalize_weekdays,
 )
 from app.main import app
-from app.models import MaintenanceWindow, Monitor
+from app.models import MaintenanceNotice, MaintenanceWindow, Monitor
 
 # --- helpers -------------------------------------------------------------------
 
@@ -751,3 +752,145 @@ async def test_patch_notify_subscribers_on_then_off_propagates_both_directions(a
             )
         ).all()
         assert all(row.notify_subscribers is False for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_patch_notify_subscribers_propagates_and_replans_notices(
+    auth_client: AsyncClient,
+):
+    """Regression test for #131: PATCHing notify_subscribers propagates to
+    future occurrences and replans notices, preserving delivery history.
+
+    This test verifies:
+    1. Future occurrences get the new notify_subscribers flag.
+    2. Pending notices are deleted when notify_subscribers turns off.
+    3. Sent/failed/skipped notices are preserved (delivery history intact).
+    4. Pending notices are recreated when notify_subscribers turns back on.
+    """
+    now = datetime.now(UTC)
+
+    # Create a daily recurring window with notify_subscribers=True.
+    created = await _create_window(
+        auth_client,
+        now,
+        recurrence="daily",
+        recurrence_interval=1,
+        notify_subscribers=True,
+    )
+
+    # Materialize occurrences (future ones only).
+    async with AsyncSessionLocal() as db:
+        await worker.materialize_maintenance_occurrences(db, now=now)
+
+    # Plan notices for the template and future occurrences.
+    async with AsyncSessionLocal() as db:
+        await worker.plan_maintenance_notices(db, now=now)
+
+    # Verify pending notices exist for the template.
+    async with AsyncSessionLocal() as db:
+        template_notices = (
+            await db.scalars(
+                select(MaintenanceNotice).where(
+                    MaintenanceNotice.window_id == created["id"],
+                    MaintenanceNotice.status == "pending",
+                )
+            )
+        ).all()
+        # Window starts ~1h from now, so at least reminder_24h is planned.
+        assert len(template_notices) >= 1
+
+    # Mark one notice as sent to simulate delivery history.
+    async with AsyncSessionLocal() as db:
+        sent_notice = (
+            await db.scalars(
+                select(MaintenanceNotice).where(
+                    MaintenanceNotice.window_id == created["id"],
+                    MaintenanceNotice.status == "pending",
+                )
+            )
+        ).first()
+        assert sent_notice is not None, "Expected at least one pending notice"
+        sent_notice.status = "sent"
+        sent_notice.sent_at = now
+        await db.commit()
+        sent_notice_id = sent_notice.id
+        sent_notice_kind = sent_notice.kind
+
+    # Turn notify_subscribers OFF.
+    resp = await auth_client.patch(
+        f"/api/v1/maintenance-windows/{created['id']}",
+        json={"notify_subscribers": False},
+    )
+    assert resp.status_code == 200, resp.text
+
+    # Verify future occurrences were updated to False.
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.scalars(
+                select(MaintenanceWindow).where(
+                    MaintenanceWindow.parent_id == created["id"],
+                    MaintenanceWindow.starts_at > now,
+                )
+            )
+        ).all()
+        assert all(row.notify_subscribers is False for row in rows)
+
+    # Verify pending notices for the template were deleted.
+    async with AsyncSessionLocal() as db:
+        remaining_pending = (
+            await db.scalars(
+                select(MaintenanceNotice).where(
+                    MaintenanceNotice.window_id == created["id"],
+                    MaintenanceNotice.status == "pending",
+                )
+            )
+        ).all()
+        # No pending notices should remain for the template.
+        assert len(remaining_pending) == 0
+
+    # Verify the sent notice was preserved (delivery history intact).
+    async with AsyncSessionLocal() as db:
+        sent_row = (
+            await db.scalars(
+                select(MaintenanceNotice).where(
+                    MaintenanceNotice.id == sent_notice_id,
+                    MaintenanceNotice.kind == sent_notice_kind,
+                    MaintenanceNotice.status == "sent",
+                )
+            )
+        ).first()
+        assert sent_row is not None
+        assert sent_row.sent_at is not None
+
+    # Turn notify_subscribers back ON and verify notices are replanned.
+    resp = await auth_client.patch(
+        f"/api/v1/maintenance-windows/{created['id']}",
+        json={"notify_subscribers": True},
+    )
+    assert resp.status_code == 200, resp.text
+
+    # Verify pending notices are recreated for the template.
+    async with AsyncSessionLocal() as db:
+        new_pending = (
+            await db.scalars(
+                select(MaintenanceNotice).where(
+                    MaintenanceNotice.window_id == created["id"],
+                    MaintenanceNotice.status == "pending",
+                )
+            )
+        ).all()
+        # At least one pending notice should be recreated.
+        assert len(new_pending) >= 1
+
+    # Verify the sent notice is still preserved.
+    async with AsyncSessionLocal() as db:
+        sent_row = (
+            await db.scalars(
+                select(MaintenanceNotice).where(
+                    MaintenanceNotice.id == sent_notice_id,
+                    MaintenanceNotice.kind == sent_notice_kind,
+                    MaintenanceNotice.status == "sent",
+                )
+            )
+        ).first()
+        assert sent_row is not None

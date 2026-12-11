@@ -461,6 +461,10 @@ async def patch_maintenance_window(
             .execution_options(synchronize_session=False)
         )
 
+    # Capture the pre-mutation value of notify_subscribers so we can detect
+    # an actual transition later (not just key presence in changes).
+    old_notify_subscribers = window.notify_subscribers
+
     for name, value in changes.items():
         setattr(window, name, value)
     await record_audit(
@@ -499,12 +503,15 @@ async def patch_maintenance_window(
                 )
                 .execution_options(synchronize_session=False)
             )
-            # If notify_subscribers changed, replan notices for template and
-            # future occurrences: delete pending notices so the planner can
-            # recreate them from the new flag state.
-            if "notify_subscribers" in changes:
+            # If notify_subscribers actually changed (not just re-sent), replan
+            # notices for template and future occurrences: delete pending notices
+            # so the planner can recreate them from the new flag state. The status
+            # filter preserves sent/failed/skipped delivery history.
+            if old_notify_subscribers != window.notify_subscribers:
                 await db.execute(
-                    delete(MaintenanceNotice).where(
+                    delete(MaintenanceNotice)
+                    .where(
+                        MaintenanceNotice.status == "pending",
                         or_(
                             MaintenanceNotice.window_id == window.id,
                             MaintenanceNotice.window_id.in_(
@@ -513,7 +520,7 @@ async def patch_maintenance_window(
                                     MaintenanceWindow.starts_at > datetime.now(UTC),
                                 )
                             ),
-                        )
+                        ),
                     )
                     .execution_options(synchronize_session=False)
                 )
