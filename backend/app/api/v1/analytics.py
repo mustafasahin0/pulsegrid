@@ -522,16 +522,16 @@ def _channel_label(channel: AlertChannel) -> str:
     if not isinstance(config, dict):
         config = {}
     if channel.type == "slack":
-        url = config.get("webhook_url")
-        return url if isinstance(url, str) and url else "Slack"
+        # Webhook URLs are capability secrets (possession authorises
+        # posting to the channel); use a generic label like Discord/Teams.
+        return "Slack"
     if channel.type == "telegram":
         # Never label with the bot token — the chat id is the
         # human-meaningful, non-secret identifier (V15.2).
         chat_id = config.get("chat_id")
         return f"Telegram chat {chat_id}" if chat_id else "Telegram"
     if channel.type in ("discord", "teams"):
-        # Webhook URLs are secrets; unlike the legacy Slack label
-        # above, new-type labels stay generic.
+        # Webhook URLs are secrets; labels stay generic.
         return "Discord" if channel.type == "discord" else "Microsoft Teams"
     emails = config.get("emails")
     if isinstance(emails, list) and emails:
@@ -635,7 +635,8 @@ async def _build_delivery_health(
         )
     ).all()
     for sub in subscribers:
-        bucket("subscriber_webhook", sub.id, sub.endpoint)
+        # Endpoint URLs may embed capability tokens; use a generic label.
+        bucket("subscriber_webhook", sub.id, "Subscriber Webhook")
 
     # (a) Webhook deliveries: logical by group_id within the window.
     webhook_rows = (
@@ -734,7 +735,7 @@ async def _build_delivery_health(
             .order_by(SubscriberNotification.created_at, SubscriberNotification.id)
         )
     ).all()
-    subscriber_labels = {s.id: s.endpoint for s in subscribers}
+    subscriber_labels = {s.id: "Subscriber Webhook" for s in subscribers}
     for row in subscriber_rows:
         b = bucket(
             "subscriber_webhook",
