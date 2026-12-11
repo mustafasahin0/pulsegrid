@@ -40,6 +40,7 @@ from app.core.delivery import compute_backoff_seconds, is_retryable
 from app.core.events import publish_org_event
 from app.core.maintenance import RECURRING_RECURRENCES, expand_occurrences
 from app.core.recurrence import record_incident_recurrence
+from app.core.redact import strip_urls
 from app.core.remediation import run_remediation_from_events
 from app.core.ssrf import SSRFBlocked, pin_http_url, validated_tcp_ip
 from app.models import (
@@ -1681,25 +1682,34 @@ async def deliver_webhook(
         if 200 <= resp.status_code < 300:
             delivery.success = True
             delivery.status = "delivered"
-            logger.info(
-                "webhook %s -> %s (%s)", hook.url, event, resp.status_code
-            )
+            # Issue #89: the endpoint URL can carry a capability token
+            # (and Slack/Discord/Teams webhook URLs are credentials in
+            # their own right), so identify the row by id only — the rule
+            # ``_post_json_alert`` already follows for alert channels.
+            logger.info("webhook %s -> %s (%s)", hook.id, event, resp.status_code)
         else:
             delivery.error_message = f"HTTP {resp.status_code}"
             logger.warning(
-                "webhook %s rejected %s (%s)", hook.url, event, resp.status_code
+                "webhook %s rejected %s (%s)", hook.id, event, resp.status_code
             )
     except SSRFBlocked as exc:
         ssrf_blocked = True
         delivery.success = False
-        delivery.error_message = f"SSRFBlocked: {exc}"
+        # The guard's own message quotes the destination
+        # ("SSRF guard: invalid URL <url!r>"), and this column is returned
+        # to every org member by the delivery read endpoint.
+        delivery.error_message = f"SSRFBlocked: {strip_urls(str(exc))}"
         logger.warning(
             "webhook delivery to endpoint %s blocked by SSRF guard", hook.id
         )
     except httpx.HTTPError as exc:
         delivery.success = False
-        delivery.error_message = f"{type(exc).__name__}: {exc}"
-        logger.warning("webhook %s failed (%s): %s", hook.url, event, exc)
+        # An httpx error string can embed the request URL, so the stored
+        # summary is URL-stripped (type name + reason stay diagnosable).
+        delivery.error_message = f"{type(exc).__name__}: {strip_urls(str(exc))}"
+        logger.warning(
+            "webhook %s failed (%s): %s", hook.id, event, type(exc).__name__
+        )
     delivery.duration_ms = int((time.monotonic() - started_at) * 1000)
     if delivery.status != "delivered":
         # Recompute the terminal/scheduled state from the outcome. The
@@ -1903,7 +1913,12 @@ async def send_slack_alert(
         logger.warning("slack alert blocked by SSRF guard")
         return None
     except httpx.HTTPError as exc:
-        logger.warning("slack alert failed (%s): %s", webhook_url, exc)
+        # Issue #89: the incoming-webhook URL *is* the credential —
+        # possession alone authorises posting to the channel — and an
+        # httpx error string can embed it. Log the exception type only,
+        # exactly as ``_post_json_alert`` already does for the
+        # Telegram/Discord/Teams channels.
+        logger.warning("slack alert failed (%s)", type(exc).__name__)
         return None
 
 
@@ -2644,17 +2659,27 @@ async def deliver_subscriber_webhooks(
                     error_message = f"HTTP {resp.status_code}"
             except SSRFBlocked as exc:
                 ssrf_blocked = True
-                error_message = f"SSRFBlocked: {exc}"[:500]
+                # Issue #89: the guard quotes the destination it refused
+                # ("invalid URL <url!r>") and ``last_error`` is returned
+                # to every org member by the notification read endpoint,
+                # so the URL is stripped before it is stored (and, below,
+                # before it is logged).
+                error_message = f"SSRFBlocked: {strip_urls(str(exc))}"[:500]
             except httpx.HTTPError as exc:
-                error_message = f"{type(exc).__name__}: {exc}"[:500]
+                error_message = (
+                    f"{type(exc).__name__}: {strip_urls(str(exc))}"[:500]
+                )
             if response_status is not None and 200 <= response_status < 300:
                 row.status = "sent"
                 row.delivered_at = now_utc
                 row.last_error = None
                 row.next_attempt_at = None
+                # Issue #89: identify the notification row, never the
+                # endpoint — subscriber endpoints carry the capability
+                # token the subscriber was mailed.
                 logger.info(
                     "subscriber webhook %s -> %s (%s)",
-                    subscriber.endpoint,
+                    row.id,
                     event_type,
                     response_status,
                 )
@@ -2665,7 +2690,7 @@ async def deliver_subscriber_webhooks(
                 row.next_attempt_at = None
                 logger.warning(
                     "subscriber webhook %s blocked by SSRF guard (%s)",
-                    subscriber.endpoint,
+                    row.id,
                     error_message,
                 )
             elif is_retryable(response_status) and (
@@ -2678,7 +2703,7 @@ async def deliver_subscriber_webhooks(
                 )
                 logger.warning(
                     "subscriber webhook %s retry scheduled (%s): %s",
-                    subscriber.endpoint,
+                    row.id,
                     event_type,
                     error_message,
                 )
@@ -2690,18 +2715,23 @@ async def deliver_subscriber_webhooks(
                 row.next_attempt_at = None
                 logger.warning(
                     "subscriber webhook %s failed (%s): %s",
-                    subscriber.endpoint,
+                    row.id,
                     event_type,
                     error_message,
                 )
             processed += 1
         except Exception as exc:  # noqa: BLE001 — never fail the sweep
+            # Issue #89: this catch-all also sees the non-``HTTPError``
+            # httpx exceptions (``InvalidURL`` is not an ``HTTPError``),
+            # whose text can name the destination — so both the log line
+            # and the member-facing ``last_error`` column are stripped.
+            safe_error = strip_urls(str(exc))
             logger.warning(
-                "subscriber webhook delivery %s failed: %s", row.id, exc
+                "subscriber webhook delivery %s failed: %s", row.id, safe_error
             )
             try:
                 row.status = "failed"
-                row.last_error = str(exc)[:500]
+                row.last_error = safe_error[:500]
                 row.next_attempt_at = None
                 processed += 1
             except Exception:  # noqa: BLE001

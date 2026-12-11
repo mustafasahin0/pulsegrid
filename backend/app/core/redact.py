@@ -24,8 +24,17 @@ names are arbitrary and chosen by the user (``X-Auth-Token``,
 would be bypassed by the first non-standard name. Masking values while
 keeping the keys preserves the response shape, so a member can still
 see which headers a monitor sends without learning any of them.
+
+The same member-facing reads return worker-written *error summaries*
+(``error_message`` / ``error`` / ``last_error`` on delivery, remediation
+and subscriber-notification rows), and those can quote the destination
+they failed against — which for alert channels and webhook subscribers is
+itself a credential. :func:`strip_urls` covers that second surface
+(issue #89): it removes URLs from a free-text summary before it is
+persisted, keeping the exception type and reason diagnosable.
 """
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -36,6 +45,12 @@ WRITER_ROLES = ("owner", "admin")
 
 #: Stand-in for a redacted credential value.
 REDACTED_VALUE = "********"
+
+#: Stand-in for a destination URL removed from free text. Distinct from
+#: :data:`REDACTED_VALUE` because it replaces a variable-length *run*
+#: inside a sentence (an error message), and a greppable marker lets an
+#: operator tell "a URL was here" from "a credential value was here".
+REDACTED_URL = "[redacted-url]"
 
 
 def is_writer_role(role: str | None) -> bool:
@@ -99,3 +114,47 @@ def redact_headers_json(raw: str | None) -> str | None:
     if not isinstance(parsed, dict):
         return REDACTED_VALUE
     return json.dumps({str(key): REDACTED_VALUE for key in parsed})
+
+
+#: A ``scheme://…`` run: the scheme per RFC 3986 (alpha, then
+#: alphanumerics/+/-/.), then the remainder of the URL up to whitespace
+#: or a quote. Stopping at a quote keeps the delimiter error messages
+#: usually wrap the URL in (``invalid URL 'https://…'``) intact rather
+#: than swallowing it; a valid URL cannot contain a space or a quote, so
+#: nothing of the destination survives the match.
+_URL_IN_TEXT = re.compile(r"[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s'\"]*")
+
+
+def strip_urls(text: str | None) -> str | None:
+    """Remove every destination URL from *text* (issue #89).
+
+    Worker delivery paths persist exception summaries into columns the
+    member-facing read endpoints return — ``WebhookDelivery.error_message``,
+    ``RemediationRun.error`` and ``SubscriberNotification.last_error`` —
+    so a URL in one of them is exposed to every org member, not just to
+    operator logs. Two sources put a secret-bearing destination in those
+    strings:
+
+    * httpx error strings can embed the request URL;
+    * the SSRF guard quotes it — :func:`app.core.ssrf._parse_url` raises
+      ``SSRF guard: invalid URL <url!r>`` — and the paths store
+      ``f"SSRFBlocked: {exc}"`` verbatim.
+
+    The destinations here are credentials, not just addresses: Slack/
+    Discord/Teams incoming-webhook URLs authorise posting to a channel by
+    possession alone, a Telegram URL embeds the bot token, and webhook
+    and status-subscriber endpoints routinely carry capability tokens in
+    the path or query string.
+
+    Stripping keeps what makes a summary diagnosable — the exception type,
+    the errno/reason, the HTTP status — and removes the destination. Where
+    a caller can log the exception *type* instead it should still prefer
+    that (see ``worker._post_json_alert``); this function is the layer
+    that makes a **stored** value safe.
+
+    ``None`` and the empty string pass through untouched, matching
+    :func:`redact_headers_json`'s "no value yet" convention.
+    """
+    if not text:
+        return text
+    return _URL_IN_TEXT.sub(REDACTED_URL, text)

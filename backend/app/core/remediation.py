@@ -32,6 +32,7 @@ import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.redact import strip_urls
 from app.core.ssrf import SSRFBlocked, pin_http_url
 from app.models import Incident, Monitor, RemediationAction, RemediationRun
 
@@ -134,27 +135,35 @@ async def execute_remediation_action(
         run.duration_ms = int((time.monotonic() - started) * 1000)
         run.status = RUN_FAILED
         run.response_code = None
-        run.error = f"SSRFBlocked: {exc}"
+        # Issue #89: the guard's message quotes the destination
+        # ("invalid URL <url!r>") and ``error`` is returned to every org
+        # member, so the URL is stripped before it is stored.
+        run.error = f"SSRFBlocked: {strip_urls(str(exc))}"
     except httpx.HTTPError as exc:
         run.duration_ms = int((time.monotonic() - started) * 1000)
         run.status = RUN_FAILED
         run.response_code = None
-        run.error = f"{type(exc).__name__}: {exc}"
+        # An httpx error string can embed the request URL; the type name
+        # and the reason stay, the destination does not.
+        run.error = f"{type(exc).__name__}: {strip_urls(str(exc))}"
     db.add(run)
     await db.commit()
     if run.status == RUN_SUCCESS:
+        # Issue #89: name the action by its id, never its URL — an
+        # action URL carries whatever credential the target system needs.
         logger.info(
-            "remediation action %r -> %s (%s in %sms)",
+            "remediation action %r (id %s) -> %s in %sms",
             action.name,
-            action.url,
+            action.id,
             resp.status_code,
             run.duration_ms,
         )
     else:
+        # ``run.error`` is URL-stripped above, so it is safe to log.
         logger.warning(
-            "remediation action %r -> %s failed: %s",
+            "remediation action %r (id %s) failed: %s",
             action.name,
-            action.url,
+            action.id,
             run.error,
         )
     return run
