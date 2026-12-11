@@ -115,7 +115,10 @@ _URL_FORBIDDEN_CHARS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 
 
 def _require_http_url(value: str | None) -> str | None:
-    """Validate an absolute http(s) URL destined for dashboard hrefs.
+    """Validate an absolute http(s) URL destined for a browser-loaded target.
+
+    Callers are dashboard ``<a href>`` values (``repo_url`` / ``status_url``,
+    #81) and the public status page's ``<img src>`` (``logo_url``, #132).
 
     ``None`` (the clearable case) passes through untouched. Anything else
     must start with ``http://`` or ``https://`` (case-insensitive), contain
@@ -274,6 +277,27 @@ class OrgUpdateRequest(BaseModel):
     )
     logo_url: str | None = Field(default=None, max_length=2048)
     announcement_banner: str | None = Field(default=None, max_length=280)
+
+    @field_validator("logo_url")
+    @classmethod
+    def _logo_url_must_be_http(cls, value: str | None) -> str | None:
+        # Rendered verbatim as <img src> on the *public, unauthenticated*
+        # status page for every visitor (#132), so only absolute http(s) URLs
+        # may be stored: a scheme-relative or data:/file:/javascript: value
+        # turns the trusted status page into a beacon that sends each visitor's
+        # IP/User-Agent/referrer to a host the org writer chose.
+        #
+        # Validation stays on the request schema. OrgRead / StatusPageResponse
+        # must keep serving whatever is already stored: a read-side validator
+        # would turn any legacy bad value into a 500 on a page that needs no
+        # auth, which is worse than the current behavior.
+        #
+        # Empty / whitespace-only is the documented "clear this branding field"
+        # sentinel (orgs.py maps it to NULL), so it passes through as None
+        # rather than being rejected — that contract predates this fix.
+        if value is not None and not value.strip():
+            return None
+        return _require_http_url(value)
 
 
 # --- Team: invites & members ------------------------------------------------------
