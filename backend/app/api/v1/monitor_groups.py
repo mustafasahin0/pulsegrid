@@ -9,6 +9,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -95,7 +96,28 @@ async def create_group(
         color=body.color,
     )
     db.add(group)
-    await db.flush()  # assign the PK so the audit row can reference it
+    # The probe above is check-then-act: a concurrent create can commit the
+    # same (org_id, slug) between our SELECT and this flush. The unique
+    # constraint (migration 0059) is the real gate — translate the violation
+    # into the same 409 the probe raises. Capture ``org_id`` before the try:
+    # ``rollback()`` expires ORM instances and reloading them would need a
+    # greenlet sync that this async session cannot do.
+    org_id = org.id
+    try:
+        await db.flush()  # assign the PK so the audit row can reference it
+    except IntegrityError:
+        await db.rollback()
+        winner = await db.scalar(
+            select(MonitorGroup.id).where(
+                MonitorGroup.org_id == org_id, MonitorGroup.slug == slug
+            )
+        )
+        if winner is None:
+            # Not this race — a genuine integrity failure stays visible.
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Slug already in use"
+        ) from None
     await record_audit(
         db,
         org.id,
@@ -150,7 +172,32 @@ async def update_group(
         metadata={"name": group.name, "changed": sorted(updates)},
         ip_address=ip_addr,
     )
-    await db.commit()
+    # Same race as create: renaming onto a slug that was concurrently taken
+    # surfaces here as the unique-constraint violation (migration 0059).
+    # ``org_id`` is captured before the try and the re-probe excludes the
+    # path-param ``group_id`` — ``rollback()`` expires ORM instances, so
+    # ``group`` must not be touched afterwards.
+    org_id = org.id
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        contested = updates.get("slug")
+        if contested:
+            winner = await db.scalar(
+                select(MonitorGroup.id).where(
+                    MonitorGroup.org_id == org_id,
+                    MonitorGroup.slug == contested,
+                    MonitorGroup.id != group_id,
+                )
+            )
+            if winner is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Slug already in use",
+                ) from None
+        # Not a slug race — a genuine integrity failure stays visible.
+        raise
     await db.refresh(group)
     return group
 

@@ -8,12 +8,15 @@ incident update is added when a message is present, and a template's
 default runbook is attached as an in-progress run.
 
 Slugs follow the runbooks convention (V7.1): derived from the name when
-omitted, unique per org, enforced at the API layer.
+omitted, unique per org — enforced by the ``uq_incident_templates_org_slug``
+constraint (migration 0059) with the API layer translating violations into
+409s.
 """
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -129,7 +132,28 @@ async def create_incident_template(
         created_by_id=actor_id,
     )
     db.add(template)
-    await db.flush()  # assign the PK so the audit row can reference it
+    # The probe above is check-then-act: a concurrent create can commit the
+    # same (org_id, slug) between our SELECT and this flush. The unique
+    # constraint (migration 0059) is the real gate — translate the violation
+    # into the same 409 the probe raises. Capture ``org_id`` before the try:
+    # ``rollback()`` expires ORM instances and reloading them would need a
+    # greenlet sync that this async session cannot do.
+    org_id = org.id
+    try:
+        await db.flush()  # assign the PK so the audit row can reference it
+    except IntegrityError:
+        await db.rollback()
+        winner = await db.scalar(
+            select(IncidentTemplate.id).where(
+                IncidentTemplate.org_id == org_id, IncidentTemplate.slug == slug
+            )
+        )
+        if winner is None:
+            # Not this race — a genuine integrity failure stays visible.
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Slug already in use"
+        ) from None
     await record_audit(
         db,
         org.id,
@@ -192,7 +216,32 @@ async def update_incident_template(
         metadata={"name": template.name, "changed": sorted(updates)},
         ip_address=ip_addr,
     )
-    await db.commit()
+    # Same race as create: renaming onto a slug that was concurrently taken
+    # surfaces here as the unique-constraint violation (migration 0059).
+    # ``org_id`` is captured before the try and the re-probe excludes the
+    # path-param ``template_id`` — ``rollback()`` expires ORM instances, so
+    # ``template`` must not be touched afterwards.
+    org_id = org.id
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        contested = updates.get("slug")
+        if contested:
+            winner = await db.scalar(
+                select(IncidentTemplate.id).where(
+                    IncidentTemplate.org_id == org_id,
+                    IncidentTemplate.slug == contested,
+                    IncidentTemplate.id != template_id,
+                )
+            )
+            if winner is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Slug already in use",
+                ) from None
+        # Not a slug race — a genuine integrity failure stays visible.
+        raise
     await db.refresh(template)
     return template
 

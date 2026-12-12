@@ -1567,11 +1567,16 @@ class MonitorGroup(Base):
 
     Monitors reference a group through ``monitors.group_id`` (SET NULL on
     delete — dropping a group ungroups its monitors, it never deletes
-    them). ``slug`` is a URL-safe, per-org-unique handle (enforced at the
-    API layer); ``color`` is a hex color used by the dashboard.
+    them). ``slug`` is a URL-safe, per-org-unique handle (enforced by the
+    ``uq_monitor_groups_org_slug`` constraint — migration 0059 — and the
+    API layer 409s on collision); ``color`` is a hex color used by the
+    dashboard.
     """
 
     __tablename__ = "monitor_groups"
+    __table_args__ = (
+        UniqueConstraint("org_id", "slug", name="uq_monitor_groups_org_slug"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
@@ -1647,14 +1652,18 @@ class Runbook(Base):
     """
 
     __tablename__ = "runbooks"
+    __table_args__ = (
+        UniqueConstraint("org_id", "slug", name="uq_runbooks_org_slug"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
     name: Mapped[str] = mapped_column(String(120))
-    # URL-safe handle, unique within the org (enforced at the API layer,
-    # same convention as monitor groups in V6.2).
+    # URL-safe handle, unique within the org (enforced by the
+    # ``uq_runbooks_org_slug`` constraint — migration 0059 — and the API
+    # layer 409s on collision; same convention as monitor groups V6.2).
     slug: Mapped[str] = mapped_column(String(120))
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Ordered JSON array of step dicts; '[]' when empty.
@@ -1746,11 +1755,15 @@ class Service(Base):
 
     ``tier`` is ``tier1``/``tier2``/``tier3`` (default ``tier2``) — a plain
     string column so it needs no DDL to evolve. ``slug`` is unique within
-    the org (enforced at the API layer, same convention as monitor groups
-    V6.2 and runbooks V7.1).
+    the org (enforced by the ``uq_services_org_slug`` constraint —
+    migration 0059 — and the API layer 409s on collision; same convention
+    as monitor groups V6.2 and runbooks V7.1).
     """
 
     __tablename__ = "services"
+    __table_args__ = (
+        UniqueConstraint("org_id", "slug", name="uq_services_org_slug"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
@@ -2158,10 +2171,15 @@ class IncidentTemplate(Base):
     incident update is public. ``default_runbook_id`` — when set — is
     attached automatically (as an ``IncidentRunbookRun``) when an incident
     is declared from the template. ``slug`` is unique within the org
-    (enforced at the API layer, same convention as runbooks in V7.1).
+    (enforced by the ``uq_incident_templates_org_slug`` constraint —
+    migration 0059 — and the API layer 409s on collision; same convention
+    as runbooks in V7.1).
     """
 
     __tablename__ = "incident_templates"
+    __table_args__ = (
+        UniqueConstraint("org_id", "slug", name="uq_incident_templates_org_slug"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
