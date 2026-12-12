@@ -20,6 +20,7 @@ import re
 from datetime import UTC, datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Incident, IncidentCluster
@@ -85,6 +86,34 @@ async def record_incident_recurrence(
     ``last_seen``. ``now`` is used rather than ``incident.started_at``
     because that column is a server default on some creation paths and
     reading it back post-flush would need an extra refresh.
+
+    Race-safe upsert (#147). The SELECT-then-INSERT below can collide
+    with a concurrent creator that committed the same
+    ``(org_id, fingerprint)`` row in between; the loser's INSERT then
+    violates ``uq_incident_clusters_org_fingerprint``. The INSERT runs
+    inside a SAVEPOINT, so a collision rolls back *only* the cluster
+    insert — never the caller's incident, which is already flushed in
+    the outer transaction and whose loss on a worker check path would be
+    a missed page (strictly worse than a stale ``occurrence_count``).
+    The loser then re-reads the winner's row and increments it, so the
+    occurrence is counted and the incident still commits. This is the
+    mid-transaction analogue of ``usage._get_or_provision_quota`` minus
+    its ``rollback``/``commit``: a bare rollback here would discard the
+    incident and a commit would publish the caller's half-built
+    transaction, so the savepoint is the only safe unit.
+
+    A collision the re-read cannot attribute to this fingerprint (no row
+    found) is *not* the race — ``(org_id, fingerprint)`` is the table's
+    only unique constraint besides the primary key — so it is a genuine
+    constraint failure (e.g. an ``org_id`` FK violation) and is
+    re-raised to stay visible, mirroring
+    ``status_subscribers.settle_race_loser``. If the re-read itself
+    raises, the error propagates too: that SELECT is identical to one
+    that just succeeded in this same transaction, so it can only fail if
+    the transaction/connection has been compromised — in which case the
+    caller's commit fails as well and the incident is lost whatever this
+    helper returns, so failing open would merely mask a dead transaction
+    behind a success rather than save the page.
     """
     fingerprint = incident_fingerprint(
         incident.monitor_id, incident.heartbeat_id, incident.title
@@ -97,17 +126,42 @@ async def record_incident_recurrence(
             IncidentCluster.fingerprint == fingerprint,
         )
     )
-    if cluster is None:
-        cluster = IncidentCluster(
-            org_id=org_id,
-            fingerprint=fingerprint,
-            title=incident.title[:255],
-            occurrence_count=1,
-            first_seen=now,
-            last_seen=now,
-        )
-        db.add(cluster)
-    else:
+    if cluster is not None:
+        # Sequential repeat of an existing pattern: increment it.
         cluster.occurrence_count += 1
         cluster.last_seen = now
-    return cluster
+        return cluster
+
+    # First sighting in this transaction. Build the row, then insert it
+    # under a SAVEPOINT so a concurrent-commit collision rolls back only
+    # this insert and leaves the caller's flushed incident intact.
+    new_cluster = IncidentCluster(
+        org_id=org_id,
+        fingerprint=fingerprint,
+        title=incident.title[:255],
+        occurrence_count=1,
+        first_seen=now,
+        last_seen=now,
+    )
+    try:
+        async with db.begin_nested():
+            db.add(new_cluster)
+            await db.flush()
+    except IntegrityError:
+        # The savepoint has been released; settle the race by adopting
+        # the winner's row — the sequential path's behaviour — so this
+        # occurrence is counted rather than dropped.
+        winner = await db.scalar(
+            select(IncidentCluster).where(
+                IncidentCluster.org_id == org_id,
+                IncidentCluster.fingerprint == fingerprint,
+            )
+        )
+        if winner is None:
+            # Not the (org_id, fingerprint) race: a genuine constraint
+            # failure. Re-raise so it stays visible and retryable.
+            raise
+        winner.occurrence_count += 1
+        winner.last_seen = now
+        return winner
+    return new_cluster
