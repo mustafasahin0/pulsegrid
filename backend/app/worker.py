@@ -919,9 +919,46 @@ async def _consecutive_down_cycles(db, monitor: Monitor) -> int:
     return count
 
 
+#: Issue #142: the marker the worker stamps on the incidents it opens from
+#: the TLS expiry path, and the only thing its lifecycle queries key on.
+#: ``Incident.kind`` — never the title — is that incident's identity, because
+#: the title embeds the MUTABLE ``monitor.name``: keying on it stranded an
+#: open warning across a rename (the next check's dedupe looked for the new
+#: name's title, found nothing, and stacked a second warning while the old
+#: row matched no later query at all) and let the stale row satisfy the
+#: down-incident bookkeeping's "an incident is already open" test, so a
+#: subsequent genuine down cycle opened no down incident.
+SSL_INCIDENT_KIND = "ssl_warning"
+
+#: Display-title shape of that incident. Migration 0058 uses it to recognise
+#: rows created before ``kind`` existed; no query keys on it.
+SSL_INCIDENT_TITLE_SUFFIX = ": SSL certificate expiring soon"
+
+
 def ssl_incident_title(monitor: Monitor) -> str:
-    """Stable title so repeated checks dedupe against the same incident."""
-    return f"{monitor.name}: SSL certificate expiring soon"
+    """Display title of the SSL expiry warning for *monitor*.
+
+    Display text only. Since Issue #142 no lifecycle query keys on this: it
+    embeds the mutable ``monitor.name``, so it cannot be an identity. The
+    marker is ``Incident.kind == SSL_INCIDENT_KIND``.
+    """
+    return f"{monitor.name}{SSL_INCIDENT_TITLE_SUFFIX}"
+
+
+def _not_ssl_warning():
+    """Predicate: this incident is NOT the worker's SSL expiry warning.
+
+    The down-incident bookkeeping uses it in place of a title comparison so
+    the (minor) expiry warning can never count as "an incident is already
+    open" — which would suppress a genuine down page — and can never be
+    auto-resolved on a recovery cycle as though it were one.
+
+    Name-independent by construction, and fail-open: ``kind IS NULL`` covers
+    every incident except the worker's SSL warning *and* every legacy row the
+    0058 backfill did not recognise, so a misclassification can only ever let
+    one more incident open, never silence one.
+    """
+    return or_(Incident.kind.is_(None), Incident.kind != SSL_INCIDENT_KIND)
 
 
 def monitor_down_incident_title(monitor: Monitor) -> str:
@@ -1350,7 +1387,7 @@ async def apply_check_results(
             .where(
                 Incident.monitor_id == monitor.id,
                 Incident.status != "resolved",
-                Incident.title != ssl_incident_title(monitor),
+                _not_ssl_warning(),
             )
             .limit(1)
         )
@@ -1396,7 +1433,7 @@ async def apply_check_results(
                     .where(
                         Incident.monitor_id == monitor.id,
                         Incident.status != "resolved",
-                        Incident.title != ssl_incident_title(monitor),
+                        _not_ssl_warning(),
                         Incident.id != incident.id,
                     )
                     .limit(1)
@@ -1500,7 +1537,7 @@ async def apply_check_results(
         resolve_filters = [
             Incident.monitor_id == monitor.id,
             Incident.status != "resolved",
-            Incident.title != ssl_incident_title(monitor),
+            _not_ssl_warning(),
         ]
         if previous_status != "down":
             resolve_filters.append(
@@ -1589,9 +1626,13 @@ async def _apply_ssl_warning(
     """Open/track (or auto-resolve) the minor SSL expiry warning incident.
 
     Runs on every check that recorded a TLS expiry reading, independent of
-    up/down status. Dedupes on the stable incident title so repeated checks
-    never stack up open warnings; resolves once the certificate is renewed
-    or the remaining validity climbs back to the warning threshold.
+    up/down status. Dedupes on the stable ``Incident.kind`` marker so repeated
+    checks never stack up open warnings — Issue #142: the marker, not the
+    title, is the identity, so renaming the monitor cannot make the next
+    check miss the warning that is already open and stack a second one; and
+    it resolves once the certificate is renewed or the remaining validity
+    climbs back to the warning threshold, again by marker rather than by the
+    name the title was built from at creation time.
     """
     if result.ssl_expiry_days is None or not monitor.ssl_expiry_warn_days:
         return
@@ -1602,7 +1643,7 @@ async def _apply_ssl_warning(
         existing_id = await db.scalar(
             select(Incident.id).where(
                 Incident.monitor_id == monitor.id,
-                Incident.title == title,
+                Incident.kind == SSL_INCIDENT_KIND,
                 Incident.status != "resolved",
             )
         )
@@ -1612,6 +1653,7 @@ async def _apply_ssl_warning(
             org_id=monitor.org_id,
             monitor_id=monitor.id,
             title=title,
+            kind=SSL_INCIDENT_KIND,
             severity="minor",
             status="investigating",
             started_at=result.checked_at,
@@ -1652,7 +1694,7 @@ async def _apply_ssl_warning(
             await db.scalars(
                 select(Incident).where(
                     Incident.monitor_id == monitor.id,
-                    Incident.title == title,
+                    Incident.kind == SSL_INCIDENT_KIND,
                     Incident.status != "resolved",
                 )
             )
