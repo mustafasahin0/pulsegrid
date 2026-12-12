@@ -2628,9 +2628,14 @@ class IncidentCluster(Base):
     time) — increments ``occurrence_count`` and advances ``last_seen``;
     ``first_seen`` keeps the first sighting. ``title`` is the label of
     the first occurrence. The unique constraint on
-    ``(org_id, fingerprint)`` is the upsert guard; rows die with their
-    org (CASCADE). Incidents themselves keep a nullable ``fingerprint``
-    column pointing back at the pattern.
+    ``(org_id, fingerprint)`` is the upsert guard: the cluster insert
+    runs under a SAVEPOINT (see ``record_incident_recurrence``), which
+    catches the ``IntegrityError`` a concurrent same-fingerprint creator
+    raises and increments the winner's row instead — so the race
+    upserts rather than rolling the caller's whole transaction (and the
+    incident) back. Rows die with their org (CASCADE). Incidents
+    themselves keep a nullable ``fingerprint`` column pointing back at
+    the pattern.
     """
 
     __tablename__ = "incident_clusters"
