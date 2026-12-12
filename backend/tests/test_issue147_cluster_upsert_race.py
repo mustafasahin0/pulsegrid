@@ -3,9 +3,10 @@
 ``record_incident_recurrence`` is a check-then-insert upsert: it SELECTs the
 ``(org_id, fingerprint)`` cluster row and only increments ``occurrence_count``
 when one is found. Two concurrent creations with the same fingerprint both
-observed no cluster and both INSERTed; the loser's flush violated
-``uq_incident_clusters_org_fingerprint`` and raised an *unhandled*
-``IntegrityError`` that rolled back the whole transaction — inbound ingest
+observed no cluster and both ``db.add``ed a new row without flushing; the
+collision then surfaced at the caller's commit as an *unhandled*
+``IntegrityError`` (the loser's INSERT violates
+``uq_incident_clusters_org_fingerprint``) that rolled back the whole transaction — inbound ingest
 returned 500 to the sending system, a manual/template create 500ed, and a
 worker cycle lost the incident (a missed page, whose failure the gather then
 swallowed). No incident was created at all.
@@ -113,8 +114,13 @@ async def test_same_fingerprint_race_upserts_and_keeps_the_incident(
         # INSERT collides on uq_incident_clusters_org_fingerprint.
         _miss_the_first_lookup(session, monkeypatch)
 
-        # (a) No exception escapes — at the unfixed head this raises
-        # IntegrityError and the test errors out here.
+        # (a) No exception escapes. The unfixed helper only ``db.add``s the
+        # new cluster and returns it un-flushed, so the collision surfaces
+        # later at the caller's commit as an unhandled IntegrityError that
+        # rolls the whole transaction (and this incident) back; here the
+        # returned cluster is that phantom row with ``id is None``, which the
+        # assertions below reject. With the fix the helper settles on the
+        # winner's row instead.
         cluster = await record_incident_recurrence(session, org_id, incident)
 
         # The helper settled on the winner's row, not a fresh one.
