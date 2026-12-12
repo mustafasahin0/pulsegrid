@@ -46,11 +46,18 @@ Covers:
 - One payload that names the same monitor more than once still records a
   *distinct* snapshot per version. ``ConfigImportRequest.monitors`` carries
   no name-uniqueness validator, so a later spec resolves against the row an
-  earlier one created; every one of those revisions is deferred (a created
-  monitor has no PK until the flush), and deferring the live ORM object
-  instead of the snapshot captured at that moment collapses them all onto
-  the payload's final state — identical snapshots, an empty diff, and a
-  restore of an early version that returns 200 while changing nothing
+  earlier one created; every one of those revisions is deferred, and
+  deferring the live ORM object instead of the snapshot captured at that
+  moment collapses them all onto the payload's final state — identical
+  snapshots, an empty diff, and a restore of an early version that returns
+  200 while changing nothing
+- Version order survives an intervening update to a *stored* monitor.
+  ``record_revision`` reads ``max(version)`` with a SELECT and autoflush is
+  not disabled, so that update flushes the session and hands a PK to a
+  monitor an earlier spec created; PK presence is therefore not a sound
+  proxy for "created by this payload", and the deferral is keyed on payload
+  provenance instead. Otherwise the re-match is filed as version 1 ahead of
+  the deferred "Initial configuration" and the timeline runs backwards
 - Every field import can change is one a revision snapshot captures, so the
   change gate (``_monitor_values`` keys) and the diff predicate
   (``MONITOR_CONFIG_FIELDS``) cannot drift apart silently
@@ -607,6 +614,83 @@ async def test_import_duplicate_name_in_one_payload_records_distinct_versions(
         2,
         1,
     ]
+
+
+async def test_import_duplicate_name_with_intervening_update_keeps_version_order(
+    auth_client,
+):
+    """A monitor this payload created must defer even once it has a PK.
+
+    The shape review cycle 2 found uncovered: a payload that names a new
+    monitor twice AND makes an effective update to a pre-existing monitor
+    in between. ``record_revision`` reads ``max(version)`` with a SELECT and
+    autoflush is not disabled on ``AsyncSessionLocal``, so that intervening
+    update flushes the session and assigns a PK to the monitor an earlier
+    spec created. PK presence is therefore *not* a reliable proxy for "this
+    payload created it" — the discriminator has to be payload provenance.
+
+    Keyed on the PK, the re-match takes the immediate branch and is filed as
+    version 1 while the deferred "Initial configuration" lands after it as
+    version 2: the timeline runs backwards and ``diff?from=1&to=2`` reports
+    the monitor moving 300 -> 100 when the payload moved it 100 -> 300. The
+    live row is correct either way, so the damage is history-only — which is
+    what makes it silent, and why asserting a row count proves nothing here.
+    """
+    # "Pre" must already be stored, so spec 2 below takes the immediate
+    # branch and its max(version) SELECT is what autoflushes the session.
+    await _import(
+        auth_client, [_spec("Pre", interval_seconds=200, timeout_ms=10000)]
+    )
+
+    result = await _import(
+        auth_client,
+        [
+            _spec("New", interval_seconds=100, timeout_ms=10000),
+            _spec("Pre", interval_seconds=300, timeout_ms=10000),
+            _spec("New", interval_seconds=300, timeout_ms=10000),
+        ],
+    )
+    assert result["monitors_created"] == 1, result
+    assert result["monitors_updated"] == 2, result
+    monitor_id = await _monitor_id(auth_client, "New")
+
+    revisions = await _list_revisions(auth_client, monitor_id)
+    assert [r["version"] for r in revisions] == [2, 1], revisions
+    v1, v2 = revisions[1], revisions[0]
+
+    # Version 1 is the payload's FIRST state, version 2 its LAST. The
+    # inverted history also has exactly two versions, so only the contents
+    # and ordering distinguish it from the correct one.
+    assert v1["change_summary"] == "Initial configuration", v1
+    assert v1["snapshot"]["interval_seconds"] == 100, v1
+    assert v2["change_summary"] == "Changed: interval_seconds", v2
+    assert v2["snapshot"]["interval_seconds"] == 300, v2
+
+    # The diff direction follows the version numbers, so an inverted history
+    # also inverts what the API asserts happened.
+    diff = await auth_client.get(
+        f"{BASE}/{monitor_id}/revisions/diff", params={"from": 1, "to": 2}
+    )
+    assert diff.status_code == 200, diff.text
+    changes = diff.json()["changes"]
+    assert [c["field"] for c in changes] == ["interval_seconds"], changes
+    assert changes[0]["from_value"] == 100, changes
+    assert changes[0]["to_value"] == 300, changes
+
+    # The live row is unaffected by either branch — history-only damage.
+    monitor = await auth_client.get(f"{BASE}/{monitor_id}")
+    assert monitor.status_code == 200, monitor.text
+    assert monitor.json()["interval_seconds"] == 300, monitor.text
+
+    # Restoring the true version 1 re-applies the payload's first state; on
+    # an inverted history v1 is the *last* state and this would be a no-op.
+    restore = await auth_client.post(
+        f"{BASE}/{monitor_id}/revisions/{v1['id']}/restore"
+    )
+    assert restore.status_code == 200, restore.text
+    monitor = await auth_client.get(f"{BASE}/{monitor_id}")
+    assert monitor.status_code == 200, monitor.text
+    assert monitor.json()["interval_seconds"] == 100, monitor.text
 
 
 def test_import_changeable_fields_are_all_revision_tracked():

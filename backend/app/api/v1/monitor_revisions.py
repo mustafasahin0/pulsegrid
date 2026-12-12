@@ -206,14 +206,16 @@ async def record_revision(
     ``snapshot`` overrides that default for a caller that stages a
     revision to be written *later*, after the monitor's state may have
     moved on. Config import defers the revisions of monitors it creates
-    — they have no PK until its create-path flush — and a payload may
-    name the same monitor more than once, so by staging time the live
-    row reflects the payload's final state rather than the state each
-    revision is meant to record (issue #144). Passing the snapshot
-    captured at the moment of the change keeps every row truthful;
-    deferring the ORM object without it collapses all of them onto that
-    final state, which yields identical snapshots, an empty diff between
-    consecutive versions, and a restore that silently no-ops.
+    (a created monitor has no PK when the plan reaches it, and an autoflush
+    can hand it one mid-payload — so PK presence cannot be the test for
+    "created by this payload"), and a payload may name the same monitor
+    more than once, so by staging time the live row reflects the payload's
+    final state rather than the state each revision is meant to record
+    (issue #144). Passing the snapshot captured at the moment of the change
+    keeps every row truthful; deferring the ORM object without it collapses
+    all of them onto that final state, which yields identical snapshots, an
+    empty diff between consecutive versions, and a restore that silently
+    no-ops.
     """
     latest = await db.scalar(
         select(func.max(MonitorRevision.version)).where(
