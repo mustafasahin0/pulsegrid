@@ -4072,10 +4072,24 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
 
     if due_ids:
         logger.info("checking %d due monitor(s)", len(due_ids))
-        await asyncio.gather(
+        results = await asyncio.gather(
             *(_process_monitor(client, mid, semaphore) for mid in due_ids),
             return_exceptions=True,
         )
+        # Issue #148: return_exceptions=True collects per-monitor failures
+        # into *results* instead of raising, so a monitor that blows up mid-
+        # processing (DB error, dispatch bug, programming error) used to be
+        # silently dropped: its transaction rolled back, it stayed due, and
+        # it failed identically every cycle with zero diagnostics. Log every
+        # failure with its monitor id and the exception itself; the cycle
+        # stays alive, matching gather's contract.
+        for monitor_id, result in zip(due_ids, results, strict=True):
+            if isinstance(result, BaseException):
+                logger.error(
+                    "monitor check failed for monitor %s",
+                    monitor_id,
+                    exc_info=result,
+                )
 
     # V4.1: the heartbeat scan runs every cycle, independent of monitors.
     async with AsyncSessionLocal() as db:
