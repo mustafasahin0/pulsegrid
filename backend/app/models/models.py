@@ -1147,6 +1147,21 @@ class StatusSubscriber(Base):
     """
 
     __tablename__ = "status_subscribers"
+    __table_args__ = (
+        # Issue #137: the DB-level backstop the subscribe handlers' bare
+        # check-then-insert lacked. One row per (org, channel, endpoint), so two
+        # concurrent subscribes for the same address cannot stack duplicates —
+        # duplicate incident broadcasts, and an opt-out through one copy's token
+        # leaving the other active. The INSERT loser catches IntegrityError and
+        # settles against the winner's row; migration 0057 collapses any rows
+        # the un-backstopped race already created before adding the constraint.
+        UniqueConstraint(
+            "org_id",
+            "channel",
+            "endpoint",
+            name="uq_status_subscribers_org_channel_endpoint",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
