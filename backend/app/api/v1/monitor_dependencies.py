@@ -22,6 +22,7 @@ parameter (the route shape stays ``/monitors/{id}/dependencies``).
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -180,6 +181,12 @@ async def create_monitor_dependency(
     Self-dependencies and edges that would close a cycle are rejected
     with 422; duplicate edges with 409; a target monitor outside the org
     with 404.
+
+    Concurrent duplicate creates are race-safe (#150): the INSERT runs
+    inside a SAVEPOINT, so the loser of a check-then-insert race collides
+    on ``uq_monitor_dependencies_pair``, rolls back only its own insert,
+    and returns the same 409 a sequential second create gets — never an
+    unhandled IntegrityError 500.
     """
     monitor = await _get_org_monitor(db, org, monitor_id)
     if body.depends_on_monitor_id == monitor.id:
@@ -199,6 +206,15 @@ async def create_monitor_dependency(
         raise HTTPException(status_code=409, detail="Dependency already exists")
     # Cycle check: the edge M → D is safe only when D cannot already
     # reach M through existing depends_on edges.
+    #
+    # Residual race (#150, accepted): the probe above and this check both
+    # read committed edges only, so two concurrent creates of OPPOSITE
+    # edges (A→B and B→A) — distinct pairs, so the unique constraint
+    # cannot catch them — can each pass the check and both commit, leaving
+    # a cycle the API promises to reject with 422. Closing it fully needs
+    # a row lock the SQLite-forced test suite cannot exercise, and #150
+    # scopes the must-fix to the duplicate-create 500→409 conversion below;
+    # the window is tiny. Documented here per #150's suggested direction.
     if await _reaches_via_monitor_dependencies(db, org.id, target.id, monitor.id):
         raise HTTPException(
             status_code=422, detail="This dependency would create a cycle"
@@ -209,8 +225,34 @@ async def create_monitor_dependency(
         monitor_id=monitor.id,
         depends_on_monitor_id=target.id,
     )
-    db.add(edge)
-    await db.flush()  # assign the PK so the audit row can reference it
+    # Race-safe duplicate handling (#150): the existence probe above is
+    # check-then-act — two concurrent creates of the same pair both pass
+    # it and both pass the cycle check, and the loser's INSERT then
+    # violates uq_monitor_dependencies_pair, which used to escape as an
+    # unhandled IntegrityError 500 where a sequential second create
+    # returns the documented 409. The INSERT runs inside a SAVEPOINT
+    # (mirroring #147's cluster upsert and #149's accept-invite fix), so
+    # a collision rolls back only the losing insert; the loser then
+    # re-reads the pair and returns the same 409 a sequential duplicate
+    # gets. A collision the re-read cannot attribute to the race (the
+    # pair row is absent — e.g. a genuine constraint failure from some
+    # other flow) is re-raised to stay visible, never masked as a 409.
+    try:
+        async with db.begin_nested():
+            db.add(edge)
+            await db.flush()  # assign the PK so the audit row can reference it
+    except IntegrityError:
+        winner = await db.scalar(
+            select(MonitorDependency.id).where(
+                MonitorDependency.monitor_id == monitor.id,
+                MonitorDependency.depends_on_monitor_id == target.id,
+            )
+        )
+        if winner is not None:
+            raise HTTPException(
+                status_code=409, detail="Dependency already exists"
+            ) from None
+        raise
     await record_audit(
         db,
         org.id,
