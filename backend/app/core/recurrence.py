@@ -16,14 +16,17 @@ the title is the normalization target.
 """
 
 import hashlib
+import logging
 import re
 from datetime import UTC, datetime
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Incident, IncidentCluster
+
+logger = logging.getLogger("pulsegrid.recurrence")
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -107,13 +110,15 @@ async def record_incident_recurrence(
     only unique constraint besides the primary key — so it is a genuine
     constraint failure (e.g. an ``org_id`` FK violation) and is
     re-raised to stay visible, mirroring
-    ``status_subscribers.settle_race_loser``. If the re-read itself
-    raises, the error propagates too: that SELECT is identical to one
-    that just succeeded in this same transaction, so it can only fail if
-    the transaction/connection has been compromised — in which case the
-    caller's commit fails as well and the incident is lost whatever this
-    helper returns, so failing open would merely mask a dead transaction
-    behind a success rather than save the page.
+    ``status_subscribers.settle_race_loser``. That helper also fails
+    **open** when the re-read itself raises, and so does this: the
+    ``IntegrityError`` is positive evidence a conflicting cluster row
+    exists, and on this alerting path a lost incident (a missed page) is
+    strictly worse than a stale ``occurrence_count``. We cannot
+    increment a winner we cannot read, so the caller's already-flushed
+    incident is left to commit un-counted instead of raising and rolling
+    the whole transaction back. (The returned cluster is inert in this
+    branch — no call site reads this helper's return value.)
     """
     fingerprint = incident_fingerprint(
         incident.monitor_id, incident.heartbeat_id, incident.title
@@ -151,12 +156,33 @@ async def record_incident_recurrence(
         # The savepoint has been released; settle the race by adopting
         # the winner's row — the sequential path's behaviour — so this
         # occurrence is counted rather than dropped.
-        winner = await db.scalar(
-            select(IncidentCluster).where(
-                IncidentCluster.org_id == org_id,
-                IncidentCluster.fingerprint == fingerprint,
+        try:
+            winner = await db.scalar(
+                select(IncidentCluster).where(
+                    IncidentCluster.org_id == org_id,
+                    IncidentCluster.fingerprint == fingerprint,
+                )
             )
-        )
+        except SQLAlchemyError as exc:
+            # Fail open, mirroring status_subscribers.settle_race_loser:
+            # the IntegrityError proves a conflicting cluster row exists,
+            # and a lost incident (missed page) is worse than a stale
+            # count. We cannot increment a winner we cannot read, so the
+            # caller's flushed incident is left to commit un-counted
+            # rather than raising and rolling the transaction back. Only
+            # exception types are logged — the driver message can embed
+            # row values on PostgreSQL. The returned cluster is inert:
+            # no call site reads this helper's return value.
+            logger.warning(
+                "Incident-cluster race re-read failed after a "
+                "duplicate-key error (org_id=%s conflict=%s re-read=%s); "
+                "letting the incident commit un-counted rather than "
+                "discarding it.",
+                org_id,
+                type(exc).__name__,
+                type(exc).__name__,
+            )
+            return new_cluster
         if winner is None:
             # Not the (org_id, fingerprint) race: a genuine constraint
             # failure. Re-raise so it stays visible and retryable.

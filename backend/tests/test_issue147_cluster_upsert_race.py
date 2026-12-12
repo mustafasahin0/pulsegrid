@@ -212,3 +212,93 @@ async def test_non_race_constraint_failure_is_not_masked(
             )
         )
         assert occurrence == 7
+
+
+async def test_reread_failure_fails_open_and_keeps_the_incident(
+    auth_client, monkeypatch
+):
+    """If the post-conflict re-read itself raises, the helper fails OPEN
+    (mirrors status_subscribers.settle_race_loser): no exception escapes, the
+    caller's incident still commits, and the unread winner's count is left
+    untouched rather than the whole transaction being rolled back.
+
+    A lost incident is a missed page — strictly worse than a stale
+    ``occurrence_count`` — so a re-read that cannot be satisfied must not
+    discard the incident. Forces the race (a committed winner + a blinded
+    initial lookup) AND makes the post-conflict re-read raise an
+    ``OperationalError``. The failure is simulated at the ``session.scalar``
+    boundary, so the real connection stays healthy and the incident genuinely
+    commits.
+    """
+    from sqlalchemy.exc import OperationalError
+
+    org_id, monitor_id = await _org_and_monitor(auth_client)
+    fingerprint = incident_fingerprint(monitor_id, None, TITLE)
+
+    async with AsyncSessionLocal() as session:
+        winner = IncidentCluster(
+            org_id=org_id,
+            fingerprint=fingerprint,
+            title=TITLE,
+            occurrence_count=7,
+            first_seen=NOW,
+            last_seen=NOW,
+        )
+        session.add(winner)
+        await session.commit()
+
+        incident = Incident(
+            org_id=org_id,
+            monitor_id=monitor_id,
+            title=RACING_TITLE,
+            severity="major",
+            status="investigating",
+        )
+        session.add(incident)
+        await session.flush()
+        assert incident.id is not None
+
+        # Blind the initial lookup so the INSERT collides with the committed
+        # winner, then make the post-conflict re-read raise. Only these two
+        # scalar calls are faked; the real connection is untouched.
+        state = {"calls": 0}
+
+        async def scalar_then_fail(statement, *args, **kwargs):
+            state["calls"] += 1
+            if state["calls"] == 1:
+                return None  # initial lookup misses the winner → INSERT collides
+            raise OperationalError(
+                statement, {}, Exception("simulated re-read failure")
+            )
+
+        monkeypatch.setattr(session, "scalar", scalar_then_fail)
+
+        # (a) Fail open: the re-read's OperationalError is caught inside the
+        # helper and does not escape. (At the unfixed head there is no re-read
+        # at all, so the collision surfaces as an unhandled IntegrityError.)
+        cluster = await record_incident_recurrence(session, org_id, incident)
+        assert state["calls"] >= 2  # the re-read was genuinely attempted
+        # The returned cluster is inert (no call site reads it); confirming the
+        # call returned at all is the point — an escaping exception fails here.
+        assert cluster is not None
+
+        # (b) The caller's incident still commits — the whole point of failing
+        # open on an alerting path.
+        await session.commit()
+
+    async with AsyncSessionLocal() as verify:
+        stored = await verify.scalar(
+            select(Incident).where(Incident.id == incident.id)
+        )
+        assert stored is not None
+        assert stored.fingerprint == fingerprint
+
+        # (c) The winner could not be read, so its count is untouched (a stale
+        # count is acceptable; a lost incident is not). No duplicate row.
+        occurrence = await verify.scalar(
+            select(IncidentCluster.occurrence_count).where(
+                IncidentCluster.org_id == org_id,
+                IncidentCluster.fingerprint == fingerprint,
+            )
+        )
+        assert occurrence == 7
