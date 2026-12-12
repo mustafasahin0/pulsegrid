@@ -136,6 +136,8 @@ async def _dispatch_incident_event(
     org: Organization,
     incident: Incident,
     event_name: str,
+    *,
+    publish_live: bool = False,
 ) -> None:
     """Send an incident open/resolve event to the org's alert channels.
 
@@ -144,17 +146,30 @@ async def _dispatch_incident_event(
 
     Issue #115: also runs the org's remediation actions, the parity the
     worker's ``_process_monitor`` and probe-agent ingestion already have.
-    Used by manual create and template declare, both of which open an
+    Used by manual create, template declare and the manual reopen in
+    ``patch_incident`` (issue #141), all of which open an
     ``incident.opened`` that no worker cycle would ever re-emit (an incident
     only opens here, and ``apply_check_results`` skips monitors with one
     already open), so skipping remediation here lost it permanently.
     ``run_remediation_from_events`` only acts on ``incident.opened``, so the
     ``incident.resolved`` dispatch in ``patch_incident`` stays a no-op for
     actions.
+
+    ``publish_live`` mirrors the worker's open path, whose ``incident.opened``
+    rides ``CheckEvents.live_events`` to connected dashboards (and the
+    inbound-ingest path added by #125, which publishes it directly). It
+    defaults to False so the callers that predate it keep their exact
+    behaviour; only the #141 reopen opts in. The publish happens *first*
+    because it never raises (``publish_org_event`` swallows every failure)
+    while ``fire_webhook`` below can, and a dashboard that learns about the
+    reopen before a webhook fault can drop the rest is better than one that
+    never learns at all.
     """
     payload = _incident_event_payload(
         incident, event_name, await _incident_target_payloads(db, incident)
     )
+    if publish_live:
+        await publish_org_event(org.id, event_name, payload)
     events = CheckEvents(webhook_events=[(event_name, payload)])
     await dispatch_alerts(db, org.id, events)
     # V5.3: manually opened/resolved incidents reach org webhooks too.
@@ -372,6 +387,38 @@ async def patch_incident(
     _writer: None = Depends(WriterRole),
     db: AsyncSession = Depends(get_db),
 ) -> Incident:
+    """Patch an incident's title, severity and/or status.
+
+    Issue #141: a ``resolved`` -> non-``resolved`` transition is a *reopen* —
+    a fresh open lifecycle for the same incident — and it used to be silent in
+    every way that matters. It dispatched nothing (no alert channels, no
+    routing rules, no status subscribers, no outbound webhook, no remediation,
+    no live event), and it kept the first lifecycle's ``acknowledged_at`` /
+    ``acknowledged_by``, which left the incident escalation-dead (the worker's
+    ``escalate_incidents`` sweep filters on ``acknowledged_at IS NULL``) and
+    made ``POST /{id}/acknowledge`` answer 409 forever. No worker cycle
+    compensates: ``apply_check_results`` only opens an incident when none is
+    open, and the reopened row is no longer ``resolved``, so it is skipped —
+    the manual reopen was the one open transition that notified nobody.
+
+    The reopen now clears the acknowledgement and dispatches
+    ``incident.opened`` through the same helper manual creation uses, exactly
+    once per resolved -> open transition. It never fires for a title/severity
+    edit, for a PATCH that leaves an already-open incident open, or for a
+    re-resolve of an already-resolved incident, so no steady state can turn it
+    into per-cycle or per-PATCH spam.
+
+    Known interaction with #140 (deliberately NOT changed here): when the
+    reopened incident carries the worker's own ``"<monitor> is down"`` title
+    and the monitor is healthy, the next up cycle's auto-resolve branch is
+    title-eligible and closes it again — the notification above still went out
+    once, but the reopen does not hold. An operator-declared incident (manual
+    create, template declare, inbound ingest) carries its own title, so #140's
+    guard leaves it open. Distinguishing "worker-opened" from
+    "operator-reopened" needs a new ``Incident`` column and migration, which
+    would force every in-flight PR to rechain; #140 logged the same missing
+    discriminator and left it alone for the same reason.
+    """
     incident = await _get_org_incident(db, org, incident_id)
     was_resolved = incident.status == RESOLVED
     data = body.model_dump(exclude_unset=True)
@@ -381,6 +428,13 @@ async def patch_incident(
         incident.resolved_at = datetime.now(UTC)
     elif incident.status != RESOLVED:
         incident.resolved_at = None
+    # Issue #141: resolved -> open is a reopen, i.e. a new open lifecycle.
+    is_reopen = was_resolved and incident.status != RESOLVED
+    if is_reopen:
+        # The acknowledgement belongs to the closed lifecycle. Keeping it made
+        # the reopened incident un-escalatable and permanently un-acknowledgeable.
+        incident.acknowledged_at = None
+        incident.acknowledged_by = None
     db.add(
         IncidentUpdate(
             incident_id=incident.id,
@@ -388,9 +442,21 @@ async def patch_incident(
             status=incident.status,
         )
     )
+    if is_reopen:
+        db.add(
+            IncidentUpdate(
+                incident_id=incident.id,
+                message="Incident reopened; acknowledgement cleared.",
+                status=incident.status,
+            )
+        )
     await db.commit()
     if incident.status == RESOLVED and not was_resolved:
         await _dispatch_incident_event(db, org, incident, "incident.resolved")
+    elif is_reopen:
+        await _dispatch_incident_event(
+            db, org, incident, "incident.opened", publish_live=True
+        )
     return incident
 
 
