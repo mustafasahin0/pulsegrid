@@ -5,9 +5,10 @@ Every monitor create, effective update and restore records one
 configurable fields (``MONITOR_CONFIG_FIELDS`` — runtime/state fields
 like ``last_status`` are excluded so a snapshot stays re-appliable),
 a 1-based ``version`` within the monitor, and a short
-``change_summary``. The monitors API (``app.api.v1.monitors``) calls
-``record_revision`` from its create/update endpoints; this module
-serves the history:
+``change_summary``. ``record_revision`` is called from the monitors API
+(``app.api.v1.monitors``) create/update endpoints, from restore below,
+and from config import (``app.api.v1.config_as_code`` — issue #144);
+this module serves the history:
 
 * ``GET  /monitors/{id}/revisions``            — newest first
 * ``GET  /monitors/{id}/revisions/diff``       — field-level diff (?from=&to=)
@@ -193,6 +194,7 @@ async def record_revision(
     *,
     changed_by_id: int | None,
     change_summary: str,
+    snapshot: dict[str, Any] | None = None,
 ) -> MonitorRevision:
     """Stage the monitor's next revision row (caller commits).
 
@@ -200,6 +202,20 @@ async def record_revision(
     effective update / restore the next one. The snapshot is taken
     from the monitor's *current* state, so callers must apply their
     changes before calling.
+
+    ``snapshot`` overrides that default for a caller that stages a
+    revision to be written *later*, after the monitor's state may have
+    moved on. Config import defers the revisions of monitors it creates
+    (a created monitor has no PK when the plan reaches it, and an autoflush
+    can hand it one mid-payload — so PK presence cannot be the test for
+    "created by this payload"), and a payload may name the same monitor
+    more than once, so by staging time the live row reflects the payload's
+    final state rather than the state each revision is meant to record
+    (issue #144). Passing the snapshot captured at the moment of the change
+    keeps every row truthful; deferring the ORM object without it collapses
+    all of them onto that final state, which yields identical snapshots, an
+    empty diff between consecutive versions, and a restore that silently
+    no-ops.
     """
     latest = await db.scalar(
         select(func.max(MonitorRevision.version)).where(
@@ -210,7 +226,9 @@ async def record_revision(
         org_id=org_id,
         monitor_id=monitor.id,
         version=(latest or 0) + 1,
-        snapshot_json=json.dumps(monitor_snapshot(monitor)),
+        snapshot_json=json.dumps(
+            monitor_snapshot(monitor) if snapshot is None else snapshot
+        ),
         changed_by_id=changed_by_id,
         change_summary=change_summary[:500],
     )
