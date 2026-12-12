@@ -5,9 +5,10 @@ Every monitor create, effective update and restore records one
 configurable fields (``MONITOR_CONFIG_FIELDS`` — runtime/state fields
 like ``last_status`` are excluded so a snapshot stays re-appliable),
 a 1-based ``version`` within the monitor, and a short
-``change_summary``. The monitors API (``app.api.v1.monitors``) calls
-``record_revision`` from its create/update endpoints; this module
-serves the history:
+``change_summary``. ``record_revision`` is called from the monitors API
+(``app.api.v1.monitors``) create/update endpoints, from restore below,
+and from config import (``app.api.v1.config_as_code`` — issue #144);
+this module serves the history:
 
 * ``GET  /monitors/{id}/revisions``            — newest first
 * ``GET  /monitors/{id}/revisions/diff``       — field-level diff (?from=&to=)

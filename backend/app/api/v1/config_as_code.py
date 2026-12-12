@@ -10,6 +10,12 @@ are skipped — and records a ``config_snapshots`` row so every applied
 config becomes history. ``GET /config/snapshots`` lists that history,
 newest first, payload included.
 
+Every monitor an apply creates or effectively changes also records a
+``monitor_revisions`` row (issue #144), so the monitor history stays one
+timeline no matter which write path produced the change: import is a
+first-class create/update path and is not covered by the bulk
+pause/resume/tags exemption ``monitor_revisions`` documents.
+
 Items that cannot be applied — a plan monitor limit, an SLO whose
 monitor is unknown to the org — are reported as ``error`` items and
 skipped; the rest of the payload still applies. Reads (export,
@@ -35,6 +41,12 @@ from app.api.deps import (
     is_api_key_principal,
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.api.v1.monitor_revisions import (
+    changed_fields,
+    monitor_snapshot,
+    record_revision,
+    update_change_summary,
+)
 from app.core.database import get_db
 from app.core.redact import (
     REDACTED_VALUE,
@@ -372,6 +384,11 @@ async def import_config(
     items: list[ConfigImportItem] = []
     monitors_created = monitors_updated = 0
     slos_created = slos_updated = 0
+    # (monitor, change_summary) pairs whose revision cannot be staged yet:
+    # a monitor created by this payload has no PK until the create-path
+    # flush below, and ``record_revision`` must reference ``monitor.id``.
+    # Issue #144. Only ever appended to on a real apply — never a dry run.
+    pending_revisions: list[tuple[Monitor, str]] = []
     # (monitor name, slo name) → (values, row-or-None) queued earlier in
     # this payload, so duplicate SLO specs diff against the first and
     # update the row it created (None in dry runs — nothing is written).
@@ -385,8 +402,39 @@ async def import_config(
             changed = _monitor_changed(monitor, values)
             if changed:
                 if not body.dry_run:
+                    # Issue #144: an effective import update records a
+                    # revision exactly like the monitors PATCH path —
+                    # snapshot before, apply, snapshot after, stage the
+                    # next version with the shared "Changed: <fields>"
+                    # summary. ``changed`` above stays the import's own
+                    # gate (it decides the reported action and the
+                    # idempotence); ``revised`` is the summary's field
+                    # list, from the same helper ``monitors.update_monitor``
+                    # uses so a revision summary and ``/revisions/diff``
+                    # agree on what changed.
+                    before = monitor_snapshot(monitor)
                     for field, value in values.items():
                         setattr(monitor, field, value)
+                    revised = changed_fields(before, monitor_snapshot(monitor))
+                    if revised:
+                        if monitor.id is not None:
+                            # A stored monitor already has the PK a revision
+                            # references, so its snapshot is taken here — at
+                            # the point in the payload the change happened,
+                            # not after the whole plan is applied.
+                            await record_revision(
+                                db,
+                                org.id,
+                                monitor,
+                                changed_by_id=actor_id,
+                                change_summary=update_change_summary(revised),
+                            )
+                        else:
+                            # Created earlier in this same payload: no PK
+                            # until the flush below, so defer it.
+                            pending_revisions.append(
+                                (monitor, update_change_summary(revised))
+                            )
                 monitors_updated += 1
                 action = "update"
             else:
@@ -415,6 +463,11 @@ async def import_config(
         monitor = Monitor(org_id=org.id, **values)
         if not body.dry_run:
             db.add(monitor)
+            # Issue #144: version 1 — the initial configuration snapshot,
+            # under the same summary the monitors create path records. The
+            # row has no PK until the flush below, so it is staged rather
+            # than written now.
+            pending_revisions.append((monitor, "Initial configuration"))
         existing[spec.name] = monitor
         monitors_created += 1
         items.append(ConfigImportItem(kind="monitor", name=spec.name, action="create"))
@@ -440,6 +493,25 @@ async def import_config(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Plan monitor limit reached (max {limit})",
+            )
+
+    if not body.dry_run and pending_revisions:
+        # Issue #144: write the revisions the plan deferred. After the
+        # create-path flush above, so the "a revision references the
+        # monitor's PK" dependency is explicit rather than incidental —
+        # ``record_revision`` autoflushes and would pick the PK up anyway
+        # (verified by mutation: moving this loop above the flush changes
+        # nothing). After the #78 abort check, so a rolled-back import
+        # stages nothing. The ``dry_run`` guard is belt-and-braces too: a
+        # dry run never reaches the commit below, and the list is only ever
+        # appended to under that guard.
+        for monitor_row, summary in pending_revisions:
+            await record_revision(
+                db,
+                org.id,
+                monitor_row,
+                changed_by_id=actor_id,
+                change_summary=summary,
             )
 
     for spec in body.slos:
