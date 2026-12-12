@@ -43,15 +43,29 @@ Covers:
 - Only committed monitors are revised — a plan-limit ``error`` item records
   none, and no revision carries a NULL ``monitor_id`` (which is what a
   revision staged before the create-path flush would produce)
+- One payload that names the same monitor more than once still records a
+  *distinct* snapshot per version. ``ConfigImportRequest.monitors`` carries
+  no name-uniqueness validator, so a later spec resolves against the row an
+  earlier one created; every one of those revisions is deferred (a created
+  monitor has no PK until the flush), and deferring the live ORM object
+  instead of the snapshot captured at that moment collapses them all onto
+  the payload's final state — identical snapshots, an empty diff, and a
+  restore of an early version that returns 200 while changing nothing
+- Every field import can change is one a revision snapshot captures, so the
+  change gate (``_monitor_values`` keys) and the diff predicate
+  (``MONITOR_CONFIG_FIELDS``) cannot drift apart silently
 """
 import json
 
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
+from app.api.v1.config_as_code import _monitor_values
+from app.api.v1.monitor_revisions import MONITOR_CONFIG_FIELDS
 from app.core.database import AsyncSessionLocal
 from app.main import app
 from app.models import Monitor, MonitorRevision, Organization
+from app.schemas import ConfigMonitorImport
 
 CONFIG_IMPORT = "/api/v1/config/import"
 BASE = "/api/v1/monitors"
@@ -116,9 +130,13 @@ async def _revision_count() -> int:
 async def _orphan_revisions() -> int:
     """Revision rows whose ``monitor_id`` is NULL.
 
-    A revision staged before the create-path flush would carry ``None`` and
-    fail the NOT NULL column at commit, so this pins the ordering the fix
-    depends on rather than trusting that it holds.
+    The column is NOT NULL, so this pins the *observable contract* — no
+    committed revision lacks a monitor — rather than asserting a mechanism.
+    Mutation M4 showed the ordering is not load-bearing for that: ``record
+    _revision`` autoflushes before it reads ``monitor.id``, so a revision
+    staged ahead of the create-path flush still receives a PK. The explicit
+    flush documents the dependency; this helper is what would catch it if a
+    future refactor ever made the NULL claim real.
     """
     async with AsyncSessionLocal() as db:
         return await db.scalar(
@@ -503,3 +521,105 @@ async def test_import_at_plan_limit_revises_only_created_monitors(auth_client):
     # limit-1 pre-existing + exactly one for the monitor that was created.
     assert await _revision_count() == limit
     assert await _orphan_revisions() == 0
+
+
+# --- One payload may name the same monitor more than once ------------------------
+async def test_import_duplicate_name_in_one_payload_records_distinct_versions(
+    auth_client,
+):
+    """Create-then-change inside ONE import must not collapse onto the final state.
+
+    ``ConfigImportRequest.monitors`` has no name-uniqueness validator and the
+    create path joins ``existing``, so a payload may name the same monitor
+    three times: the first spec creates it, the next two update it. All three
+    revisions are deferred — a monitor this payload created has no PK until
+    the create-path flush — so if the deferral carried the live ORM object
+    instead of the snapshot taken at that moment, every row would capture the
+    payload's FINAL state. That failure is silent, not loud: the history still
+    has three versions with plausible "Changed: …" summaries, the diff between
+    consecutive versions reports nothing, and restoring an early version
+    returns 200 while leaving the live row untouched.
+
+    Every spec states a *complete* config, so each carries ``interval_seconds``
+    and ``timeout_ms`` explicitly: an omitted field falls back to its schema
+    default rather than to the previous spec's value, which is itself why the
+    per-moment snapshot matters here — spec 3 below is a full re-statement
+    that happens to move only ``timeout_ms``.
+    """
+    result = await _import(
+        auth_client,
+        [
+            _spec("Dup", interval_seconds=60, timeout_ms=10000),
+            _spec("Dup", interval_seconds=300, timeout_ms=10000),
+            _spec("Dup", interval_seconds=300, timeout_ms=5000),
+        ],
+    )
+    assert result["monitors_created"] == 1, result
+    assert result["monitors_updated"] == 2, result
+    monitor_id = await _monitor_id(auth_client, "Dup")
+
+    revisions = await _list_revisions(auth_client, monitor_id)
+    assert [r["version"] for r in revisions] == [3, 2, 1], revisions
+    v1, v2, v3 = revisions[2], revisions[1], revisions[0]
+
+    # Each version records the state at ITS OWN moment in the payload.
+    assert v1["change_summary"] == "Initial configuration", v1
+    assert v1["snapshot"]["interval_seconds"] == 60, v1
+    assert v1["snapshot"]["timeout_ms"] == 10000, v1
+    assert v2["change_summary"] == "Changed: interval_seconds", v2
+    assert v2["snapshot"]["interval_seconds"] == 300, v2
+    assert v2["snapshot"]["timeout_ms"] == 10000, v2
+    assert v3["change_summary"] == "Changed: timeout_ms", v3
+    assert v3["snapshot"]["interval_seconds"] == 300, v3
+    assert v3["snapshot"]["timeout_ms"] == 5000, v3
+
+    # The live row ends at the last spec's value, not the first's.
+    monitor = await auth_client.get(f"{BASE}/{monitor_id}")
+    assert monitor.status_code == 200, monitor.text
+    assert monitor.json()["interval_seconds"] == 300, monitor.text
+    assert monitor.json()["timeout_ms"] == 5000, monitor.text
+
+    # Consecutive versions genuinely differ — the assertion that fails when
+    # the deferred snapshot is taken at staging time instead of at append time.
+    for lo, hi, expected in ((1, 2, ["interval_seconds"]), (2, 3, ["timeout_ms"])):
+        diff = await auth_client.get(
+            f"{BASE}/{monitor_id}/revisions/diff", params={"from": lo, "to": hi}
+        )
+        assert diff.status_code == 200, diff.text
+        fields = [change["field"] for change in diff.json()["changes"]]
+        assert fields == expected, fields
+
+    # And the earliest version really restores — a silent 200 no-op is the
+    # harm this test exists to catch. The live row differs from v1 in BOTH
+    # tracked fields, so a collapse would leave neither restored.
+    restore = await auth_client.post(
+        f"{BASE}/{monitor_id}/revisions/{v1['id']}/restore"
+    )
+    assert restore.status_code == 200, restore.text
+    monitor = await auth_client.get(f"{BASE}/{monitor_id}")
+    assert monitor.status_code == 200, monitor.text
+    assert monitor.json()["interval_seconds"] == 60, monitor.text
+    assert monitor.json()["timeout_ms"] == 10000, monitor.text
+    # The restore is itself a revision, so the history stays a timeline.
+    assert [r["version"] for r in await _list_revisions(auth_client, monitor_id)] == [
+        4,
+        3,
+        2,
+        1,
+    ]
+
+
+def test_import_changeable_fields_are_all_revision_tracked():
+    """Every field import can change is one a revision snapshot captures.
+
+    The import's own gate (``_monitor_changed``, which iterates the keys
+    ``_monitor_values`` returns) and the revision summary's predicate
+    (``changed_fields``, which iterates ``MONITOR_CONFIG_FIELDS``) agree only
+    implicitly. A key added to one and not the other would report ``update``
+    in the import plan while recording nothing in the history — a silently
+    under-delivered audit trail. This pins the containment so that drift
+    fails a test instead.
+    """
+    produced = set(_monitor_values(ConfigMonitorImport(**_spec("Coverage"))))
+    tracked = set(MONITOR_CONFIG_FIELDS)
+    assert produced <= tracked, sorted(produced - tracked)
