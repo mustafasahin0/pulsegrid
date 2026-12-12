@@ -185,12 +185,20 @@ def test_0057_chains_off_0056_and_is_the_sole_head() -> None:
     ``0057`` must sit directly on the previous head and nothing else may
     branch off it, or a deploy running ``upgrade head`` picks one revision and
     silently skips the constraint.
+
+    The head assertion is stated against the chain's *shape*, not a hardcoded
+    tip: every migration added after this one legitimately moves the head, and
+    pinning ``{"0057"}`` made this test fail for the next revision chained on
+    (0058 from #142 hit exactly that). What must stay true is that the chain is
+    a single linear list with exactly one head — which is stronger than the old
+    literal, since it also rules out an orphan or a cycle.
     """
     assert MIGRATION.revision == "0057"
     assert MIGRATION.down_revision == "0056"
 
     revision_ids: list[str] = []
     parents: set[str] = set()
+    parent_of: dict[str, str | None] = {}
     migration_files = sorted(VERSIONS_DIR.glob("*.py"))
     for path in migration_files:
         source = path.read_text(encoding="utf-8")
@@ -199,6 +207,7 @@ def test_0057_chains_off_0056_and_is_the_sole_head() -> None:
         assert revision_match is not None, f"{path.name} declares no revision"
         assert down_match is not None, f"{path.name} declares no down_revision"
         revision_ids.append(revision_match.group(1))
+        parent_of[revision_match.group(1)] = down_match.group(1)
         parent = down_match.group(1)
         if parent is not None:
             parents.add(parent)
@@ -206,7 +215,30 @@ def test_0057_chains_off_0056_and_is_the_sole_head() -> None:
     assert len(revision_ids) == len(set(revision_ids)), "duplicate revision id"
     assert "0056" in revision_ids, "0057's parent is missing from the chain"
     heads = set(revision_ids) - parents
-    assert heads == {"0057"}, f"expected a single head at 0057, got {sorted(heads)}"
+    assert len(heads) == 1, f"expected exactly one head, got {sorted(heads)}"
+
+    # Walk down_revision from the head: it must reach the root having visited
+    # every revision exactly once. A fork, an orphan or a cycle all break this
+    # and none of them changes the head count.
+    head = heads.pop()
+    seen: set[str] = set()
+    current: str | None = head
+    while current is not None:
+        assert current not in seen, f"cycle in the revision chain at {current}"
+        seen.add(current)
+        parent = parent_of.get(current)
+        if parent is not None:
+            # A parent that is not a file in the directory means
+            # ``alembic upgrade head`` cannot reach this revision at all.
+            assert parent in revision_ids, (
+                f"{current} declares parent {parent!r}, which is not in the "
+                "versions directory — 'alembic upgrade head' cannot reach it"
+            )
+        current = parent
+    assert len(seen) == len(revision_ids), (
+        f"chain from {head} covers {len(seen)} of {len(revision_ids)} revisions; "
+        f"orphans: {sorted(set(revision_ids) - seen)}"
+    )
 
 
 def test_model_declares_exactly_the_constraint_the_migration_adds() -> None:
