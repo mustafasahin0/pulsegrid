@@ -127,6 +127,23 @@ async def _revoke_family(db: AsyncSession, family_id: str) -> None:
     )
 
 
+async def _reload_invite(db: AsyncSession, invite_id: int) -> OrgInvite | None:
+    """Re-read the invite row after a raced write, bypassing the identity map.
+
+    The handler's in-memory ``invite`` is its pre-race read; a concurrent
+    winner may have committed ``accepted_at`` (and the membership) in the
+    window between that read and the loser's colliding INSERT. A plain
+    SELECT would return the stale identity-mapped instance as-is, so
+    ``populate_existing`` forces the re-read to overwrite the attributes
+    with the committed truth.
+    """
+    return await db.scalar(
+        select(OrgInvite)
+        .where(OrgInvite.id == invite_id)
+        .execution_options(populate_existing=True)
+    )
+
+
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
 async def register(
     body: RegisterRequest, db: AsyncSession = Depends(get_db)
@@ -401,6 +418,12 @@ async def accept_invite(
     New users post ``token`` + ``password`` (plus optional ``name``) to create
     their account and join in one step. Existing users call this endpoint with
     a Bearer token instead; their email must match the invite.
+
+    Concurrent accepts of the same invite are race-safe (#149): the account
+    and membership INSERTs run inside SAVEPOINTs, so the loser of a
+    check-then-act race collides on the unique constraint, rolls back only
+    its own insert, and returns the same 410/409 a sequential second accept
+    would — never an unhandled IntegrityError 500.
     """
     invite = await db.scalar(select(OrgInvite).where(OrgInvite.token == body.token))
     if invite is None:
@@ -443,8 +466,35 @@ async def accept_invite(
             hashed_password=hash_password(body.password),
             full_name=body.name or "",
         )
-        db.add(user)
-        await db.flush()
+        # Race-safe account creation (#149): two concurrent accepts of the
+        # same invite both pass the checks above and both create the account;
+        # the loser's INSERT violates the users.email unique constraint and
+        # used to escape as an unhandled 500. The INSERT runs inside a
+        # SAVEPOINT (mirroring #147's cluster upsert), so a collision rolls
+        # back only it; the loser then settles on the response a sequential
+        # second accept would get — 410 when the winner already consumed the
+        # invite, 409 when the address is registered. A collision the re-reads
+        # cannot attribute to the race is re-raised to stay visible.
+        try:
+            async with db.begin_nested():
+                db.add(user)
+                await db.flush()
+        except IntegrityError:
+            fresh = await _reload_invite(db, invite.id)
+            if fresh is not None and fresh.accepted_at is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_410_GONE,
+                    detail="Invite already accepted",
+                ) from None
+            raced = await db.scalar(
+                select(User).where(func.lower(User.email) == invited_email)
+            )
+            if raced is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Email already registered — sign in, then accept the invite",
+                ) from None
+            raise
     else:
         # Existing-user path: the signed-in account must match the invite.
         if user.email.lower() != invite.email.lower():
@@ -459,7 +509,31 @@ async def accept_invite(
         )
     )
     if already is None:
-        db.add(Membership(user_id=user.id, org_id=invite.org_id, role=invite.role))
+        # Race-safe membership insert (#149): a concurrent accept of the same
+        # invite (the double-clicked submit, the pre-fetch, the retry) commits
+        # the same (user, org) row first; the loser's INSERT violates
+        # uq_membership_user_org and used to surface at the final commit as an
+        # unhandled 500. Inside a SAVEPOINT the collision rolls back only the
+        # insert, and the loser returns the 410 a sequential second accept
+        # gets. A collision the invite re-read cannot attribute to a concurrent
+        # accept (e.g. a row committed by some other flow) is re-raised to stay
+        # visible, never masked as a clean response.
+        try:
+            async with db.begin_nested():
+                db.add(
+                    Membership(
+                        user_id=user.id, org_id=invite.org_id, role=invite.role
+                    )
+                )
+                await db.flush()
+        except IntegrityError:
+            fresh = await _reload_invite(db, invite.id)
+            if fresh is not None and fresh.accepted_at is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_410_GONE,
+                    detail="Invite already accepted",
+                ) from None
+            raise
 
     # V3.4: audit the join in the same transaction as the membership change.
     await record_audit(
