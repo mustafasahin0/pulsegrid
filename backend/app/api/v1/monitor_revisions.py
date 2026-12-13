@@ -35,6 +35,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -243,6 +244,30 @@ async def _get_org_monitor(
     if monitor is None or monitor.org_id != org.id:
         raise HTTPException(status_code=404, detail="Monitor not found")
     return monitor
+
+
+async def _restore_name_conflict(
+    db: AsyncSession, org_id: int, name: str, exclude_id: int
+) -> bool:
+    """True when a *different* monitor in the org already uses ``name``.
+
+    Issue #180: restore is a fifth save-time write path for ``name`` — a
+    snapshot can predate a rename that moved the name onto another
+    monitor, and ``uq_monitors_org_name`` (migration 0063) then fails the
+    restore's UPDATE at commit. This mirrors the create/rename probe in
+    ``monitors``; it lives here rather than importing
+    ``monitors._monitor_name_taken`` because ``monitors`` imports this
+    module (an import cycle).
+    """
+    return (
+        await db.scalar(
+            select(Monitor.id).where(
+                Monitor.org_id == org_id,
+                Monitor.name == name,
+                Monitor.id != exclude_id,
+            )
+        )
+    ) is not None
 
 
 async def _get_org_revision(
@@ -482,33 +507,64 @@ async def restore_revision(
                 validate_dns_hostname(effective_url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # Issue #180: a snapshot can predate a rename that moved its name
+    # onto another monitor — restoring it would collide with the new
+    # ``uq_monitors_org_name`` constraint at commit. Probe first so the
+    # conflict is a clean 409 (mirroring the create/rename guards), and
+    # translate the race at commit below. The captured plain values
+    # survive the ``rollback()`` that expires ORM instances.
+    name_restored = (
+        isinstance(snapshot.get("name"), str) and snapshot["name"] != monitor.name
+    )
+    restored_name = snapshot["name"] if name_restored else ""
+    restore_monitor_id = monitor.id
+    restore_org_id = org.id
+    if name_restored and await _restore_name_conflict(
+        db, restore_org_id, restored_name, restore_monitor_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A monitor with this name already exists in your organization",
+        )
     # Fields missing from a (hand-edited) snapshot are left untouched
     # rather than blanked — restore only what the revision recorded.
     for field in MONITOR_CONFIG_FIELDS:
         if field in snapshot:
             setattr(monitor, field, snapshot[field])
-    await record_revision(
-        db,
-        org.id,
-        monitor,
-        changed_by_id=actor_id,
-        change_summary=f"Restored from v{revision.version}",
-    )
-    await record_audit(
-        db,
-        org.id,
-        "monitor.restore",
-        resource_type="monitor",
-        resource_id=monitor.id,
-        actor_user_id=actor_id,
-        metadata={
-            "name": monitor.name,
-            "revision_id": revision.id,
-            "restored_from_version": revision.version,
-        },
-        ip_address=ip_addr,
-    )
-    await db.commit()
+    try:
+        await record_revision(
+            db,
+            org.id,
+            monitor,
+            changed_by_id=actor_id,
+            change_summary=f"Restored from v{revision.version}",
+        )
+        await record_audit(
+            db,
+            org.id,
+            "monitor.restore",
+            resource_type="monitor",
+            resource_id=monitor.id,
+            actor_user_id=actor_id,
+            metadata={
+                "name": monitor.name,
+                "revision_id": revision.id,
+                "restored_from_version": revision.version,
+            },
+            ip_address=ip_addr,
+        )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if name_restored and await _restore_name_conflict(
+            db, restore_org_id, restored_name, restore_monitor_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A monitor with this name already exists in your organization",
+            ) from None
+        # Not a name race — a genuine integrity failure stays visible.
+        raise
     # V16.2: stamp the response-only agent name (see monitors.py —
     # kept inline here to avoid an import cycle with that module).
     if monitor.probe_agent_id is not None:

@@ -4467,6 +4467,11 @@ class StatusHistoryResponse(BaseModel):
     #: ``YYYY-MM-DD`` — first day of the oldest month in the window.
     window_start: str
     generated_at: datetime
+    #: Issue #188: true when the window held more incidents or public
+    #: updates than this response carries — the newest
+    #: ``HISTORY_INCIDENT_LIMIT`` incidents and ``HISTORY_UPDATE_LIMIT``
+    #: updates were kept and the oldest entries dropped.
+    truncated: bool = False
     months: list[StatusArchiveMonth] = []
 
 

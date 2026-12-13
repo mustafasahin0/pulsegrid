@@ -183,9 +183,11 @@ async def test_patch_private_url_while_unassigned_422(auth_client, ssrf_strict):
 
 async def test_check_now_rejected_for_assigned_monitors(auth_client, ssrf_strict):
     agent = await _create_agent(auth_client)
-    for url in (PRIVATE_HTTP, PUBLIC_URL):
+    # Issue #180: monitor names are unique per org now, and this loop
+    # creates two monitors — hand each one a distinct name.
+    for index, url in enumerate((PRIVATE_HTTP, PUBLIC_URL)):
         created = await _create_monitor(
-            auth_client, url=url, probe_agent_id=agent["id"]
+            auth_client, name=f"Probe {index}", url=url, probe_agent_id=agent["id"]
         )
         assert created.status_code == 201, created.text
         resp = await auth_client.post(

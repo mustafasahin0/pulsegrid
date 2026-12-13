@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -68,6 +69,22 @@ from app.worker import (
 )
 
 router = APIRouter(prefix="/monitors", tags=["monitors"])
+
+
+async def _monitor_name_taken(
+    db: AsyncSession, org_id: int, name: str, *, exclude_id: int | None = None
+) -> bool:
+    """True when another monitor in the org already uses ``name`` (Issue #180).
+
+    The config-as-code importer resolves monitors by name, so duplicate names
+    in one org make it update an arbitrary row. Same check-then-act probe as
+    the #151 slug guards; the ``uq_monitors_org_name`` constraint (migration
+    0063) is the real gate the handlers translate into a 409.
+    """
+    stmt = select(Monitor.id).where(Monitor.org_id == org_id, Monitor.name == name)
+    if exclude_id is not None:
+        stmt = stmt.where(Monitor.id != exclude_id)
+    return await db.scalar(stmt) is not None
 
 
 def _percentile(values: list[float], q: float) -> float | None:
@@ -301,6 +318,14 @@ async def create_monitor(
             detail=f"Monitor limit reached for plan (max {org.max_monitors}). "
             "Upgrade your plan to add more.",
         )
+    # Issue #180: names identify monitors for the config importer and the
+    # UI's name-keyed lookups — reject a duplicate instead of letting the
+    # importer update an arbitrary row later.
+    if await _monitor_name_taken(db, org.id, body.name):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A monitor with this name already exists in your organization",
+        )
     if body.escalation_policy_id is not None:
         await _check_escalation_policy(db, org, body.escalation_policy_id)
     if body.group_id is not None:
@@ -309,7 +334,29 @@ async def create_monitor(
         await _check_probe_agent(db, org, body.probe_agent_id)
     monitor = Monitor(org_id=org.id, **body.model_dump())
     db.add(monitor)
-    await db.flush()  # assign PK so the audit row can reference it
+    # The probe above is check-then-act: a concurrent create can commit the
+    # same (org_id, name) between our SELECT and this flush. The unique
+    # constraint (migration 0063) is the real gate — translate the violation
+    # into the same 409 the probe raises. Capture ``org_id`` before the try:
+    # ``rollback()`` expires ORM instances and reloading them would need a
+    # greenlet sync that this async session cannot do.
+    org_id = org.id
+    try:
+        await db.flush()  # assign PK so the audit row can reference it
+    except IntegrityError:
+        await db.rollback()
+        winner = await db.scalar(
+            select(Monitor.id).where(
+                Monitor.org_id == org_id, Monitor.name == body.name
+            )
+        )
+        if winner is None:
+            # Not a name race — a genuine integrity failure stays visible.
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A monitor with this name already exists in your organization",
+        ) from None
     # Issue #78 safety net: re-read the count now that this monitor is
     # staged. Under the org-row lock no competitor can commit between the
     # two reads, so this always agrees with the first; on engines without
@@ -536,21 +583,57 @@ async def update_monitor(
         await _check_escalation_policy(db, org, updates["escalation_policy_id"])
     if updates.get("group_id") is not None:
         await _check_monitor_group(db, org, updates["group_id"])
+    # Issue #180: renaming onto a name another monitor in the org already
+    # holds would recreate the duplicate the config importer cannot
+    # disambiguate. (``MonitorUpdateRequest`` rejects an explicit-null name
+    # — #135 — so ``updates["name"]`` is always a non-empty str here.)
+    name_contested = "name" in updates and updates["name"] != monitor.name
+    if name_contested and await _monitor_name_taken(
+        db, monitor.org_id, updates["name"], exclude_id=monitor.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A monitor with this name already exists in your organization",
+        )
     # V11.1: snapshot before/after; a PATCH that changes nothing records
     # no revision (the history stays a change log, not an access log).
     before = monitor_snapshot(monitor)
     for field, value in updates.items():
         setattr(monitor, field, value)
     changed = changed_fields(before, monitor_snapshot(monitor))
-    if changed:
-        await record_revision(
-            db,
-            org.id,
-            monitor,
-            changed_by_id=actor_id,
-            change_summary=update_change_summary(changed),
-        )
-    await db.commit()
+    # Same race as create: a concurrent rename can commit the contested name
+    # between the probe and this write — ``record_revision`` autoflushes, so
+    # the try spans it and the commit. ``org_id``/``monitor_id`` are captured
+    # before the try: ``rollback()`` expires ORM instances.
+    org_id = org.id
+    contested_name = updates["name"] if name_contested else None
+    try:
+        if changed:
+            await record_revision(
+                db,
+                org.id,
+                monitor,
+                changed_by_id=actor_id,
+                change_summary=update_change_summary(changed),
+            )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if contested_name is not None:
+            winner = await db.scalar(
+                select(Monitor.id).where(
+                    Monitor.org_id == org_id,
+                    Monitor.name == contested_name,
+                    Monitor.id != monitor_id,
+                )
+            )
+            if winner is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A monitor with this name already exists in your organization",
+                ) from None
+        # Not a name race — a genuine integrity failure stays visible.
+        raise
     await _attach_monitor_read_extras(db, [monitor])
     # WriterRole-gated, like create: full headers back to the caller.
     return _monitor_read(monitor, reveal_secrets=True)

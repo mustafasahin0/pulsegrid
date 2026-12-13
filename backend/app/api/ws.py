@@ -12,10 +12,18 @@ persist a still-valid bearer credential (issue #79). Missing or invalid
 credentials are accepted-then-closed with close code 1008 (policy
 violation). The endpoint is mounted at the absolute path ``/api/ws`` — no
 ``/api/v1`` prefix.
+
+A stream is bounded by its credential (issue #184): the JWT is resolved once
+at connect, but the socket does not outlive it. The token's own ``exp`` is a
+hard deadline, and the membership the stream was resolved through is
+re-checked periodically, so an already-open socket can never keep delivering
+org events after the same token has stopped working on every HTTP endpoint.
 """
 import contextlib
 import logging
 import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import anyio
 import jwt as pyjwt
@@ -38,6 +46,35 @@ router = APIRouter()
 # when it satisfies this — access JWTs (base64url chars + ".") always do.
 _SAFE_SUBPROTOCOL = re.compile(r"^[\x21-\x7e]{1,4096}$")
 
+#: How often an open stream re-checks that its credential still resolves to
+#: the org it is bound to (issue #184). The hard stop is the token's own
+#: ``exp``, enforced unconditionally by the expiry watchdog; this interval
+#: only bounds how long a revoked membership or a deleted user can keep
+#: receiving that org's events inside a still-valid token window.
+_REVALIDATE_INTERVAL_SECONDS = 60.0
+
+
+class _CredentialNoLongerValid(Exception):
+    """Raised inside the stream task group when the credential must not keep
+    streaming (issue #184): the access token aged out, or it no longer
+    resolves to the org the socket is bound to.
+
+    Carried out of the task group as a signal, never as a crash: the handler
+    turns it into the same 1008 close the handshake uses, so a client cannot
+    tell an aged-out stream from a rejected one and must renew to resume.
+    """
+
+
+@dataclass(frozen=True)
+class _StreamAuth:
+    """The credential facts an open stream is bound to.
+
+    Resolved once at connect and re-derived on every revalidation tick.
+    """
+
+    org_id: int
+    expires_at: datetime
+
 
 def _subprotocol_credential(ws: WebSocket) -> str | None:
     """Return the access JWT offered via ``Sec-WebSocket-Protocol``, if any.
@@ -57,10 +94,10 @@ def _subprotocol_credential(ws: WebSocket) -> str | None:
     return candidate
 
 
-async def _resolve_org_id(
+async def _resolve_stream_auth(
     token: str | None, org_slug: str | None = None
-) -> int | None:
-    """Map an access token to its user's org id; None when invalid.
+) -> _StreamAuth | None:
+    """Map an access token to its user's org id and expiry; None when invalid.
 
     Mirrors the HTTP auth deps (deps.get_current_user / get_current_membership)
     but runs outside the request lifecycle: WebSocket connections carry no
@@ -73,6 +110,11 @@ async def _resolve_org_id(
     member of resolves to None (close 1008) rather than silently falling
     back to another org's stream; without the parameter the first
     membership remains the default, as before.
+
+    ``expires_at`` is the token's own ``exp`` (issue #184): the stream is
+    bound to it, so a credential with no ``exp`` claim is rejected rather
+    than bound to an unbounded window. An already-expired token never gets
+    here — ``decode_token`` raises and the handshake close follows.
     """
     if not token:
         return None
@@ -84,7 +126,8 @@ async def _resolve_org_id(
         return None
     try:
         user_id = int(payload["sub"])
-    except (KeyError, TypeError, ValueError):
+        expires_at = datetime.fromtimestamp(int(payload["exp"]), UTC)
+    except (KeyError, TypeError, ValueError, OSError, OverflowError):
         return None
 
     async with AsyncSessionLocal() as db:
@@ -102,7 +145,7 @@ async def _resolve_org_id(
         membership = await db.scalar(query)
         if membership is None:
             return None
-        return membership.org_id
+        return _StreamAuth(org_id=membership.org_id, expires_at=expires_at)
 
 
 async def _pump_events(pubsub: PubSub, ws: WebSocket) -> None:
@@ -131,6 +174,52 @@ async def _watch_disconnect(ws: WebSocket) -> None:
             )
 
 
+async def _enforce_token_expiry(expires_at: datetime) -> None:
+    """End the stream the moment the access token's ``exp`` passes (#184).
+
+    Deliberately pure arithmetic on the payload decoded at connect — no
+    database, no Redis — so the bound is unconditional: it holds even while
+    the DB or Redis is unreachable and the membership revalidation below
+    cannot run. Before this task the socket outlived its credential for as
+    long as the client kept it open, which is the window a leaked or
+    browser-saved token could stream org events through.
+    """
+    remaining = (expires_at - datetime.now(UTC)).total_seconds()
+    if remaining > 0:
+        await anyio.sleep(remaining)
+    raise _CredentialNoLongerValid("access token expired")
+
+
+async def _revalidate_membership(
+    token: str, org_slug: str | None, org_id: int
+) -> None:
+    """Periodically re-check that the credential still owns this stream (#184).
+
+    A token stays cryptographically valid until ``exp``, so a user removed
+    from the org (or deleted outright) would otherwise keep receiving that
+    org's events for the rest of the token's lifetime. Ends the stream when
+    the credential no longer resolves to the org the socket is bound to —
+    including a default-org stream whose first membership moved on to a
+    different org, which is a context change the client must reconnect for.
+
+    A revalidation that *fails* (DB unreachable) is logged and skipped
+    rather than fatal: the expiry watchdog above still bounds the stream,
+    and dropping a healthy connection over one failed query would turn a
+    database blip into a dashboard outage.
+    """
+    while True:
+        await anyio.sleep(_REVALIDATE_INTERVAL_SECONDS)
+        try:
+            current = await _resolve_stream_auth(token, org_slug)
+        except Exception:  # noqa: BLE001 — infra blip must not kill a live stream
+            logger.warning("ws: membership revalidation failed", exc_info=True)
+            continue
+        if current is None or current.org_id != org_id:
+            raise _CredentialNoLongerValid(
+                "credential no longer resolves to the stream org"
+            )
+
+
 @router.websocket("/api/ws")
 async def org_events_ws(ws: WebSocket) -> None:
     """Stream realtime events for the caller's organization.
@@ -147,44 +236,67 @@ async def org_events_ws(ws: WebSocket) -> None:
     closed with 1008 — the stream is never silently bound to a different
     org than the one requested. The slug is not a credential, so unlike
     the JWT it may ride in the URL.
+
+    The stream does not outlive its credential (issue #184): it ends with
+    the same 1008 when the token's ``exp`` passes mid-stream or when the
+    membership it was resolved through stops existing, so a saved or leaked
+    token cannot keep a live org feed open past its API window.
     """
     token = _subprotocol_credential(ws)
     org_slug = ws.query_params.get("org", "").strip() or None
-    org_id = await _resolve_org_id(token, org_slug)
+    auth = await _resolve_stream_auth(token, org_slug)
 
     # Echo the offered subprotocol so the browser handshake completes; only
     # the charset-verified credential (or None) is ever echoed. Without a
     # usable credential we accept subprotocol-less — the 1008 close below
     # still reaches the client.
     await ws.accept(subprotocol=token)
-    if org_id is None:
+    if auth is None:
         await ws.close(code=1008)
         return
 
-    await ws.send_json({"event": "connected", "org_id": org_id})
+    await ws.send_json({"event": "connected", "org_id": auth.org_id})
 
-    channel = events.org_channel(org_id)
+    channel = events.org_channel(auth.org_id)
     try:
         pubsub = events.create_pubsub()
         await pubsub.subscribe(channel)
     except Exception:  # noqa: BLE001 — Redis down: refuse the stream cleanly
-        logger.warning("ws: redis unavailable (org=%s)", org_id, exc_info=True)
+        logger.warning("ws: redis unavailable (org=%s)", auth.org_id, exc_info=True)
         with contextlib.suppress(Exception):
             await ws.close(code=1011)
         return
 
+    close_code = 1000
     try:
         async with anyio.create_task_group() as tg:
             tg.start_soon(_pump_events, pubsub, ws)
             tg.start_soon(_watch_disconnect, ws)
+            # Both watchdogs end the group by raising; the close happens here
+            # so no task ever sends on a socket another task is closing.
+            tg.start_soon(_enforce_token_expiry, auth.expires_at)
+            tg.start_soon(_revalidate_membership, token, org_slug, auth.org_id)
     except WebSocketDisconnect:
         pass  # client went away — normal shutdown
+    except BaseExceptionGroup as group:
+        # anyio reports every task failure as a group, even a lone one, so
+        # the credential verdict arrives wrapped rather than bare.
+        if any(isinstance(exc, _CredentialNoLongerValid) for exc in group.exceptions):
+            close_code = 1008
+            logger.info(
+                "ws: closing stream, credential no longer valid (org=%s)",
+                auth.org_id,
+            )
+        else:
+            logger.warning(
+                "ws: stream ended for org=%s", auth.org_id, exc_info=True
+            )
     except Exception:  # noqa: BLE001 — pump/redis failure ends the stream
-        logger.warning("ws: stream ended for org=%s", org_id, exc_info=True)
+        logger.warning("ws: stream ended for org=%s", auth.org_id, exc_info=True)
     finally:
         with contextlib.suppress(Exception):
             await pubsub.unsubscribe(channel)
         with contextlib.suppress(Exception):
             await pubsub.aclose()
         with contextlib.suppress(Exception):
-            await ws.close()
+            await ws.close(code=close_code)
