@@ -612,10 +612,13 @@ async def status_badge(slug: str, db: AsyncSession = Depends(get_db)) -> Respons
         message, color = "Major Outage", _BADGE_BAD
     elif severities:
         message, color = "Degraded", _BADGE_WARN
+    elif any(m.last_status == "down" for m in monitors):
+        # Worst component first (issue #176): down outranks degraded,
+        # matching _WORST_RANK — check down before degraded so a
+        # degraded monitor cannot understate a major outage.
+        message, color = "Major Outage", _BADGE_BAD
     elif any(m.last_status == "degraded" for m in monitors):
         message, color = "Degraded", _BADGE_WARN
-    elif any(m.last_status == "down" for m in monitors):
-        message, color = "Major Outage", _BADGE_BAD
     else:
         # Org-wide 24h uptime across every monitor.
         since = datetime.now(UTC) - timedelta(hours=24)
