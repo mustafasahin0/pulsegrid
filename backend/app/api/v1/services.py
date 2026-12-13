@@ -13,10 +13,18 @@ Two relationship kinds hang off a service:
   ``/services/{id}/monitors/{monitor_id}``. A service's computed health
   is the worst ``last_status`` among its *active* linked monitors
   (``down`` > ``degraded`` > ``up``; no signal reads as ``unknown``).
+  One row per (service, monitor) pair — ``uq_service_monitors_pair``
+  (migration 0060).
 * **dependency edges** (``service_dependencies``) — POST
   ``/services/{id}/dependencies`` (self-dependencies and cycles rejected
   with 422, duplicates with 409) and DELETE
-  ``/services/{id}/dependencies/{dep_id}``.
+  ``/services/{id}/dependencies/{dep_id}``. One row per
+  (service, depends_on_service) pair — ``uq_service_dependencies_pair``
+  (migration 0060). The duplicate probe and the cycle walk are both
+  check-then-act, so concurrent creates are race-guarded (#153): the
+  constraints back the duplicate 409s (savepoint translation, #150's
+  pattern), and opposite-edge creates are serialized with a row lock on
+  both endpoint services plus a post-flush cycle re-check.
 
 ``GET /services/graph`` returns every node with its computed health, all
 edges, and — per unhealthy node — the transitive downstream services its
@@ -57,6 +65,21 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/services", tags=["services"])
+
+
+class _CycleRaceDetected(Exception):
+    """Internal signal: ``create_dependency``'s post-flush cycle re-check
+    caught a competitor's committed opposite edge.
+
+    Raised INSIDE the savepoint context manager so its ``__exit__`` rolls
+    the staged edge back (``ROLLBACK TO SAVEPOINT``) before the signal is
+    converted to the documented 422. A root-level ``session.rollback()``
+    after a RELEASEd savepoint is a silent no-op on the SQLite test engine
+    (the SAVEPOINT opens SQLite's transaction outside pysqlite's implicit
+    transaction bookkeeping, so the Session never issues the DBAPI
+    rollback), which would leave the cycle persisted — verified empirically
+    while writing #153's regression tests.
+    """
 
 # Same slug rules as monitor groups (V6.2) and runbooks (V7.1).
 _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -496,7 +519,16 @@ async def link_monitor(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> ServiceMonitorRead:
-    """Link one of the org's monitors to a service (409 if already on)."""
+    """Link one of the org's monitors to a service (409 if already on).
+
+    Concurrent duplicate links are race-safe (#153): the probe below is
+    check-then-act, so the INSERT runs inside a SAVEPOINT (mirroring
+    #150's dependency-create fix) and collides on
+    ``uq_service_monitors_pair`` (migration 0060) — the loser rolls back
+    only its own insert, re-reads the pair, and returns the same 409 a
+    sequential second link gets, never an unhandled IntegrityError 500 and
+    never a silently committed twin row.
+    """
     service = await _get_org_service(db, org, service_id)
     monitor = await _get_org_monitor(db, org, monitor_id)
     existing = await db.scalar(
@@ -509,7 +541,30 @@ async def link_monitor(
         raise HTTPException(
             status_code=409, detail="Monitor already linked to this service"
         )
-    db.add(ServiceMonitor(service_id=service.id, monitor_id=monitor.id))
+    # The probe above is check-then-act (#153): two concurrent POSTs for
+    # the same pair can each observe "no row" and both INSERT. The unique
+    # constraint (migration 0060) is the real gate — the INSERT runs inside
+    # a SAVEPOINT so a collision rolls back only the losing insert; the
+    # loser then re-reads the pair and returns the documented 409. A
+    # collision the re-read cannot attribute is re-raised to stay visible,
+    # never masked as a clean 409.
+    try:
+        async with db.begin_nested():
+            db.add(ServiceMonitor(service_id=service.id, monitor_id=monitor.id))
+            await db.flush()
+    except IntegrityError:
+        winner = await db.scalar(
+            select(ServiceMonitor.id).where(
+                ServiceMonitor.service_id == service.id,
+                ServiceMonitor.monitor_id == monitor.id,
+            )
+        )
+        if winner is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Monitor already linked to this service",
+            ) from None
+        raise
     await record_audit(
         db,
         org.id,
@@ -580,6 +635,15 @@ async def create_dependency(
 
     Self-dependencies and edges that would close a cycle are rejected
     with 422; duplicate edges with 409.
+
+    Concurrent creates are race-safe (#153): both endpoint service rows
+    are locked (ordered by id) for the lifetime of the transaction, so two
+    opposite-edge creates (A→B and B→A) serialize — the second racer's
+    cycle probe and the post-flush re-check below run only after the first
+    racer commits, and the cycle is rejected with the documented 422.
+    Duplicate same-edge creates collide on ``uq_service_dependencies_pair``
+    (migration 0060) inside a SAVEPOINT and translate to the documented
+    409 (#150's pattern).
     """
     service = await _get_org_service(db, org, service_id)
     if body.depends_on_service_id == service.id:
@@ -589,6 +653,22 @@ async def create_dependency(
     target = await db.get(Service, body.depends_on_service_id)
     if target is None or target.org_id != org.id:
         raise HTTPException(status_code=404, detail="Service not found")
+    # Issue #153: serialize concurrent edge creates that touch the same
+    # services. Two opposite edges (A→B and B→A) are DISTINCT pairs, so
+    # the unique constraint below cannot catch them, and both racers can
+    # pass the cycle probe before either commits — persisting the cycle
+    # this endpoint promises to reject with 422. Locking both endpoint
+    # rows (ordered by id, so two racers can never deadlock) makes the
+    # second racer's probe/cycle-check run only after the first commits.
+    # On SQLite (the test suite's engine) ``FOR UPDATE`` compiles to a
+    # plain SELECT (issue #78 precedent); the post-flush cycle re-check
+    # below is what catches a late-committed competitor there.
+    await db.execute(
+        select(Service.id)
+        .where(Service.id.in_(sorted((service.id, target.id))))
+        .order_by(Service.id)
+        .with_for_update()
+    )
     existing = await db.scalar(
         select(ServiceDependency.id).where(
             ServiceDependency.service_id == service.id,
@@ -610,8 +690,51 @@ async def create_dependency(
         depends_on_service_id=target.id,
         relationship_type=body.relationship_type,
     )
-    db.add(edge)
-    await db.flush()  # assign the PK so the audit row can reference it
+    # Race-safe duplicate handling (#153, mirroring #150): the existence
+    # probe above is check-then-act, and the unique constraint (migration
+    # 0060) is the real gate. The INSERT runs inside a SAVEPOINT so a
+    # collision rolls back only the losing insert; the loser re-reads the
+    # pair and returns the documented 409. A collision the re-read cannot
+    # attribute is re-raised to stay visible, never masked as a clean 409.
+    #
+    # The cycle re-check (#153 safety net, #78's re-read pattern) runs
+    # INSIDE the same savepoint: the walk above read committed edges only,
+    # and where ``FOR UPDATE`` is a no-op (SQLite — the test suite's
+    # engine) this catches a competitor's opposite edge that committed
+    # after the first walk and aborts instead of persisting the cycle.
+    # The abort raises :class:`_CycleRaceDetected` through the savepoint
+    # context manager so the staged edge is rolled back — a root-level
+    # ``session.rollback()`` after a released savepoint is a silent no-op
+    # on SQLite (see the sentinel's docstring). The staged edge S→D cannot
+    # make D reach S through itself — the walk starts at D's outgoing edges
+    # and self-edges are rejected above — so the re-check can only fire on
+    # a competitor's commit, never on this request's own staged row. Under
+    # real row locks no competitor can commit between the two walks, so
+    # there the re-check is a cheap no-op.
+    try:
+        async with db.begin_nested():
+            db.add(edge)
+            await db.flush()  # assign the PK so the audit row can reference it
+            if await _reaches_via_dependencies(
+                db, org.id, target.id, service.id
+            ):
+                raise _CycleRaceDetected
+    except _CycleRaceDetected:
+        raise HTTPException(
+            status_code=422, detail="This dependency would create a cycle"
+        ) from None
+    except IntegrityError:
+        winner = await db.scalar(
+            select(ServiceDependency.id).where(
+                ServiceDependency.service_id == service.id,
+                ServiceDependency.depends_on_service_id == target.id,
+            )
+        )
+        if winner is not None:
+            raise HTTPException(
+                status_code=409, detail="Dependency already exists"
+            ) from None
+        raise
     await record_audit(
         db,
         org.id,
