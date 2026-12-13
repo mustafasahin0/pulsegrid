@@ -7,7 +7,8 @@ import secrets
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org, require_human_principal
@@ -111,7 +112,14 @@ async def list_org_members(
     invites = (
         await db.scalars(
             select(OrgInvite)
-            .where(OrgInvite.org_id == org.id, OrgInvite.accepted_at.is_(None))
+            .where(
+                OrgInvite.org_id == org.id,
+                OrgInvite.accepted_at.is_(None),
+                # Superseded rows (#169) are displaced history: a newer
+                # invite took the mailbox's pending slot, or the row expired
+                # and was re-invited over. They must not show as pending.
+                OrgInvite.superseded_at.is_(None),
+            )
             .order_by(OrgInvite.id)
         )
     ).all()
@@ -147,32 +155,86 @@ async def create_invite(
             detail="User is already a member of this organization",
         )
 
+    now = datetime.now(UTC)
+    # #169: the guard and the partial unique index ``uq_org_invite_pending``
+    # must agree on semantics — mailbox-level ``lower(email)`` matching (#88;
+    # legacy rows may carry mixed case) restricted to rows that still occupy
+    # an index slot: unaccepted and not superseded.
     pending = (
         await db.scalars(
             select(OrgInvite).where(
                 OrgInvite.org_id == org.id,
-                OrgInvite.email == email,
+                func.lower(OrgInvite.email) == email,
                 OrgInvite.accepted_at.is_(None),
+                OrgInvite.superseded_at.is_(None),
             )
         )
     ).all()
-    now = datetime.now(UTC)
-    for invite in pending:
-        if _as_utc(invite.expires_at) > now:
+    for existing in pending:
+        if _as_utc(existing.expires_at) > now:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="A pending invite for this email already exists",
             )
 
-    invite = OrgInvite(
-        org_id=org.id,
-        email=email,
-        role=body.role,
-        token=secrets.token_urlsafe(32),
-        expires_at=now + timedelta(days=INVITE_TTL_DAYS),
-    )
-    db.add(invite)
-    await db.flush()  # assign PK so the audit row can reference it
+    try:
+        async with db.begin_nested():
+            # Re-inviting after expiry is deliberate (the guard above rejects
+            # only *unexpired* duplicates), but an expired row still occupies
+            # the mailbox's index slot. Mark it superseded — never delete it —
+            # so the fresh invite can take the slot. The predicate is scoped
+            # to this mailbox and to rows still unaccepted/unsuperseded and
+            # already expired, so a concurrently-committed *live* invite
+            # survives untouched: colliding with that one is exactly what the
+            # index is there to catch.
+            await db.execute(
+                update(OrgInvite)
+                .where(
+                    OrgInvite.org_id == org.id,
+                    func.lower(OrgInvite.email) == email,
+                    OrgInvite.accepted_at.is_(None),
+                    OrgInvite.superseded_at.is_(None),
+                    OrgInvite.expires_at <= now,
+                )
+                .values(superseded_at=now)
+            )
+            invite = OrgInvite(
+                org_id=org.id,
+                email=email,
+                role=body.role,
+                token=secrets.token_urlsafe(32),
+                expires_at=now + timedelta(days=INVITE_TTL_DAYS),
+            )
+            db.add(invite)
+            await db.flush()  # assign PK so the audit row can reference it
+    except IntegrityError:
+        # Another creator committed first (#169): the partial unique index
+        # rejected our INSERT. Re-read the mailbox's pending invites with a
+        # fresh snapshot (``populate_existing`` avoids stale identity-map
+        # rows) and return the same 409 the sequential guard would; a
+        # collision we cannot attribute (e.g. a token race) stays visible
+        # instead of masked (#150's pattern). The SAVEPOINT rolled back, so
+        # the session is still usable for the re-read.
+        winner = (
+            await db.scalars(
+                select(OrgInvite)
+                .where(
+                    OrgInvite.org_id == org.id,
+                    func.lower(OrgInvite.email) == email,
+                    OrgInvite.accepted_at.is_(None),
+                    OrgInvite.superseded_at.is_(None),
+                )
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+        for candidate in winner:
+            if _as_utc(candidate.expires_at) > now:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A pending invite for this email already exists",
+                ) from None
+        raise
+
     await record_audit(
         db,
         org.id,
