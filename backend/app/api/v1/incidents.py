@@ -1,6 +1,7 @@
 """Incident management: list, create, update status, timeline updates."""
 import logging
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from fastapi import (
@@ -11,7 +12,7 @@ from fastapi import (
     Response,
     status,
 )
-from sqlalchemy import select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +23,7 @@ from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.core.recurrence import record_incident_recurrence
 from app.core.remediation import run_remediation_from_events
+from app.core.sql_time import delta_seconds
 from app.models import (
     Heartbeat,
     Incident,
@@ -247,28 +249,26 @@ async def create_incident(
 
 # --- V7.3 metrics (registered before /{incident_id} so "metrics" is never
 # --- matched as an incident_id) --------------------------------------------------------
-def _to_utc(value: datetime | None) -> datetime | None:
-    """SQLite round-trips datetimes as naive values; assume UTC so the
-    duration arithmetic below is safe on every dialect (mirrors dashboard)."""
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value
-
-
-def _average_minutes(deltas: list[float]) -> float | None:
-    if not deltas:
-        return None
-    return round(sum(deltas) / len(deltas), 1)
-
-
 def _compliance_rate(compliant: int, violations: int) -> float | None:
     """Percentage over the incidents that have the relevant timestamp."""
     total = compliant + violations
     if total == 0:
         return None
     return round(compliant / total * 100, 1)
+
+
+def _to_minutes(seconds: float | Decimal | None) -> float | None:
+    """Seconds -> rounded minutes for the response.
+
+    ``AVG`` comes back as float on SQLite but as ``numeric``/Decimal on
+    Postgres (``EXTRACT(EPOCH FROM ...)`` is numeric there), and Decimal
+    does not divide by float — normalize at the boundary. (The dashboard
+    endpoint's bare ``round(value, 1)`` tolerates Decimal natively; this
+    division does not.)
+    """
+    if seconds is None:
+        return None
+    return round(float(seconds) / 60.0, 1)
 
 
 @router.get("/metrics", response_model=IncidentMetricsResponse)
@@ -286,10 +286,38 @@ async def get_incident_metrics(
     resolve-compliant when resolved within the resolve target (else the
     120-minute default); unacked / unresolved incidents count toward
     neither side and a rate stays None without samples.
+
+    Issue #195: every aggregate is computed in SQL — one org-wide row
+    (counts + ``AVG`` over per-dialect timestamp deltas) and one grouped
+    row per severity with the policy targets folded into the ``CASE``
+    predicates via ``COALESCE`` — so no query materialises the incident
+    history. A NULL delta (missing timestamp) is skipped by ``AVG`` and
+    matches no ``CASE`` branch, mirroring the pre-fix ``is not None``
+    guards.
     """
-    incidents = (
-        await db.scalars(select(Incident).where(Incident.org_id == org.id))
-    ).all()
+    dialect = db.get_bind().dialect.name
+
+    total_incidents, acknowledged_incidents, resolved_incidents, mtta, mttr = (
+        await db.execute(
+            select(
+                func.count(),
+                func.count(Incident.acknowledged_at),
+                func.count(Incident.resolved_at),
+                func.avg(
+                    delta_seconds(
+                        Incident.started_at, Incident.acknowledged_at, dialect
+                    )
+                ),
+                func.avg(
+                    delta_seconds(Incident.started_at, Incident.resolved_at, dialect)
+                ),
+            ).where(Incident.org_id == org.id)
+        )
+    ).one()
+
+    # SLA policy targets per severity for the response — bounded by the
+    # severity vocabulary, and needed even for severities with no
+    # incidents (a policy without incidents still reports its targets).
     policies = {
         policy.severity: policy
         for policy in (
@@ -297,59 +325,68 @@ async def get_incident_metrics(
         ).all()
     }
 
-    mtta: list[float] = []
-    mttr: list[float] = []
-    for incident in incidents:
-        started = _to_utc(incident.started_at)
-        if started is None:
-            continue
-        acknowledged = _to_utc(incident.acknowledged_at)
-        if acknowledged is not None:
-            mtta.append((acknowledged - started).total_seconds() / 60)
-        resolved = _to_utc(incident.resolved_at)
-        if resolved is not None:
-            mttr.append((resolved - started).total_seconds() / 60)
+    # Per-severity compliance in one grouped row per severity: the LEFT
+    # JOIN against the org's policy rows (unique per org+severity, so the
+    # join stays one-to-one) feeds COALESCE(policy, default) into the
+    # CASE predicates. Incidents missing a timestamp match no branch and
+    # count toward neither side.
+    ack_target = func.coalesce(SlaPolicy.ack_target_minutes, DEFAULT_ACK_TARGET_MINUTES)
+    resolve_target = func.coalesce(
+        SlaPolicy.resolve_target_minutes, DEFAULT_RESOLVE_TARGET_MINUTES
+    )
+    ack_minutes = (
+        delta_seconds(Incident.started_at, Incident.acknowledged_at, dialect) / 60.0
+    )
+    resolve_minutes = (
+        delta_seconds(Incident.started_at, Incident.resolved_at, dialect) / 60.0
+    )
+    acked = Incident.acknowledged_at.isnot(None)
+    resolved = Incident.resolved_at.isnot(None)
+    sla_rows = (
+        await db.execute(
+            select(
+                Incident.severity,
+                func.count(),
+                func.sum(case((acked & (ack_minutes <= ack_target), 1), else_=0)),
+                func.sum(case((acked & (ack_minutes > ack_target), 1), else_=0)),
+                func.sum(case((resolved & (resolve_minutes <= resolve_target), 1), else_=0)),
+                func.sum(case((resolved & (resolve_minutes > resolve_target), 1), else_=0)),
+            )
+            .join(
+                SlaPolicy,
+                (SlaPolicy.org_id == Incident.org_id)
+                & (SlaPolicy.severity == Incident.severity),
+                isouter=True,
+            )
+            .where(Incident.org_id == org.id)
+            .group_by(Incident.severity)
+        )
+    ).all()
+    sla_by_severity = {row[0]: row for row in sla_rows}
 
     by_severity: list[SeveritySlaMetrics] = []
     for severity in SLA_SEVERITIES:
         policy = policies.get(severity)
-        ack_target = (
+        ack_target_minutes = (
             policy.ack_target_minutes if policy else DEFAULT_ACK_TARGET_MINUTES
         )
-        resolve_target = (
+        resolve_target_minutes = (
             policy.resolve_target_minutes
             if policy
             else DEFAULT_RESOLVE_TARGET_MINUTES
         )
-        bucket = [i for i in incidents if i.severity == severity]
-        ack_compliant = 0
-        ack_violations = 0
-        resolve_compliant = 0
-        resolve_violations = 0
-        for incident in bucket:
-            started = _to_utc(incident.started_at)
-            if started is None:
-                continue
-            acknowledged = _to_utc(incident.acknowledged_at)
-            if acknowledged is not None:
-                minutes = (acknowledged - started).total_seconds() / 60
-                if minutes <= ack_target:
-                    ack_compliant += 1
-                else:
-                    ack_violations += 1
-            resolved = _to_utc(incident.resolved_at)
-            if resolved is not None:
-                minutes = (resolved - started).total_seconds() / 60
-                if minutes <= resolve_target:
-                    resolve_compliant += 1
-                else:
-                    resolve_violations += 1
+        row = sla_by_severity.get(severity)
+        total = row[1] if row else 0
+        ack_compliant = row[2] if row else 0
+        ack_violations = row[3] if row else 0
+        resolve_compliant = row[4] if row else 0
+        resolve_violations = row[5] if row else 0
         by_severity.append(
             SeveritySlaMetrics(
                 severity=severity,
-                total_incidents=len(bucket),
-                ack_target_minutes=ack_target,
-                resolve_target_minutes=resolve_target,
+                total_incidents=total,
+                ack_target_minutes=ack_target_minutes,
+                resolve_target_minutes=resolve_target_minutes,
                 ack_compliant=ack_compliant,
                 ack_violations=ack_violations,
                 ack_compliance_rate=_compliance_rate(ack_compliant, ack_violations),
@@ -362,11 +399,11 @@ async def get_incident_metrics(
         )
 
     return IncidentMetricsResponse(
-        total_incidents=len(incidents),
-        acknowledged_incidents=len(mtta),
-        resolved_incidents=len(mttr),
-        mtta_minutes=_average_minutes(mtta),
-        mttr_minutes=_average_minutes(mttr),
+        total_incidents=total_incidents,
+        acknowledged_incidents=acknowledged_incidents,
+        resolved_incidents=resolved_incidents,
+        mtta_minutes=_to_minutes(mtta),
+        mttr_minutes=_to_minutes(mttr),
         by_severity=by_severity,
     )
 
