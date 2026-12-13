@@ -254,10 +254,14 @@ async function refreshTokens(): Promise<TokenPair | null> {
 }
 
 /** Single-flight wrapper (#71): a burst of concurrent 401s shares one
- *  in-flight exchange instead of stampeding POST /auth/refresh. */
+ *  in-flight exchange instead of stampeding POST /auth/refresh.
+ *
+ *  Exported for the WebSocket hook (#184): the org stream is now bounded by
+ *  the access token's ``exp``, so it renews through the same single-flight
+ *  exchange rather than opening a second, unsynchronized rotation path. */
 let refreshInFlight: Promise<TokenPair | null> | null = null;
 
-function singleFlightRefresh(): Promise<TokenPair | null> {
+export function singleFlightRefresh(): Promise<TokenPair | null> {
   if (!refreshInFlight) {
     refreshInFlight = refreshTokens().finally(() => {
       refreshInFlight = null;
