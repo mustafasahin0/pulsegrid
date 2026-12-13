@@ -3,35 +3,27 @@
 GET /dashboard/stats returns monitor health counts plus the MTTA (mean time
 to acknowledge) and MTTR (mean time to resolve) averages derived from the
 org's incidents.
-"""
-from datetime import UTC, datetime
 
+Issue #195: the counts and averages are computed in SQL — grouped monitor
+counts, an open-incident count predicate, and ``AVG`` over per-dialect
+timestamp deltas — so a request never materialises the org's monitor or
+incident history. Incidents are append-only, so the previous
+load-everything-then-count-in-Python shape grew with history on every
+dashboard home load.
+"""
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_org
 from app.core.database import get_db
+from app.core.sql_time import delta_seconds
 from app.models import Incident, Monitor, Organization
 from app.schemas import DashboardStats
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
-
-def _to_utc(value: datetime | None) -> datetime | None:
-    """SQLite round-trips datetimes as naive values; assume UTC so the
-    duration arithmetic below is safe on every dialect."""
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value
-
-
-def _average_seconds(deltas: list[float]) -> float | None:
-    if not deltas:
-        return None
-    return round(sum(deltas) / len(deltas), 1)
+RESOLVED = "resolved"
 
 
 @router.get("/stats", response_model=DashboardStats)
@@ -39,36 +31,50 @@ async def dashboard_stats(
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
 ) -> DashboardStats:
-    monitors = (
-        await db.scalars(select(Monitor).where(Monitor.org_id == org.id))
-    ).all()
-    incidents = (
-        await db.scalars(select(Incident).where(Incident.org_id == org.id))
-    ).all()
+    dialect = db.get_bind().dialect.name
 
-    open_incidents = 0
-    mtta: list[float] = []
-    mttr: list[float] = []
-    for incident in incidents:
-        if incident.status != "resolved":
-            open_incidents += 1
-        started = _to_utc(incident.started_at)
-        if started is None:
-            continue
-        acknowledged = _to_utc(incident.acknowledged_at)
-        if acknowledged is not None:
-            mtta.append((acknowledged - started).total_seconds())
-        resolved = _to_utc(incident.resolved_at)
-        if resolved is not None:
-            mttr.append((resolved - started).total_seconds())
+    # Monitor health: one row per (last_status, is_active) pair — bounded
+    # by the handful of statuses a monitor can hold, never by history.
+    monitor_rows = (
+        await db.execute(
+            select(Monitor.last_status, Monitor.is_active, func.count())
+            .where(Monitor.org_id == org.id)
+            .group_by(Monitor.last_status, Monitor.is_active)
+        )
+    ).all()
+    total_monitors = sum(count for _, _, count in monitor_rows)
+    active_monitors = sum(count for _, is_active, count in monitor_rows if is_active)
+    status_counts: dict[str | None, int] = {}
+    for last_status, _is_active, count in monitor_rows:
+        status_counts[last_status] = status_counts.get(last_status, 0) + count
+
+    # Incident aggregates over the full history in a single row: the open
+    # count and the MTTA / MTTR averages. A NULL delta (missing
+    # acknowledge/resolve timestamp) is skipped by AVG, exactly like the
+    # pre-fix ``if acknowledged is not None`` guards.
+    open_incidents, mtta_seconds, mttr_seconds = (
+        await db.execute(
+            select(
+                func.count(case((Incident.status != RESOLVED, 1))),
+                func.avg(
+                    delta_seconds(
+                        Incident.started_at, Incident.acknowledged_at, dialect
+                    )
+                ),
+                func.avg(
+                    delta_seconds(Incident.started_at, Incident.resolved_at, dialect)
+                ),
+            ).where(Incident.org_id == org.id)
+        )
+    ).one()
 
     return DashboardStats(
-        total_monitors=len(monitors),
-        active_monitors=sum(1 for m in monitors if m.is_active),
-        up_monitors=sum(1 for m in monitors if m.last_status == "up"),
-        down_monitors=sum(1 for m in monitors if m.last_status == "down"),
-        degraded_monitors=sum(1 for m in monitors if m.last_status == "degraded"),
+        total_monitors=total_monitors,
+        active_monitors=active_monitors,
+        up_monitors=status_counts.get("up", 0),
+        down_monitors=status_counts.get("down", 0),
+        degraded_monitors=status_counts.get("degraded", 0),
         open_incidents=open_incidents,
-        mtta_seconds=_average_seconds(mtta),
-        mttr_seconds=_average_seconds(mttr),
+        mtta_seconds=round(mtta_seconds, 1) if mtta_seconds is not None else None,
+        mttr_seconds=round(mttr_seconds, 1) if mttr_seconds is not None else None,
     )
