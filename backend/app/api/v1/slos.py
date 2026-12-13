@@ -7,9 +7,11 @@ remaining / remaining %), burn rate and a healthy / warning / exhausted
 status.
 
 The math mirrors the V3.4 SLA report: ``degraded`` checks count as good,
-and each down check represents one monitor interval of downtime. Status
-rules: an exhausted budget (remaining <= 0) wins first; otherwise a burn
-rate at or above the SLO's threshold flags "warning".
+and each down check CYCLE represents one monitor interval of downtime
+(issue #185: a cycle, not a per-region row — a multi-region monitor
+writes one row per region per cycle sharing a ``checked_at`` stamp).
+Status rules: an exhausted budget (remaining <= 0) wins first; otherwise
+a burn rate at or above the SLO's threshold flags "warning".
 """
 from datetime import UTC, datetime, timedelta
 
@@ -55,25 +57,31 @@ def compute_slo_metrics(
     burn_rate_threshold: float,
     interval_seconds: int,
     counts: dict[str, int],
+    down_cycles: int,
 ) -> dict[str, object]:
     """Error-budget math for one SLO window (pure — unit-testable).
 
     ``counts`` holds CheckResult tallies for the window: ``total``, ``up``,
-    ``degraded`` and ``down``. Returns the computed fields of
+    ``degraded`` and ``down``. ``down_cycles`` is the number of DOWN
+    check cycles in the window — distinct ``checked_at`` stamps carrying a
+    ``down`` row (issue #185). A multi-region monitor writes one row per
+    region per cycle and every row of a cycle shares one stamp, so
+    downtime must be priced per cycle (``down_cycles``), never per region
+    row (``counts["down"]``), or a 3-region monitor burns 3x its budget
+    for the same physical outage. Returns the computed fields of
     :class:`app.schemas.SloTargetRead`.
 
     Burn rate is the ratio of the actual unavailability rate to the
     unavailability the target allows (1.0 = exactly on target), so it can
     cross ``burn_rate_threshold`` while budget remains — the "warning"
     signal. Remaining minutes instead track physical downtime (down
-    checks x monitor interval), so "exhausted" reflects real outage time.
+    cycles x monitor interval), so "exhausted" reflects real outage time.
     """
     total = counts["total"]
     good = counts["up"] + counts["degraded"]
-    down = counts["down"]
 
     total_minutes = window_days * 1440 * (100.0 - target_pct) / 100.0
-    downtime_minutes = down * interval_seconds / 60.0
+    downtime_minutes = down_cycles * interval_seconds / 60.0
     remaining_minutes = total_minutes - downtime_minutes
 
     if total:
@@ -109,7 +117,17 @@ async def _read(
     cutoff = datetime.now(UTC) - timedelta(days=slo.window_days)
     rows = (
         await db.execute(
-            select(CheckResult.status, func.count())
+            select(
+                CheckResult.status,
+                func.count(),
+                # Issue #185: distinct checked_at stamps per status group.
+                # All per-region rows of one cycle share one stamp (worker
+                # V4.3), so the "down" group's distinct count is the number
+                # of down CYCLES in the window — the unit downtime is
+                # priced in, not region rows (mirrors
+                # worker._consecutive_down_cycles).
+                func.count(func.distinct(CheckResult.checked_at)),
+            )
             .where(
                 CheckResult.monitor_id == slo.monitor_id,
                 CheckResult.checked_at >= cutoff,
@@ -118,16 +136,20 @@ async def _read(
         )
     ).all()
     counts = {"total": 0, "up": 0, "degraded": 0, "down": 0}
-    for check_status, count in rows:
+    down_cycles = 0
+    for check_status, count, distinct_stamps in rows:
         counts["total"] += count
         if check_status in counts:
             counts[check_status] += count
+        if check_status == "down":
+            down_cycles = distinct_stamps
     metrics = compute_slo_metrics(
         slo.target_pct,
         slo.window_days,
         slo.burn_rate_threshold,
         monitor.interval_seconds,
         counts,
+        down_cycles,
     )
     return SloTargetRead(
         id=slo.id,

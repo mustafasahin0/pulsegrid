@@ -254,7 +254,15 @@ async def _slo_summary(
         counts = {"total": 0, "up": 0, "degraded": 0, "down": 0}
         check_rows = (
             await db.execute(
-                select(CheckResult.status, func.count())
+                select(
+                    CheckResult.status,
+                    func.count(),
+                    # Issue #185: distinct checked_at stamps per status
+                    # group — the "down" group's count is the number of
+                    # down CYCLES (one stamp per cycle, shared by every
+                    # region row), the unit downtime is priced in.
+                    func.count(func.distinct(CheckResult.checked_at)),
+                )
                 .where(
                     CheckResult.monitor_id == slo.monitor_id,
                     CheckResult.checked_at >= cutoff,
@@ -262,12 +270,16 @@ async def _slo_summary(
                 .group_by(CheckResult.status)
             )
         ).all()
-        for status_value, count in check_rows:
+        down_cycles = 0
+        for status_value, count, distinct_stamps in check_rows:
             counts[status_value] = counts.get(status_value, 0) + count
             counts["total"] += count
+            if status_value == "down":
+                down_cycles = distinct_stamps
         metrics = compute_slo_metrics(
             slo.target_pct, slo.window_days, slo.burn_rate_threshold, interval_seconds,
             counts,
+            down_cycles,
         )
         tallies[metrics["status"]] = tallies.get(metrics["status"], 0) + 1
         slo_rows.append(
