@@ -1,10 +1,17 @@
 """V4.4 tests: postmortem CRUD & audit, Markdown export, the public RSS 2.0
 feed, and published postmortems on the public status page payload."""
+import itertools
 from email.utils import parsedate_to_datetime
 from xml.etree import ElementTree as ET
 
+# Issue #180: monitor names are unique per org now, and several tests here
+# create more than one monitor — hand each call a distinct default name.
+_MONITOR_NAMES = itertools.count(1)
 
-async def _create_monitor(client, name="Website", url="https://example.com"):
+
+async def _create_monitor(client, name=None, url="https://example.com"):
+    if name is None:
+        name = f"Website {next(_MONITOR_NAMES)}"
     resp = await client.post("/api/v1/monitors", json={"name": name, "url": url})
     assert resp.status_code == 201, resp.text
     return resp.json()
