@@ -604,8 +604,12 @@ AlertChannelType = Literal["slack", "email", "telegram", "discord", "teams"]
 #: Issue #187: characters that must never appear in an alert-channel email
 #: recipient — C0 controls (CR/LF included), DEL, any whitespace, and comma.
 #: Recipients reach the SMTP ``To:`` header verbatim, so these would corrupt
-#: the header (the email policy raises ValueError on CR/LF, dead-lettering
-#: every delivery for the incident) or inject an extra recipient. The worker
+#: the header (the email policy raises ValueError on any ``splitlines()``
+#: boundary, dead-lettering every delivery for the incident) or inject an
+#: extra recipient. Note the whitespace class also matches NEL (U+0085),
+#: LINE SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029) — the three
+#: splitlines boundaries outside C0 — keeping this validator co-extensive
+#: with the worker boundary's widened ``_HEADER_CONTROL_RE``. The worker
 #: boundary (``worker._send_smtp_email``) also sanitizes; this rejects bad
 #: values at save time so a channel can never be configured with one.
 _EMAIL_RECIPIENT_BAD_RE = re.compile(r"[\x00-\x1f\x7f\s,]")

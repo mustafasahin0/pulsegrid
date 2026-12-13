@@ -2127,19 +2127,29 @@ async def send_teams_alert(webhook_url: str, text: str) -> int | None:
     return await _post_json_alert(webhook_url, {"text": text}, "teams")
 
 
-#: Issue #187: characters the default email policy refuses in header values
-#: (CR/LF raise ValueError instead of being folded) plus the other C0
-#: controls and DEL, which belong in no header either.
-_HEADER_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+#: Issue #187: the characters the default email policy refuses in a header
+#: value. The check is ``len(value.splitlines()) > 1`` (email/policy.py) —
+#: NOT "contains CR or LF" as the ValueError text suggests (CPython issue
+#: 22233 admits the message is imprecise). ``str.splitlines()`` splits on
+#: ten characters: LF, CR, VT, FF, FS, GS, RS, NEL (U+0085), LINE
+#: SEPARATOR (U+2028), PARAGRAPH SEPARATOR (U+2029). The class below
+#: covers all ten — the first seven are C0 — plus the rest of C0 and DEL,
+#: which belong in no header either. This keeps the boundary sanitizer
+#: co-extensive with the save-time recipient validator in schemas.py
+#: (``_EMAIL_RECIPIENT_BAD_RE``), whose whitespace class matches the three
+#: Unicode separators as well.
+_HEADER_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f\x85\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}]"
+)
 
 
 def _sanitize_header_value(value: str) -> str:
-    """Replace control characters (CR/LF and friends) with spaces."""
+    """Replace header-breaking characters (every splitlines() boundary) with spaces."""
     return _HEADER_CONTROL_RE.sub(" ", value)
 
 
 def _sanitize_recipient(addr: str) -> str:
-    """Drop control characters and surrounding whitespace from one address.
+    """Drop header-breaking characters and surrounding whitespace from one address.
 
     Save-time validation (``validate_alert_channel_config``) rejects
     whitespace/commas in new email-channel configs; this is the boundary
@@ -2157,13 +2167,15 @@ def _send_smtp_email(to_addrs: list[str], subject: str, body: str) -> bool:
     Issue #187: every subject builder embeds tenant-controlled text
     verbatim (monitor name -> incident title, maintenance-window title,
     org name, report name), and the email policy raises ValueError on
-    CR/LF in a header value — so one newline in such a text used to kill
-    every email delivery for the affected incident *before any SMTP
-    traffic* (retried to dead-letter while Slack/webhook channels kept
-    working). Sanitizing here covers every email path, since incident
-    alerts, maintenance notices, escalations, routing-rule emails,
-    subscription confirmations, and report digests all deliver through
-    this single boundary.
+    any ``str.splitlines()`` boundary in a header value (CR/LF are the
+    common ones, but NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR do it
+    too) — so one such character in such a text used to kill every email
+    delivery for the affected incident *before any SMTP traffic*
+    (retried to dead-letter while Slack/webhook channels kept working).
+    Sanitizing here covers every email path, since incident alerts,
+    maintenance notices, escalations, routing-rule emails, subscription
+    confirmations, and report digests all deliver through this single
+    boundary.
     """
     message = EmailMessage()
     message["From"] = settings.smtp_from
