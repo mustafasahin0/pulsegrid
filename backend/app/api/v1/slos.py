@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -47,6 +48,25 @@ async def _get_org_monitor(
     if monitor is None or monitor.org_id != org.id:
         raise HTTPException(status_code=404, detail="Monitor not found")
     return monitor
+
+
+async def _slo_name_taken(
+    db: AsyncSession, monitor_id: int, name: str, *, exclude_id: int | None = None
+) -> bool:
+    """True when another SLO on the same monitor already uses ``name``.
+
+    Issue #180: SLO names are resolved per monitor by the config importer
+    (``{(monitor_id, name): SloTarget}``), so a duplicate name makes it
+    update an arbitrary row. Same check-then-act probe as the #151 slug
+    guards; the ``uq_slo_targets_monitor_name`` constraint (migration 0063)
+    is the real gate the handlers translate into a 409.
+    """
+    stmt = select(SloTarget.id).where(
+        SloTarget.monitor_id == monitor_id, SloTarget.name == name
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(SloTarget.id != exclude_id)
+    return await db.scalar(stmt) is not None
 
 
 def compute_slo_metrics(
@@ -172,6 +192,14 @@ async def create_slo(
     db: AsyncSession = Depends(get_db),
 ) -> SloTargetRead:
     monitor = await _get_org_monitor(db, org, body.monitor_id)
+    # Issue #180: an SLO name identifies the objective for the config
+    # importer and the SLO list's name-keyed consumers — reject a duplicate
+    # on the same monitor instead of letting lookups hit an arbitrary row.
+    if await _slo_name_taken(db, monitor.id, body.name):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An SLO with this name already exists on this monitor",
+        )
     slo = SloTarget(
         org_id=org.id,
         monitor_id=monitor.id,
@@ -181,7 +209,28 @@ async def create_slo(
         burn_rate_threshold=body.burn_rate_threshold,
     )
     db.add(slo)
-    await db.flush()  # assign PK so the audit row can reference it
+    # The probe above is check-then-act: a concurrent create can commit the
+    # same (monitor_id, name) between our SELECT and this flush. The unique
+    # constraint (migration 0063) is the real gate — translate the violation
+    # into the same 409 the probe raises. Capture ``monitor_id`` before the
+    # try: ``rollback()`` expires ORM instances.
+    monitor_id = monitor.id
+    try:
+        await db.flush()  # assign PK so the audit row can reference it
+    except IntegrityError:
+        await db.rollback()
+        winner = await db.scalar(
+            select(SloTarget.id).where(
+                SloTarget.monitor_id == monitor_id, SloTarget.name == body.name
+            )
+        )
+        if winner is None:
+            # Not a name race — a genuine integrity failure stays visible.
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An SLO with this name already exists on this monitor",
+        ) from None
     await record_audit(
         db,
         org.id,
@@ -211,6 +260,22 @@ async def update_slo(
 ) -> SloTargetRead:
     slo = await _get_org_slo(db, org, slo_id)
     updates = body.model_dump(exclude_unset=True)
+    # Issue #180: a rename onto a sibling's name, or a move onto a monitor
+    # that already has an SLO with this name, would recreate the duplicate
+    # the config importer cannot disambiguate. (``SloTargetUpdateRequest``
+    # rejects an explicit-null name — #135 — so a set ``name`` is a str.)
+    # Capture the contested values before the ``monitor_id`` pop below.
+    name_contested = "name" in updates and updates["name"] != slo.name
+    monitor_contested = "monitor_id" in updates and updates["monitor_id"] != slo.monitor_id
+    target_name = updates["name"] if name_contested else slo.name
+    target_monitor_id = updates["monitor_id"] if monitor_contested else slo.monitor_id
+    if (name_contested or monitor_contested) and await _slo_name_taken(
+        db, target_monitor_id, target_name, exclude_id=slo.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An SLO with this name already exists on this monitor",
+        )
     # Resolve the monitor for the response explicitly — lazy-loading the
     # relationship would trip MissingGreenlet under async.
     monitor: Monitor | None = None
@@ -223,7 +288,28 @@ async def update_slo(
         raise HTTPException(status_code=404, detail="Monitor not found")
     for field, value in updates.items():
         setattr(slo, field, value)
-    await db.commit()
+    # Same race as create: a concurrent write can commit the contested name
+    # between the probe and this commit. ``rollback()`` expires ORM
+    # instances, so the re-probe uses the captured plain values.
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if name_contested or monitor_contested:
+            winner = await db.scalar(
+                select(SloTarget.id).where(
+                    SloTarget.monitor_id == target_monitor_id,
+                    SloTarget.name == target_name,
+                    SloTarget.id != slo_id,
+                )
+            )
+            if winner is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An SLO with this name already exists on this monitor",
+                ) from None
+        # Not a name race — a genuine integrity failure stays visible.
+        raise
     return await _read(db, slo, monitor)
 
 

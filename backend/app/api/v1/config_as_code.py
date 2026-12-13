@@ -369,17 +369,43 @@ async def import_config(
             .where(Organization.id == org.id)
             .with_for_update()
         )
-    existing = {
-        m.name: m
-        for m in (
-            await db.scalars(select(Monitor).where(Monitor.org_id == org.id))
-        ).all()
+    monitor_rows = (
+        await db.scalars(select(Monitor).where(Monitor.org_id == org.id))
+    ).all()
+    slo_rows = (
+        await db.scalars(select(SloTarget).where(SloTarget.org_id == org.id))
+    ).all()
+    # Issue #180: name-keyed lookups are only safe while names are unique.
+    # Databases that predate migration 0063 (or were seeded around the API
+    # guards) can still hold duplicate monitor names per org / SLO names per
+    # monitor; a dict comprehension would collapse them and this importer
+    # would silently update whichever row the unordered query kept last.
+    # Detect the ambiguous names up front and drop them from the lookups so
+    # every spec that resolves against one fails closed with an explicit
+    # error item instead. Payload-internal duplicates (#144) are unaffected:
+    # ``ambiguous_monitor_names``/``ambiguous_slo_keys`` are computed from
+    # the STORED rows only, and the create path below still joins ``existing``
+    # so a later spec resolves against the row an earlier one created.
+    monitor_name_counts: dict[str, int] = {}
+    for row in monitor_rows:
+        monitor_name_counts[row.name] = monitor_name_counts.get(row.name, 0) + 1
+    ambiguous_monitor_names = {
+        name for name, count in monitor_name_counts.items() if count > 1
     }
+    existing = {
+        row.name: row
+        for row in monitor_rows
+        if row.name not in ambiguous_monitor_names
+    }
+    slo_key_counts: dict[tuple[int, str], int] = {}
+    for row in slo_rows:
+        key = (row.monitor_id, row.name)
+        slo_key_counts[key] = slo_key_counts.get(key, 0) + 1
+    ambiguous_slo_keys = {key for key, count in slo_key_counts.items() if count > 1}
     slo_by_key = {
-        (slo.monitor_id, slo.name): slo
-        for slo in (
-            await db.scalars(select(SloTarget).where(SloTarget.org_id == org.id))
-        ).all()
+        (row.monitor_id, row.name): row
+        for row in slo_rows
+        if (row.monitor_id, row.name) not in ambiguous_slo_keys
     }
 
     items: list[ConfigImportItem] = []
@@ -417,10 +443,29 @@ async def import_config(
     # this payload, so duplicate SLO specs diff against the first and
     # update the row it created (None in dry runs — nothing is written).
     pending_slos: dict[tuple[str, str], tuple[SloValues, SloTarget | None]] = {}
-    projected = len(existing)
+    # Count every stored row, not just the unambiguous ones: ambiguous names
+    # were dropped from ``existing`` above, and counting the dict would
+    # undercount the org (letting a later create slip past the plan limit).
+    projected = len(monitor_rows)
 
     for spec in body.monitors:
         values = _monitor_values(spec)
+        # Issue #180: a stored name shared by several rows cannot be
+        # resolved — report it instead of updating an arbitrary one. The
+        # row(s) stay unchanged and the rest of the payload still applies.
+        if spec.name in ambiguous_monitor_names:
+            items.append(
+                ConfigImportItem(
+                    kind="monitor",
+                    name=spec.name,
+                    action="error",
+                    detail=(
+                        "Multiple existing monitors share this name — "
+                        "rename or delete the duplicates before importing"
+                    ),
+                )
+            )
+            continue
         monitor = existing.get(spec.name)
         if monitor is not None:
             # Issue #157: validate the EFFECTIVE (imported type, stored
@@ -589,6 +634,24 @@ async def import_config(
             )
 
     for spec in body.slos:
+        # Issue #180: an ambiguous monitor name cannot be resolved to one
+        # row — report it (checked before the not-found branch, since an
+        # ambiguous name was dropped from ``existing`` and would otherwise
+        # masquerade as "not found").
+        if spec.monitor in ambiguous_monitor_names:
+            items.append(
+                ConfigImportItem(
+                    kind="slo",
+                    name=spec.name,
+                    action="error",
+                    detail=(
+                        f"Multiple existing monitors share the name "
+                        f"'{spec.monitor}' — rename or delete the duplicates "
+                        "before importing"
+                    ),
+                )
+            )
+            continue
         monitor = existing.get(spec.monitor)
         if monitor is None:
             items.append(
@@ -606,6 +669,27 @@ async def import_config(
             spec.window_days,
             spec.burn_rate_threshold,
         )
+        # Issue #180: several stored SLOs sharing one name on this monitor
+        # cannot be resolved — report it before any create/update decision
+        # (``slo_by_key`` dropped the ambiguous key above, so proceeding
+        # would fall into the create branch and add a third duplicate).
+        # Checked before ``pending_slos``: a payload-internal duplicate
+        # (#144) diffs against the row the first spec queued, which is a
+        # different situation from stored ambiguity.
+        if (monitor.id, spec.name) in ambiguous_slo_keys:
+            items.append(
+                ConfigImportItem(
+                    kind="slo",
+                    name=spec.name,
+                    action="error",
+                    detail=(
+                        "Multiple SLOs with this name already exist on this "
+                        "monitor — rename or delete the duplicates before "
+                        "importing"
+                    ),
+                )
+            )
+            continue
         existing_slo: SloTarget | None = None
         queued = pending_slos.get(key)
         if queued is not None:

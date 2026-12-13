@@ -155,6 +155,13 @@ class RefreshToken(Base):
 
 class Monitor(Base):
     __tablename__ = "monitors"
+    # Issue #180: the config-as-code importer resolves monitors by name, so a
+    # duplicate name in one org makes it update an arbitrary row. Enforced at
+    # the API layer (409 probe in monitors.py) with this constraint as the
+    # backstop; migration 0063 dedupes pre-existing rows before adding it.
+    __table_args__ = (
+        UniqueConstraint("org_id", "name", name="uq_monitors_org_name"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
@@ -1400,6 +1407,13 @@ class SloTarget(Base):
     """
 
     __tablename__ = "slo_targets"
+    # Issue #180: SLO names are resolved per monitor by the config importer
+    # (and the SLO routers); a duplicate name on one monitor makes those
+    # lookups hit an arbitrary row. API-layer 409 probe in slos.py, this
+    # constraint as the backstop; migration 0063 dedupes first.
+    __table_args__ = (
+        UniqueConstraint("monitor_id", "name", name="uq_slo_targets_monitor_name"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
