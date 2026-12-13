@@ -320,7 +320,13 @@ async def retry_delivery(
     normal retry scheduling. Non-terminal rows (including
     ``retry_scheduled`` and already-``delivered`` rows) are a 409 — a
     scheduled retry will fire on its own, and a delivered payload needs
-    no replay.
+    no replay. Issue #168: a row superseded by a higher attempt in its
+    group is a 409 too — only the group's *latest* attempt may be
+    replayed, mirroring the worker sweep's superseded guard
+    (:func:`app.worker.retry_due_webhook_deliveries`), so an
+    already-delivered logical delivery is never re-sent through an old
+    ``failed`` row (the source row keeps its failed status forever, so
+    the status check alone never rejects it).
     """
     hook = await _get_org_webhook(db, org, webhook_id)
     delivery = await db.get(WebhookDelivery, delivery_id)
@@ -341,6 +347,18 @@ async def retry_delivery(
                 WebhookDelivery.group_id == delivery.group_id,
             )
         )
+        # Issue #168: superseded-attempt guard — the named row must be
+        # the group's latest attempt. ``max_attempt > current`` is
+        # exactly the sweep's ``EXISTS(later.attempt > attempt)``.
+        if max_attempt is not None and max_attempt > int(delivery.attempt or 1):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Delivery attempt {int(delivery.attempt or 1)} is "
+                    f"superseded by attempt {max_attempt} in its group — "
+                    "only the latest attempt may be replayed"
+                ),
+            )
     else:
         max_attempt = None
     next_attempt = max(int(max_attempt or delivery.attempt or 1), 1) + 1
