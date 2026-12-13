@@ -3552,6 +3552,52 @@ async def _send_channel_message(
         )
 
 
+async def _escalation_suppression(
+    db, incident: Incident, monitor: Monitor
+) -> tuple[str | None, AlertSilence | None]:
+    """The suppression holding *incident*'s escalation step, or ``(None, None)``.
+
+    Issue #152: the V4.2 escalation sweep paged straight through the three
+    suppression mechanisms the rest of the worker honours — an active
+    :class:`AlertSilence` (:func:`is_alert_silenced`, previously consulted
+    only by :func:`dispatch_alerts`), an active maintenance window
+    (:func:`_maintenance_suppresses`, previously only by
+    :func:`apply_check_results`), and the V12.2 ``suppressed_by_dependency``
+    collateral flag that :class:`~app.models.Incident` documents as "skipped
+    by alert/webhook dispatch, subscriber notifications, and V12.1
+    remediation actions".
+
+    Returns ``(reason, silence)``: *reason* names the holding mechanism
+    (``"silence"`` / ``"maintenance"`` / ``"dependency"``) and *silence* is
+    the matched row whose ``suppressed_count`` the caller bumps, exactly as
+    :func:`dispatch_alerts` does; it is ``None`` for the other two reasons.
+    ``(None, None)`` means "not suppressed — page it".
+
+    **Fail-open by contract.** This is an alerting path, so a check that
+    raises is logged and treated as *not* suppressed and the page still goes
+    out. An incident is held only when a check positively proves it is
+    suppressed: under-delivery is a missed page, which is worse than the
+    over-delivery a wrongly-paged incident costs.
+    """
+    try:
+        silence = await is_alert_silenced(
+            db, incident.org_id, monitor.id, incident.severity
+        )
+        if silence is not None:
+            return "silence", silence
+        if await _maintenance_suppresses(db, monitor):
+            return "maintenance", None
+        if incident.suppressed_by_dependency:
+            return "dependency", None
+    except Exception as exc:  # noqa: BLE001 — fail open, never drop a page
+        logger.warning(
+            "escalation suppression check failed (incident %s) — paging anyway: %s",
+            incident.id,
+            exc,
+        )
+    return None, None
+
+
 async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
     """Advance escalation policies for open, unacknowledged incidents (V4.2).
 
@@ -3563,6 +3609,12 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
     ``last_escalated_at`` and log an internal IncidentUpdate. Acknowledging
     an incident halts its escalation. One step per incident per sweep;
     returns ``(org_id, events)`` per escalation for live-event dispatch.
+
+    Issue #152: a step whose incident is silenced, inside an active
+    maintenance window, or flagged ``suppressed_by_dependency`` is HELD —
+    the step does not advance and no page goes out, mirroring the
+    inactive-channel hold below, so escalation resumes once the suppression
+    lifts. The check fails open (see :func:`_escalation_suppression`).
     """
     now = datetime.now(UTC)
     incidents = (
@@ -3579,6 +3631,7 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
     ).all()
     results: list[tuple[int, CheckEvents]] = []
     dispatches: list[tuple[AlertChannel, str, str, int]] = []
+    suppressed_any = False
     for incident in incidents:
         # Never touch incident.monitor (lazy load) — fetch explicitly.
         monitor = await db.get(Monitor, incident.monitor_id)
@@ -3596,6 +3649,27 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
         ).all()
         step = next_escalation_step(steps, incident.current_escalation_step)
         if step is None or not escalation_step_due(incident, step, now):
+            continue
+        # Issue #152: honour the three suppressions the rest of the worker
+        # applies before paging. HOLD the step — do not advance
+        # current_escalation_step / last_escalated_at, mirroring the
+        # inactive-channel hold below — so escalation resumes once the
+        # suppression lifts. Fails open: a check that cannot be evaluated
+        # pages rather than silently dropping the alert.
+        reason, silence = await _escalation_suppression(db, incident, monitor)
+        if reason is not None:
+            if silence is not None:
+                silence.suppressed_count += 1
+                db.add(silence)
+                suppressed_any = True
+            logger.info(
+                "escalation step %s of policy %s suppressed by %s — held "
+                "(incident %s)",
+                step.step_order,
+                policy.id,
+                reason,
+                incident.id,
+            )
             continue
         channel = await db.get(AlertChannel, step.alert_channel_id)
         if channel is None or not channel.is_active:
@@ -3652,7 +3726,9 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
             )
         )
         results.append((incident.org_id, events))
-    if results:
+    # ``suppressed_any`` persists the silence tallies from held escalations —
+    # a sweep that only held incidents still has to commit those bumps.
+    if results or suppressed_any:
         await db.commit()
     # Deliver after commit so a slow or failing channel can never leave the
     # escalation state half-written.
