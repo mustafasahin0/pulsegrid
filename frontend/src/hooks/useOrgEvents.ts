@@ -8,13 +8,23 @@
  * JWT is offered as the WebSocket subprotocol (Sec-WebSocket-Protocol
  * header) instead of a ?token= query parameter so it never lands in
  * proxy/backend access logs (issue #79); the backend echoes it back on
- * accept. Missing/invalid credentials are rejected with close code 1008,
- * which is treated as final (retrying a bad token is futile); any other
- * disconnect reconnects.
+ * accept.
+ *
+ * Close code 1008 no longer means "this token is permanently useless": the
+ * backend also ends a healthy stream with 1008 once the token's ``exp``
+ * passes mid-stream (issue #184), so the hook renews through the shared
+ * single-flight refresh and reconnects with the current credential instead
+ * of dead-ending the live feed. A 1008 that survives renewal is final.
+ * Every connect re-reads the stored token — capturing it once in the effect
+ * closure would keep reconnecting with an already-expired credential.
  */
 import { useEffect, useRef, useState } from "react";
 
-import { getAccessToken, getActiveOrgSlug } from "@/lib/api";
+import {
+  getAccessToken,
+  getActiveOrgSlug,
+  singleFlightRefresh,
+} from "@/lib/api";
 import type { IncidentSeverity, IncidentStatus } from "@/lib/types";
 
 export interface EventMonitor {
@@ -126,8 +136,15 @@ export interface UseOrgEventsResult {
 
 const BASE_DELAY_MS = 1_000;
 const MAX_DELAY_MS = 30_000;
-/** Close code the backend uses for missing/invalid tokens — not retryable. */
+/** Close code the backend uses for a credential it will not stream through:
+ *  a bad/expired token at handshake, an org slug the caller is not a member
+ *  of, or — as of #184 — a healthy stream whose access token just expired. */
 const AUTH_REJECT_CODE = 1008;
+/** Bound on renew-and-reconnect attempts per mount. The expiry case needs
+ *  one; a rejection that is *not* about expiry (bad slug, revoked member)
+ *  survives renewal, and this cap is what stops it turning into a refresh
+ *  stampede against POST /auth/refresh. */
+const MAX_AUTH_RENEWALS = 2;
 
 function socketUrl(): string {
   // Issue #80: the selected org rides as ?org=<slug> — a slug, not a
@@ -158,18 +175,23 @@ export function useOrgEvents(
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined") return;
-    const token = getAccessToken();
-    if (!token) return;
+    if (!getAccessToken()) return;
 
     let socket: WebSocket | null = null;
     let disposed = false;
     let attempt = 0;
+    let authRenewals = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
       if (disposed) return;
-      // The JWT rides in the Sec-WebSocket-Protocol handshake header, not
-      // the URL — query-string credentials leak into access logs (#79).
+      // Re-read per attempt (#184): the previous socket may have been closed
+      // because the credential offered aged out, so a reconnect has to offer
+      // whatever is stored *now*. The JWT rides in the Sec-WebSocket-Protocol
+      // handshake header, not the URL — query-string credentials leak into
+      // access logs (#79).
+      const token = getAccessToken();
+      if (!token) return; // signed out while disconnected
       const ws = new WebSocket(socketUrl(), [token]);
       socket = ws;
 
@@ -179,6 +201,11 @@ export function useOrgEvents(
       };
 
       ws.onmessage = (message: MessageEvent<string>) => {
+        // Any frame proves the credential was accepted and the stream is
+        // live, so the renewal budget resets (#184) — without this a second
+        // token expiry on the same mount would be treated as a hopeless
+        // rejection and the feed would stay dark for the rest of the session.
+        authRenewals = 0;
         try {
           const parsed = JSON.parse(message.data) as OrgEvent;
           setLastEvent(parsed);
@@ -188,10 +215,27 @@ export function useOrgEvents(
         }
       };
 
-      ws.onclose = (close: CloseEvent) => {
+      ws.onclose = async (close: CloseEvent) => {
         setConnected(false);
         if (disposed) return;
-        if (close.code === AUTH_REJECT_CODE) return; // bad token: stop retrying
+        if (close.code === AUTH_REJECT_CODE) {
+          // #184: 1008 also means "this stream's access token just expired",
+          // so renew and reconnect instead of dead-ending the live feed. A
+          // rejection that survives renewal (bad org slug, revoked
+          // membership) is final, and MAX_AUTH_RENEWALS bounds that case.
+          if (authRenewals >= MAX_AUTH_RENEWALS) return;
+          authRenewals += 1;
+          const renewed = await singleFlightRefresh();
+          if (disposed) return;
+          // No refresh token stored, or the backend rejected it: stay quiet
+          // and let the next HTTP 401 drive the logged-out path — a
+          // background socket must not bounce the user out of what they are
+          // doing.
+          if (!renewed) return;
+          attempt = 0;
+          connect();
+          return;
+        }
         const backoff = Math.min(BASE_DELAY_MS * 2 ** attempt, MAX_DELAY_MS);
         const delay = backoff * (0.75 + Math.random() * 0.25); // jitter
         attempt += 1;
