@@ -1,4 +1,5 @@
 """Application settings loaded from environment / .env (pydantic-settings)."""
+import ipaddress
 import json
 from functools import lru_cache
 
@@ -80,7 +81,8 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: int = 60
 
     # Trusted reverse proxies (comma-separated IPs/CIDRs via
-    # TRUSTED_PROXY_HOSTS; "*" trusts any peer and is development-only).
+    # TRUSTED_PROXY_HOSTS; "*" — and any trust-all CIDR such as 0.0.0.0/0 or
+    # ::/0 — trusts any peer and is development-only, enforced below).
     # Forwarding headers (X-Forwarded-For) are honoured for client-IP rate
     # limiting/audit only when the immediate peer is trusted; empty (the
     # default) trusts no proxy, so the peer IP is always used and a spoofed
@@ -161,6 +163,27 @@ class Settings(BaseSettings):
                 "development: trusting every peer lets any client spoof "
                 "X-Forwarded-For and bypass per-IP rate limiting"
             )
+
+        # CIDR equivalents of the literal "*": a prefixlen-0 network
+        # (0.0.0.0/0, ::/0, or an equivalently written x.x.x.x/0, which
+        # ip_network(strict=False) normalises to /0) trusts every peer and
+        # forwarding hop exactly like "*" does, so it must be rejected too
+        # (issue #173). Hostname / non-IP entries and narrow CIDRs are left
+        # untouched — _is_trusted_proxy only treats a prefixlen-0 network as
+        # trust-all.
+        if not is_development:
+            for entry in self.trusted_proxy_list:
+                try:
+                    network = ipaddress.ip_network(entry, strict=False)
+                except ValueError:
+                    continue  # hostname / non-IP entry: exact-match semantics
+                if network.prefixlen == 0:
+                    raise ValueError(
+                        "TRUSTED_PROXY_HOSTS must not contain the trust-all "
+                        f"network '{entry}' outside development: trusting "
+                        "every peer lets any client spoof X-Forwarded-For "
+                        "and bypass per-IP rate limiting"
+                    )
 
         if not is_development:
             if self.secret_key.strip() in KNOWN_INSECURE_SECRET_KEYS:
