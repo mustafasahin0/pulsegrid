@@ -1753,9 +1753,27 @@ class IncidentRunbookRun(Base):
     (into the runbook's current ``steps``); ``status`` is ``in_progress``
     until every step is checked off (auto-completed by the router) or the
     run is explicitly completed / abandoned.
+
+    At most one run may exist per ``(incident_id, runbook_id)``: the attach
+    endpoint's "409 if already attached" promise, enforced at the database
+    layer by the ``uq_incident_runbook_runs_pair`` constraint (migration
+    0065) so a concurrent attach cannot slip a second in-progress run past
+    the check-then-act guard (#170). The constraint is deliberately PLAIN,
+    not partial like #169's invite index: the 409 guard counts runs of ANY
+    status — a completed or abandoned run still blocks re-attach (there is
+    no detach flow) — so no legitimate second row exists for a pair and a
+    plain constraint matches the application invariant exactly.
     """
 
     __tablename__ = "incident_runbook_runs"
+    __table_args__ = (
+        # #170: one run per (incident, runbook), any status. Migration 0065
+        # dedupes pre-fix duplicate rows (merging completed steps into the
+        # keeper) before adding this constraint; the attach endpoint's
+        # IntegrityError fallback translates a race loss into the same 409
+        # the sequential guard returns.
+        UniqueConstraint("incident_id", "runbook_id", name="uq_incident_runbook_runs_pair"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     incident_id: Mapped[int] = mapped_column(
