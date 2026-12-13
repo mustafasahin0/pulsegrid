@@ -1,10 +1,14 @@
-"""Keep URL-borne credentials out of uvicorn's logs (issue #79).
+"""Keep URL-borne credentials out of uvicorn's logs (issues #79, #203).
 
-Three routes carry their secret in the URL itself: the realtime WebSocket
-(``/api/ws`` — the access JWT used to ride in ``?token=`` until #79 moved
-it to the ``Sec-WebSocket-Protocol`` header, but stale clients may still
-send it), heartbeat pings (``/api/v1/ping/<token>``) and inbound
-ingestion (``/api/v1/ingest/<token>``). The ping/ingest tokens never
+Five route families carry their secret in the URL itself: the realtime
+WebSocket (``/api/ws`` — the access JWT used to ride in ``?token=`` until
+#79 moved it to the ``Sec-WebSocket-Protocol`` header, but stale clients
+may still send it), heartbeat pings (``/api/v1/ping/<token>``), inbound
+ingestion (``/api/v1/ingest/<token>``), the public on-call calendar feed
+(``/api/v1/oncall/calendar/<token>.ics``, pretty URL
+``/status/oncall/<token>.ics``), and the public dashboard share view
+(``/api/v1/public/dashboards/<share_token>``, frontend page
+``/d/<share_token>``). The ping/ingest/calendar/share tokens never
 expire, and uvicorn writes the full request target — query string
 included — to ``uvicorn.access`` for every HTTP request, plus WebSocket
 handshake lines (path + query) to ``uvicorn.error``. Container logs are
@@ -24,9 +28,16 @@ import logging
 import re
 
 # Request targets that may carry a credential: the WS endpoint and the
-# ping/ingest token path prefixes. \b after /api/ws keeps the match
-# precise (no other route starts with /api/ws).
-_CREDENTIAL_PATH = re.compile(r"/api/ws\b|/api/v1/ping/|/api/v1/ingest/")
+# token path prefixes (ping/ingest #79; oncall calendar + public
+# dashboard share #203). \b after /api/ws keeps the match precise (no
+# other route starts with /api/ws); each token prefix ends in a slash so
+# only the credential-bearing subtree is suppressed — the authenticated
+# siblings (/api/v1/oncall/schedules/<id>/calendar-token and
+# /api/v1/dashboards/...) and every other route keep logging.
+_CREDENTIAL_PATH = re.compile(
+    r"/api/ws\b|/api/v1/ping/|/api/v1/ingest/"
+    r"|/api/v1/oncall/calendar/|/api/v1/public/dashboards/"
+)
 
 # uvicorn.access logs every HTTP request line (path + query);
 # uvicorn.error logs WebSocket handshake accept/reject lines (path + query).
