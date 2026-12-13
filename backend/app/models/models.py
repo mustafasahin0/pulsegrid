@@ -1859,9 +1859,18 @@ class IncidentRole(Base):
     one row per (incident, role); the same user may hold several roles.
     Rows die with their incident (mirrors the DB-level ON DELETE CASCADE —
     matters for SQLite tests, which don't enforce FKs).
+
+    One row per (incident, role) is enforced by the ``uq_incident_roles_pair``
+    constraint (migration 0061). The assign handler's duplicate probe is
+    check-then-act (#154), so the constraint is the real gate: two concurrent
+    POSTs for the same role collide here and the handler translates the loser
+    into the documented 409.
     """
 
     __tablename__ = "incident_roles"
+    __table_args__ = (
+        UniqueConstraint("incident_id", "role", name="uq_incident_roles_pair"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     incident_id: Mapped[int] = mapped_column(
@@ -1879,13 +1888,22 @@ class IncidentRole(Base):
 class SlaPolicy(Base):
     """Org-scoped incident response-time targets per severity (V7.3).
 
-    One policy per severity per org (enforced at the API layer). The
-    metrics endpoint joins these against incident timestamps to compute
+    One policy per severity per org — enforced by the ``uq_sla_policies_pair``
+    constraint (migration 0061), not merely by the API layer's duplicate
+    probe: that probe is check-then-act (#154), so two concurrent POSTs for
+    the same severity collide on the constraint and the handler translates
+    the loser into the documented 409. (The old docstring claimed the API
+    layer enforced this, which is exactly the claim the race falsified.)
+
+    The metrics endpoint joins these against incident timestamps to compute
     the SLA compliance rate by severity; defaults are 15 min to ack and
     120 min to resolve.
     """
 
     __tablename__ = "sla_policies"
+    __table_args__ = (
+        UniqueConstraint("org_id", "severity", name="uq_sla_policies_pair"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(

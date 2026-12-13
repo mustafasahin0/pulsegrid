@@ -7,6 +7,7 @@ without a row. Mutations are writer-gated (owner/admin) and audited.
 """
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -53,6 +54,14 @@ async def create_sla_policy(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> SlaPolicy:
+    """Create one severity's policy (409 if the org already has one).
+
+    Concurrent duplicate creates are race-safe (#154): the probe below is
+    check-then-act, so the INSERT runs inside a SAVEPOINT (mirroring #153's
+    link fix) and collides on ``uq_sla_policies_pair`` (migration 0061) — the
+    loser rolls back only its own insert, re-reads the pair, and returns the
+    same 409 a sequential second create gets.
+    """
     duplicate = await db.scalar(
         select(SlaPolicy).where(
             SlaPolicy.org_id == org.id, SlaPolicy.severity == body.severity
@@ -69,8 +78,32 @@ async def create_sla_policy(
         ack_target_minutes=body.ack_target_minutes,
         resolve_target_minutes=body.resolve_target_minutes,
     )
-    db.add(policy)
-    await db.flush()
+    # The probe above is check-then-act (#154): two concurrent POSTs for the
+    # same severity can each observe "no row" and both INSERT. The unique
+    # constraint (migration 0061) is the real gate — the INSERT runs inside
+    # a SAVEPOINT so a collision rolls back only the losing insert; the
+    # loser then re-reads the pair and returns the same 409 a sequential
+    # duplicate gets, never an unhandled IntegrityError 500 and never a
+    # silently committed twin row (which would make the metrics endpoint's
+    # {severity: policy} dict pick whichever duplicate was read last). A
+    # collision the re-read cannot attribute is re-raised to stay visible,
+    # never masked as a clean 409.
+    try:
+        async with db.begin_nested():
+            db.add(policy)
+            await db.flush()
+    except IntegrityError:
+        winner = await db.scalar(
+            select(SlaPolicy.id).where(
+                SlaPolicy.org_id == org.id, SlaPolicy.severity == body.severity
+            )
+        )
+        if winner is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"An SLA policy for severity '{body.severity}' already exists",
+            ) from None
+        raise
     await record_audit(
         db,
         org.id,
