@@ -23,6 +23,14 @@ KNOWN_INSECURE_SECRET_KEYS = frozenset({
 })
 KNOWN_INSECURE_DB_PASSWORDS = frozenset({"change-me-strong-password"})
 
+# Minimum SECRET_KEY length outside development (issue #178). Membership in
+# KNOWN_INSECURE_SECRET_KEYS alone refused only the exact public
+# placeholders, so any other short or guessable value signed HS256 JWTs that
+# an attacker could brute-force offline from one captured token. 32
+# characters is the floor; `openssl rand -hex 32` (the recipe the error
+# message below recommends) yields 64 hex chars.
+MIN_SECRET_KEY_LENGTH = 32
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -191,6 +199,17 @@ class Settings(BaseSettings):
                     "SECRET_KEY is unset or a known public default; set a "
                     "strong generated secret outside development "
                     "(e.g. `openssl rand -hex 32`)"
+                )
+            # Issue #178: any *other* value used to pass regardless of
+            # strength. Measured after stripping, like the membership check
+            # above, so padding cannot smuggle a short key past the guard.
+            if len(self.secret_key.strip()) < MIN_SECRET_KEY_LENGTH:
+                raise ValueError(
+                    "SECRET_KEY is too short outside development: it must be "
+                    f"at least {MIN_SECRET_KEY_LENGTH} characters (e.g. `openssl "
+                    "rand -hex 32`). A short key lets an attacker brute-force "
+                    "the HS256 signing secret offline from a captured token "
+                    "and forge tokens for any user."
                 )
             if any(
                 f":{password}@" in self.database_url
