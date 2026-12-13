@@ -866,11 +866,19 @@ def _aggregate_results(results: list[CheckResult]) -> CheckResult:
     max across regions; ``ssl_expiry_days`` the min; status/error details
     come from the worst-status region. For single-region monitors this is
     equivalent to the historical single-result behaviour.
+
+    Issue #192: the aggregate also carries the worst region's own row id
+    when the results are persisted (NULL while they are still transient,
+    e.g. in the worker's apply path). The check-now response returns this
+    aggregate, so its ``id`` must resolve — via /history — to a row whose
+    region/status/error match the body; borrowing the first region's id
+    contradicted the aggregate whenever the first region was not the worst.
     """
     worst = max(results, key=lambda r: _STATUS_RANK.get(r.status, 0))
     latencies = [r.latency_ms for r in results if r.latency_ms is not None]
     ssl_days = [r.ssl_expiry_days for r in results if r.ssl_expiry_days is not None]
     return CheckResult(
+        id=worst.id,  # Issue #192: the WORST region's persisted row id
         monitor_id=worst.monitor_id,
         status=worst.status,
         region=worst.region,

@@ -711,8 +711,13 @@ async def check_now(
     # Stream the outcome to connected dashboards (no-op when Redis is down).
     for event_name, payload in events.live_events:
         await publish_org_event(org.id, event_name, payload)
+    # Issue #192: ``_aggregate_results`` stamps the aggregate with the WORST
+    # region's own persisted row id (the results carry ids after
+    # ``apply_check_results`` committed), so the response id resolves via
+    # /history to a row whose region/status/error match the body. It used to
+    # be overridden with ``results[0].id`` — the FIRST region's row — which
+    # contradicted the aggregate whenever the first region was not the worst.
     aggregate = _aggregate_results(results)
-    aggregate.id = results[0].id  # persisted row id, for CheckResultRead
     return aggregate
 
 
