@@ -3,8 +3,9 @@
 ``/api/v1/services`` — org-scoped CRUD for the service catalog: services
 carry a tier (``tier1``/``tier2``/``tier3``), an optional owner email,
 repo URL and description. Slugs follow the monitor-groups convention
-(V6.2): derived from the name when omitted, unique per org, enforced at
-the API layer.
+(V6.2): derived from the name when omitted, unique per org — enforced by
+the ``uq_services_org_slug`` constraint (migration 0059) with the API
+layer translating violations into 409s.
 
 Two relationship kinds hang off a service:
 
@@ -29,6 +30,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -254,7 +256,26 @@ async def create_service(
         description=body.description,
     )
     db.add(service)
-    await db.flush()  # assign the PK so the audit row can reference it
+    # The probe above is check-then-act: a concurrent create can commit the
+    # same (org_id, slug) between our SELECT and this flush. The unique
+    # constraint (migration 0059) is the real gate — translate the violation
+    # into the same 409 the probe raises. Capture ``org_id`` before the try:
+    # ``rollback()`` expires ORM instances and reloading them would need a
+    # greenlet sync that this async session cannot do.
+    org_id = org.id
+    try:
+        await db.flush()  # assign the PK so the audit row can reference it
+    except IntegrityError:
+        await db.rollback()
+        winner = await db.scalar(
+            select(Service.id).where(Service.org_id == org_id, Service.slug == slug)
+        )
+        if winner is None:
+            # Not this race — a genuine integrity failure stays visible.
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Slug already in use"
+        ) from None
     await record_audit(
         db,
         org.id,
@@ -390,7 +411,32 @@ async def update_service(
         metadata={"name": service.name, "changed": sorted(updates)},
         ip_address=ip_addr,
     )
-    await db.commit()
+    # Same race as create: renaming onto a slug that was concurrently taken
+    # surfaces here as the unique-constraint violation (migration 0059).
+    # ``org_id`` is captured before the try and the re-probe excludes the
+    # path-param ``service_id`` — ``rollback()`` expires ORM instances, so
+    # ``service`` must not be touched afterwards.
+    org_id = org.id
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        contested = updates.get("slug")
+        if contested:
+            winner = await db.scalar(
+                select(Service.id).where(
+                    Service.org_id == org_id,
+                    Service.slug == contested,
+                    Service.id != service_id,
+                )
+            )
+            if winner is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Slug already in use",
+                ) from None
+        # Not a slug race — a genuine integrity failure stays visible.
+        raise
     await db.refresh(service)
     return service
 

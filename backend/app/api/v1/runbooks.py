@@ -5,7 +5,9 @@ Two routers live here:
 * ``/api/v1/runbooks`` — org-scoped CRUD for reusable response runbooks:
   an ordered checklist of steps plus an optional trigger monitor. Slugs
   follow the monitor-groups convention (V6.2): derived from the name when
-  omitted, unique per org, enforced at the API layer.
+  omitted, unique per org — enforced by the ``uq_runbooks_org_slug``
+  constraint (migration 0059) with the API layer translating violations
+  into 409s.
 * ``/api/v1/incidents`` (runbook endpoints) — attach a runbook to an
   incident, list its runs, and check steps off. A run auto-completes (and
   stamps ``completed_at``) when every step is checked off.
@@ -26,6 +28,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import ValidationError
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -232,7 +235,26 @@ async def create_runbook(
     )
     runbook.steps = [step.model_dump(exclude_none=True) for step in body.steps]
     db.add(runbook)
-    await db.flush()  # assign the PK so the audit row can reference it
+    # The probe above is check-then-act: a concurrent create can commit the
+    # same (org_id, slug) between our SELECT and this flush. The unique
+    # constraint (migration 0059) is the real gate — translate the violation
+    # into the same 409 the probe raises. Capture ``org_id`` before the try:
+    # ``rollback()`` expires ORM instances and reloading them would need a
+    # greenlet sync that this async session cannot do.
+    org_id = org.id
+    try:
+        await db.flush()  # assign the PK so the audit row can reference it
+    except IntegrityError:
+        await db.rollback()
+        winner = await db.scalar(
+            select(Runbook.id).where(Runbook.org_id == org_id, Runbook.slug == slug)
+        )
+        if winner is None:
+            # Not this race — a genuine integrity failure stays visible.
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Slug already in use"
+        ) from None
     await record_audit(
         db,
         org.id,
@@ -307,7 +329,32 @@ async def update_runbook(
         metadata={"name": runbook.name, "changed": sorted(updates)},
         ip_address=ip_addr,
     )
-    await db.commit()
+    # Same race as create: renaming onto a slug that was concurrently taken
+    # surfaces here as the unique-constraint violation (migration 0059).
+    # ``org_id`` is captured before the try and the re-probe excludes the
+    # path-param ``runbook_id`` — ``rollback()`` expires ORM instances, so
+    # ``runbook`` must not be touched afterwards.
+    org_id = org.id
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        contested = updates.get("slug")
+        if contested:
+            winner = await db.scalar(
+                select(Runbook.id).where(
+                    Runbook.org_id == org_id,
+                    Runbook.slug == contested,
+                    Runbook.id != runbook_id,
+                )
+            )
+            if winner is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Slug already in use",
+                ) from None
+        # Not a slug race — a genuine integrity failure stays visible.
+        raise
     await db.refresh(runbook)
     return runbook
 
