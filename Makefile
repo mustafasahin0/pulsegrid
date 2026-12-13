@@ -1,6 +1,6 @@
 COMPOSE ?= docker compose
 
-.PHONY: help up down build logs test migrate ps shell-backend shell-db shell-redis clean
+.PHONY: help up down build logs test test-cov migrate ps shell-backend shell-db shell-redis clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -19,6 +19,9 @@ logs: ## Tail logs from all services
 
 test: ## Run backend tests inside the stack
 	$(COMPOSE) exec -T backend pytest -q
+
+test-cov: ## Run backend tests with coverage report inside the stack
+	$(COMPOSE) exec -T backend pytest --cov=app --cov-report=term-missing --cov-report=html
 
 migrate: ## Apply pending Alembic migrations
 	$(COMPOSE) exec -T backend alembic upgrade head
