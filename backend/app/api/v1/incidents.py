@@ -11,7 +11,7 @@ from fastapi import (
     Response,
     status,
 )
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -473,16 +473,65 @@ async def acknowledge_incident(
     Stamps acknowledged_at / acknowledged_by (MTTA input for the dashboard
     stats), appends a timeline note, and publishes ``incident.updated`` on
     the org's realtime stream. Any org member may acknowledge.
+
+    Issue #172: the repeat guard is an atomic claim, not a read-check-write.
+    Two members acknowledging at the same moment used to both pass the
+    ``acknowledged_at is None`` check and both commit — two timeline notes,
+    and the second stamp overwriting the first (corrupting the MTTA
+    attribution the stamp exists for). The acknowledgement is now claimed
+    with a single conditional UPDATE that only matches while
+    ``acknowledged_at IS NULL``; the rowcount-0 loser gets the 409 this
+    endpoint always promised, and only the winner appends the timeline note
+    and publishes the event. The in-memory pre-check below is a fast path
+    for the sequential case, not the guard — a stale read passes it and
+    still loses the claim.
     """
     incident = await _get_org_incident(db, org, incident_id)
+    # Scalar captures: the claim loser's rollback() below expires every ORM
+    # object in the session, and attribute access on an expired instance
+    # would attempt IO outside the greenlet context.
+    org_id = org.id
     if incident.acknowledged_at is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Incident already acknowledged",
         )
     ack_at = datetime.now(UTC)
-    incident.acknowledged_at = ack_at
-    incident.acknowledged_by = user.id
+    claim = (
+        update(Incident)
+        .where(
+            Incident.id == incident_id,
+            Incident.org_id == org_id,
+            Incident.acknowledged_at.is_(None),
+        )
+        .values(acknowledged_at=ack_at, acknowledged_by=user.id)
+        .execution_options(synchronize_session=False)
+    )
+    result = await db.execute(claim)
+    if result.rowcount == 0:
+        # Lost the claim race: a concurrent acknowledge stamped the row
+        # between our read and this UPDATE (or the incident was deleted
+        # underneath us). Discard the empty transaction and re-read so the
+        # answer stays precise — 404 only for a truly gone row, the
+        # promised 409 otherwise. No timeline note and no publish for a
+        # loser.
+        await db.rollback()
+        gone = (
+            await db.execute(
+                select(Incident.id).where(
+                    Incident.id == incident_id, Incident.org_id == org_id
+                )
+            )
+        ).first()
+        if gone is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Incident not found",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Incident already acknowledged",
+        )
     db.add(
         IncidentUpdate(
             incident_id=incident.id,
