@@ -78,3 +78,51 @@ jobs:
 
       - name: Build images
         run: docker compose build
+
+  # Deployability gate (issue #198). The three checks above can all be green
+  # while the deployed stack cannot start: pytest never runs the Alembic chain,
+  # `docker compose build` only COPYs nginx.conf (never parses it) and never
+  # starts a container, so a broken migration, an invalid nginx directive, or a
+  # service that fails to boot passes every required check and fails only at
+  # deploy time. This job is the only check that actually exercises startup.
+  #
+  # Not (yet) a required status check in the "Protect main" ruleset: adding a
+  # required context that the in-flight fix/* branches do not produce would
+  # block their merges. Promote it once it has proven reliable on main.
+  deployability:
+    name: Deployability (nginx + migrations + startup)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Provide env file
+        # docker-compose.yml references env_file: .env, which is gitignored.
+        run: cp .env.example .env
+
+      - name: Validate nginx config (nginx -t)
+        # nginx/Dockerfile only COPYs nginx.conf, so a directive typo passes
+        # every other check. nginx.conf's upstreams name the compose services
+        # (backend/frontend), which resolve only on the compose network; map
+        # them to loopback so `nginx -t` can parse the upstream blocks outside
+        # the stack. `-t` never opens a connection to an upstream, so the dummy
+        # IPs are irrelevant — this validates syntax and directive correctness.
+        run: |
+          docker run --rm \
+            --add-host backend:127.0.0.1 \
+            --add-host frontend:127.0.0.1 \
+            -v "$PWD/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            --entrypoint nginx nginx:1.27-alpine -t
+
+      - name: Deploy sequence (build, migrate on Postgres, up, health)
+        # Runs the repo's isolated E2E smoke (scripts/e2e-smoke.sh): build the
+        # images, apply `alembic upgrade head` against the compose PostgreSQL
+        # BEFORE `up` (so startup create_all cannot collide with the chain),
+        # start the stack, restart nginx, then assert /api/health, /api/ready
+        # (+redis), /nginx/healthz, the frontend via proxy, a live
+        # register/login/me/create-monitor API smoke, and a backend/worker
+        # traceback log scan — then tear the isolated stack down. Migrations
+        # are validated on Postgres on purpose: the full chain is not
+        # SQLite-clean (tracked separately), so a SQLite gate would be red for
+        # reasons unrelated to this check.
+        run: bash scripts/e2e-smoke.sh ci

@@ -144,10 +144,13 @@ approved at the new head; a content-changing head needs a fresh verdict).
 - Before creating any issue, run `gh issue list` and skip duplicates (same bug,
   same location), and skip bugs already covered by an open `fix/*` PR. Comment
   on the existing issue only if you found new evidence.
-- Create at most 5 new issues per run, worst first. One issue per bug, titled
-  `bug: <short summary>`, body containing: severity (critical/high/medium/low),
-  location (`file:line`), description, reproduction evidence, and the suggested
-  fix direction (description only — do not write the fix).
+- Create at most 5 new issues per run, worst first. Act like a QA engineer:
+  one issue per bug, titled `bug: <short summary>`, body containing: severity
+  (critical/high/medium/low), location (`file:line`), description (expected vs.
+  actual behavior and impact), and reproduction evidence.
+  **Do not include a suggested fix, fix direction, or implementation advice**
+  in issue bodies or comments — describe the defect and its evidence only;
+  determining how to fix the bug is the `bug-fixer` agent's responsibility.
 - Finish with a short summary: areas scanned, issues created (with numbers/URLs),
   duplicates skipped, PRs verified (with verdicts), and items flagged as
   "needs verification".
