@@ -48,15 +48,8 @@ import {
 } from "lucide-react";
 
 import { useOrgEvents } from "@/hooks/useOrgEvents";
-import {
-  api,
-  ApiError,
-  clearTokens,
-  errorMessage,
-  getActiveOrgSlug,
-  isAuthenticated,
-  setActiveOrgSlug,
-} from "@/lib/api";
+import { api, clearTokens, isAuthenticated, setActiveOrgSlug } from "@/lib/api";
+import { bootstrapSession } from "@/lib/session-bootstrap";
 import type { MeResponse, UserOrgRead } from "@/lib/types";
 
 const NAV = [
@@ -108,7 +101,11 @@ export default function DashboardLayout({
   const pathname = usePathname();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [orgs, setOrgs] = useState<UserOrgRead[]>([]);
-  const [ready, setReady] = useState(false);
+  // #200: a non-401 /auth/me failure is a retryable state, not a session
+  // rejection. `meError` carries the message for the error shell; `attempt`
+  // re-runs the bootstrap when the user hits "Try again".
+  const [meError, setMeError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const { connected } = useOrgEvents();
 
   useEffect(() => {
@@ -116,40 +113,80 @@ export default function DashboardLayout({
       router.replace("/login");
       return;
     }
+    // reactStrictMode double-invokes effects in dev: ignore a stale run's
+    // callbacks so a superseded bootstrap can't overwrite the retry's state.
+    let active = true;
     // Org switcher data (#80): a failure here is non-fatal — the dashboard
     // still works on the default org, just without a switcher.
     api
       .listMyOrgs()
-      .then(setOrgs)
-      .catch(() => setOrgs([]));
-    api
-      .me()
-      .then(setMe)
-      .catch(async (err: unknown) => {
-        const status = err instanceof ApiError ? err.status : undefined;
-        // A stale selected org (membership since revoked, #80) 403s every
-        // request: clear it once and fall back to the default org instead
-        // of locking the user out.
-        if (status === 403 && getActiveOrgSlug()) {
-          setActiveOrgSlug(null);
-          try {
-            setMe(await api.me());
-            return;
-          } catch {
-            // Retry failed — fall through to the sign-out path below.
-          }
-        }
-        // 401s already redirect via the API client; surface other errors.
-        if (!(err instanceof Error) || !("status" in err) || (err as { status?: number }).status !== 401) {
-          console.error(errorMessage(err));
-        }
-        clearTokens();
-        router.replace("/login");
+      .then((rows) => {
+        if (active) setOrgs(rows);
       })
-      .finally(() => setReady(true));
-  }, [router]);
+      .catch(() => {
+        if (active) setOrgs([]);
+      });
+    // Any failure clears the previous error first, then classifies (#200):
+    // only a 401 signs out; 5xx/network/403 failures keep the session and
+    // render the retryable error shell below.
+    setMeError(null);
+    bootstrapSession(() => router.replace("/login")).then((result) => {
+      if (!active) return;
+      if (result.kind === "resolved") {
+        setMe(result.me);
+      } else if (result.kind === "failed") {
+        setMeError(result.message);
+      }
+      // "signed-out": the redirect is in flight; the identity gate below
+      // keeps the gated subtree closed until the browser leaves /dashboard.
+    });
+    return () => {
+      active = false;
+    };
+  }, [router, attempt]);
 
-  if (!ready) {
+  if (meError !== null) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-4">
+        <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/60 p-8 text-center">
+          <span className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/15">
+            <AlertTriangle className="h-6 w-6 text-amber-400" />
+          </span>
+          <h1 className="text-lg font-semibold text-zinc-100">
+            Couldn&apos;t load your session
+          </h1>
+          <p className="mt-2 break-words text-sm text-zinc-400">{meError}</p>
+          <p className="mt-4 text-sm text-zinc-500">
+            Your session is still signed in — this looks like a temporary
+            problem reaching the server. Try again, or sign out and back in if
+            it keeps happening.
+          </p>
+          <div className="mt-6 flex items-center justify-center gap-3">
+            <button
+              onClick={() => setAttempt((a) => a + 1)}
+              className="flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              <Repeat className="h-4 w-4" />
+              Try again
+            </button>
+            <button
+              onClick={logout}
+              className="flex items-center gap-2 rounded-lg border border-zinc-700 px-4 py-2 text-sm font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <LogOut className="h-4 w-4" />
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Gated-subtree mount (#200): render the spinner until the identity has
+  // actually resolved — never the moment a failed request settled. This
+  // keeps every dashboard child closed while the 401 redirect is in flight
+  // or while a retry is pending.
+  if (me === null) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
