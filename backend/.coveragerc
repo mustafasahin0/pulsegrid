@@ -1,0 +1,15 @@
+[run]
+source = app
+branch = False
+omit =
+    */tests/*
+    */alembic/*
+
+[report]
+show_missing = True
+skip_empty = True
+precision = 1
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:
+    if TYPE_CHECKING:
