@@ -111,6 +111,41 @@ async def _uptime_rows(
     return rows
 
 
+async def _org_incident_total(
+    db: AsyncSession,
+    org_id: int,
+    period_start: datetime,
+    period_end: datetime,
+) -> int:
+    """Count every incident *org_id* started inside the period.
+
+    Issue #175: the ``uptime_summary`` total used to be the sum of
+    :func:`_uptime_rows`' per-monitor ``incident_count`` values, which
+    under-reported the org. Heartbeat incidents carry ``heartbeat_id`` with a
+    NULL ``monitor_id`` (see the ``Incident`` model — "exactly one of
+    monitor_id / heartbeat_id is set"), so the per-monitor grouping drops
+    them; an org with no monitors has no rows to sum at all.
+
+    Counting the org-wide set instead — the same window and filter the
+    ``incident_digest`` branch below uses — keeps the two report types in
+    agreement on ``total_incidents``. Suppressed (V12.2 collateral)
+    incidents are deliberately counted here: a report total is a census of
+    what the org experienced, not a penalty, unlike scorecards which exclude
+    them so a downstream service is not scored down for an upstream outage.
+    """
+    return (
+        await db.scalar(
+            select(func.count())
+            .select_from(Incident)
+            .where(
+                Incident.org_id == org_id,
+                Incident.started_at >= period_start,
+                Incident.started_at < period_end,
+            )
+        )
+    ) or 0
+
+
 async def compute_report_digest(
     db: AsyncSession,
     org: Organization,
@@ -127,6 +162,12 @@ async def compute_report_digest(
     if report.report_type == "uptime_summary":
         rows = await _uptime_rows(db, org.id, period_start, period_end)
         uptimes = [r["uptime_percent"] for r in rows if r["uptime_percent"] is not None]
+        # Issue #175: the total is the org-wide incident count, not the sum of
+        # the per-monitor rows — heartbeat incidents (NULL ``monitor_id``) are
+        # invisible to that sum. See :func:`_org_incident_total`.
+        total_incidents = await _org_incident_total(
+            db, org.id, period_start, period_end
+        )
         summary = {
             "monitor_count": len(rows),
             "total_checks": sum(r["total_checks"] for r in rows),
@@ -136,7 +177,7 @@ async def compute_report_digest(
             "total_downtime_minutes": round(
                 sum(r["downtime_minutes"] for r in rows), 1
             ),
-            "total_incidents": sum(r["incident_count"] for r in rows),
+            "total_incidents": total_incidents,
         }
         return {"monitors": rows, "summary": summary}
 
