@@ -708,6 +708,15 @@ class OrgInvite(Base):
 
     The token is the shareable secret (returned once, in the invite payload);
     acceptance is single-use and time-boxed via ``expires_at``.
+
+    At most one *live pending* invite may exist per (org, mailbox): the
+    partial unique index ``uq_org_invite_pending`` enforces it at the
+    database layer so a concurrent ``POST /orgs/invites`` cannot slip a
+    second pending invite past the check-then-act guard (#169). Rows that
+    are accepted (history) or superseded (displaced by a newer invite, or
+    expired and re-invited over) fall outside the index predicate and
+    coexist freely — a plain unique constraint would 500 the deliberate
+    re-invite-after-expiry flow.
     """
 
     __tablename__ = "org_invites"
@@ -725,8 +734,28 @@ class OrgInvite(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    superseded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        # #169: one live pending invite per (org, mailbox). ``lower(email)``
+        # matches the create guard's mailbox semantics (#88 canonicalization;
+        # legacy rows may carry mixed case). The predicate references only
+        # columns — no ``now()`` — because PostgreSQL index predicates must
+        # be immutable; expiry is handled by the application marking expired
+        # pendings superseded before re-inviting, not by the index.
+        Index(
+            "uq_org_invite_pending",
+            "org_id",
+            text("lower(email)"),
+            unique=True,
+            sqlite_where=text("accepted_at IS NULL AND superseded_at IS NULL"),
+            postgresql_where=text("accepted_at IS NULL AND superseded_at IS NULL"),
+        ),
     )
 
 

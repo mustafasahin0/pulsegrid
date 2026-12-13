@@ -432,6 +432,14 @@ async def accept_invite(
         raise HTTPException(
             status_code=status.HTTP_410_GONE, detail="Invite already accepted"
         )
+    if invite.superseded_at is not None:
+        # #169: a newer invite took this mailbox's pending slot (this row
+        # expired and was re-invited over, or lost a creation race and was
+        # marked superseded). Its token must not mint a membership.
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="Invite has been superseded by a newer invite",
+        )
     expires_at = invite.expires_at
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
