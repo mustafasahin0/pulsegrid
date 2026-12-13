@@ -4549,7 +4549,8 @@ class RemediationRunRead(BaseModel):
     id: int
     action_id: int
     incident_id: int | None = None
-    #: success | failed | skipped (skipped = blocked by cooldown).
+    #: pending | success | failed | skipped (pending = reservation in
+    #: flight; skipped = blocked by cooldown or an in-flight reservation).
     status: str
     response_code: int | None = None
     duration_ms: int | None = None
