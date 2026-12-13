@@ -1,12 +1,24 @@
 COMPOSE ?= docker compose
 
-.PHONY: help up down build logs test test-cov migrate ps shell-backend shell-db shell-redis clean
+.PHONY: help up deploy down build logs test test-cov migrate ps shell-backend shell-db shell-redis clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
-up: ## Build (if needed) and start the full stack
-	$(COMPOSE) up -d --build
+# Safe deploy order (see CLAUDE.md "Repo & deploy notes"): build images, apply
+# pending Alembic migrations via a one-off container BEFORE the stack starts,
+# then start the stack, then restart nginx (it caches old container IPs and
+# 502s otherwise). The backend runs create_all at startup, so an
+# up-then-migrate flow would let startup create the tables a pending
+# table-adding migration would create, and alembic would fail with
+# DuplicateTableError — this order makes that sequence impossible.
+up: ## Build, apply migrations, and start the stack in the safe order
+	$(COMPOSE) build
+	$(COMPOSE) run --rm backend alembic upgrade head
+	$(COMPOSE) up -d
+	$(COMPOSE) restart nginx
+
+deploy: up ## Full deploy: build -> migrate -> up -> restart nginx (same as `make up`)
 
 down: ## Stop and remove containers (volumes preserved)
 	$(COMPOSE) down
@@ -23,8 +35,8 @@ test: ## Run backend tests inside the stack
 test-cov: ## Run backend tests with coverage report inside the stack
 	$(COMPOSE) exec -T backend pytest --cov=app --cov-report=term-missing --cov-report=html
 
-migrate: ## Apply pending Alembic migrations
-	$(COMPOSE) exec -T backend alembic upgrade head
+migrate: ## Apply pending Alembic migrations (one-off container; safe with the stack up or down)
+	$(COMPOSE) run --rm backend alembic upgrade head
 
 ps: ## Show service status
 	$(COMPOSE) ps
