@@ -765,6 +765,11 @@ async def status_feed(
 
 HISTORY_MONTHS_DEFAULT = 3
 HISTORY_MONTHS_MAX = 12
+# Issue #188: bound the unauthenticated history payload like the feed's
+# FEED_ITEM_LIMIT — the newest entries win and the response reports
+# ``truncated`` when anything was dropped.
+HISTORY_INCIDENT_LIMIT = 500
+HISTORY_UPDATE_LIMIT = 1000
 CALENDAR_DAYS_DEFAULT = 90
 CALENDAR_DAYS_MAX = 365
 
@@ -788,23 +793,35 @@ async def _history_payload(
     Public surface: every org incident inside the window travels with only
     its ``is_public`` timeline updates — internal notes never leave the API.
     Months without incidents are omitted from ``months``.
+
+    Issue #188: the payload is bounded — at most ``HISTORY_INCIDENT_LIMIT``
+    incidents (newest first within the window) and ``HISTORY_UPDATE_LIMIT``
+    public updates (newest kept across the window, then re-grouped
+    chronologically per incident). ``truncated`` is true whenever entries
+    were dropped, so clients can tell the archive is partial.
     """
     today = datetime.now(UTC).date()
     window_start = _month_floor(months, today)
     cutoff = datetime.combine(window_start, datetime.min.time()).replace(tzinfo=UTC)
 
     # Outer join: heartbeat incidents (null monitor_id) stay in the archive,
-    # they just have no monitor name.
+    # they just have no monitor name. Fetch one row past the cap so the
+    # truncation flag is exact rather than "might have been truncated".
     rows = (
         await db.execute(
             select(Incident, Monitor.name)
             .outerjoin(Monitor, Monitor.id == Incident.monitor_id)
             .where(Incident.org_id == org.id, Incident.started_at >= cutoff)
             .order_by(Incident.started_at.desc())
+            .limit(HISTORY_INCIDENT_LIMIT + 1)
         )
     ).unique().all()
+    truncated = len(rows) > HISTORY_INCIDENT_LIMIT
+    rows = rows[:HISTORY_INCIDENT_LIMIT]
 
     # Public timeline updates for every incident in the window, one query.
+    # Newest-first with the same +1 trick; the per-incident lists are
+    # re-sorted chronologically below so the archive still reads in order.
     updates_by_incident: dict[int, list[IncidentUpdate]] = {}
     if rows:
         update_rows = (
@@ -814,10 +831,14 @@ async def _history_payload(
                     IncidentUpdate.incident_id.in_([inc.id for inc, _ in rows]),
                     IncidentUpdate.is_public.is_(True),
                 )
-                .order_by(IncidentUpdate.created_at)
+                .order_by(IncidentUpdate.created_at.desc())
+                .limit(HISTORY_UPDATE_LIMIT + 1)
             )
         ).all()
-        for u in update_rows:
+        if len(update_rows) > HISTORY_UPDATE_LIMIT:
+            truncated = True
+            update_rows = update_rows[:HISTORY_UPDATE_LIMIT]
+        for u in sorted(update_rows, key=lambda u: u.created_at):
             updates_by_incident.setdefault(u.incident_id, []).append(u)
 
     by_month: dict[str, list[StatusArchiveIncident]] = {}
@@ -851,6 +872,7 @@ async def _history_payload(
         months_returned=months,
         window_start=str(window_start),
         generated_at=datetime.now(UTC),
+        truncated=truncated,
         months=[
             StatusArchiveMonth(month=key, incidents=items)
             for key, items in sorted(by_month.items(), reverse=True)
@@ -939,12 +961,21 @@ async def _uptime_calendar(
 @public_router.get("/{slug}/history", response_model=StatusHistoryResponse)
 async def public_status_history(
     slug: str,
+    response: Response,
     months: int = Query(default=HISTORY_MONTHS_DEFAULT, ge=1, le=HISTORY_MONTHS_MAX),
     db: AsyncSession = Depends(get_db),
 ) -> StatusHistoryResponse:
-    """Incident archive grouped by calendar month (V11.4) — public, no auth."""
+    """Incident archive grouped by calendar month (V11.4) — public, no auth.
+
+    Bounded per issue #188: at most ``HISTORY_INCIDENT_LIMIT`` incidents and
+    ``HISTORY_UPDATE_LIMIT`` public updates, ``truncated=true`` when entries
+    were dropped. Short-cached like the mirror/feed/badge to blunt repeated
+    unauthenticated loads.
+    """
     org = await _get_org(db, slug)
-    return await _history_payload(db, org, months)
+    payload = await _history_payload(db, org, months)
+    response.headers["Cache-Control"] = "max-age=60"
+    return payload
 
 
 @public_router.get("/{slug}/calendar", response_model=StatusCalendarResponse)
