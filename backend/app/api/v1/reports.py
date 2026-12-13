@@ -8,6 +8,9 @@ the caller's org over the trailing ``days`` window:
 - ``downtime_minutes``: estimated as down checks × monitor interval / 60 —
   each failed check represents one interval of unavailability.
 - ``incident_count``: incidents opened (started_at) within the window.
+- ``summary.total_incidents``: every incident the org started in the window,
+  counted org-wide — so heartbeat incidents (NULL ``monitor_id``, issue
+  #175) appear in the total even though no per-monitor row can carry them.
 
 CSV is served as an attachment (Content-Disposition) with a per-monitor row
 per line plus a summary row; JSON returns the SlaReport schema.
@@ -70,7 +73,34 @@ async def export_sla_report(
                 .group_by(Incident.monitor_id)
             )
         ).all()
-        incident_counts = {monitor_id: count for monitor_id, count in incident_rows}
+        # Issue #175: drop the NULL ``monitor_id`` bucket — heartbeat
+        # incidents carry ``heartbeat_id`` instead (see the ``Incident``
+        # model), so no per-monitor row can ever claim them. They are still
+        # counted in the org-wide total below.
+        incident_counts = {
+            monitor_id: count for monitor_id, count in incident_rows if monitor_id
+        }
+
+    # Issue #175: the summary total counts the org-wide incident set, not the
+    # sum of the per-monitor rows above. Heartbeat incidents have a NULL
+    # ``monitor_id`` and would vanish from a per-monitor sum (an org with no
+    # monitors at all also has no per-monitor rows to sum). This is the same
+    # window and filter the scheduled ``incident_digest`` report uses, so the
+    # two report types now agree on ``total_incidents``. Suppressed
+    # (V12.2 collateral) incidents are deliberately counted here: a report
+    # total is a census of what the org experienced, not a penalty — unlike
+    # scorecards, which exclude them so a downstream service is not scored
+    # down for an upstream outage.
+    total_incidents = (
+        await db.scalar(
+            select(func.count())
+            .select_from(Incident)
+            .where(
+                Incident.org_id == org.id,
+                Incident.started_at >= cutoff,
+            )
+        )
+    ) or 0
 
     rows: list[SlaMonitorRow] = []
     for m in monitors:
@@ -95,7 +125,7 @@ async def export_sla_report(
         total_checks=sum(r.total_checks for r in rows),
         avg_uptime_percent=round(sum(uptimes) / len(uptimes), 2) if uptimes else None,
         total_downtime_minutes=round(sum(r.downtime_minutes for r in rows), 1),
-        total_incidents=sum(r.incident_count for r in rows),
+        total_incidents=total_incidents,
     )
 
     if format == "json":

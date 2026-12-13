@@ -15,7 +15,10 @@ digest is delivered to the report's recipients and the run is recorded:
 Digest payloads (stored in ``report_runs.summary_json``):
 
 - ``uptime_summary`` — per-monitor uptime / downtime / incident counts
-  (same formulas as the V3.4 SLA export) plus an org summary.
+  (same formulas as the V3.4 SLA export) plus an org summary. The summary's
+  ``total_incidents`` is counted org-wide (issue #175), so it matches
+  ``incident_digest``'s total and includes heartbeat incidents that no
+  per-monitor row can carry.
 - ``slo_compliance`` — each SLO target with its measured uptime over the
   period and whether the target was met.
 - ``incident_digest`` — incidents started within the period with
