@@ -332,6 +332,34 @@ async def test_calendar_virtual_expansion_without_materialization(auth_client):
     assert children == []
 
 
+async def test_calendar_anchors_expansion_at_range_for_ancient_series(auth_client):
+    """Issue #160: the calendar's 500-occurrence expansion cap used to
+    count from the template's start, so a daily series older than the cap
+    vanished from the calendar view — the virtual expansion returned only
+    its first 500 (past) occurrences, all outside any recent range.
+    Anchored at the requested range, an ancient series still shows its
+    occurrences inside the range."""
+    org_id = await _org_id()
+    now = datetime.now(UTC)
+    template_start = now - timedelta(days=600)
+    await _insert_template_directly(org_id, template_start)
+    range_start = now + timedelta(days=100)
+    range_end = now + timedelta(days=130)
+    resp = await auth_client.get(
+        CALENDAR_URL,
+        params={"start": range_start.isoformat(), "end": range_end.isoformat()},
+    )
+    assert resp.status_code == 200, resp.text
+    events = resp.json()
+    # Daily occurrences now+100d .. now+130d — past the template's first
+    # 500 lifetime occurrences (which ended at now-100d).
+    assert len(events) == 31
+    assert {_parse(event["occurrence_start"]) for event in events} == {
+        template_start + timedelta(days=d) for d in range(700, 731)
+    }
+    assert all(event["title"] == "Nightly rebuild" for event in events)
+
+
 async def test_calendar_org_isolation(auth_client):
     other = await _register_extra_client("other-calendar@test.io", "Other Org")
     now = datetime.now(UTC)

@@ -266,6 +266,13 @@ async def maintenance_calendar(
             window.recurrence_until,
             until=end,
             limit=_CALENDAR_EXPANSION_LIMIT,
+            # Anchor at the requested range, not the template's start
+            # (Issue #160): the 500 cap used to count occurrences from
+            # starts_at, so very old series vanished from the calendar
+            # view. One template duration before the range start is the
+            # longest an occurrence can begin before the range and still
+            # overlap it (occurrences preserve the template's duration).
+            after=start - (as_utc(window.ends_at) - as_utc(window.starts_at)),
         )
         virtual_starts = {occ_start for occ_start, _ in virtual}
         for child in children_by_parent.get(window.id, []):
