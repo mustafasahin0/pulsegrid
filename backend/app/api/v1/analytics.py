@@ -38,7 +38,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_org
@@ -131,28 +131,6 @@ def _override_email(overrides: list[OnCallOverride], at: datetime) -> str | None
         if best is None or (best_key is not None and key > best_key):
             best, best_key = override, key
     return best.responder_email if best is not None else None
-
-
-def _count_flaps(rows: list[CheckResult]) -> dict[int, int]:
-    """Down/up flip count per monitor over time-ordered check rows.
-
-    A flap is one transition between "down" and any other status; a
-    chronically-down monitor that never recovers has 0 flaps.
-    """
-    flaps: dict[int, int] = {}
-    prev_monitor: int | None = None
-    prev_down: bool | None = None
-    for row in rows:
-        down = row.status == "down"
-        if (
-            row.monitor_id == prev_monitor
-            and prev_down is not None
-            and down != prev_down
-        ):
-            flaps[row.monitor_id] = flaps.get(row.monitor_id, 0) + 1
-        prev_monitor = row.monitor_id
-        prev_down = down
-    return flaps
 
 
 def _silence_covers(
@@ -362,19 +340,44 @@ async def _build_report(
 
     flaps: dict[int, int] = {}
     if counts:
-        check_rows = (
-            await db.scalars(
-                select(CheckResult)
+        # Issue #194: count down/up transitions in SQL instead of loading
+        # every check row as a full ORM object. A flap is one transition
+        # between "down" and any other status (a chronically-down monitor
+        # that never recovers has 0 flaps), so a window LAG over the
+        # down-flag partitioned by monitor — ordered exactly like the old
+        # Python scan (checked_at, id) — reproduces the counter inside the
+        # database. The report then receives at most one aggregated row
+        # per monitor, keeping memory and transferred rows bounded no
+        # matter how long the check history is (30s probe interval x a
+        # 365-day window is ~10.5M rows per region per monitor).
+        down_flag = case((CheckResult.status == "down", 1), else_=0)
+        prev_down = func.lag(down_flag).over(
+            partition_by=CheckResult.monitor_id,
+            order_by=(CheckResult.checked_at, CheckResult.id),
+        )
+        windowed = (
+            select(
+                CheckResult.monitor_id.label("monitor_id"),
+                down_flag.label("down_flag"),
+                prev_down.label("prev_down"),
+            )
+            .where(
+                CheckResult.monitor_id.in_(counts),
+                CheckResult.checked_at >= cutoff,
+            )
+            .subquery()
+        )
+        flap_rows = (
+            await db.execute(
+                select(windowed.c.monitor_id, func.count().label("flaps"))
                 .where(
-                    CheckResult.monitor_id.in_(counts),
-                    CheckResult.checked_at >= cutoff,
+                    windowed.c.prev_down.isnot(None),
+                    windowed.c.prev_down != windowed.c.down_flag,
                 )
-                .order_by(
-                    CheckResult.monitor_id, CheckResult.checked_at, CheckResult.id
-                )
+                .group_by(windowed.c.monitor_id)
             )
         ).all()
-        flaps = _count_flaps(list(check_rows))
+        flaps = {row.monitor_id: row.flaps for row in flap_rows}
 
     monitor_rows = (
         await db.scalars(select(Monitor).where(Monitor.id.in_(counts)))
@@ -881,12 +884,45 @@ def _render_delivery_health_csv(report: DeliveryHealthReport, org: Organization)
     return buf.getvalue()
 
 
+def _group_key_expr(model):
+    """SQL mirror of ``_group_key`` (issue #190): rows sharing a
+    non-empty ``group_id`` form one logical delivery; a null/empty
+    ``group_id`` is a singleton keyed by the row id."""
+    return func.coalesce(
+        func.nullif(model.group_id, ""),
+        func.concat("row:", model.id),
+    )
+
+
+def _latest_attempt_order(model) -> list:
+    """SQL mirror of the ``(row.attempt or 1, row.id)`` maximum that
+    selects a group's latest attempt (issue #190). The attempt column is
+    NOT NULL with default 1, but the Python code defensively folds
+    0/None to 1 — ``COALESCE(NULLIF(attempt, 0), 1)`` reproduces that
+    exactly. Both keys descend, so ``ROW_NUMBER() = 1`` is the latest."""
+    effective_attempt = func.coalesce(func.nullif(model.attempt, 0), 1)
+    return [effective_attempt.desc(), model.id.desc()]
+
+
 async def _dead_letter_items(
     db: AsyncSession, org: Organization, limit: int
 ) -> list[DeadLetterItem]:
     """Unified dead-letter list (V14.4): latest terminal attempt per
     logical delivery for webhooks/notifications, plus failed
-    subscriber-webhook rows, newest first."""
+    subscriber-webhook rows, newest first.
+
+    Issue #190: the latest-per-group selection runs in SQL (window
+    function, ``rn = 1``) and every source query carries the ``LIMIT``
+    itself, so a request reads at most ``limit`` rows per source instead
+    of materialising the org's entire delivery history in Python. The
+    merged result is unchanged: each source contributes at most ``limit``
+    items to the merged top-``limit``, and each per-source query returns
+    exactly its own top-``limit`` rows in merge-key order
+    (``occurred_at DESC, id DESC``), so re-sorting the (<= 3 * limit)
+    merged rows and slicing reproduces the old full-history computation —
+    including the stable-sort tie-break (webhook, notification,
+    subscriber append order) for equal ``(occurred_at, delivery_id)``.
+    """
     items: list[DeadLetterItem] = []
 
     endpoints = (
@@ -899,29 +935,57 @@ async def _dead_letter_items(
     # Issue #124: labels come from the non-secret name/id, never ep.url
     # (a capability secret) — see ``_endpoint_label``.
     endpoint_labels = {ep.id: _endpoint_label(ep) for ep in endpoints}
-    webhook_rows = (
-        await db.scalars(
-            select(WebhookDelivery)
-            .join(
-                WebhookEndpoint,
-                WebhookDelivery.endpoint_id == WebhookEndpoint.id,
+    # Issue #190: bounded candidate query — the window function keeps
+    # only each group's latest attempt, and LIMIT bounds the rows that
+    # cross into Python (was: every delivery row the org ever produced).
+    webhook_sub = (
+        select(
+            WebhookDelivery.id,
+            WebhookDelivery.endpoint_id,
+            WebhookDelivery.event_type,
+            WebhookDelivery.status,
+            WebhookDelivery.attempt,
+            WebhookDelivery.error_message,
+            WebhookDelivery.delivered_at,
+            # Webhook groups are scoped per endpoint (the Python key was
+            # ``(endpoint_id, _group_key(...))``).
+            func.row_number()
+            .over(
+                partition_by=[
+                    WebhookDelivery.endpoint_id,
+                    _group_key_expr(WebhookDelivery),
+                ],
+                order_by=_latest_attempt_order(WebhookDelivery),
             )
-            .where(WebhookEndpoint.org_id == org.id)
-            .order_by(WebhookDelivery.delivered_at, WebhookDelivery.id)
+            .label("rn"),
+        )
+        .join(
+            WebhookEndpoint,
+            WebhookDelivery.endpoint_id == WebhookEndpoint.id,
+        )
+        .where(WebhookEndpoint.org_id == org.id)
+        .subquery()
+    )
+    webhook_rows = (
+        await db.execute(
+            select(
+                webhook_sub.c.id,
+                webhook_sub.c.endpoint_id,
+                webhook_sub.c.event_type,
+                webhook_sub.c.status,
+                webhook_sub.c.attempt,
+                webhook_sub.c.error_message,
+                webhook_sub.c.delivered_at,
+            )
+            .where(
+                webhook_sub.c.rn == 1,
+                webhook_sub.c.status.in_(("failed", "dead")),
+            )
+            .order_by(webhook_sub.c.delivered_at.desc(), webhook_sub.c.id.desc())
+            .limit(limit)
         )
     ).all()
-    latest_webhook: dict[tuple[int, str], WebhookDelivery] = {}
     for row in webhook_rows:
-        key = (row.endpoint_id, _group_key(row.group_id, row.id))
-        current = latest_webhook.get(key)
-        if current is None or (row.attempt or 1, row.id) > (
-            current.attempt or 1,
-            current.id,
-        ):
-            latest_webhook[key] = row
-    for row in latest_webhook.values():
-        if row.status not in ("failed", "dead"):
-            continue
         items.append(
             DeadLetterItem(
                 source="webhook",
@@ -946,25 +1010,47 @@ async def _dead_letter_items(
         )
     ).all()
     channel_labels = {ch.id: _channel_label(ch) for ch in channels}
+    notification_sub = (
+        select(
+            NotificationDelivery.id,
+            NotificationDelivery.channel_id,
+            NotificationDelivery.event_type,
+            NotificationDelivery.status,
+            NotificationDelivery.attempt,
+            NotificationDelivery.error_message,
+            NotificationDelivery.created_at,
+            # Notification groups are org-wide (the Python key was just
+            # ``_group_key(...)``), not scoped per channel.
+            func.row_number()
+            .over(
+                partition_by=[_group_key_expr(NotificationDelivery)],
+                order_by=_latest_attempt_order(NotificationDelivery),
+            )
+            .label("rn"),
+        )
+        .where(NotificationDelivery.org_id == org.id)
+        .subquery()
+    )
     notification_rows = (
-        await db.scalars(
-            select(NotificationDelivery)
-            .where(NotificationDelivery.org_id == org.id)
-            .order_by(NotificationDelivery.created_at, NotificationDelivery.id)
+        await db.execute(
+            select(
+                notification_sub.c.id,
+                notification_sub.c.channel_id,
+                notification_sub.c.event_type,
+                notification_sub.c.status,
+                notification_sub.c.attempt,
+                notification_sub.c.error_message,
+                notification_sub.c.created_at,
+            )
+            .where(
+                notification_sub.c.rn == 1,
+                notification_sub.c.status.in_(("failed", "dead")),
+            )
+            .order_by(notification_sub.c.created_at.desc(), notification_sub.c.id.desc())
+            .limit(limit)
         )
     ).all()
-    latest_notification: dict[str, NotificationDelivery] = {}
     for row in notification_rows:
-        group_key = _group_key(row.group_id, row.id)
-        current = latest_notification.get(group_key)
-        if current is None or (row.attempt or 1, row.id) > (
-            current.attempt or 1,
-            current.id,
-        ):
-            latest_notification[group_key] = row
-    for row in latest_notification.values():
-        if row.status not in ("failed", "dead"):
-            continue
         items.append(
             DeadLetterItem(
                 source="notification",
@@ -983,6 +1069,9 @@ async def _dead_letter_items(
             )
         )
 
+    # Issue #190: failed subscriber rows are not grouped — bound the
+    # query itself with the merge-key order and LIMIT (was: all failed
+    # rows, sorted and sliced in Python).
     subscriber_rows = (
         await db.scalars(
             select(SubscriberNotification)
@@ -995,7 +1084,11 @@ async def _dead_letter_items(
                 StatusSubscriber.channel == "webhook",
                 SubscriberNotification.status == "failed",
             )
-            .order_by(SubscriberNotification.created_at, SubscriberNotification.id)
+            .order_by(
+                SubscriberNotification.created_at.desc(),
+                SubscriberNotification.id.desc(),
+            )
+            .limit(limit)
         )
     ).all()
     for row in subscriber_rows:

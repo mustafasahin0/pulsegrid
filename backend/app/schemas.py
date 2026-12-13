@@ -1811,6 +1811,10 @@ class StatusPageResponse(BaseModel):
     recent_checks: list[StatusCheck]
     open_incidents: list[StatusIncident]
     recently_resolved_incidents: list[StatusIncident] = []
+    #: Issue #193: true when any incident list or the public-update total was
+    #: capped — the newest ``STATUS_PAGE_*_LIMIT`` entries were kept and the
+    #: oldest dropped, so this payload is partial rather than complete.
+    truncated: bool = False
     # V4.4: published postmortems, newest first.
     postmortems: list[StatusPostmortem] = []
     # V3.3: org branding for the status page chrome.

@@ -711,8 +711,13 @@ async def check_now(
     # Stream the outcome to connected dashboards (no-op when Redis is down).
     for event_name, payload in events.live_events:
         await publish_org_event(org.id, event_name, payload)
+    # Issue #192: ``_aggregate_results`` stamps the aggregate with the WORST
+    # region's own persisted row id (the results carry ids after
+    # ``apply_check_results`` committed), so the response id resolves via
+    # /history to a row whose region/status/error match the body. It used to
+    # be overridden with ``results[0].id`` — the FIRST region's row — which
+    # contradicted the aggregate whenever the first region was not the worst.
     aggregate = _aggregate_results(results)
-    aggregate.id = results[0].id  # persisted row id, for CheckResultRead
     return aggregate
 
 
@@ -744,7 +749,14 @@ async def monitor_stats(
     rows = (
         (
             await db.execute(
-                select(CheckResult.status, func.count(), func.avg(CheckResult.latency_ms))
+                select(
+                    CheckResult.status,
+                    func.count(),
+                    func.avg(CheckResult.latency_ms),
+                    # Issue #191: non-NULL latency count per status — the
+                    # weight for that group's AVG (which skips NULLs itself).
+                    func.count(CheckResult.latency_ms),
+                )
                 .where(
                     CheckResult.monitor_id == monitor_id,
                     CheckResult.checked_at >= since,
@@ -755,13 +767,26 @@ async def monitor_stats(
         .unique()
         .all()
     )
-    up = sum(count for status_, count, _ in rows if status_ == "up")
-    down = sum(count for status_, count, _ in rows if status_ == "down")
-    degraded = sum(count for status_, count, _ in rows if status_ == "degraded")
+    up = sum(count for status_, count, _, _ in rows if status_ == "up")
+    down = sum(count for status_, count, _, _ in rows if status_ == "down")
+    degraded = sum(count for status_, count, _, _ in rows if status_ == "degraded")
     total = up + down + degraded
-    latencies = [avg for status_, _, avg in rows if avg is not None]
+    # Issue #191: weight each per-status average by how many checks in that
+    # group actually carry a latency. COUNT(latency_ms) skips NULLs exactly
+    # like SQL AVG, so sum(avg*n)/sum(n) is the true overall mean over
+    # non-NULL latencies — the same figure the /metrics endpoint reports —
+    # instead of an unweighted mean in which one rare extreme-latency check
+    # (typically a down timeout) can dominate the average (100 up @ 10 ms +
+    # 1 down @ 1000 ms used to report 505.0 ms instead of 19.8 ms).
+    weighted = [
+        (avg, n_latency)
+        for _status, _count, avg, n_latency in rows
+        if avg is not None and n_latency
+    ]
     avg_latency = (
-        round(sum(latencies) / len(latencies), 2) if latencies else None
+        round(sum(avg * n for avg, n in weighted) / sum(n for _, n in weighted), 2)
+        if weighted
+        else None
     )
     return MonitorStats(
         monitor_id=monitor_id,

@@ -44,7 +44,7 @@ from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -223,10 +223,69 @@ async def _upcoming_maintenance(
 
 
 # --- Public status page ----------------------------------------------------------
+# Issue #193: GET /status/{slug} is unauthenticated and used to load every
+# non-resolved incident the org ever opened (``status != "resolved"`` has no
+# time bound) plus every public timeline update for that whole set, with no
+# LIMIT anywhere in the chain — the cost of one request grew with the org's
+# entire incident history, and manual/inbound incident creation is not
+# deduped by the worker, so the open set is unbounded in practice.
+#
+# Open and recently-resolved incidents get SEPARATE budgets on purpose. A
+# single shared cap ordered by ``started_at`` would let a flood in one list
+# push the other out entirely, and a long-running open incident (started long
+# ago) could be dropped in favour of newer resolved ones. An active outage
+# must never vanish from the public page because the org had a busy week.
+STATUS_PAGE_OPEN_INCIDENT_LIMIT = 200
+STATUS_PAGE_RESOLVED_INCIDENT_LIMIT = 100
+STATUS_PAGE_UPDATE_LIMIT = 1000
+
+
+async def _capped_status_incidents(
+    db: AsyncSession,
+    org_id: int,
+    condition,
+    limit: int,
+) -> tuple[list[tuple[Incident, str | None]], bool]:
+    """One capped incident batch for the public status page (issue #193).
+
+    ``condition`` is a SQLAlchemy boolean applied alongside the org filter.
+    Returns ``(rows, truncated)``: at most ``limit`` ``(Incident,
+    monitor_name)`` pairs newest-first, plus an *exact* ``truncated`` flag —
+    the query fetches ``limit + 1`` rows, so a full batch with one more row
+    still waiting means something was dropped, rather than "might have been
+    truncated".
+
+    The outer join keeps heartbeat incidents (``monitor_id`` NULL, V4.1) on
+    the public page — issue #174 — with a null monitor name; the badge, RSS
+    feed and history archive already carry them.
+    """
+    rows = (
+        await db.execute(
+            select(Incident, Monitor.name)
+            .outerjoin(Monitor, Monitor.id == Incident.monitor_id)
+            .where(Incident.org_id == org_id, condition)
+            .order_by(Incident.started_at.desc())
+            .limit(limit + 1)
+        )
+    ).unique().all()
+    truncated = len(rows) > limit
+    return rows[:limit], truncated
+
+
 @router.get("/{slug}", response_model=StatusPageResponse)
 async def public_status_page(
-    slug: str, db: AsyncSession = Depends(get_db)
+    slug: str,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
 ) -> StatusPageResponse:
+    """Public status-page payload for one tenant slug — no auth.
+
+    Bounded per issue #193: at most ``STATUS_PAGE_OPEN_INCIDENT_LIMIT`` open
+    and ``STATUS_PAGE_RESOLVED_INCIDENT_LIMIT`` recently-resolved incidents,
+    and ``STATUS_PAGE_UPDATE_LIMIT`` public timeline updates in total, with
+    ``truncated=true`` whenever entries were dropped. Short-cached like the
+    badge/feed/history routes to blunt repeated unauthenticated loads.
+    """
     org = await _get_org(db, slug)
 
     monitors = (
@@ -260,30 +319,37 @@ async def public_status_page(
         )
     ).unique().all()
 
-    # Open incidents plus anything resolved in the last 7 days.
-    # Outer join: heartbeat incidents (``monitor_id`` NULL, V4.1) belong on
-    # the public page too — issue #174. The badge, RSS feed and history
-    # archive all carry them already; the inner join silently dropped
-    # exactly those, so the page under-reported outages the badge showed.
+    # Open incidents plus anything resolved in the last 7 days — each list
+    # inside its own budget (issue #193; see the constants above for why the
+    # two are not capped together).
     resolved_cutoff = datetime.now(UTC) - timedelta(days=7)
-    incident_rows = (
-        await db.execute(
-            select(Incident, Monitor.name)
-            .outerjoin(Monitor, Monitor.id == Incident.monitor_id)
-            .where(
-                Incident.org_id == org.id,
-                or_(
-                    Incident.status != "resolved",
-                    Incident.resolved_at >= resolved_cutoff,
-                ),
-            )
-            .order_by(Incident.started_at.desc())
-        )
-    ).unique().all()
+    open_rows, open_truncated = await _capped_status_incidents(
+        db,
+        org.id,
+        Incident.status != "resolved",
+        STATUS_PAGE_OPEN_INCIDENT_LIMIT,
+    )
+    resolved_rows, resolved_truncated = await _capped_status_incidents(
+        db,
+        org.id,
+        and_(Incident.status == "resolved", Incident.resolved_at >= resolved_cutoff),
+        STATUS_PAGE_RESOLVED_INCIDENT_LIMIT,
+    )
 
-    # Public timeline updates for those incidents, in one query.
-    incidents = [inc for inc, _ in incident_rows]
+    # Public timeline updates for those incidents, in one query. Newest first
+    # with the same +1 trick, then re-grouped chronologically per incident so
+    # each timeline still reads in order (the issue #188 pattern). Internal
+    # (``is_public=False``) notes never enter the query and so never count
+    # toward the cap.
+    #
+    # The cap is global rather than per incident, which is what bounds the
+    # payload when one long-lived incident accumulates updates without limit:
+    # when it bites, the OLDEST updates are the ones dropped, so a very busy
+    # incident can squeeze another's timeline down. ``truncated`` is the flag
+    # that tells a client the page is partial.
+    incidents = [inc for inc, _ in [*open_rows, *resolved_rows]]
     updates_by_incident: dict[int, list[IncidentUpdate]] = {}
+    updates_truncated = False
     if incidents:
         update_rows = (
             await db.scalars(
@@ -292,10 +358,14 @@ async def public_status_page(
                     IncidentUpdate.incident_id.in_([i.id for i in incidents]),
                     IncidentUpdate.is_public.is_(True),
                 )
-                .order_by(IncidentUpdate.created_at)
+                .order_by(IncidentUpdate.created_at.desc())
+                .limit(STATUS_PAGE_UPDATE_LIMIT + 1)
             )
         ).all()
-        for u in update_rows:
+        if len(update_rows) > STATUS_PAGE_UPDATE_LIMIT:
+            updates_truncated = True
+            update_rows = update_rows[:STATUS_PAGE_UPDATE_LIMIT]
+        for u in sorted(update_rows, key=lambda u: u.created_at):
             updates_by_incident.setdefault(u.incident_id, []).append(u)
 
     # Published postmortems (V4.4) — newest first.
@@ -358,6 +428,12 @@ async def public_status_page(
             ],
         )
 
+    # Issue #193: the short cache the badge/feed/history public routes carry.
+    # nginx runs with ``proxy_cache off``, so this only blunts repeated
+    # unauthenticated loads at the client/CDN edge; the app's own fetches send
+    # ``cache: "no-store"``, so the status UI never sees a stale payload.
+    response.headers["Cache-Control"] = "max-age=60"
+
     return StatusPageResponse(
         org_name=org.name,
         org_slug=org.slug,
@@ -395,15 +471,15 @@ async def public_status_page(
             for check, name in recent
         ],
         open_incidents=[
-            _to_status_incident(inc, name, heartbeat_names)
-            for inc, name in incident_rows
-            if inc.status != "resolved"
+            _to_status_incident(inc, name, heartbeat_names) for inc, name in open_rows
         ],
         recently_resolved_incidents=[
             _to_status_incident(inc, name, heartbeat_names)
-            for inc, name in incident_rows
-            if inc.status == "resolved"
+            for inc, name in resolved_rows
         ],
+        # Issue #193: true when any list was capped — newest entries kept,
+        # oldest dropped, so this page is partial rather than complete.
+        truncated=open_truncated or resolved_truncated or updates_truncated,
         postmortems=[
             StatusPostmortem(
                 id=pm.id,

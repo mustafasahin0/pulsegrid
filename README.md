@@ -528,26 +528,31 @@ open http://localhost           # via nginx (all traffic)
 open http://localhost:8000/docs # FastAPI Swagger directly
 ```
 
+Steps 2-3 are what `make up` does in one go: build, apply migrations via
+`docker compose run --rm backend alembic upgrade head`, `up -d`, and
+`restart nginx`. `make deploy` is an alias for the same safe order.
+
 On first start against an empty database a demo tenant is seeded — sign in as
 `demo@pulsegrid.io` / `demo1234` (org `acme-cloud`, pro plan, three monitors
 with ~8h of check history and one resolved incident). Set
 `SEED_DEMO_DATA=false` to skip seeding.
 
-> **Updating a running stack:** rebuild, run
-> `docker compose run --rm backend alembic upgrade head`, then
-> `docker compose up -d` and finally `docker compose restart nginx` — nginx
-> caches the old container IPs and will 502 otherwise.
+> **Updating a running stack:** `make up` (or `make deploy`) rebuilds, runs
+> `docker compose run --rm backend alembic upgrade head`, brings the stack
+> back up, and finally restarts nginx — in that order. nginx caches the old
+> container IPs and will 502 otherwise.
 
 ## Make targets
 
 | Target | Description |
 |---|---|
-| `make up` | Build (if needed) and start the full stack |
+| `make up` | Build, apply migrations, and start the stack in the safe order (build → migrate → up -d → restart nginx) |
+| `make deploy` | Full deploy — alias for `make up` |
 | `make down` | Stop and remove containers (volumes preserved) |
 | `make build` | Rebuild all service images |
 | `make logs` | Tail logs from all services |
 | `make test` | Run backend tests inside the stack |
-| `make migrate` | Apply pending Alembic migrations (in the running backend container) |
+| `make migrate` | Apply pending Alembic migrations (one-off container via `compose run --rm`; safe with the stack up or down) |
 | `make ps` | Show service status |
 | `make shell-backend` / `shell-db` / `shell-redis` | Open shells in containers |
 | `make clean` | Stop the stack **and remove volumes** (destroys data) |

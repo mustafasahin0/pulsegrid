@@ -891,6 +891,8 @@ export interface StatusPage {
   recent_checks: StatusCheck[];
   open_incidents: StatusIncident[];
   recently_resolved_incidents: StatusIncident[];
+  /** True when the payload was capped (issue #193): newest incidents/updates kept, oldest dropped. */
+  truncated: boolean;
   // V4.4: published postmortems, newest first.
   postmortems: StatusPostmortem[];
   // V3.3: org branding for the page chrome.
