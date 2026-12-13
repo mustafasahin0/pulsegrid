@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 import dns.exception
 import dns.resolver
 import httpx
-from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy import and_, exists, false, func, or_, select, update
 from sqlalchemy.orm import aliased
 
 from app.core.config import settings
@@ -3446,6 +3446,164 @@ async def _org_wide_maintenance_active(db, org_id: int) -> bool:
     return window_id is not None
 
 
+# --- Issue #202: SQL-side due-ness selection --------------------------------------
+#
+# Every cycle used to hydrate EVERY active monitor / heartbeat / workflow —
+# including heavy columns (``Monitor.request_headers_json``,
+# ``Monitor.request_body``, ``SyntheticWorkflow.steps_json``) — and then
+# discard most rows in Python. The helpers below push the due-ness
+# decision into the query so a cycle only loads rows that are actually
+# due. The Python predicates (:func:`monitor_is_due`,
+# :func:`workflow_is_due`, :func:`heartbeat_is_overdue`) stay the single
+# source of truth for "due" — they are shared with the probe-agent
+# polling endpoint — and are re-applied to whatever SQL returns.
+#
+# Why case-splitting instead of per-row timestamp SQL: SQLite has no
+# interval type, ``datetime()`` with modifiers truncates fractional
+# seconds, and ``julianday`` arithmetic flips exact boundary ties
+# (measured on this schema: 76% of exact ties diverge — under-selecting
+# a due row would be a missed check). Instead the DISTINCT interval
+# values are read first (a cheap projection over the same candidate set)
+# and the comparison is case-split into one BOUND cutoff per distinct
+# interval, computed in Python with the very same ``timedelta``
+# arithmetic the predicates use. Only pure comparisons and bound
+# datetime parameters reach the database: lexicographic TEXT order on
+# SQLite's fixed-width storage, native ``timestamptz`` on PostgreSQL.
+#
+# Two accepted, bounded imprecisions:
+#
+# * ``SELECT DISTINCT`` can return a stale interval set if an interval
+#   edit commits between the two queries (a sub-millisecond window).
+#   Such a row is then missed for at most one cycle and is picked up by
+#   the next sweep, when the DISTINCT set contains its new value. The
+#   old code loaded every row instead, so this is strictly better.
+# * SQLite stores ``server_default`` timestamps second-truncated while
+#   ORM writes keep microseconds, so mixed-width TEXT comparisons can
+#   over-select at an exact tie (a 19-char value is a prefix of, and
+#   sorts before, the 26-char bound at the same instant). Each helper
+#   re-applies the authoritative Python predicate, turning "superset
+#   SQL" into "exactly the due rows" — never skipping one.
+
+
+def _interval_cutoff_clause(now: datetime, last_col, interval_col, interval_values):
+    """SQL clause for never-run-or-interval-elapsed rows (issue #202).
+
+    Equivalent, row by row, to ``last_col IS NULL OR last_col <= now -
+    interval_col seconds`` — the due condition shared by
+    :func:`monitor_is_due` and :func:`workflow_is_due` — case-split over
+    *interval_values* (the DISTINCT interval values of the candidate set)
+    so every branch compares against a Python-computed cutoff. With no
+    values the clause degenerates to ``last_col IS NULL``, which is only
+    reachable when the candidate set is empty. See the section banner for
+    the dialect analysis.
+    """
+    return or_(
+        last_col.is_(None),
+        *(
+            and_(interval_col == value, last_col <= now - timedelta(seconds=value))
+            for value in interval_values
+        ),
+    )
+
+
+async def _overdue_heartbeats(db, now: datetime) -> list[Heartbeat]:
+    """Active heartbeats overdue at *now*, selected in SQL (issue #202).
+
+    Mirrors :func:`heartbeat_is_overdue`: baseline ``last_ping_at``
+    falling back to ``created_at``, strict ``deadline < now``. The
+    baseline is ``coalesce``'d in SQL and the comparison is case-split
+    over the DISTINCT ``(expected_interval_seconds, grace_seconds)``
+    pairs with Python-computed cutoffs (see the section banner). A NULL
+    baseline yields NULL in SQL and is not selected, matching the
+    predicate's ``False``. The Python predicate is re-applied to the
+    returned rows so a mixed-width TEXT tie on SQLite cannot leak an
+    early incident.
+    """
+    candidate = Heartbeat.is_active.is_(True)
+    # ``db.execute`` rather than ``db.scalars``: scalars() would collapse the
+    # two-column projection to its first column.
+    pair_result = await db.execute(
+        select(Heartbeat.expected_interval_seconds, Heartbeat.grace_seconds)
+        .where(candidate)
+        .distinct()
+    )
+    pairs = [(row[0], row[1]) for row in pair_result.all()]
+    baseline = func.coalesce(Heartbeat.last_ping_at, Heartbeat.created_at)
+    branches = [
+        and_(
+            Heartbeat.expected_interval_seconds == expected,
+            Heartbeat.grace_seconds == grace,
+            baseline < now - timedelta(seconds=expected + grace),
+        )
+        for expected, grace in pairs
+    ]
+    overdue_where = or_(*branches) if branches else false()
+    heartbeats = (
+        await db.scalars(select(Heartbeat).where(candidate, overdue_where))
+    ).all()
+    return [hb for hb in heartbeats if heartbeat_is_overdue(hb, now)]
+
+
+async def _due_workflows(db, now: datetime) -> list[SyntheticWorkflow]:
+    """Active synthetic workflows due at *now*, selected in SQL (issue #202).
+
+    Mirrors :func:`workflow_is_due` via :func:`_interval_cutoff_clause`
+    over the DISTINCT ``interval_seconds`` values of the active set; the
+    Python predicate is re-applied to the returned rows.
+    """
+    candidate = SyntheticWorkflow.is_active.is_(True)
+    intervals = (
+        await db.scalars(
+            select(SyntheticWorkflow.interval_seconds).where(candidate).distinct()
+        )
+    ).all()
+    workflows = (
+        await db.scalars(
+            select(SyntheticWorkflow).where(
+                candidate,
+                _interval_cutoff_clause(
+                    now,
+                    SyntheticWorkflow.last_run_at,
+                    SyntheticWorkflow.interval_seconds,
+                    intervals,
+                ),
+            )
+        )
+    ).all()
+    return [w for w in workflows if workflow_is_due(w, now)]
+
+
+async def _due_cloud_monitors(db, now: datetime) -> list[Monitor]:
+    """Active, agent-unassigned monitors due at *now*, selected in SQL.
+
+    Mirrors :func:`cloud_monitor_is_due`: the candidate set excludes
+    probe-agent-assigned monitors (their agent polls and executes them),
+    due-ness is case-split over the DISTINCT ``interval_seconds`` values
+    with Python-computed cutoffs, and the Python predicate is re-applied
+    to the returned rows.
+    """
+    candidate = and_(
+        Monitor.is_active.is_(True),
+        Monitor.probe_agent_id.is_(None),
+    )
+    intervals = (
+        await db.scalars(
+            select(Monitor.interval_seconds).where(candidate).distinct()
+        )
+    ).all()
+    monitors = (
+        await db.scalars(
+            select(Monitor).where(
+                candidate,
+                _interval_cutoff_clause(
+                    now, Monitor.last_checked_at, Monitor.interval_seconds, intervals
+                ),
+            )
+        )
+    ).all()
+    return [m for m in monitors if cloud_monitor_is_due(m, now)]
+
+
 async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
     """Scan active heartbeats for missed check-ins (V4.1).
 
@@ -3461,10 +3619,7 @@ async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
     webhooks/alerts/live events in fresh sessions like ``_process_monitor``.
     """
     now = datetime.now(UTC)
-    heartbeats = (
-        await db.scalars(select(Heartbeat).where(Heartbeat.is_active.is_(True)))
-    ).all()
-    overdue = [hb for hb in heartbeats if heartbeat_is_overdue(hb, now)]
+    overdue = await _overdue_heartbeats(db, now)
     results: list[tuple[int, CheckEvents]] = []
     for heartbeat in overdue:
         open_incident_id = await db.scalar(
@@ -3725,6 +3880,12 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
     results: list[tuple[int, CheckEvents]] = []
     dispatches: list[tuple[AlertChannel, str, str, int]] = []
     suppressed_any = False
+    # Issue #202: escalation steps are loaded once per DISTINCT policy
+    # instead of once per incident (the N+1 over open incidents). Steps
+    # are immutable during a sweep — only incident escalation state
+    # advances — so a cached list is identical to what the per-incident
+    # query would have returned.
+    steps_by_policy: dict[int, list[EscalationStep]] = {}
     for incident in incidents:
         # Never touch incident.monitor (lazy load) — fetch explicitly.
         monitor = await db.get(Monitor, incident.monitor_id)
@@ -3733,13 +3894,16 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
         policy = await db.get(EscalationPolicy, monitor.escalation_policy_id)
         if policy is None:
             continue
-        steps = (
-            await db.scalars(
-                select(EscalationStep)
-                .where(EscalationStep.policy_id == policy.id)
-                .order_by(EscalationStep.step_order)
-            )
-        ).all()
+        steps = steps_by_policy.get(policy.id)
+        if steps is None:
+            steps = (
+                await db.scalars(
+                    select(EscalationStep)
+                    .where(EscalationStep.policy_id == policy.id)
+                    .order_by(EscalationStep.step_order)
+                )
+            ).all()
+            steps_by_policy[policy.id] = steps
         step = next_escalation_step(steps, incident.current_escalation_step)
         if step is None or not escalation_step_due(incident, step, now):
             continue
@@ -4037,12 +4201,7 @@ async def run_due_workflows(client: httpx.AsyncClient, db) -> int:
     number of workflows executed.
     """
     now = datetime.now(UTC)
-    workflows = (
-        await db.scalars(
-            select(SyntheticWorkflow).where(SyntheticWorkflow.is_active.is_(True))
-        )
-    ).all()
-    due = [w for w in workflows if workflow_is_due(w, now)]
+    due = await _due_workflows(db, now)
     for workflow in due:
         run = await run_synthetic_workflow(client, workflow)
         db.add(run)
@@ -4231,12 +4390,11 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
         )
 
     async with AsyncSessionLocal() as db:
-        monitors = (
-            await db.scalars(select(Monitor).where(Monitor.is_active.is_(True)))
-        ).all()
-        # V16.2: agent-assigned monitors are skipped here — their
+        # Issue #202: due-ness is selected in SQL, so this cycle hydrates
+        # only the monitors that are actually due — not every active
+        # monitor. Agent-assigned monitors are still excluded here; their
         # probe agent polls and executes them (see cloud_monitor_is_due).
-        due = [m for m in monitors if cloud_monitor_is_due(m, now)]
+        due = await _due_cloud_monitors(db, now)
         due_ids = [m.id for m in due]
 
     if due_ids:

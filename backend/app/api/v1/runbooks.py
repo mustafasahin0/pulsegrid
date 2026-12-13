@@ -184,7 +184,29 @@ async def auto_attach_runbooks(
         )
         if existing is not None:
             continue
-        db.add(IncidentRunbookRun(incident_id=incident.id, runbook_id=runbook.id))
+        # The SELECT guard above is check-then-act (#170): a concurrent attach
+        # can commit a run for this pair between the guard and this INSERT.
+        # The uq_incident_runbook_runs_pair constraint (migration 0065) now
+        # rejects the loser, so stage each candidate in its own SAVEPOINT —
+        # otherwise an uncaught IntegrityError would poison the outer
+        # transaction and 500 the caller (incident creation commits the
+        # incident *before* calling this function). Skipping the candidate is
+        # fail-open, not suppression: the winning run already exists, which is
+        # exactly what auto-attach wanted, and no delivery is silenced.
+        run = IncidentRunbookRun(incident_id=incident.id, runbook_id=runbook.id)
+        try:
+            async with db.begin_nested():
+                db.add(run)
+                await db.flush()
+        except IntegrityError:
+            # No expunge needed: on this SAVEPOINT rollback SQLAlchemy 2.x
+            # restores the session state, detaching the rejected INSERT —
+            # the next candidate's flush and the commit below never retry it
+            # (proven by test_auto_attach_race_skips_loser_and_keeps_attaching,
+            # which would re-raise the loser's IntegrityError at commit if it
+            # stayed pending; expunging here in fact raises InvalidRequestError
+            # because the instance is already gone from the session).
+            continue
         started += 1
     if started:
         await db.commit()
@@ -433,8 +455,32 @@ async def attach_incident_runbook(
             status_code=409, detail="Runbook already attached to this incident"
         )
     run = IncidentRunbookRun(incident_id=incident.id, runbook_id=runbook.id)
-    db.add(run)
-    await db.flush()  # assign the PK + started_at default
+    try:
+        async with db.begin_nested():
+            db.add(run)
+            await db.flush()  # assign the PK + started_at default
+    except IntegrityError:
+        # Check-then-act race (#170): a concurrent attach committed this
+        # (incident, runbook) pair between the SELECT guard above and this
+        # INSERT, and the uq_incident_runbook_runs_pair constraint (migration
+        # 0065) caught the loser. Re-read the pair and attribute the collision
+        # as the same 409 the sequential guard returns — the loser's audit row
+        # is never written.
+        winner_id = await db.scalar(
+            select(IncidentRunbookRun.id).where(
+                IncidentRunbookRun.incident_id == incident.id,
+                IncidentRunbookRun.runbook_id == runbook.id,
+            )
+        )
+        if winner_id is not None:
+            raise HTTPException(
+                status_code=409, detail="Runbook already attached to this incident"
+            ) from None
+        # The pair has no winner, so the collision came from something other
+        # than a concurrent attach. This table's only unique key is that
+        # constraint, so this cannot happen with the current schema — keep it
+        # visible (a bare 500) instead of masking an unknown defect as a 409.
+        raise
     await record_audit(
         db,
         org.id,

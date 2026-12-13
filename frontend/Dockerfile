@@ -1,8 +1,13 @@
 # --- Dependencies -------------------------------------------------------------
+# #204: install the committed lockfile exactly — `npm ci`, the same command CI
+# runs — so the image tree cannot diverge from the CI-tested tree. The COPY must
+# stay unconditional: `npm ci` requires package-lock.json, and a missing or
+# out-of-sync lockfile has to fail the image build loudly (as it does in CI),
+# never be tolerated by an optional `package-lock.json*` glob + `npm install`.
 FROM node:20-alpine AS deps
 WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
 # --- Production build -----------------------------------------------------------
 FROM node:20-alpine AS builder
