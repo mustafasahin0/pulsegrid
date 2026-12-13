@@ -261,11 +261,30 @@ async def reveal_secret(
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
     _human: None = Depends(require_human_principal),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> WebhookSecret:
     """Full signing secret, fetched on demand (the list/create responses
-    only ever carry ``secret_hint``)."""
+    only ever carry ``secret_hint``).
+
+    Issue #182: possession of the secret lets a caller forge validly signed
+    deliveries to the endpoint, so every reveal appends an audit row (actor
+    + webhook id + client ip) like the other credential lifecycle events.
+    The secret value itself is never written to the audit log.
+    """
     hook = await _get_org_webhook(db, org, webhook_id)
+    await record_audit(
+        db,
+        org.id,
+        "webhook.secret.reveal",
+        resource_type="webhook",
+        resource_id=hook.id,
+        actor_user_id=actor_id,
+        metadata={"name": hook.name},
+        ip_address=ip_addr,
+    )
+    await db.commit()
     return WebhookSecret(secret=hook.secret)
 
 
