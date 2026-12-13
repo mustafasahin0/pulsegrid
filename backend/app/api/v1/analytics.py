@@ -38,7 +38,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_org
@@ -131,28 +131,6 @@ def _override_email(overrides: list[OnCallOverride], at: datetime) -> str | None
         if best is None or (best_key is not None and key > best_key):
             best, best_key = override, key
     return best.responder_email if best is not None else None
-
-
-def _count_flaps(rows: list[CheckResult]) -> dict[int, int]:
-    """Down/up flip count per monitor over time-ordered check rows.
-
-    A flap is one transition between "down" and any other status; a
-    chronically-down monitor that never recovers has 0 flaps.
-    """
-    flaps: dict[int, int] = {}
-    prev_monitor: int | None = None
-    prev_down: bool | None = None
-    for row in rows:
-        down = row.status == "down"
-        if (
-            row.monitor_id == prev_monitor
-            and prev_down is not None
-            and down != prev_down
-        ):
-            flaps[row.monitor_id] = flaps.get(row.monitor_id, 0) + 1
-        prev_monitor = row.monitor_id
-        prev_down = down
-    return flaps
 
 
 def _silence_covers(
@@ -362,19 +340,44 @@ async def _build_report(
 
     flaps: dict[int, int] = {}
     if counts:
-        check_rows = (
-            await db.scalars(
-                select(CheckResult)
+        # Issue #194: count down/up transitions in SQL instead of loading
+        # every check row as a full ORM object. A flap is one transition
+        # between "down" and any other status (a chronically-down monitor
+        # that never recovers has 0 flaps), so a window LAG over the
+        # down-flag partitioned by monitor — ordered exactly like the old
+        # Python scan (checked_at, id) — reproduces the counter inside the
+        # database. The report then receives at most one aggregated row
+        # per monitor, keeping memory and transferred rows bounded no
+        # matter how long the check history is (30s probe interval x a
+        # 365-day window is ~10.5M rows per region per monitor).
+        down_flag = case((CheckResult.status == "down", 1), else_=0)
+        prev_down = func.lag(down_flag).over(
+            partition_by=CheckResult.monitor_id,
+            order_by=(CheckResult.checked_at, CheckResult.id),
+        )
+        windowed = (
+            select(
+                CheckResult.monitor_id.label("monitor_id"),
+                down_flag.label("down_flag"),
+                prev_down.label("prev_down"),
+            )
+            .where(
+                CheckResult.monitor_id.in_(counts),
+                CheckResult.checked_at >= cutoff,
+            )
+            .subquery()
+        )
+        flap_rows = (
+            await db.execute(
+                select(windowed.c.monitor_id, func.count().label("flaps"))
                 .where(
-                    CheckResult.monitor_id.in_(counts),
-                    CheckResult.checked_at >= cutoff,
+                    windowed.c.prev_down.isnot(None),
+                    windowed.c.prev_down != windowed.c.down_flag,
                 )
-                .order_by(
-                    CheckResult.monitor_id, CheckResult.checked_at, CheckResult.id
-                )
+                .group_by(windowed.c.monitor_id)
             )
         ).all()
-        flaps = _count_flaps(list(check_rows))
+        flaps = {row.monitor_id: row.flaps for row in flap_rows}
 
     monitor_rows = (
         await db.scalars(select(Monitor).where(Monitor.id.in_(counts)))
