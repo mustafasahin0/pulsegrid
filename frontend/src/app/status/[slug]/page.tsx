@@ -20,6 +20,7 @@ import { API_BASE, api, errorMessage } from "@/lib/api";
 import { safeHttpUrl } from "@/lib/safe-url";
 import type {
   StatusDailyBucket,
+  StatusIncident,
   StatusPage as StatusPageData,
 } from "@/lib/types";
 
@@ -45,6 +46,16 @@ function bucketColor(status: string, brand: string): string {
   if (status === "degraded") return "#f59e0b"; // amber-500
   if (status === "down") return "#f43f5e"; // rose-500
   return "#27272a"; // zinc-800
+}
+
+/**
+ * Source label for a public incident (issue #174): the monitor name, or —
+ * for heartbeat incidents, which carry no monitor — the resolved heartbeat
+ * name, falling back to a generic label when neither is set (matches the
+ * history page's "Heartbeat" fallback).
+ */
+function incidentSourceName(inc: StatusIncident): string {
+  return inc.monitor_name ?? inc.heartbeat_name ?? "Heartbeat";
 }
 
 export default function StatusPage() {
@@ -218,7 +229,8 @@ export default function StatusPage() {
                         {inc.title}
                       </p>
                       <p className="mt-0.5 text-xs text-zinc-500">
-                        {inc.monitor_name} · started {fmtDateTime(inc.started_at)} ·{" "}
+                        {incidentSourceName(inc)} · started{" "}
+                        {fmtDateTime(inc.started_at)} ·{" "}
                         <span className="capitalize">{inc.status}</span>
                       </p>
                     </li>
@@ -391,7 +403,7 @@ export default function StatusPage() {
                       <ol className="mt-3 space-y-2 border-l border-zinc-800 pl-4">
                         <li className="relative text-xs text-zinc-400">
                           <span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-rose-500" />
-                          Incident started — {inc.monitor_name} —{" "}
+                          Incident started — {incidentSourceName(inc)} —{" "}
                           {fmtDateTime(inc.started_at)}
                         </li>
                         {(inc.updates ?? []).map((u) => (
@@ -431,7 +443,7 @@ export default function StatusPage() {
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-zinc-500">
-                        {inc.monitor_name}
+                        {incidentSourceName(inc)}
                         {inc.resolved_at
                           ? ` · resolved ${fmtDateTime(inc.resolved_at)}`
                           : ""}
