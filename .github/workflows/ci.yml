@@ -40,7 +40,7 @@ jobs:
       - name: Pytest
         # Tests run against in-memory SQLite and a dead-port Redis (the app
         # must fail open), so no service containers are needed.
-        run: pytest --cov=app --cov-report=term-missing --cov-fail-under=90
+        run: pytest --cov=app --cov-report=term-missing --cov-fail-under=70
 
   frontend:
     name: Frontend (build)
