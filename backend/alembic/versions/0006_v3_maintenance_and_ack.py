@@ -6,6 +6,12 @@ means the window covers the whole organization) and adds the acknowledgement
 columns to incidents (acknowledged_at / acknowledged_by) that feed the
 MTTA/MTTR dashboard stats.
 
+The ``acknowledged_by`` FK is added inside ``batch_alter_table`` with an
+explicitly named constraint (the 0018/0051 pattern): SQLite cannot ALTER a
+constraint in place — an ADD COLUMN carrying an inline FK raises
+NotImplementedError — so batch mode copy-and-moves the table there, while
+PostgreSQL renders the same ops as plain ALTER TABLE statements.
+
 Revision ID: 0006
 Revises: 0005
 Create Date: 2026-12-06
@@ -68,20 +74,25 @@ def upgrade() -> None:
         "incidents",
         sa.Column("acknowledged_at", sa.DateTime(timezone=True), nullable=True),
     )
-    op.add_column(
-        "incidents",
-        sa.Column(
-            "acknowledged_by",
-            sa.Integer(),
-            sa.ForeignKey("users.id", ondelete="SET NULL"),
-            nullable=True,
-        ),
-    )
+    with op.batch_alter_table("incidents") as batch_op:
+        batch_op.add_column(
+            sa.Column("acknowledged_by", sa.Integer(), nullable=True)
+        )
+        # Named constraint: batch mode (SQLite copy-and-move) requires it;
+        # on PostgreSQL this renders as ALTER TABLE ADD CONSTRAINT.
+        batch_op.create_foreign_key(
+            "fk_incidents_acknowledged_by",
+            "users",
+            ["acknowledged_by"],
+            ["id"],
+            ondelete="SET NULL",
+        )
 
 
 def downgrade() -> None:
-    op.drop_column("incidents", "acknowledged_by")
-    op.drop_column("incidents", "acknowledged_at")
+    with op.batch_alter_table("incidents") as batch_op:
+        batch_op.drop_column("acknowledged_by")
+        batch_op.drop_column("acknowledged_at")
     op.drop_index(
         "ix_maintenance_windows_monitor_id", table_name="maintenance_windows"
     )
