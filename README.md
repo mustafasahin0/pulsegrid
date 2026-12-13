@@ -456,7 +456,7 @@ python3 tools/pulsegrid_agent.py --server http://localhost   # or --token-file /
                           ┌─────────────────────────────────────────────┐
                           │              Docker Compose                 │
                           │                                             │
- Internet :80 ──────────► │  ┌─────────┐   /api/*   ┌────────────────┐  │
+ Public :80 ────────────► │  ┌─────────┐   /api/*   ┌────────────────┐  │
                           │  │  nginx  ├──────────► │  backend       │  │
                           │  │ (proxy) │   /*       │  FastAPI :8000 │  │
                           │  └─────────┘──────────► ├────────────────┤  │
@@ -474,6 +474,12 @@ python3 tools/pulsegrid_agent.py --server http://localhost   # or --token-file /
                           └─────────────────────────────────────────────┘
 ```
 
+> **Transport security:** the stack serves plaintext HTTP and ships no TLS
+> listener, so the compose file publishes nginx on loopback only
+> (`NGINX_BIND=127.0.0.1` by default, like the backend port). Public
+> deployments must front it with a TLS terminator — see
+> [SECURITY.md](SECURITY.md), "Transport encryption".
+
 | Component | Tech | Role |
 |---|---|---|
 | **db** | PostgreSQL 16 (alpine) | Multi-tenant relational store; healthchecked |
@@ -481,7 +487,7 @@ python3 tools/pulsegrid_agent.py --server http://localhost   # or --token-file /
 | **backend** | FastAPI, Python 3.12, async SQLAlchemy 2.0, Alembic | REST + WebSocket API on `:8000` |
 | **worker** | Async monitor (`python -m app.worker`) | Executes HTTP/TCP/TLS checks, synthetic workflows & heartbeats on schedule; opens/resolves incidents; dispatches alerts & webhooks |
 | **frontend** | Next.js 15 (App Router, React 19, TypeScript, Tailwind, Recharts) | Dashboard UI on `:3000` |
-| **nginx** | nginx 1.27 (alpine) | Single entrypoint on `:80` — `/api/*` → backend, `/*` → frontend; gzip + WebSocket upgrade |
+| **nginx** | nginx 1.27 (alpine) | Single entrypoint on `:80` — `/api/*` → backend, `/*` → frontend; gzip + WebSocket upgrade. Published on loopback by default (`NGINX_BIND`); a TLS terminator is required for public deployments (plaintext HTTP only) |
 
 ### Monorepo layout
 
@@ -542,6 +548,16 @@ with ~8h of check history and one resolved incident). Set
 > back up, and finally restarts nginx — in that order. nginx caches the old
 > container IPs and will 502 otherwise.
 
+> **Transport security (issue #201):** the stack serves plaintext HTTP and
+> ships no TLS listener, so nginx's published port binds to `127.0.0.1` by
+> default — a stock `docker compose up` is reachable from this host alone.
+> For any non-local deployment, put a TLS terminator (Caddy, Traefik, a
+> host nginx, …) in front of `http://127.0.0.1:80` and see
+> [SECURITY.md](SECURITY.md), "Transport encryption", for the settings that
+> keep the stack working. Setting `NGINX_BIND=0.0.0.0` publishes plaintext
+> HTTP on all interfaces and is only appropriate behind such a terminator
+> or on a controlled private network.
+
 ## Make targets
 
 | Target | Description |
@@ -569,8 +585,13 @@ with ~8h of check history and one resolved incident). Set
 ## Security
 
 See [SECURITY.md](SECURITY.md) for the full security model (auth/RBAC, API
-keys, rate limiting, webhook signatures) and vulnerability reporting
-instructions.
+keys, rate limiting, webhook signatures, transport encryption / TLS
+termination) and vulnerability reporting instructions.
+
+Transport note: the stack serves plaintext HTTP and has no TLS listener.
+nginx's published port binds to loopback by default (`NGINX_BIND`), and any
+deployment that leaves the host must place a TLS terminator in front — see
+[SECURITY.md](SECURITY.md), "Transport encryption".
 
 ## CI/CD
 
