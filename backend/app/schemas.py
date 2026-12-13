@@ -463,8 +463,24 @@ class ProbeAgentCreateRequest(BaseModel):
 
 
 class ProbeAgentUpdateRequest(BaseModel):
+    """Partial update — only the provided fields change.
+
+    ``name`` is a NOT NULL column and ``is_active`` is a defaulted NOT NULL
+    column, so an explicit ``null`` on either is a client error and is
+    rejected here (issue #156: the null used to fall through the handler's
+    ``is not None`` guards to a misleading 200 no-op that still wrote an
+    update audit row). Omitting a field remains the no-op path.
+    """
+
     name: str | None = Field(default=None, min_length=1, max_length=120)
     is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_null_fields(self) -> "ProbeAgentUpdateRequest":
+        for field_name in ("name", "is_active"):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
 
 
 class ProbeAgentRead(BaseModel):
@@ -1898,10 +1914,30 @@ class EscalationPolicyCreateRequest(BaseModel):
 
 
 class EscalationPolicyUpdateRequest(BaseModel):
+    """Partial update — only the provided fields change.
+
+    ``name`` is a NOT NULL column and ``steps`` is a required
+    wholesale-replace collection (``min_length=1`` at creation), so an
+    explicit ``null`` on either is a client error and is rejected here
+    (issue #156: the null used to fall through the handler's ``is not
+    None`` guards to a misleading 200 no-op). ``description`` maps to a
+    nullable column and an explicit ``null`` remains the documented
+    "clear this" path — it is deliberately NOT in the guard list, and a
+    blanket reject-all-nulls here would be a silent regression.
+    """
+
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     # When provided, replaces the policy's steps wholesale (re-numbered from 1).
     steps: list[EscalationStepCreate] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _no_null_fields(self) -> "EscalationPolicyUpdateRequest":
+        # ``description`` is intentionally absent — nullable clear path.
+        for field_name in ("name", "steps"):
+            if getattr(self, field_name) is None and field_name in self.model_fields_set:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
 
 
 class EscalationPolicyRead(BaseModel):
