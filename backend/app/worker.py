@@ -1028,6 +1028,18 @@ async def materialize_maintenance_occurrences(
     ).all()
     inserted = 0
     for template in templates:
+        # Anchor the expansion at the horizon window, not the template's
+        # start (Issue #160): the default limit counted occurrences from
+        # starts_at, so once a series had produced 100 of them every
+        # expansion returned only those (past, already materialized) rows
+        # and the sweep silently stopped inserting future occurrences.
+        # ``after = now - duration`` drops occurrences that ended before
+        # now — they can never suppress again — while keeping in-flight
+        # ones (started before now, still running) so a backfilled series
+        # stays suppressible. The limit is sized to the horizon's density
+        # (daily interval 1 is the densest rule) plus the in-flight span,
+        # not to the series' lifetime.
+        duration = _as_utc(template.ends_at) - _as_utc(template.starts_at)
         occurrences = expand_occurrences(
             template.starts_at,
             template.ends_at,
@@ -1036,6 +1048,8 @@ async def materialize_maintenance_occurrences(
             template.recurrence_days,
             template.recurrence_until,
             until=horizon,
+            after=now - duration,
+            limit=horizon_days + max(duration.days, 0) + 2,
         )
         if not occurrences:
             # Either the rule is invalid (logged below) or nothing falls

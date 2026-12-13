@@ -110,6 +110,37 @@ def test_expand_respects_limit():
     assert len(out) == 4
 
 
+def test_expand_after_anchor_bounds_limit_by_window_not_lifetime():
+    """Issue #160: the limit counted occurrences from the template's start,
+    so a series older than the limit returned only its first N (all past)
+    occurrences. Anchored at ``after``, the cap bounds the returned window:
+    a 150-day-old daily series still yields the occurrences inside the
+    horizon instead of nothing future-ward."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    start = now - timedelta(days=150, hours=2)
+    end = start + timedelta(hours=2)
+    until = now + timedelta(days=5)
+    out = expand_occurrences(start, end, "daily", until=until, after=now)
+    starts = [s for s, _ in _stripped(out)]
+    # k=150 lands exactly on now (skipped: candidate <= after); the next
+    # five grid points run up to the until cutoff.
+    assert starts == [start + timedelta(days=d) for d in range(151, 156)]
+    assert all(s > now for s in starts)
+
+
+def test_expand_after_anchor_limit_counts_only_post_anchor():
+    """The default limit of 100 covers 100 *post-anchor* occurrences even
+    though the series produced 400 before the anchor (#160)."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    start = now - timedelta(days=400)
+    end = start + timedelta(hours=1)
+    out = expand_occurrences(
+        start, end, "daily", after=now, until=now + timedelta(days=200)
+    )
+    assert len(out) == 100
+    assert all(s > now for s, _ in _stripped(out))
+
+
 # --- pure expansion: weekly ------------------------------------------------------
 def test_expand_weekly_chronological_within_stride_week():
     # Template fires Monday 03:00; the rule also covers Wed + Fri.
@@ -545,6 +576,55 @@ async def test_materialized_occurrence_suppresses_monitor_checks(auth_client):
 
     async with AsyncSessionLocal() as db:
         await worker.materialize_maintenance_occurrences(db, now=now)
+        mon = await db.get(Monitor, monitor["id"])
+        assert await worker._maintenance_suppresses(db, mon) is True
+
+
+async def test_materialize_old_daily_template_still_fills_horizon(auth_client):
+    """Issue #160: a daily template started >100 days ago exhausted the
+    default expansion limit before the fix — every sweep expanded only its
+    first 100 (past, already materialized) occurrences, so no future row
+    was ever inserted and maintenance silently stopped suppressing checks.
+    The sweep must still fill the whole horizon window and suppress."""
+    monitor = await _create_monitor(auth_client)
+    now = datetime.now(UTC)
+    template_start = now - timedelta(days=150)
+    async with AsyncSessionLocal() as db:
+        template = MaintenanceWindow(
+            org_id=1,
+            monitor_id=monitor["id"],
+            title="Long-running nightly",
+            starts_at=template_start,
+            ends_at=template_start + timedelta(hours=2),
+            recurrence="daily",
+            recurrence_interval=1,
+            created_by=None,
+        )
+        db.add(template)
+        await db.commit()
+        template_id = template.id
+
+    async with AsyncSessionLocal() as db:
+        inserted = await worker.materialize_maintenance_occurrences(db, now=now)
+
+    # The occurrence landing exactly on now is in-flight (started before
+    # now, still running) and materialized too: now+0d .. now+90d = 91.
+    assert inserted == 91
+    children = await _occurrences(template_id)
+    assert len(children) == 91
+    assert all(row[2] == "none" and row[3] == template_id for row in children)
+    now_naive = now.replace(tzinfo=None)
+    future = sorted(_naive(row[1]) for row in children if _naive(row[1]) >= now_naive)
+    assert future == [now_naive + timedelta(days=d) for d in range(91)]
+
+    # A second sweep is idempotent despite the in-flight occurrence being
+    # re-emitted on every anchored expansion.
+    async with AsyncSessionLocal() as db:
+        assert await worker.materialize_maintenance_occurrences(db, now=now) == 0
+
+    # The in-flight occurrence covers the monitor right now — the exact
+    # suppression loss #160 described.
+    async with AsyncSessionLocal() as db:
         mon = await db.get(Monitor, monitor["id"])
         assert await worker._maintenance_suppresses(db, mon) is True
 

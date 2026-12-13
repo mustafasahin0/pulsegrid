@@ -16,8 +16,11 @@ Rules:
   the last valid day of the month (Jan 31 + 1 month = Feb 28/29).
 
 Every occurrence keeps the template's duration. Expansion stops at
-``until`` (default now + 90 days), ``recurrence_until`` (inclusive) or
-``limit`` (default 100). Invalid rules never raise — they expand to ``[]``.
+``until`` (default now + 90 days) or ``recurrence_until`` (inclusive) and
+is capped at ``limit`` (default 100) occurrences *after* the optional
+``after`` anchor — which bounds the returned window rather than the
+series' lifetime occurrences (Issue #160). Invalid rules never raise —
+they expand to ``[]``.
 
 V13.3 adds the RFC 5545 renderer for the public maintenance ICS feed:
 :func:`to_ics` turns :class:`IcsEvent` rows into a ``text/calendar``
@@ -101,15 +104,22 @@ def expand_occurrences(
     recurrence_until: datetime | None = None,
     until: datetime | None = None,
     limit: int = DEFAULT_LIMIT,
+    after: datetime | None = None,
 ) -> list[tuple[datetime, datetime]]:
     """Later occurrences of a maintenance rule as ``(start, end)`` pairs.
 
     The template row itself (``starts_at``) is occurrence #1 and is *not*
     returned; every returned start is strictly after ``starts_at`` and
     ``<= min(until, recurrence_until)``. Each occurrence preserves the
-    template's duration. Invalid rules (unknown recurrence, ``interval``
-    < 1, weekly without valid weekdays, ``ends_at <= starts_at``,
-    ``limit`` < 1) return ``[]`` instead of raising.
+    template's duration. ``after`` (optional) raises that lower bound:
+    occurrences starting at or before ``after`` are skipped entirely — not
+    emitted and not counted against ``limit`` — so ``limit`` bounds the
+    returned window rather than the series' lifetime occurrences (callers
+    working an old series should anchor near their horizon instead of
+    leaving the cap anchored at ``starts_at``). Invalid rules (unknown
+    recurrence, ``interval`` < 1, weekly without valid weekdays,
+    ``ends_at <= starts_at``, ``limit`` < 1) return ``[]`` instead of
+    raising.
     """
     if recurrence not in RECURRING_RECURRENCES:
         return []
@@ -125,6 +135,7 @@ def expand_occurrences(
     cutoff = as_utc(until if until is not None else now + DEFAULT_HORIZON)
     if recurrence_until is not None:
         cutoff = min(cutoff, as_utc(recurrence_until))
+    anchor = as_utc(after) if after is not None else None
 
     occurrences: list[tuple[datetime, datetime]] = []
 
@@ -132,6 +143,10 @@ def expand_occurrences(
         """Record one occurrence; False means the caller should stop."""
         if candidate <= starts_at:
             return True  # skip the template's own start, keep scanning
+        if anchor is not None and candidate <= anchor:
+            # Below the anchor: not emitted and not counted against the
+            # limit, so the cap bounds the post-anchor window (Issue #160).
+            return True
         if candidate > cutoff or len(occurrences) >= limit:
             return False
         occurrences.append((candidate, candidate + duration))
