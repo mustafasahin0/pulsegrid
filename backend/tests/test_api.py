@@ -1707,6 +1707,44 @@ async def test_status_badge_svg(auth_client):
     assert "Major Outage" in resp.text
 
 
+async def test_status_badge_down_beats_degraded(auth_client):
+    # Issue #176: with no open incidents, the badge must rank a down
+    # monitor above a degraded one — the worst component wins, matching
+    # the _WORST_RANK ordering (down=2 > degraded=1) used elsewhere.
+    mon_down = await _create_monitor(
+        auth_client, name="Down Mon", url="https://down.example.com"
+    )
+    mon_deg = await _create_monitor(
+        auth_client, name="Degraded Mon", url="https://deg.example.com"
+    )
+    from app.core.database import AsyncSessionLocal
+    from app.models import Monitor
+
+    async with AsyncSessionLocal() as db:
+        m1 = await db.get(Monitor, mon_down["id"])
+        m1.last_status = "down"
+        m2 = await db.get(Monitor, mon_deg["id"])
+        m2.last_status = "degraded"
+        await db.commit()
+
+    resp = await auth_client.get("/api/v1/status/test-org/badge.svg")
+    assert resp.status_code == 200
+    # Worst status wins: Major Outage, never Degraded.
+    assert "Major Outage" in resp.text
+    assert "Degraded" not in resp.text
+
+    # Degraded-only (no down monitor) still renders Degraded — the fix
+    # must not collapse every non-up status into Major Outage.
+    async with AsyncSessionLocal() as db:
+        m1 = await db.get(Monitor, mon_down["id"])
+        m1.last_status = "up"
+        await db.commit()
+    resp = await auth_client.get("/api/v1/status/test-org/badge.svg")
+    assert resp.status_code == 200
+    assert "Degraded" in resp.text
+    assert "Major Outage" not in resp.text
+
+
 async def test_status_daily_buckets(auth_client):
     mon = await _create_monitor(auth_client, name="API")
     today = datetime.now(UTC).date()
