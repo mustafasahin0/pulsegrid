@@ -507,3 +507,125 @@ async def test_slo_update_to_free_name_still_succeeds(auth_client) -> None:
     assert resp.status_code == 200, resp.text
     assert resp.json()["name"] == "availability-v2"
     assert resp.json()["target_pct"] == 99.5
+
+
+# ---------------------------------------------------------------------------
+# Cross-tenant safety and the fifth monitor write path (restore)
+# ---------------------------------------------------------------------------
+
+
+async def _seed_org(name: str, slug: str) -> int:
+    """Insert another org directly; return its id (seed-only helper)."""
+    async with engine.begin() as conn:
+        await conn.execute(
+            Organization.__table__.insert().values(name=name, slug=slug)
+        )
+        return await conn.scalar(
+            select(Organization.id).where(Organization.slug == slug)
+        )
+
+
+async def test_slo_move_to_other_org_monitor_is_404_not_an_oracle(
+    auth_client,
+) -> None:
+    """A PATCH carrying another org's ``monitor_id`` must not leak SLO names.
+
+    The probe is scoped by ``(monitor_id, name)`` alone and
+    ``monitor_id`` is attacker-controlled, so probing BEFORE the org
+    validation answers 409 for "that monitor already carries an SLO with
+    this name" and 404 for "it does not" — an enumerable cross-tenant
+    existence oracle. Both cases must be indistinguishable (404), which
+    only holds when the org validation runs first. Fails at the unfixed
+    head: the "hit" case returns 409 there.
+    """
+    mine = await _create_monitor(auth_client, "web")
+    other_org = await _seed_org("Other Org 180", "other-org-180")
+    other_monitor = await _seed_monitor(other_org, "secret")
+    # The other org's monitor carries an SLO named like ours...
+    await _seed_slo(other_org, other_monitor, "availability")
+    hit = await auth_client.post(
+        "/api/v1/slos",
+        json={"name": "availability", "monitor_id": mine["id"], "target_pct": 99.9},
+    )
+    # ...and does NOT carry one named like this other SLO.
+    miss = await auth_client.post(
+        "/api/v1/slos",
+        json={"name": "latency", "monitor_id": mine["id"], "target_pct": 99.9},
+    )
+    assert hit.status_code == 201 and miss.status_code == 201
+
+    resp_hit = await auth_client.patch(
+        f"/api/v1/slos/{hit.json()['id']}", json={"monitor_id": other_monitor}
+    )
+    resp_miss = await auth_client.patch(
+        f"/api/v1/slos/{miss.json()['id']}", json={"monitor_id": other_monitor}
+    )
+
+    assert resp_hit.status_code == 404, resp_hit.text
+    assert resp_miss.status_code == 404, resp_miss.text
+    assert resp_hit.json()["detail"] == resp_miss.json()["detail"]
+    # Neither SLO moved.
+    listed = await auth_client.get("/api/v1/slos")
+    assert listed.status_code == 200
+    rows = {item["id"]: item for item in listed.json()}
+    assert rows[hit.json()["id"]]["monitor_id"] == mine["id"]
+    assert rows[miss.json()["id"]]["monitor_id"] == mine["id"]
+
+
+async def test_restore_revision_onto_taken_name_returns_409(
+    auth_client,
+) -> None:
+    """Restore is a fifth monitor write path for ``name``: clean 409.
+
+    A snapshot can predate a rename that moved its name onto another
+    monitor. Before the constraint existed, such a restore simply
+    recreated the duplicate; with ``uq_monitors_org_name`` the UPDATE
+    now fails at commit — the guard must surface a 409, never a 500.
+    Fails at the unfixed head: the restore raises an unhandled
+    ``IntegrityError`` there (500).
+    """
+    original = await _create_monitor(auth_client, "web")
+    renamed = await auth_client.patch(
+        f"/api/v1/monitors/{original['id']}", json={"name": "web2"}
+    )
+    assert renamed.status_code == 200, renamed.text
+    squatter = await _create_monitor(auth_client, "web")
+
+    revisions = await auth_client.get(f"/api/v1/monitors/{original['id']}/revisions")
+    assert revisions.status_code == 200, revisions.text
+    v1 = next(item for item in revisions.json() if item["version"] == 1)
+
+    resp = await auth_client.post(
+        f"/api/v1/monitors/{original['id']}/revisions/{v1['id']}/restore"
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == MONITOR_CONFLICT
+    # Nothing moved: the rename stuck and the squatter is untouched.
+    listed = await auth_client.get("/api/v1/monitors")
+    assert listed.status_code == 200
+    rows = {item["id"]: item["name"] for item in listed.json()}
+    assert rows[original["id"]] == "web2"
+    assert rows[squatter["id"]] == "web"
+
+
+async def test_restore_revision_with_free_name_still_succeeds(
+    auth_client,
+) -> None:
+    """Regression guard: the restore probe must not block a free restore."""
+    monitor = await _create_monitor(auth_client, "api")
+    renamed = await auth_client.patch(
+        f"/api/v1/monitors/{monitor['id']}", json={"name": "api2"}
+    )
+    assert renamed.status_code == 200, renamed.text
+
+    revisions = await auth_client.get(f"/api/v1/monitors/{monitor['id']}/revisions")
+    assert revisions.status_code == 200, revisions.text
+    v1 = next(item for item in revisions.json() if item["version"] == 1)
+
+    resp = await auth_client.post(
+        f"/api/v1/monitors/{monitor['id']}/revisions/{v1['id']}/restore"
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["name"] == "api"

@@ -264,11 +264,27 @@ async def update_slo(
     # that already has an SLO with this name, would recreate the duplicate
     # the config importer cannot disambiguate. (``SloTargetUpdateRequest``
     # rejects an explicit-null name — #135 — so a set ``name`` is a str.)
-    # Capture the contested values before the ``monitor_id`` pop below.
+    # Capture the contested values as plain values now: the
+    # ``IntegrityError`` re-probe below runs after a ``rollback()`` that
+    # expires ORM instances.
     name_contested = "name" in updates and updates["name"] != slo.name
     monitor_contested = "monitor_id" in updates and updates["monitor_id"] != slo.monitor_id
     target_name = updates["name"] if name_contested else slo.name
     target_monitor_id = updates["monitor_id"] if monitor_contested else slo.monitor_id
+    # Resolve the monitor for the response explicitly — lazy-loading the
+    # relationship would trip MissingGreenlet under async. The org
+    # validation must run BEFORE the name probe: ``monitor_id`` is
+    # attacker-controlled, and probing it first would turn the 409/404
+    # split into a cross-tenant SLO-name existence oracle (409 = another
+    # org's monitor already carries an SLO with the guessed name). The
+    # ``setattr`` loop below applies ``monitor_id`` from ``updates``.
+    monitor: Monitor | None = None
+    if "monitor_id" in updates:
+        monitor = await _get_org_monitor(db, org, updates["monitor_id"])
+    else:
+        monitor = await db.get(Monitor, slo.monitor_id)
+    if monitor is None:  # defensive: orphaned row without FK enforcement
+        raise HTTPException(status_code=404, detail="Monitor not found")
     if (name_contested or monitor_contested) and await _slo_name_taken(
         db, target_monitor_id, target_name, exclude_id=slo.id
     ):
@@ -276,16 +292,6 @@ async def update_slo(
             status_code=status.HTTP_409_CONFLICT,
             detail="An SLO with this name already exists on this monitor",
         )
-    # Resolve the monitor for the response explicitly — lazy-loading the
-    # relationship would trip MissingGreenlet under async.
-    monitor: Monitor | None = None
-    if "monitor_id" in updates:
-        monitor = await _get_org_monitor(db, org, updates.pop("monitor_id"))
-        slo.monitor_id = monitor.id
-    else:
-        monitor = await db.get(Monitor, slo.monitor_id)
-    if monitor is None:  # defensive: orphaned row without FK enforcement
-        raise HTTPException(status_code=404, detail="Monitor not found")
     for field, value in updates.items():
         setattr(slo, field, value)
     # Same race as create: a concurrent write can commit the contested name
