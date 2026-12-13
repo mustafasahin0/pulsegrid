@@ -1788,9 +1788,20 @@ class ServiceMonitor(Base):
     A service's computed health is the worst ``last_status`` among its
     *active* linked monitors (``down`` > ``degraded`` > ``up``; no signal
     at all reads as ``unknown``).
+
+    One row per (service, monitor) pair — enforced by the
+    ``uq_service_monitors_pair`` constraint (migration 0060). The link
+    handler's duplicate probe is check-then-act (#153), so the constraint
+    is the real gate: two concurrent POSTs for the same pair collide here
+    and the handler translates the loser into the documented 409.
     """
 
     __tablename__ = "service_monitors"
+    __table_args__ = (
+        UniqueConstraint(
+            "service_id", "monitor_id", name="uq_service_monitors_pair"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     service_id: Mapped[int] = mapped_column(
@@ -1807,9 +1818,24 @@ class ServiceDependency(Base):
 
     ``relationship_type`` is ``hard`` or ``soft``. Cycles are prevented at
     the API layer (the graph endpoint walks these edges for impact).
+
+    One row per (service, depends_on_service) pair — enforced by the
+    ``uq_service_dependencies_pair`` constraint (migration 0060). The edge
+    handler's duplicate probe is check-then-act (#153), so the constraint
+    is the real gate for duplicate creates (translated into the documented
+    409); opposite-edge creates (A→B and B→A) are distinct pairs the
+    constraint cannot see, so the handler additionally serializes them with
+    a row lock on both endpoint services plus a post-flush cycle re-check.
     """
 
     __tablename__ = "service_dependencies"
+    __table_args__ = (
+        UniqueConstraint(
+            "service_id",
+            "depends_on_service_id",
+            name="uq_service_dependencies_pair",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
