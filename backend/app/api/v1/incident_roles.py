@@ -12,6 +12,7 @@ as every other cross-org reference). Mutations are writer-gated
 """
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -77,6 +78,14 @@ async def assign_incident_role(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> IncidentRoleRead:
+    """Assign one role on an incident (409 if the role is already taken).
+
+    Concurrent duplicate assignments are race-safe (#154): the probe below is
+    check-then-act, so the INSERT runs inside a SAVEPOINT (mirroring #153's
+    link fix) and collides on ``uq_incident_roles_pair`` (migration 0061) —
+    the loser rolls back only its own insert, re-reads the pair, and returns
+    the same 409 a sequential duplicate assignment gets.
+    """
     incident = await _get_org_incident(db, org, incident_id)
     membership = await db.scalar(
         select(Membership).where(
@@ -97,8 +106,33 @@ async def assign_incident_role(
             detail=f"Role '{body.role}' is already assigned",
         )
     row = IncidentRole(incident_id=incident.id, user_id=body.user_id, role=body.role)
-    db.add(row)
-    await db.flush()
+    # The probe above is check-then-act (#154): two concurrent POSTs for the
+    # same role can each observe "no row" and both INSERT. The unique
+    # constraint (migration 0061) is the real gate — the INSERT runs inside
+    # a SAVEPOINT so a collision rolls back only the losing insert; the
+    # loser then re-reads the pair and returns the same 409 a sequential
+    # duplicate gets, never an unhandled IntegrityError 500 and never a
+    # silently committed twin row (two live ``commander`` rows, where a later
+    # DELETE of one leaves the other assignment standing). A collision the
+    # re-read cannot attribute is re-raised to stay visible, never masked as
+    # a clean 409.
+    try:
+        async with db.begin_nested():
+            db.add(row)
+            await db.flush()
+    except IntegrityError:
+        winner = await db.scalar(
+            select(IncidentRole.id).where(
+                IncidentRole.incident_id == incident.id,
+                IncidentRole.role == body.role,
+            )
+        )
+        if winner is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Role '{body.role}' is already assigned",
+            ) from None
+        raise
     await record_audit(
         db,
         org.id,
