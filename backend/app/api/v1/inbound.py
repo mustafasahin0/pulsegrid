@@ -14,6 +14,9 @@ Two surfaces:
   (outbound webhooks, alert channels + status subscribers, remediation
   actions, the live dashboard stream) and carries an opening timeline
   row — previously it was committed and nothing downstream fired.
+  Issue #179: a repeat carrying the same ``external_id`` while the first
+  delivery's incident is still open links to that incident (its id is
+  returned) instead of opening a duplicate.
 
 The ingest body is free-form JSON: ``title``/``severity``/``external_id``
 are picked out with sensible fallbacks (integration name / default
@@ -390,6 +393,11 @@ async def ingest_alert(
     Unknown tokens get a 404 (existence is not leaked); a known token
     whose integration was deactivated gets a 403 so the sending system
     gets actionable feedback.
+
+    Issue #179: a repeat carrying the same ``external_id`` while the first
+    delivery's incident is still open is linked to that incident — its id is
+    returned in the receipt — instead of opening a duplicate; the opening
+    transition (and its dispatch) fires only on the first delivery.
     """
     integration = await db.scalar(
         select(InboundIntegration).where(
@@ -443,28 +451,69 @@ async def ingest_alert(
     incident: Incident | None = None
     incident_id: int | None = None
     if integration.auto_create_incident:
-        incident = Incident(
-            org_id=integration.org_id,
-            title=title,
-            severity=INBOUND_TO_INCIDENT_SEVERITY[severity],
-        )
-        db.add(incident)
-        await db.flush()  # assign incident.id before linking the event
-        # V11.2: fingerprint + cluster upsert (no monitor/heartbeat here).
-        await record_incident_recurrence(db, integration.org_id, incident)
-        # Issue #125: every other incident-opening path adds the opening
-        # timeline row (manual POST /incidents, the worker's monitor and
-        # heartbeat transitions, template declare); inbound ingest committed
-        # an incident with an empty timeline.
-        db.add(
-            IncidentUpdate(
-                incident_id=incident.id,
-                message=f"Incident opened by inbound integration '{integration.name}'.",
-                status=incident.status,
+        # Issue #179: dedupe sequential repeats of the same external alert.
+        # Senders retry deliveries and Alertmanager-style systems re-notify
+        # on a repeat interval for the same firing alert; ``external_id`` is
+        # the source system's dedup/correlation identifier (migration 0027).
+        # When present, look up the most recent STILL-OPEN incident this
+        # integration opened for a prior event with the same external_id and
+        # link this event to it — otherwise every repeat inserted another
+        # incident (and inflated the recurrence cluster count) instead of
+        # landing repeated events on one incident. The lookup is scoped to
+        # this integration, so one sender's external_id can never correlate
+        # onto another integration's incidents.
+        #
+        # Deliberately NOT done here:
+        # - no title-fingerprint dedupe for id-less repeats: every event of
+        #   an id-less integration falls back to the same "<name> alert"
+        #   title, so collapsing on it would silently suppress that
+        #   integration's future alerts (under-delivery on an alerting path);
+        # - no re-dispatch of ``incident.opened`` for a linked repeat — the
+        #   opening transition already fired on the first delivery, and
+        #   re-firing it per retry would spam every channel;
+        # - a RESOLVED prior incident does not absorb the repeat: a re-fired
+        #   alert after resolution is a new occurrence and opens a new
+        #   incident (the V11.2 recurrence cluster still groups them).
+        prior_incident: Incident | None = None
+        if external_id is not None:
+            prior_incident = await db.scalar(
+                select(Incident)
+                .join(InboundEvent, InboundEvent.incident_id == Incident.id)
+                .where(
+                    InboundEvent.integration_id == integration.id,
+                    InboundEvent.external_id == external_id,
+                    Incident.org_id == integration.org_id,
+                    Incident.status != "resolved",
+                )
+                .order_by(Incident.id.desc())
+                .limit(1)
             )
-        )
-        incident_id = incident.id
-        event.incident_id = incident.id
+        if prior_incident is not None:
+            event.incident_id = prior_incident.id
+            incident_id = prior_incident.id
+        else:
+            incident = Incident(
+                org_id=integration.org_id,
+                title=title,
+                severity=INBOUND_TO_INCIDENT_SEVERITY[severity],
+            )
+            db.add(incident)
+            await db.flush()  # assign incident.id before linking the event
+            # V11.2: fingerprint + cluster upsert (no monitor/heartbeat here).
+            await record_incident_recurrence(db, integration.org_id, incident)
+            # Issue #125: every other incident-opening path adds the opening
+            # timeline row (manual POST /incidents, the worker's monitor and
+            # heartbeat transitions, template declare); inbound ingest committed
+            # an incident with an empty timeline.
+            db.add(
+                IncidentUpdate(
+                    incident_id=incident.id,
+                    message=f"Incident opened by inbound integration '{integration.name}'.",
+                    status=incident.status,
+                )
+            )
+            incident_id = incident.id
+            event.incident_id = incident.id
 
     integration.events_received += 1
     await db.commit()
