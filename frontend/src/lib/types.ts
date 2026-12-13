@@ -790,8 +790,11 @@ export interface RemediationRun {
   id: number;
   action_id: number;
   incident_id: number | null;
-  /** success | failed | skipped (skipped = blocked by cooldown). */
-  status: "success" | "failed" | "skipped";
+  /**
+   * pending | success | failed | skipped — pending = reservation in
+   * flight; skipped = blocked by cooldown or an in-flight reservation.
+   */
+  status: "pending" | "success" | "failed" | "skipped";
   response_code: number | null;
   duration_ms: number | null;
   error: string | null;

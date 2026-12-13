@@ -21,6 +21,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -2806,15 +2807,38 @@ class RemediationAction(Base):
 class RemediationRun(Base):
     """One execution attempt of a remediation action (V12.1).
 
-    ``status`` is success (2xx response), failed (non-2xx or transport
-    error — ``response_code`` stays null on transport errors and the
-    exception summary lands in ``error``) or skipped (blocked by the
-    action's cooldown — no HTTP call was made). ``incident_id`` is SET
+    ``status`` is pending (an attempt reserved before its outbound call
+    is sent — issue #164), success (2xx response), failed (non-2xx or
+    transport error — ``response_code`` stays null on transport errors
+    and the exception summary lands in ``error``) or skipped (blocked by
+    the action's cooldown, or by another attempt of the same action
+    already in flight — no HTTP call was made). ``incident_id`` is SET
     NULL at the DB level so the run log survives incident deletion;
     rows die with their action (CASCADE).
     """
 
     __tablename__ = "remediation_runs"
+    __table_args__ = (
+        # Issue #164: the DB-level backstop the check-then-fire cooldown
+        # lacked. ``_apply_action`` used to persist its run row only AFTER
+        # the outbound HTTP call, so two monitors of one org failing in the
+        # same worker cycle both passed the cooldown check and both fired
+        # (the second fire was not even recorded as skipped). The
+        # reserve-before-send path commits a ``pending`` row first; this
+        # partial unique index admits only one per action, so the loser of
+        # a same-instant reserve race gets IntegrityError and is recorded
+        # as a skip. Rows left behind by a fire that died mid-flight are
+        # expired by TTL in ``_expire_stale_reservations``. Migration 0062
+        # creates the index (no dedupe needed — pending rows cannot
+        # predate the fix).
+        Index(
+            "uq_remediation_runs_one_pending_per_action",
+            "action_id",
+            unique=True,
+            sqlite_where=text("status = 'pending'"),
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     action_id: Mapped[int] = mapped_column(
@@ -2824,7 +2848,7 @@ class RemediationRun(Base):
     incident_id: Mapped[int | None] = mapped_column(
         ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    status: Mapped[str] = mapped_column(String(20))  # success | failed | skipped
+    status: Mapped[str] = mapped_column(String(20))  # pending | success | failed | skipped
     response_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
