@@ -588,6 +588,16 @@ async def delete_maintenance_window(
     db: AsyncSession = Depends(get_db),
 ) -> None:
     window = await _get_org_window(db, org, window_id)
+    if window.parent_id is not None:
+        # Mirror the PATCH guard (#167): occurrences belong to their series
+        # and are deleted with it, via the template id. Deleting a single
+        # child row would leave the template and its siblings intact, and
+        # the materializer would simply re-insert the occurrence on its next
+        # sweep — a 204 that silently does nothing observable.
+        raise HTTPException(
+            status_code=400,
+            detail="Delete the series, not an occurrence",
+        )
     # Delete the whole series: planned notices and materialized occurrences
     # first (SQLite does not enforce the FK CASCADE unless the pragma is
     # enabled, and the model relationship carries no ORM cascade).
