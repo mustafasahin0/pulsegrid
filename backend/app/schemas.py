@@ -531,8 +531,11 @@ class ProbeAgentResultCreate(BaseModel):
     """One executed check posted back by a probe agent (V16.3).
 
     ``checked_at`` must be timezone-aware; the endpoint additionally
-    bounds it to [now-24h, now+5min] (422 outside). Ingestion is
-    at-least-once in V16: replays create additional result rows.
+    bounds it to [now-24h, now+5min] (422 outside) and enforces a
+    monotonicity guard (#183): a result older than the monitor's last
+    applied one is rejected (409), and an exact retry of the last
+    applied result is an idempotent no-op (200) — only a strictly
+    newer result creates a row.
     """
 
     monitor_id: int

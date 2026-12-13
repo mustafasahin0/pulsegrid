@@ -202,7 +202,11 @@ async def _build_report(
 
     # One grouped check-tally query per week across the whole org (at most
     # 26 small queries regardless of group count); groups filter in Python.
-    week_tallies: list[list[tuple[int, str, int]]] = []
+    # Issue #185: the fourth column is the distinct checked_at count per
+    # (monitor, status) group — every per-region row of one cycle shares a
+    # stamp (worker V4.3), so the "down" group's distinct count is the
+    # number of down CYCLES the error budget is priced in, not region rows.
+    week_tallies: list[list[tuple[int, str, int, int]]] = []
     if all_monitor_ids:
         for week_start, week_end in buckets:
             rows = (
@@ -211,6 +215,7 @@ async def _build_report(
                         CheckResult.monitor_id,
                         CheckResult.status,
                         func.count(),
+                        func.count(func.distinct(CheckResult.checked_at)),
                     )
                     .where(
                         CheckResult.monitor_id.in_(all_monitor_ids),
@@ -240,13 +245,21 @@ async def _build_report(
         week_reads: list[ScorecardWeekRead] = []
         for bucket_index, (week_start, week_end) in enumerate(buckets):
             counts: dict[int, dict[str, int]] = {}
-            for monitor_id, check_status, count in week_tallies[bucket_index]:
+            # Issue #185: down cycles per monitor (distinct checked_at stamps
+            # carrying a down row) — the unit the error-budget downtime is
+            # priced in. ``tally["down"]`` stays the pooled row census for
+            # ``checks_down`` / uptime, which keep their historical semantics.
+            down_cycles: dict[int, int] = {}
+            for monitor_id, check_status, count, distinct_stamps in week_tallies[
+                bucket_index
+            ]:
                 if monitor_id not in group_monitor_ids:
                     continue
                 tally = counts.setdefault(monitor_id, {"total": 0, "down": 0})
                 tally["total"] += count
                 if check_status == "down":
                     tally["down"] += count
+                    down_cycles[monitor_id] = distinct_stamps
             checks_total = sum(t["total"] for t in counts.values())
             checks_down = sum(t["down"] for t in counts.values())
 
@@ -309,7 +322,12 @@ async def _build_report(
                     continue  # no SLO, or no checks to judge it by
                 monitor = monitor_by_id[monitor_id]
                 allowed = WEEK_DAYS * 1440 * (100.0 - target) / 100.0
-                downtime = tally["down"] * monitor.interval_seconds / 60.0
+                # Issue #185: per down CYCLE, not per region row — a
+                # multi-region monitor would otherwise burn its weekly
+                # budget up to the region count times too fast.
+                downtime = (
+                    down_cycles.get(monitor_id, 0) * monitor.interval_seconds / 60.0
+                )
                 if allowed <= 0:  # 100% target: any downtime exhausts it
                     budget_samples.append(100.0 if downtime <= 0 else 0.0)
                 else:
