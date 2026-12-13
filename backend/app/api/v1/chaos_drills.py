@@ -25,7 +25,7 @@ external-dependencies' ``summary`` (V8.2).
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -239,16 +239,33 @@ async def start_drill(
     """Begin the exercise: ``planned`` → ``running``, stamp ``started_at``.
 
     409 when the drill is not ``planned`` — re-starting a running drill
-    would clobber its start stamp, and a completed drill is over.
+    would clobber its start stamp, and a completed drill is over. The
+    transition is an atomic conditional update (the status guard rides in
+    the UPDATE's WHERE, re-checked at write time), so two concurrent
+    starts cannot both win: the loser 409s instead of re-stamping.
     """
     drill = await _get_org_drill(db, org, drill_id)
-    if drill.status != "planned":
+    # Spend atomically: only the first caller to flip ``planned`` →
+    # ``running`` wins (same idiom as the refresh-token spend in auth.py).
+    won = await db.execute(
+        update(ChaosDrill)
+        .where(
+            ChaosDrill.id == drill.id,
+            ChaosDrill.org_id == org.id,
+            ChaosDrill.status == "planned",
+        )
+        .values(status="running", started_at=datetime.now(UTC))
+    )
+    if won.rowcount != 1:
+        current = await db.scalar(
+            select(ChaosDrill.status).where(ChaosDrill.id == drill.id)
+        )
+        if current is None:  # deleted between the read and the update
+            raise HTTPException(status_code=404, detail="Chaos drill not found")
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Drill is {drill.status}, not planned",
+            detail=f"Drill is {current}, not planned",
         )
-    drill.status = "running"
-    drill.started_at = datetime.now(UTC)
     await record_audit(
         db,
         org.id,
@@ -279,18 +296,39 @@ async def complete_drill(
 
     409 when the drill is not ``running`` — completing a planned drill
     would skip the exercise, and completing twice would rewrite the
-    verdict of a closed drill.
+    verdict of a closed drill. The transition is an atomic conditional
+    update (the status guard rides in the UPDATE's WHERE, re-checked at
+    write time), so two concurrent completes cannot both win: the loser
+    409s and the first verdict stands.
     """
     drill = await _get_org_drill(db, org, drill_id)
-    if drill.status != "running":
+    # Spend atomically: only the first caller to flip ``running`` →
+    # ``completed`` writes the verdict (same idiom as the refresh-token
+    # spend in auth.py).
+    won = await db.execute(
+        update(ChaosDrill)
+        .where(
+            ChaosDrill.id == drill.id,
+            ChaosDrill.org_id == org.id,
+            ChaosDrill.status == "running",
+        )
+        .values(
+            status="completed",
+            ended_at=datetime.now(UTC),
+            passed=body.passed,
+            outcome_notes=body.outcome_notes,
+        )
+    )
+    if won.rowcount != 1:
+        current = await db.scalar(
+            select(ChaosDrill.status).where(ChaosDrill.id == drill.id)
+        )
+        if current is None:  # deleted between the read and the update
+            raise HTTPException(status_code=404, detail="Chaos drill not found")
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Drill is {drill.status}, not running",
+            detail=f"Drill is {current}, not running",
         )
-    drill.status = "completed"
-    drill.ended_at = datetime.now(UTC)
-    drill.passed = body.passed
-    drill.outcome_notes = body.outcome_notes
     await record_audit(
         db,
         org.id,

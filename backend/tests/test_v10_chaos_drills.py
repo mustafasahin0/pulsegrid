@@ -24,15 +24,20 @@ Covers:
   every endpoint (incl. start/complete), cross-org service rejected at
   create/patch time
 """
+import pytest
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
+from app.api.v1.chaos_drills import complete_drill, start_drill
 from app.core.database import AsyncSessionLocal
 from app.main import app
 from app.models import (
     AuditLog,
+    ChaosDrill,
     Organization,
 )
+from app.schemas import ChaosDrillCompleteRequest
 
 BASE = "/api/v1/chaos-drills"
 
@@ -305,6 +310,89 @@ async def test_drill_lifecycle(auth_client):
     actions = await _audit_actions("chaos_drill")
     assert actions.count("chaos_drill.start") == 3
     assert actions.count("chaos_drill.complete") == 2
+
+
+# --- Concurrency: lifecycle transitions are atomic ---------------------------------
+# The race is a read-check-write window: a request loads the drill, a
+# concurrent request transitions it, then the stale request lands its
+# write. SQLite serializes writes (a genuinely parallel test would pass
+# even unfixed), so the window is reproduced deterministically instead:
+# one session holds the pre-transition view (the identity map keeps it
+# stale across the other session's commit — exactly what a real
+# in-flight request holds), the transition commits via the API, and the
+# stale session then runs its own transition.
+
+
+async def test_drill_concurrent_start_race_loses_safely(auth_client):
+    """Two concurrent starts: the loser 409s; the first started_at survives."""
+    drill = await _create_drill(auth_client, "Race start drill")
+
+    async with AsyncSessionLocal() as stale_db:
+        row = await stale_db.get(ChaosDrill, drill["id"])
+        org = await stale_db.get(Organization, row.org_id)
+        assert row.status == "planned"
+
+        # Operator B starts the drill first and commits.
+        started = await _start(auth_client, drill["id"])
+
+        # Operator A's stale request now runs its transition. The guard
+        # must re-check the status at write time, so A loses with 409
+        # instead of re-stamping started_at over B's.
+        with pytest.raises(HTTPException) as exc_info:
+            await start_drill(
+                drill_id=drill["id"],
+                org=org,
+                _writer=None,
+                actor_id=None,
+                ip_addr=None,
+                db=stale_db,
+            )
+        assert exc_info.value.status_code == 409
+
+    final = (await auth_client.get(f"{BASE}/{drill['id']}")).json()
+    assert final["status"] == "running"
+    assert final["started_at"] == started["started_at"]
+    # The loser never audits: exactly one start row for the drill.
+    actions = await _audit_actions("chaos_drill")
+    assert actions.count("chaos_drill.start") == 1
+
+
+async def test_drill_concurrent_complete_race_keeps_first_verdict(auth_client):
+    """Two concurrent completes: one 200, one 409 — the first verdict survives."""
+    drill = await _create_drill(auth_client, "Race complete drill")
+    await _start(auth_client, drill["id"])
+
+    async with AsyncSessionLocal() as stale_db:
+        row = await stale_db.get(ChaosDrill, drill["id"])
+        org = await stale_db.get(Organization, row.org_id)
+        assert row.status == "running"
+
+        # Operator B completes the drill first, recording the verdict.
+        done = await _complete(
+            auth_client, drill["id"], passed=True, outcome_notes="first verdict"
+        )
+
+        # Operator A's stale request now tries to rewrite the verdict.
+        with pytest.raises(HTTPException) as exc_info:
+            await complete_drill(
+                drill_id=drill["id"],
+                body=ChaosDrillCompleteRequest(passed=False),
+                org=org,
+                _writer=None,
+                actor_id=None,
+                ip_addr=None,
+                db=stale_db,
+            )
+        assert exc_info.value.status_code == 409
+
+    final = (await auth_client.get(f"{BASE}/{drill['id']}")).json()
+    assert final["status"] == "completed"
+    assert final["passed"] is True
+    assert final["outcome_notes"] == "first verdict"
+    assert final["ended_at"] == done["ended_at"]
+    # The loser never audits: exactly one complete row for the drill.
+    actions = await _audit_actions("chaos_drill")
+    assert actions.count("chaos_drill.complete") == 1
 
 
 # --- Summary -----------------------------------------------------------------------------
