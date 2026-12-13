@@ -935,6 +935,8 @@ export interface StatusHistoryResponse {
   /** First day of the oldest month in the window (YYYY-MM-DD). */
   window_start: string;
   generated_at: string;
+  /** True when the archive was capped: newest incidents/updates kept, oldest dropped. */
+  truncated: boolean;
   months: StatusArchiveMonth[];
 }
 
