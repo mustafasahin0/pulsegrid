@@ -6,7 +6,10 @@ runbooks.py use):
 * ``similar_router`` (``/incidents``) — ``GET /incidents/{id}/similar``
   ranks the org's other incidents by how much they look like the given
   one: exact fingerprint matches first, then title-token Jaccard
-  similarity. Top 5, never including the incident itself.
+  similarity. Top 5, never including the incident itself. Both
+  candidate sources are bounded (issue #197): fingerprint matches are
+  fetched directly by their indexed fingerprint, and the Jaccard pool
+  is capped at the ``SIMILAR_CANDIDATE_CAP`` most recent incidents.
 * ``router`` (``/incident-clusters``) — the recurring-pattern list
   (sorted by ``occurrence_count``, optional ``days`` window on
   ``last_seen``) and single-cluster fetch.
@@ -18,7 +21,7 @@ scoped to the caller's org, so another org's rows 404 rather than leak.
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_org
@@ -32,6 +35,16 @@ router = APIRouter(prefix="/incident-clusters", tags=["incident-clusters"])
 
 # How many similar incidents the panel shows (spec: top 5).
 SIMILAR_LIMIT = 5
+# Issue #197: bound on the Jaccard-ranking pool. Incident history is
+# append-only and grows without bound, so the endpoint must not score
+# every incident the org ever recorded to return five rows: the pool
+# is the ``SIMILAR_CANDIDATE_CAP`` most recent other incidents (exact
+# fingerprint matches are fetched separately by their indexed
+# fingerprint, capped at ``SIMILAR_LIMIT``). Trade-off: an incident
+# whose only claim to similarity is older than the most recent
+# SIMILAR_CANDIDATE_CAP non-matching incidents is no longer considered
+# — a top-5 panel does not justify O(history) work per request.
+SIMILAR_CANDIDATE_CAP = 500
 # Default window for the cluster list; ?days= narrows it.
 DEFAULT_CLUSTER_DAYS = 90
 
@@ -57,37 +70,93 @@ async def list_similar_incidents(
     heartbeat target *and* the same normalized title tokens) come
     first, newest first; the rest are ranked by title-token Jaccard
     similarity, then recency. Zero-similarity incidents are dropped.
+
+    Issue #197: both candidate sources are bounded before scoring, so
+    the request's cost no longer grows with the org's total incident
+    history. Exact fingerprint matches are fetched directly by the
+    indexed ``fingerprint`` column, newest first, capped at
+    ``SIMILAR_LIMIT`` — the most slots group 0 can occupy in the
+    top-5; when the group is larger the newest matches are shown
+    (for unpatched titles a same-fingerprint pair always scores 1.0,
+    so recency is the documented tie-break anyway — the fingerprint
+    is stamped at creation and never recomputed, and a title PATCH is
+    the only way it can diverge from the title). The Jaccard pool is
+    the ``SIMILAR_CANDIDATE_CAP`` most recent other incidents,
+    fingerprint matches excluded in SQL. Each candidate's similarity
+    is computed once and reused for the returned rows (the old code
+    recomputed it for the five rows it returned).
     """
     incident = await _get_org_incident(db, org, incident_id)
+
+    # Group 0: exact fingerprint matches — bounded by SIMILAR_LIMIT
+    # because a larger group can never occupy more slots in the
+    # top-5 response. Similarity is still computed per match (at most
+    # SIMILAR_LIMIT times) so a title patched after creation reports
+    # its true current similarity, exactly as the old code did.
+    fp_rows: list[tuple[int, float, float, Incident]] = []
+    if incident.fingerprint is not None:
+        fp_matches = (
+            await db.scalars(
+                select(Incident)
+                .where(
+                    Incident.org_id == org.id,
+                    Incident.fingerprint == incident.fingerprint,
+                    Incident.id != incident.id,
+                )
+                .order_by(Incident.started_at.desc())
+                .limit(SIMILAR_LIMIT)
+            )
+        ).all()
+        for candidate in fp_matches:
+            similarity = title_similarity(incident.title, candidate.title)
+            fp_rows.append((0, -similarity, similarity, candidate))
+
+    # Group 1: Jaccard ranking over a recency-capped pool of the org's
+    # other incidents (issue #197). Fingerprint matches are excluded in
+    # SQL so the LIMIT budget goes entirely to Jaccard candidates;
+    # NULL fingerprints (pre-V11.2 rows) are kept — they can never
+    # equal the target's fingerprint, exactly as the old Python
+    # comparison treated them.
+    pool = select(Incident).where(
+        Incident.org_id == org.id,
+        Incident.id != incident.id,
+    )
+    if incident.fingerprint is not None:
+        pool = pool.where(
+            or_(
+                Incident.fingerprint.is_(None),
+                Incident.fingerprint != incident.fingerprint,
+            )
+        )
     candidates = (
         await db.scalars(
-            select(Incident)
-            .where(Incident.org_id == org.id, Incident.id != incident.id)
-            .order_by(Incident.started_at.desc())
+            pool.order_by(Incident.started_at.desc()).limit(SIMILAR_CANDIDATE_CAP)
         )
     ).all()
 
-    scored: list[tuple[int, float, Incident]] = []
+    scored: list[tuple[int, float, float, Incident]] = []
     for candidate in candidates:
-        same_fp = (
-            incident.fingerprint is not None
-            and candidate.fingerprint == incident.fingerprint
-        )
         similarity = title_similarity(incident.title, candidate.title)
-        if not same_fp and similarity <= 0.0:
+        if similarity <= 0.0:
             continue
-        # Group 0 = exact fingerprint match; within a group, higher
+        # Group 1 = Jaccard candidate; within a group, higher
         # similarity first (the candidates are already newest-first).
-        scored.append((0 if same_fp else 1, -similarity, candidate))
-    scored.sort(key=lambda row: (row[0], row[1]))
+        scored.append((1, -similarity, similarity, candidate))
+
+    # Group 0 outranks group 1; within a group, higher similarity
+    # first. The sort is stable and both lists are newest-first, so
+    # recency breaks ties — the old code's order, over the bounded
+    # candidate sets.
+    ranked = fp_rows + scored
+    ranked.sort(key=lambda row: (row[0], row[1]))
 
     return [
         SimilarIncidentRead(
             incident=candidate,
-            similarity=title_similarity(incident.title, candidate.title),
+            similarity=similarity,
             same_fingerprint=group == 0,
         )
-        for group, _neg_sim, candidate in scored[:SIMILAR_LIMIT]
+        for group, _neg_sim, similarity, candidate in ranked[:SIMILAR_LIMIT]
     ]
 
 
