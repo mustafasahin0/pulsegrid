@@ -419,21 +419,29 @@ async def mint_calendar_token(
 
     Stable across calls until revoked — minting again after a mint
     returns the same token; rotation is DELETE (revoke) + POST
-    (mint). The token is never written to the audit log.
+    (mint). Issue #182: every call appends exactly one audit row —
+    ``create`` on the first mint, ``reveal`` on a re-return, which hands
+    the live bearer token back to the caller just the same. The token is
+    never written to the audit log.
     """
     schedule = await _get_org_schedule(db, org, schedule_id)
     if not schedule.calendar_token:
         schedule.calendar_token = secrets.token_urlsafe(32)
-        await record_audit(
-            db,
-            org.id,
-            "oncall.calendar_token.create",
-            resource_type="oncall_schedule",
-            resource_id=schedule.id,
-            actor_user_id=actor_id,
-            metadata={"name": schedule.name, "schedule_id": schedule.id},
-            ip_address=ip_addr,
-        )
+        action = "oncall.calendar_token.create"
+    else:
+        # Re-returning the same live token is a credential retrieval too
+        # (issue #182) — audit it instead of silently committing.
+        action = "oncall.calendar_token.reveal"
+    await record_audit(
+        db,
+        org.id,
+        action,
+        resource_type="oncall_schedule",
+        resource_id=schedule.id,
+        actor_user_id=actor_id,
+        metadata={"name": schedule.name, "schedule_id": schedule.id},
+        ip_address=ip_addr,
+    )
     await db.commit()
     token = schedule.calendar_token
     return OnCallCalendarTokenRead(
