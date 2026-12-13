@@ -465,6 +465,15 @@ async def patch_incident(
     "operator-reopened" needs a new ``Incident`` column and migration, which
     would force every in-flight PR to rechain; #140 logged the same missing
     discriminator and left it alone for the same reason.
+
+    Issue #199: the resolve transition is now claimed atomically — a single
+    conditional UPDATE that only matches while the row is not resolved — so
+    two concurrent resolve PATCHes produce exactly one ``incident.resolved``
+    dispatch (one set of deliveries), one status-changed note and one stable
+    ``resolved_at``. The rowcount-0 loser keeps this endpoint's existing
+    sequential contract instead of #172's 409: re-PATCHing an already-resolved
+    incident stays an idempotent 200 with no dispatch. See the claim block
+    below for the mechanics.
     """
     incident = await _get_org_incident(db, org, incident_id)
     was_resolved = incident.status == RESOLVED
@@ -472,6 +481,70 @@ async def patch_incident(
     # key on an actual change, not on the PATCH happening at all.
     previous_status = incident.status
     data = body.model_dump(exclude_unset=True)
+    # Issue #199: the resolve transition is an atomic claim, not a
+    # read-check-write. Two responders closing out the same open incident at
+    # the same moment used to both snapshot ``was_resolved=False`` from their
+    # own read and both run to commit: two ``incident.resolved`` dispatches
+    # (duplicate Slack/email + webhook deliveries for one transition), two
+    # status-changed notes, and a second ``resolved_at`` overwriting the
+    # first. The transition is now claimed with a single conditional UPDATE
+    # that only matches while the row is not resolved — evaluated against the
+    # latest committed row at statement time, so the loser's claim matches 0
+    # rows (the mechanics of #172's acknowledge claim, on the resolve path).
+    # Unlike that endpoint, a resolve loser is NOT a 409: re-PATCHing an
+    # already-resolved incident has always been an idempotent 200, and a
+    # blanket 409 would regress idempotent close-out for clients. The loser
+    # therefore rolls back its (still empty) claim transaction, re-reads the
+    # fresh row and falls through to the idempotent path below — no dispatch,
+    # no note, no ``resolved_at`` overwrite, any title/severity edits still
+    # applied exactly as a sequential re-PATCH applies them. The claim runs
+    # before the setattr loop so no ORM mutation is pending when it executes
+    # (an autoflushed status write would defeat the guard).
+    if not was_resolved and data.get("status") == RESOLVED:
+        # Scalar capture: a loser's rollback() below expires every ORM object
+        # in the session, and attribute access on an expired instance would
+        # attempt IO outside the greenlet context (#172's comment, same rule).
+        org_id = org.id
+        claim_at = datetime.now(UTC)
+        result = await db.execute(
+            update(Incident)
+            .where(
+                Incident.id == incident_id,
+                Incident.org_id == org_id,
+                Incident.status != RESOLVED,
+            )
+            .values(status=RESOLVED, resolved_at=claim_at)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            # Lost the claim: the incident was resolved (or deleted) between
+            # our read and this UPDATE. Re-read with an explicit select so the
+            # answer stays precise — 404 only for a truly gone row — then fall
+            # through with the fresh row: it is already resolved, so the
+            # existing guards below make this an idempotent no-op.
+            await db.rollback()
+            fresh = (
+                await db.execute(
+                    select(Incident).where(
+                        Incident.id == incident_id,
+                        Incident.org_id == org_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if fresh is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Incident not found",
+                )
+            incident = fresh
+            was_resolved = incident.status == RESOLVED
+            previous_status = incident.status
+        else:
+            # Winner: keep the in-memory row in step with the claim so the
+            # flush at commit writes the claimed values rather than stamping
+            # a second ``resolved_at``.
+            incident.status = RESOLVED
+            incident.resolved_at = claim_at
     for field, value in data.items():
         setattr(incident, field, value)
     if incident.status == RESOLVED and incident.resolved_at is None:
