@@ -123,7 +123,15 @@ services:
       dockerfile: Dockerfile
     container_name: pulsegrid-nginx
     ports:
-      - "${NGINX_PORT:-80}:80"
+      # Loopback-only by default (issue #201): the stack serves login forms,
+      # password submissions and Bearer tokens over plaintext HTTP (nginx has
+      # no TLS listener), so a public bind would hand credentials to any
+      # on-path observer. Mirrors the backend's guardrail below. Public
+      # deployments must place a TLS terminator in front (see SECURITY.md,
+      # "Transport encryption"); set NGINX_BIND=0.0.0.0 only when this host
+      # already sits behind a trusted terminator or on a controlled private
+      # network.
+      - "${NGINX_BIND:-127.0.0.1}:${NGINX_PORT:-80}:80"
     depends_on:
       backend:
         condition: service_started
