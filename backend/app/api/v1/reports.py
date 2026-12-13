@@ -48,11 +48,21 @@ async def export_sla_report(
 
     counts: dict[int, dict[str, int]] = {}
     incident_counts: dict[int, int] = {}
+    # Issue #185: down CYCLES per monitor, not down region rows — every
+    # per-region row of one cycle shares a checked_at stamp (worker V4.3),
+    # so the distinct-stamp count on the "down" group is the number of
+    # physical down cycles the downtime minutes are priced in.
+    down_cycles: dict[int, int] = {}
     if monitors:
         ids = [m.id for m in monitors]
         check_rows = (
             await db.execute(
-                select(CheckResult.monitor_id, CheckResult.status, func.count())
+                select(
+                    CheckResult.monitor_id,
+                    CheckResult.status,
+                    func.count(),
+                    func.count(func.distinct(CheckResult.checked_at)),
+                )
                 .where(
                     CheckResult.monitor_id.in_(ids),
                     CheckResult.checked_at >= cutoff,
@@ -60,8 +70,10 @@ async def export_sla_report(
                 .group_by(CheckResult.monitor_id, CheckResult.status)
             )
         ).all()
-        for monitor_id, status_, count in check_rows:
+        for monitor_id, status_, count, distinct_stamps in check_rows:
             counts.setdefault(monitor_id, {})[status_] = count
+            if status_ == "down":
+                down_cycles[monitor_id] = distinct_stamps
 
         incident_rows = (
             await db.execute(
@@ -106,7 +118,6 @@ async def export_sla_report(
     for m in monitors:
         c = counts.get(m.id, {})
         total = sum(c.values())
-        down = c.get("down", 0)
         good = c.get("up", 0) + c.get("degraded", 0)
         rows.append(
             SlaMonitorRow(
@@ -114,7 +125,12 @@ async def export_sla_report(
                 name=m.name,
                 total_checks=total,
                 uptime_percent=round(100.0 * good / total, 2) if total else None,
-                downtime_minutes=round(down * m.interval_seconds / 60.0, 1),
+                # Issue #185: price downtime per down cycle, not per region
+                # row — a multi-region monitor would otherwise inflate it by
+                # its region count.
+                downtime_minutes=round(
+                    down_cycles.get(m.id, 0) * m.interval_seconds / 60.0, 1
+                ),
                 incident_count=incident_counts.get(m.id, 0),
             )
         )
