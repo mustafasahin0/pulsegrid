@@ -17,8 +17,9 @@ first-class create/update path and is not covered by the bulk
 pause/resume/tags exemption ``monitor_revisions`` documents.
 
 Items that cannot be applied — a plan monitor limit, an SLO whose
-monitor is unknown to the org — are reported as ``error`` items and
-skipped; the rest of the payload still applies. Reads (export,
+monitor is unknown to the org, a ``dns`` spec matching an agent-assigned
+monitor (#157) — are reported as ``error`` items and skipped; the rest
+of the payload still applies. Reads (export,
 snapshots) are open to all org members; the import mutates and
 requires owner/admin. Both reads mask the monitored target's header
 credentials for everyone but a *human* writer role (#70 for the export,
@@ -422,6 +423,33 @@ async def import_config(
         values = _monitor_values(spec)
         monitor = existing.get(spec.name)
         if monitor is not None:
+            # Issue #157: validate the EFFECTIVE (imported type, stored
+            # assignment) pair exactly like the monitors PATCH endpoint —
+            # DNS monitors cannot be probe-agent-assigned, and this import
+            # schema carries no probe-agent field, so a ``dns`` spec
+            # matching an assigned monitor would setattr ``monitor_type``
+            # while leaving ``probe_agent_id`` set: the row the create
+            # schema and PATCH both reject, which no component checks (the
+            # cloud worker skips agent-assigned monitors, ``/me/jobs`` has
+            # no type filter, and the agent runner refuses dns) — a
+            # permanent false-DOWN every interval instead of the 422 PATCH
+            # returns for the identical end state. Report the spec as a
+            # per-item error and skip it; the row stays unchanged and the
+            # rest of the payload still applies. Same message as the PATCH
+            # and create guards.
+            if spec.monitor_type == "dns" and monitor.probe_agent_id is not None:
+                items.append(
+                    ConfigImportItem(
+                        kind="monitor",
+                        name=spec.name,
+                        action="error",
+                        detail=(
+                            "DNS monitors cannot be assigned to a probe agent "
+                            "(only http/tcp monitors can in V16)"
+                        ),
+                    )
+                )
+                continue
             changed = _monitor_changed(monitor, values)
             if changed:
                 if not body.dry_run:
