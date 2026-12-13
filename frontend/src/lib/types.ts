@@ -844,8 +844,12 @@ export interface StatusIncidentUpdate {
 
 export interface StatusIncident {
   id: number;
-  monitor_id: number;
-  monitor_name: string;
+  /** Null for heartbeat incidents (cron-job monitors), which have no monitor. */
+  monitor_id: number | null;
+  /** Null for heartbeat incidents — see heartbeat_name. */
+  monitor_name: string | null;
+  /** Heartbeat incidents only: resolved heartbeat name (null if its row is gone). */
+  heartbeat_name: string | null;
   title: string;
   severity: string;
   status: string;

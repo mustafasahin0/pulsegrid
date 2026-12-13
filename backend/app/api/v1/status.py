@@ -59,6 +59,7 @@ from app.core.database import get_db
 from app.core.maintenance import IcsEvent, as_utc, to_ics
 from app.models import (
     CheckResult,
+    Heartbeat,
     Incident,
     IncidentUpdate,
     MaintenanceWindow,
@@ -260,11 +261,15 @@ async def public_status_page(
     ).unique().all()
 
     # Open incidents plus anything resolved in the last 7 days.
+    # Outer join: heartbeat incidents (``monitor_id`` NULL, V4.1) belong on
+    # the public page too — issue #174. The badge, RSS feed and history
+    # archive all carry them already; the inner join silently dropped
+    # exactly those, so the page under-reported outages the badge showed.
     resolved_cutoff = datetime.now(UTC) - timedelta(days=7)
     incident_rows = (
         await db.execute(
             select(Incident, Monitor.name)
-            .join(Monitor, Monitor.id == Incident.monitor_id)
+            .outerjoin(Monitor, Monitor.id == Incident.monitor_id)
             .where(
                 Incident.org_id == org.id,
                 or_(
@@ -308,11 +313,38 @@ async def public_status_page(
         )
     ).all()
 
-    def _to_status_incident(inc: Incident, monitor_name: str) -> StatusIncident:
+    # Heartbeat incidents carry no monitor: resolve their display name from
+    # ``heartbeat_id`` in one batch query (the postmortem markdown path
+    # resolves the same name per incident). A missing heartbeat row simply
+    # stays null — the page labels it generically.
+    heartbeat_names: dict[int, str] = {}
+    heartbeat_ids = [
+        inc.heartbeat_id for inc in incidents if inc.heartbeat_id is not None
+    ]
+    if heartbeat_ids:
+        heartbeat_rows = (
+            await db.execute(
+                select(Heartbeat.id, Heartbeat.name).where(
+                    Heartbeat.org_id == org.id,
+                    Heartbeat.id.in_(heartbeat_ids),
+                )
+            )
+        ).all()
+        heartbeat_names = {hb_id: name for hb_id, name in heartbeat_rows}
+
+    def _to_status_incident(
+        inc: Incident, monitor_name: str | None, heartbeat_names: dict[int, str]
+    ) -> StatusIncident:
+        heartbeat_name = (
+            heartbeat_names.get(inc.heartbeat_id)
+            if inc.heartbeat_id is not None
+            else None
+        )
         return StatusIncident(
             id=inc.id,
             monitor_id=inc.monitor_id,
             monitor_name=monitor_name,
+            heartbeat_name=heartbeat_name,
             title=inc.title,
             severity=inc.severity,
             status=inc.status,
@@ -363,12 +395,12 @@ async def public_status_page(
             for check, name in recent
         ],
         open_incidents=[
-            _to_status_incident(inc, name)
+            _to_status_incident(inc, name, heartbeat_names)
             for inc, name in incident_rows
             if inc.status != "resolved"
         ],
         recently_resolved_incidents=[
-            _to_status_incident(inc, name)
+            _to_status_incident(inc, name, heartbeat_names)
             for inc, name in incident_rows
             if inc.status == "resolved"
         ],
