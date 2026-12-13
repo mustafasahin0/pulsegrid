@@ -409,6 +409,15 @@ async def patch_incident(
     re-resolve of an already-resolved incident, so no steady state can turn it
     into per-cycle or per-PATCH spam.
 
+    Issue #181: the ``"Incident status changed to ..."`` timeline note now
+    fires only when the status value actually changed. It used to be appended
+    on every PATCH — including empty, title-only and severity-only payloads,
+    and a status PATCH resending the current value — permanently dirtying the
+    public timeline (``is_public`` defaults True) with notes claiming
+    transitions that never happened. Real transitions keep exactly their note;
+    the reopen path above is unaffected (a reopen is always a real
+    transition).
+
     Known interaction with #140 (deliberately NOT changed here): when the
     reopened incident carries the worker's own ``"<monitor> is down"`` title
     and the monitor is healthy, the next up cycle's auto-resolve branch is
@@ -422,6 +431,9 @@ async def patch_incident(
     """
     incident = await _get_org_incident(db, org, incident_id)
     was_resolved = incident.status == RESOLVED
+    # Issue #181: capture the pre-patch status *value* — the note below must
+    # key on an actual change, not on the PATCH happening at all.
+    previous_status = incident.status
     data = body.model_dump(exclude_unset=True)
     for field, value in data.items():
         setattr(incident, field, value)
@@ -436,13 +448,24 @@ async def patch_incident(
         # the reopened incident un-escalatable and permanently un-acknowledgeable.
         incident.acknowledged_at = None
         incident.acknowledged_by = None
-    db.add(
-        IncidentUpdate(
-            incident_id=incident.id,
-            message=f"Incident status changed to {incident.status}.",
-            status=incident.status,
+    # Issue #181: the status-changed note records a *transition*. It used to be
+    # appended unconditionally, so every empty-body, title-only or
+    # severity-only PATCH — and any status PATCH resending the current value —
+    # added a public note (``IncidentUpdate.is_public`` defaults True) claiming
+    # a status change that never happened: permanent noise on the public status
+    # page, the RSS feed and postmortem exports, indistinguishable from a real
+    # transition. Gate it on an actual value change, mirroring the
+    # resolved-event dispatch guard below, which has always keyed on the
+    # transition. A reopen (#141) is always a real transition, so its status
+    # note and acknowledgement-cleared note still fire together.
+    if incident.status != previous_status:
+        db.add(
+            IncidentUpdate(
+                incident_id=incident.id,
+                message=f"Incident status changed to {incident.status}.",
+                status=incident.status,
+            )
         )
-    )
     if is_reopen:
         db.add(
             IncidentUpdate(
