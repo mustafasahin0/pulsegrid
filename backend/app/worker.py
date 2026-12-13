@@ -2963,13 +2963,26 @@ async def _notify_status_subscribers(
 ) -> None:
     """Email active public status-page subscribers about incident events (V3.3).
 
-    One email per event addressed to every active email subscriber of the
-    org; uses the same SMTP plumbing (with log-only dev fallback) as email
-    alert channels. Webhook subscribers are skipped here — their rows are
-    delivered by the ``deliver_subscriber_webhooks`` sweep (V14.3) — and
-    each send stamps the queued email broadcast-log rows for that
-    incident 'sent' (or 'failed'). Best-effort — failures are logged,
-    never raised.
+    One email per event **per active email subscriber** of the org; uses the
+    same SMTP plumbing (with log-only dev fallback) as email alert channels.
+    Webhook subscribers are skipped here — their rows are delivered by the
+    ``deliver_subscriber_webhooks`` sweep (V14.3) — and each incident stamps
+    the queued email broadcast-log rows for that incident 'sent' (or
+    'failed'). Best-effort — failures are logged, never raised.
+
+    Issue #158: the sends are per recipient (``[email]``), never one batched
+    message with a shared ``To:`` list. Public subscribers are unrelated
+    third parties who never consented to each other's addresses, and
+    ``_send_smtp_email`` puts its whole recipient list in ``To:`` — so a
+    batched send disclosed every subscriber's address to all the others.
+    Mirrors the maintenance-notice path (``_deliver_maintenance_notice``).
+    Per-recipient sends also isolate failures: ``send_email_alert`` logs and
+    swallows its own SMTP errors and returns False, so one unreachable
+    mailbox costs that subscriber only, where the batched call lost the
+    whole broadcast. The V6.3 stamp stays bulk/all-or-nothing per incident
+    and is audit-only — the V14.3 sweep filters ``channel == 'webhook'``, so
+    email rows are never retried from it and the stamp cannot suppress or
+    duplicate a delivery.
     """
     subscribers = (
         await db.scalars(
@@ -2988,7 +3001,11 @@ async def _notify_status_subscribers(
     suffix = f"\n\nView the status page: /status/{org.slug}" if org else ""
     for event_name, payload in relevant:
         subject, body = _alert_subject_and_body(event_name, payload)
-        sent = await send_email_alert(emails, subject, body + suffix)
+        # Issue #158: one message per recipient — no shared To: header.
+        sent = True
+        for email in emails:
+            if not await send_email_alert([email], subject, body + suffix):
+                sent = False
         # V6.3: rows are only fanned out on open — stamp those, never a
         # later resolve event (it would clobber a 'failed' open row).
         if event_name != "incident.opened":
