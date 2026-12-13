@@ -85,16 +85,17 @@ def _to_utc(value: datetime | None) -> datetime | None:
 def _match_profile(
     incident: Incident,
     monitor_services: dict[int, list[int]],
-    service_profiles: dict[int, ServiceCostProfile],
+    service_profiles: dict[int, list[ServiceCostProfile]],
     org_profile: ServiceCostProfile | None,
 ) -> ServiceCostProfile | None:
     """The profile that prices this incident — service-specific first
-    (highest $/min, ties → lowest id), else the org-wide fallback."""
+    (highest $/min among ALL profiles of the monitor's linked services,
+    ties → lowest id), else the org-wide fallback."""
     if incident.monitor_id is not None:
         candidates = [
-            service_profiles[sid]
+            profile
             for sid in monitor_services.get(incident.monitor_id, ())
-            if sid in service_profiles
+            for profile in service_profiles.get(sid, ())
         ]
         if candidates:
             return min(candidates, key=lambda p: (-p.cost_per_minute_usd, p.id))
@@ -190,7 +191,14 @@ async def downtime_impact(
         )
     ).all()
     org_profile = next((p for p in profiles if p.service_id is None), None)
-    service_profiles = {p.service_id: p for p in profiles if p.service_id is not None}
+    # Group EVERY profile per service (#162): worst-case matching must
+    # consider all of a service's profiles, not just the last-created
+    # one — a cheaper later profile must not shadow a pricier earlier
+    # one (the id-ascending query order made that the old dict's rule).
+    service_profiles: dict[int, list[ServiceCostProfile]] = {}
+    for p in profiles:
+        if p.service_id is not None:
+            service_profiles.setdefault(p.service_id, []).append(p)
 
     # Monitor → service links for the window's monitors, in one query.
     monitor_services: dict[int, list[int]] = {}
