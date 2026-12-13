@@ -291,7 +291,16 @@ class OrgUpdateRequest(BaseModel):
     # fail with 422 instead of silently self-upgrading the org.
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = Field(default=None, max_length=120)
+    # #177: ``name`` is a NOT NULL column (``Organization.name`` is
+    # ``String(120)``) and every other name field in the API requires
+    # ``min_length=1``. It was ``str | None`` with only ``max_length``, so an
+    # explicit null fell through the handler's ``is not None`` guard to a
+    # misleading 200 no-op that still wrote an org.update audit row, and an
+    # empty string blanked the org name on the public status page. The
+    # ``_no_null_name`` validator below rejects the null; ``min_length=1``
+    # rejects the empty string. Omitting ``name`` remains the no-op path (the
+    # default is not validated, so it never reaches the guard).
+    name: str | None = Field(default=None, min_length=1, max_length=120)
     # V3.3: public status page branding. brand_color is a 6-digit hex color
     # ("#rrggbb"); empty string clears a branding field back to NULL.
     brand_color: str | None = Field(
@@ -299,6 +308,20 @@ class OrgUpdateRequest(BaseModel):
     )
     logo_url: str | None = Field(default=None, max_length=2048)
     announcement_banner: str | None = Field(default=None, max_length=280)
+
+    @model_validator(mode="after")
+    def _no_null_name(self) -> "OrgUpdateRequest":
+        # #177: ``name`` is the only NOT NULL field on this schema. The three
+        # branding fields are ``nullable=True`` and their explicit null is the
+        # documented "clear this branding field" path (orgs.py assigns them via
+        # ``model_fields_set``, not ``is not None``), so a blanket
+        # reject-all-nulls here would be a silent regression — guard ``name``
+        # only. Mirrors ``ProbeAgentUpdateRequest`` (#156) /
+        # ``MonitorGroupPatchRequest`` (#133). Omitting ``name`` does not put it
+        # in ``model_fields_set``, so the empty-body no-op keeps working.
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("name cannot be null")
+        return self
 
     @field_validator("logo_url")
     @classmethod
