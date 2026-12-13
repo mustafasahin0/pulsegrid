@@ -2624,10 +2624,25 @@ class IncidentRunbookRunPatchRequest(BaseModel):
     Indices are validated against the runbook's current step count by the
     router (out of range → 422). Completing every step auto-flips the run
     to ``completed`` and stamps ``completed_at``.
+
+    Neither field can be cleared with null: both map to ``NOT NULL`` columns
+    (``completed_steps_json`` and ``status``, ``models.py``) and neither is
+    clearable by design. An explicit null is therefore a client error (422),
+    not a silent 200 no-op — ``update_incident_runbook_run`` skips
+    ``is not None`` fields, so without this guard the null would be ignored
+    while still being audited as changed and returned as a success (#166).
+    An empty ``completed_steps`` list is still valid and clears the checklist.
     """
 
     completed_steps: list[int] | None = None
     status: RunbookRunStatus | None = None
+
+    @model_validator(mode="after")
+    def _no_null_required(self) -> "IncidentRunbookRunPatchRequest":
+        for field in ("completed_steps", "status"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
 
 # --- V7.2: service catalog & dependency graph ----------------------------------
