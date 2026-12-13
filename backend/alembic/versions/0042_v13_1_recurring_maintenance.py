@@ -20,6 +20,12 @@ existing suppression query keeps working unchanged. The unique index
 is the idempotency guard for materialization (SQLite/Postgres both treat
 NULL ``parent_id`` values as distinct, so templates never collide).
 Strictly additive.
+
+The ``parent_id`` self-FK is added inside ``batch_alter_table`` with an
+explicitly named constraint (the 0018/0051 pattern): SQLite cannot ALTER a
+constraint in place — an ADD COLUMN carrying an inline FK raises
+NotImplementedError — so batch mode copy-and-moves the table there, while
+PostgreSQL renders the same ops as plain ALTER TABLE statements.
 """
 
 import sqlalchemy as sa
@@ -60,15 +66,19 @@ def upgrade() -> None:
         "maintenance_windows",
         sa.Column("recurrence_until", sa.DateTime(timezone=True), nullable=True),
     )
-    op.add_column(
-        "maintenance_windows",
-        sa.Column(
-            "parent_id",
-            sa.Integer(),
-            sa.ForeignKey("maintenance_windows.id", ondelete="CASCADE"),
-            nullable=True,
-        ),
-    )
+    with op.batch_alter_table("maintenance_windows") as batch_op:
+        batch_op.add_column(
+            sa.Column("parent_id", sa.Integer(), nullable=True)
+        )
+        # Named constraint: batch mode (SQLite copy-and-move) requires it;
+        # on PostgreSQL this renders as ALTER TABLE ADD CONSTRAINT.
+        batch_op.create_foreign_key(
+            "fk_maintenance_windows_parent_id",
+            "maintenance_windows",
+            ["parent_id"],
+            ["id"],
+            ondelete="CASCADE",
+        )
     op.create_index(
         "ix_maintenance_windows_parent_id", "maintenance_windows", ["parent_id"]
     )
@@ -85,7 +95,8 @@ def downgrade() -> None:
         "uq_maintenance_occurrence_parent_start", table_name="maintenance_windows"
     )
     op.drop_index("ix_maintenance_windows_parent_id", table_name="maintenance_windows")
-    op.drop_column("maintenance_windows", "parent_id")
+    with op.batch_alter_table("maintenance_windows") as batch_op:
+        batch_op.drop_column("parent_id")
     op.drop_column("maintenance_windows", "recurrence_until")
     op.drop_column("maintenance_windows", "recurrence_days")
     op.drop_column("maintenance_windows", "recurrence_interval")
