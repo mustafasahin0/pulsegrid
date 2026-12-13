@@ -88,6 +88,21 @@ class Settings(BaseSettings):
     rate_limit_auth_per_minute: int = 20
     rate_limit_window_seconds: int = 60
 
+    # Rate limiting for the public token-authenticated ingestion surfaces
+    # (issue #189 — /api/v1/ping/{token} and /api/v1/ingest/{ingest_token}):
+    # two fixed-window buckets per request. The per-token bucket bounds what
+    # one credential can do per minute from ANY source (a leaked token cannot
+    # be hammered to auto-resolve incidents, storm alerts, or grow the
+    # tables); the per-client-IP bucket bounds unauthenticated token guessing
+    # and single-source floods across many tokens. Defaults are generous for
+    # machine cadences — one cron ping per minute or Alertmanager-style
+    # re-notifications on group intervals sit far below 120/min per token,
+    # and many legitimate senders may share one egress address, so the IP
+    # budget is looser still. Raise both if your consolidation host or alert
+    # fan-out legitimately exceeds them; 429 responses carry Retry-After.
+    rate_limit_ingest_token_per_minute: int = 120
+    rate_limit_ingest_ip_per_minute: int = 600
+
     # Trusted reverse proxies (comma-separated IPs/CIDRs via
     # TRUSTED_PROXY_HOSTS; "*" — and any trust-all CIDR such as 0.0.0.0/0 or
     # ::/0 — trusts any peer and is development-only, enforced below).
