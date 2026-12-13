@@ -26,6 +26,7 @@ from app.api.v1.monitor_revisions import (
     changed_fields,
     monitor_snapshot,
     record_revision,
+    revision_race_conflict,
     update_change_summary,
 )
 from app.core.database import get_db
@@ -389,6 +390,9 @@ async def create_monitor(
         ip_address=ip_addr,
     )
     # V11.1: version 1 — the initial configuration snapshot.
+    # The one ``record_revision`` caller that needs no #186 conflict
+    # mapping: ``monitor`` was created in this transaction, so its id is
+    # new and no other request can hold a revision at version 1 for it.
     await record_revision(
         db,
         org.id,
@@ -607,15 +611,20 @@ async def update_monitor(
     # before the try: ``rollback()`` expires ORM instances.
     org_id = org.id
     contested_name = updates["name"] if name_contested else None
+    # Issue #186: the version this request will try to write, captured as a
+    # plain tuple before the try — ``rollback()`` below expires ORM
+    # instances, and the re-probe needs the number, not the object.
+    revision_attempt: tuple[int, int] | None = None
     try:
         if changed:
-            await record_revision(
+            revision = await record_revision(
                 db,
                 org.id,
                 monitor,
                 changed_by_id=actor_id,
                 change_summary=update_change_summary(changed),
             )
+            revision_attempt = (monitor_id, revision.version)
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -632,7 +641,15 @@ async def update_monitor(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="A monitor with this name already exists in your organization",
                 ) from None
-        # Not a name race — a genuine integrity failure stays visible.
+        # Issue #186: a concurrent PATCH/restore can commit the same
+        # ``max(version) + 1`` between the unlocked read and this commit;
+        # ``uq_monitor_revisions_monitor_version`` (migration 0066) rejects
+        # it, and without this branch the rejection is a bare 500.
+        if revision_attempt is not None:
+            conflict = await revision_race_conflict(db, revision_attempt)
+            if conflict is not None:
+                raise conflict from None
+        # Neither race — a genuine integrity failure stays visible.
         raise
     await _attach_monitor_read_extras(db, [monitor])
     # WriterRole-gated, like create: full headers back to the caller.

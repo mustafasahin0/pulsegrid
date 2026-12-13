@@ -204,6 +204,16 @@ async def record_revision(
     from the monitor's *current* state, so callers must apply their
     changes before calling.
 
+    Staging only — this row is written when the *caller* commits, which
+    is what lets a config import defer several revisions and commit them
+    together (issue #144). The flip side is that the ``max(version)``
+    read below is unlocked and its result is not visible to a concurrent
+    writer until this commit, so two concurrent PATCH/restore calls can
+    compute the same next version. ``uq_monitor_revisions_monitor_version``
+    (migration 0066) rejects the loser at commit; callers translate that
+    one collision into a 409 with ``revision_race_conflict`` rather than
+    letting an unmapped ``IntegrityError`` become a 500 (issue #186).
+
     ``snapshot`` overrides that default for a caller that stages a
     revision to be written *later*, after the monitor's state may have
     moved on. Config import defers the revisions of monitors it creates
@@ -233,8 +243,70 @@ async def record_revision(
         changed_by_id=changed_by_id,
         change_summary=change_summary[:500],
     )
+    # Deliberately NOT flushed here. Flushing (let alone inside a SAVEPOINT)
+    # would write the row before the caller decides to commit: on SQLite a
+    # RELEASE SAVEPOINT of the outermost savepoint COMMITS, and even where it
+    # does not, a caller that later rolls back would leave the revision
+    # behind as a phantom "monitor changed" entry in the audit trail. Staging
+    # keeps the row's lifetime tied to the caller's transaction, which is the
+    # contract the #144 deferred-revision path depends on. The cost is that
+    # the collision surfaces at the caller's commit, which is why
+    # ``revision_race_conflict`` exists below.
     db.add(revision)
     return revision
+
+
+#: The 409 detail shared by every caller that maps a lost revision race, so
+#: the three write paths cannot drift into three different wordings.
+REVISION_CONFLICT_DETAIL = (
+    "This monitor was changed at the same time; reload it and try again"
+)
+
+
+async def revision_race_conflict(
+    db: AsyncSession, *attempts: tuple[int, int]
+) -> HTTPException | None:
+    """Return the 409 for a lost ``(monitor_id, version)`` race, else ``None``.
+
+    Issue #186: ``uq_monitor_revisions_monitor_version`` rejects the loser of
+    a concurrent PATCH/restore race, but ``record_revision`` only *stages*, so
+    the rejection surfaces as a bare ``IntegrityError`` from the caller's
+    commit — and this repo has no global handler for one, so unmapped it is a
+    500 on an ordinary concurrent request.
+
+    ``attempts`` are the ``(monitor_id, version)`` pairs the request tried to
+    write. A config import stages several revisions in one transaction, so it
+    passes all of them; the single-write paths pass one.
+
+    Callers must call this only AFTER ``await db.rollback()``: inside the
+    failed transaction the winner is not reliably visible, while the rollback
+    opens a fresh one that can see the row committed while this request was in
+    flight. Attribution is by re-reading, never by matching error text — the
+    SQLite message for this constraint does not even name it, and the same
+    commit can fail on the monitor's own name constraint. ``None`` means "not
+    this collision", so the caller must bare-raise and keep the failure
+    visible rather than relabelling a genuine integrity error a conflict.
+
+    One probe per attempt, early-exiting on the first hit: a single
+    ``OR``-chained query would be one round trip, but SQLite caps a statement
+    at 999 bound parameters and a large import would exceed it. This only
+    runs on the failure path.
+    """
+    for monitor_id, attempted_version in attempts:
+        taken = await db.scalar(
+            select(func.count())
+            .select_from(MonitorRevision)
+            .where(
+                MonitorRevision.monitor_id == monitor_id,
+                MonitorRevision.version == attempted_version,
+            )
+        )
+        if taken:
+            return HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=REVISION_CONFLICT_DETAIL,
+            )
+    return None
 
 
 async def _get_org_monitor(
@@ -519,6 +591,7 @@ async def restore_revision(
     restored_name = snapshot["name"] if name_restored else ""
     restore_monitor_id = monitor.id
     restore_org_id = org.id
+    revision_attempt: tuple[int, int] | None = None
     if name_restored and await _restore_name_conflict(
         db, restore_org_id, restored_name, restore_monitor_id
     ):
@@ -532,13 +605,17 @@ async def restore_revision(
         if field in snapshot:
             setattr(monitor, field, snapshot[field])
     try:
-        await record_revision(
+        recorded = await record_revision(
             db,
             org.id,
             monitor,
             changed_by_id=actor_id,
             change_summary=f"Restored from v{revision.version}",
         )
+        # Issue #186: a plain tuple captured before the try, because the
+        # rollback below expires ORM instances and the re-probe needs the
+        # version this request attempted.
+        revision_attempt = (restore_monitor_id, recorded.version)
         await record_audit(
             db,
             org.id,
@@ -563,7 +640,13 @@ async def restore_revision(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="A monitor with this name already exists in your organization",
             ) from None
-        # Not a name race — a genuine integrity failure stays visible.
+        # Issue #186: the other thing this commit can collide on — a
+        # concurrent PATCH/restore that committed our version first.
+        if revision_attempt is not None:
+            conflict = await revision_race_conflict(db, revision_attempt)
+            if conflict is not None:
+                raise conflict from None
+        # Neither race — a genuine integrity failure stays visible.
         raise
     # V16.2: stamp the response-only agent name (see monitors.py —
     # kept inline here to avoid an import cycle with that module).
