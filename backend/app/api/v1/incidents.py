@@ -12,6 +12,7 @@ from fastapi import (
     status,
 )
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org, get_current_user
@@ -670,6 +671,13 @@ async def put_postmortem(
     Flipping ``is_public`` to True stamps ``published_at`` the first time;
     later edits keep the original publish timestamp. The audit row is staged
     on the same session so it commits (or rolls back) with the postmortem.
+
+    Concurrent first-time PUTs are race-safe (#155): the INSERT runs inside
+    a SAVEPOINT, so the loser of a check-then-insert race collides on the
+    unique ``postmortems.incident_id``, rolls back only its own insert,
+    re-reads the winner's row and applies this request's fields to it —
+    last-writer-wins — instead of surfacing an unhandled IntegrityError 500
+    and losing the second writer's payload.
     """
     incident = await _get_org_incident(db, org, incident_id)
     postmortem = await db.scalar(
@@ -678,7 +686,33 @@ async def put_postmortem(
     created = postmortem is None
     if created:
         postmortem = Postmortem(org_id=org.id, incident_id=incident.id)
-        db.add(postmortem)
+        # Race-safe upsert (#155): the probe above is check-then-act — two
+        # concurrent first-time PUTs (two editors saving the blank form, or
+        # a client retry racing the original) both see None and both INSERT,
+        # and the loser's commit violates the unique constraint on
+        # ``postmortems.incident_id``, which used to escape as an unhandled
+        # IntegrityError 500 at the commit below — losing the second
+        # writer's payload entirely. The INSERT runs inside a SAVEPOINT
+        # (mirroring #150's dependency fix and the quota provisioning in
+        # usage.py), so a collision rolls back only the losing insert; the
+        # loser re-reads the winner's row and falls through to the update
+        # path below — last-writer-wins: exactly one postmortem row is
+        # stored, carrying this request's fields, and the audit records the
+        # effective outcome (``postmortem.update``). A collision the
+        # re-read cannot attribute to the race (the row is absent) is
+        # re-raised to stay visible, never masked.
+        try:
+            async with db.begin_nested():
+                db.add(postmortem)
+                await db.flush()
+        except IntegrityError:
+            winner = await db.scalar(
+                select(Postmortem).where(Postmortem.incident_id == incident.id)
+            )
+            if winner is None:
+                raise
+            postmortem = winner
+            created = False
     postmortem.summary = body.summary
     postmortem.root_cause = body.root_cause
     postmortem.impact = body.impact
