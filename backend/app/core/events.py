@@ -19,13 +19,26 @@ from app.core.config import settings
 logger = logging.getLogger("pulsegrid.events")
 
 # Events streamed to dashboards in real time. Webhook-only events
-# (e.g. check.status_changed) are deliberately excluded from the live stream.
+# (e.g. check.status_changed, heartbeat.missed) are deliberately excluded from
+# the live stream — this allow-list is the single gate every publish path
+# passes through (``publish_org_event``), and ``/api/ws`` forwards whatever
+# reaches the org channel unfiltered.
+#
+# Every name a producer appends to ``CheckEvents.live_events`` (or publishes
+# directly) must appear here, or the event is silently dropped: an unlisted
+# name makes ``publish_org_event`` return False without touching Redis, and
+# callers ignore that return value. Issue #165 was exactly this — the V4.2
+# escalation sweep appends ``incident.escalated`` to ``live_events`` *only*
+# (never ``webhook_events``), so the allow-list was its sole delivery path
+# and connected dashboards never saw a step advance.
 LIVE_EVENTS = frozenset(
     {
         "check.completed",
         "incident.opened",
         "incident.resolved",
         "incident.updated",
+        # V4.2: an escalation policy advanced to its next step.
+        "incident.escalated",
         # V4.1: heartbeat check-in state transitions.
         "heartbeat.down",
         "heartbeat.up",
