@@ -105,6 +105,34 @@ to remain anonymous.
   `/api/ready` stay public so container healthchecks and orchestrators keep
   working.
 
+### Transport encryption (TLS termination)
+
+- The stack itself serves **plaintext HTTP only**: the nginx entrypoint has
+  no TLS listener and the compose file provisions no certificates. Every
+  deployment that exposes it beyond the local host **must** put a TLS
+  terminator (a reverse proxy holding the certificates — Caddy, Traefik,
+  HAProxy, a host nginx, …) in front of it. Without one, login credentials,
+  password submissions, Bearer access/refresh tokens and API payloads
+  traverse the network in the clear and can be harvested passively by any
+  on-path observer.
+- Compose default (issue #201): the published nginx port binds to
+  `127.0.0.1` (`NGINX_BIND`, default `127.0.0.1`) — the same guardrail the
+  backend port has always had — so a stock `docker compose up` is reachable
+  from the host alone. Set `NGINX_BIND=0.0.0.0` only when the host already
+  sits behind a trusted terminator or on a private network you control;
+  never to publish plaintext HTTP on a public interface.
+- Terminator settings that keep the stack working: terminate TLS and forward
+  to the nginx port (`http://127.0.0.1:80` by default), pass the `Host`
+  header through unchanged, and support WebSocket upgrade (the realtime
+  dashboard streams over `/api/ws`). The backend does not consume
+  `X-Forwarded-Proto`, so no application-side change is needed.
+- Client-IP caveat: nginx replaces `X-Forwarded-For` with the peer it
+  received the request from (issue #68), so with a terminator in front the
+  backend attributes requests to the terminator's address — per-IP auth
+  rate limiting and audit rows see that address rather than each real
+  client. Raise `RATE_LIMIT_AUTH_PER_MINUTE` (shared bucket) or account for
+  this in your threat model when deploying this way.
+
 ## Known limitations / hardening notes
 
 - CORS origins come from the `CORS_ORIGINS` env var (comma-separated) and
@@ -115,3 +143,9 @@ to remain anonymous.
 - The WebSocket stream authenticates via an access JWT passed as a
   `?token=` query parameter (browsers cannot set headers on WS handshakes);
   missing or invalid tokens are rejected before any data flows.
+- **No TLS in the shipped stack** (issue #201): the compose deployment
+  serves plaintext HTTP and nginx has no TLS listener. Transport encryption
+  must come from a terminator you place in front (see "Transport
+  encryption" above); the nginx port binds to loopback by default
+  (`NGINX_BIND=127.0.0.1`) so a stock start is not publicly exposed, but
+  publishing the stack without a terminator is unsupported.
