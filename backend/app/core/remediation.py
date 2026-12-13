@@ -19,6 +19,16 @@ Template placeholders are ``{{monitor.name}}`` and ``{{incident.id}}``
 untouched. Heartbeat incidents carry no monitor, so ``{{monitor.name}}``
 renders as the empty string for them.
 
+Because ``run_cycle`` fires its monitors concurrently (issue #164), the
+cooldown check and the run-row write are separated by a reservation: an
+action with a cooldown reserves its attempt with a committed ``pending``
+run row BEFORE the outbound call, guarded by the partial unique index
+``uq_remediation_runs_one_pending_per_action`` (migration 0062). A
+concurrent monitor's reserve then loses on IntegrityError and is
+recorded as a skip instead of firing the action twice. Reservations left
+behind by a fire that died mid-flight are expired after
+:data:`_RESERVATION_TTL_SECONDS` so a crash cannot wedge the action.
+
 Everything here is best-effort: failures are logged, never raised into
 the worker loop.
 """
@@ -30,6 +40,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redact import strip_urls
@@ -47,10 +58,23 @@ REMEDIATION_ACTION_TYPE = "webhook"
 # {{monitor.name}} / {{incident.id}} — optional whitespace inside braces.
 _TEMPLATE_VAR_RE = re.compile(r"\{\{\s*(monitor\.name|incident\.id)\s*\}\}")
 
-#: Run statuses. ``skipped`` rows record cooldown blocks (no HTTP call).
+#: Run statuses. ``pending`` rows are reservations made before the
+#: outbound call is sent (issue #164); ``skipped`` rows record cooldown
+#: blocks and in-flight collisions (no HTTP call).
+RUN_PENDING = "pending"
 RUN_SUCCESS = "success"
 RUN_FAILED = "failed"
 RUN_SKIPPED = "skipped"
+
+#: Issue #164: how long a ``pending`` reservation may stay unclaimed
+#: before it is treated as a crashed fire and expired. The outbound call
+#: is bounded by the 10s httpx client timeout plus URL pinning (DNS via
+#: ``asyncio.to_thread``), so 120s is an order of magnitude beyond any
+#: legitimate in-flight duration. Expiring stale rows matters because
+#: under-delivery is a missed page: without a TTL, one worker killed
+#: between the reserve commit and the outcome update would block every
+#: later fire of that action forever.
+_RESERVATION_TTL_SECONDS = 120
 
 
 def render_remediation_template(
@@ -79,33 +103,30 @@ def _ensure_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
-async def execute_remediation_action(
+async def _fire_action(
     db: AsyncSession,
     action: RemediationAction,
+    run: RemediationRun,
     *,
-    incident_id: int | None = None,
     monitor_name: str | None = None,
 ) -> RemediationRun:
-    """Fire one action and persist the outcome as a ``RemediationRun``.
+    """Send one action's outbound call and record the outcome on ``run``.
 
-    Sends ``action.method action.url`` with the action's custom headers
-    (which override the defaults) and the rendered template body (no
-    body when ``body_template`` is unset). 2xx records ``success``;
-    non-2xx records ``failed`` with ``HTTP <code>``; transport errors
-    record ``failed`` with the exception summary and a null
-    ``response_code``. The run is committed before returning.
+    ``run`` is the row :func:`_reserve_attempt` committed as ``pending``
+    (issue #164) or a fresh row from :func:`execute_remediation_action`;
+    its outcome fields are filled in and the row committed before
+    returning. Issue #62 pinning applies to every fire made here.
     """
     body: str | None = None
     if action.body_template:
         body = render_remediation_template(
-            action.body_template, monitor_name, incident_id
+            action.body_template, monitor_name, run.incident_id
         )
     headers: dict[str, str] = {}
     if body is not None:
         headers["Content-Type"] = "application/json"
     headers.update(action.headers)  # custom headers win
 
-    run = RemediationRun(action_id=action.id, incident_id=incident_id)
     started = time.monotonic()
     try:
         # Issue #62: pin the action URL to a validated public IP before
@@ -170,6 +191,32 @@ async def execute_remediation_action(
     return run
 
 
+async def execute_remediation_action(
+    db: AsyncSession,
+    action: RemediationAction,
+    *,
+    incident_id: int | None = None,
+    monitor_name: str | None = None,
+) -> RemediationRun:
+    """Fire one action and persist the outcome as a ``RemediationRun``.
+
+    Sends ``action.method action.url`` with the action's custom headers
+    (which override the defaults) and the rendered template body (no
+    body when ``body_template`` is unset). 2xx records ``success``;
+    non-2xx records ``failed`` with ``HTTP <code>``; transport errors
+    record ``failed`` with the exception summary and a null
+    ``response_code``. The run is committed before returning.
+
+    This is the manual test-fire path (``POST .../remediation-actions/
+    {id}/test``) and deliberately neither reserves nor honours the
+    cooldown — an operator firing a test expects the hook to run now.
+    Automated callers go through :func:`maybe_run_remediation`, which
+    reserves the attempt first (issue #164).
+    """
+    run = RemediationRun(action_id=action.id, incident_id=incident_id)
+    return await _fire_action(db, action, run, monitor_name=monitor_name)
+
+
 async def _last_attempt(db: AsyncSession, action_id: int) -> RemediationRun | None:
     """The most recent real attempt (success/failed) of an action.
 
@@ -187,13 +234,95 @@ async def _last_attempt(db: AsyncSession, action_id: int) -> RemediationRun | No
     )
 
 
+async def _expire_stale_reservations(
+    db: AsyncSession, action_id: int, now: datetime
+) -> None:
+    """Delete ``pending`` rows older than the TTL (crashed fires).
+
+    A reservation is only ever held for the duration of one outbound
+    call; a row older than :data:`_RESERVATION_TTL_SECONDS` means the
+    firing process died between the reserve commit and the outcome
+    update. Deleting — rather than marking ``failed`` — keeps the stale
+    row out of :func:`_last_attempt`: marking it failed would feed the
+    cooldown check a phantom attempt and suppress the next real fire for
+    a full window (under-delivery is a missed page).
+    """
+    pending = (
+        await db.scalars(
+            select(RemediationRun).where(
+                RemediationRun.action_id == action_id,
+                RemediationRun.status == RUN_PENDING,
+            )
+        )
+    ).all()
+    stale = [
+        run
+        for run in pending
+        if run.created_at is not None
+        and (now - _ensure_utc(run.created_at)).total_seconds()
+        > _RESERVATION_TTL_SECONDS
+    ]
+    if not stale:
+        return
+    for run in stale:
+        await db.delete(run)
+    await db.commit()
+    logger.warning(
+        "expired %s stale remediation reservation(s) (action id %s)",
+        len(stale),
+        action_id,
+    )
+
+
+async def _reserve_attempt(
+    db: AsyncSession,
+    action: RemediationAction,
+    incident: Incident,
+    now: datetime,
+) -> RemediationRun | None:
+    """Commit a ``pending`` reservation for one fire, or return None.
+
+    Issue #164: the run row must exist BEFORE the outbound call so a
+    concurrent monitor's cooldown check — in this cycle or another
+    process — sees it. The partial unique index
+    ``uq_remediation_runs_one_pending_per_action`` (migration 0062)
+    makes the reservation atomic at the DB level: the loser of a
+    same-instant reserve race gets IntegrityError and returns None (the
+    caller records it as a skip). Mirrors the savepoint + IntegrityError
+    upsert pattern in :mod:`app.core.recurrence`.
+    """
+    await _expire_stale_reservations(db, action.id, now)
+    run = RemediationRun(
+        action_id=action.id,
+        incident_id=incident.id,
+        status=RUN_PENDING,
+    )
+    try:
+        async with db.begin_nested():
+            db.add(run)
+            await db.flush()
+    except IntegrityError:
+        return None
+    await db.commit()
+    return run
+
+
 async def _apply_action(
     db: AsyncSession,
     action: RemediationAction,
     incident: Incident,
     monitor_name: str | None,
 ) -> RemediationRun:
-    """Cooldown-check one action, then fire it (or record the skip)."""
+    """Cooldown-check one action, reserve the attempt, then fire it.
+
+    Issue #164: the reservation (a committed ``pending`` run row) happens
+    BEFORE the outbound call, so a concurrent monitor's check in the same
+    worker cycle cannot slip past the cooldown — the second reserve loses
+    on the partial unique index and is recorded as a skip instead of
+    firing the action twice. Actions with no cooldown window
+    (``cooldown_seconds`` 0/NULL) fire on every incident and skip the
+    reservation entirely (semantics unchanged).
+    """
     now = datetime.now(UTC)
     if action.cooldown_seconds and action.cooldown_seconds > 0:
         last = await _last_attempt(db, action.id)
@@ -217,6 +346,23 @@ async def _apply_action(
                     action.org_id,
                 )
                 return run
+        reserved = await _reserve_attempt(db, action, incident, now)
+        if reserved is None:
+            run = RemediationRun(
+                action_id=action.id,
+                incident_id=incident.id,
+                status=RUN_SKIPPED,
+                error="another attempt of this action is already in flight",
+            )
+            db.add(run)
+            await db.commit()
+            logger.info(
+                "remediation action %r skipped (attempt in flight, org %s)",
+                action.name,
+                action.org_id,
+            )
+            return run
+        return await _fire_action(db, action, reserved, monitor_name=monitor_name)
     return await execute_remediation_action(
         db, action, incident_id=incident.id, monitor_name=monitor_name
     )
