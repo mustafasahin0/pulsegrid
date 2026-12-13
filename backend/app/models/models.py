@@ -657,8 +657,9 @@ class WebhookDelivery(Base):
     * ``dead`` — dead-letter: a retryable failure on the final allowed
       attempt (``attempt >= endpoint.max_attempts``), or a scheduled
       retry whose endpoint is inactive when the sweep comes due.
-      Manual replay (allowed on ``failed``/``dead`` rows only) is the
-      way out of the dead-letter queue.
+      Manual replay (allowed on ``failed``/``dead`` rows only, and only
+      on the group's latest attempt — a superseded row is a 409, issue
+      #168) is the way out of the dead-letter queue.
     """
 
     __tablename__ = "webhook_deliveries"

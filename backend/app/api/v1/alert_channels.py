@@ -176,7 +176,12 @@ async def retry_notification_delivery(
     config). Only
     terminal rows may be replayed — 409 for ``retry_scheduled`` (the
     sweep will fire it) and for already-``delivered`` rows; foreign
-    deliveries are 404. When the channel no longer exists, is
+    deliveries are 404. Issue #168: a row superseded by a higher
+    attempt in its group is a 409 too — only the group's *latest*
+    attempt may be replayed, mirroring the worker sweep's superseded
+    guard (:func:`app.worker.retry_due_notifications`), so an
+    already-delivered notification is never re-sent through an old
+    ``failed`` row. When the channel no longer exists, is
     inactive, or its config became invalid, the replay dead-letters
     immediately (a fresh ``dead`` attempt row, no send), mirroring
     the worker sweep.
@@ -198,6 +203,17 @@ async def retry_notification_delivery(
                 NotificationDelivery.group_id == delivery.group_id,
             )
         )
+        # Issue #168: superseded-attempt guard — the named row must be
+        # the group's latest attempt (the sweep skips exactly these).
+        if max_attempt is not None and max_attempt > int(delivery.attempt or 1):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Delivery attempt {int(delivery.attempt or 1)} is "
+                    f"superseded by attempt {max_attempt} in its group — "
+                    "only the latest attempt may be replayed"
+                ),
+            )
     else:
         max_attempt = None
     next_attempt = max(int(max_attempt or delivery.attempt or 1), 1) + 1
