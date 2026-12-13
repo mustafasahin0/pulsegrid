@@ -2127,12 +2127,54 @@ async def send_teams_alert(webhook_url: str, text: str) -> int | None:
     return await _post_json_alert(webhook_url, {"text": text}, "teams")
 
 
+#: Issue #187: characters the default email policy refuses in header values
+#: (CR/LF raise ValueError instead of being folded) plus the other C0
+#: controls and DEL, which belong in no header either.
+_HEADER_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _sanitize_header_value(value: str) -> str:
+    """Replace control characters (CR/LF and friends) with spaces."""
+    return _HEADER_CONTROL_RE.sub(" ", value)
+
+
+def _sanitize_recipient(addr: str) -> str:
+    """Drop control characters and surrounding whitespace from one address.
+
+    Save-time validation (``validate_alert_channel_config``) rejects
+    whitespace/commas in new email-channel configs; this is the boundary
+    defense for rows stored before that check and for ``payload["to"]``
+    overrides. Interior whitespace/commas are preserved on purpose: a
+    legacy ``"a@b.com, c@d.com"`` string still reaches both recipients,
+    and silently dropping part of a recipient list would under-deliver.
+    """
+    return _HEADER_CONTROL_RE.sub("", addr).strip()
+
+
 def _send_smtp_email(to_addrs: list[str], subject: str, body: str) -> bool:
-    """Blocking SMTP delivery via smtplib; run through asyncio.to_thread."""
+    """Blocking SMTP delivery via smtplib; run through asyncio.to_thread.
+
+    Issue #187: every subject builder embeds tenant-controlled text
+    verbatim (monitor name -> incident title, maintenance-window title,
+    org name, report name), and the email policy raises ValueError on
+    CR/LF in a header value — so one newline in such a text used to kill
+    every email delivery for the affected incident *before any SMTP
+    traffic* (retried to dead-letter while Slack/webhook channels kept
+    working). Sanitizing here covers every email path, since incident
+    alerts, maintenance notices, escalations, routing-rule emails,
+    subscription confirmations, and report digests all deliver through
+    this single boundary.
+    """
     message = EmailMessage()
     message["From"] = settings.smtp_from
-    message["To"] = ", ".join(to_addrs)
-    message["Subject"] = subject
+    recipients = [r for r in (_sanitize_recipient(a) for a in to_addrs) if r]
+    if not recipients:
+        logger.warning(
+            "email alert has no usable recipient after sanitizing — not sent"
+        )
+        return False
+    message["To"] = ", ".join(recipients)
+    message["Subject"] = _sanitize_header_value(subject)
     message.set_content(body)
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as smtp:
         smtp.starttls()

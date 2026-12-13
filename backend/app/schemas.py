@@ -601,6 +601,15 @@ class ProbeAgentHeartbeatResponse(BaseModel):
 # --- Alert channels -----------------------------------------------------------------
 AlertChannelType = Literal["slack", "email", "telegram", "discord", "teams"]
 
+#: Issue #187: characters that must never appear in an alert-channel email
+#: recipient — C0 controls (CR/LF included), DEL, any whitespace, and comma.
+#: Recipients reach the SMTP ``To:`` header verbatim, so these would corrupt
+#: the header (the email policy raises ValueError on CR/LF, dead-lettering
+#: every delivery for the incident) or inject an extra recipient. The worker
+#: boundary (``worker._send_smtp_email``) also sanitizes; this rejects bad
+#: values at save time so a channel can never be configured with one.
+_EMAIL_RECIPIENT_BAD_RE = re.compile(r"[\x00-\x1f\x7f\s,]")
+
 
 def _check_webhook_url(channel_type: str, config: dict[str, Any]) -> None:
     url = config.get("webhook_url")
@@ -657,6 +666,15 @@ def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, A
                 "Email channels require config.emails "
                 "(a non-empty list of recipient addresses)"
             )
+        # Issue #187: the @-only check above let CR/LF, whitespace, and
+        # commas through into the SMTP To: header — reject them here so a
+        # channel can never be saved with a header-injecting recipient.
+        for addr in emails:
+            if _EMAIL_RECIPIENT_BAD_RE.search(addr):
+                raise ValueError(
+                    "Email channel recipients must not contain "
+                    "whitespace, commas, or control characters"
+                )
     else:
         raise ValueError(f"Unknown alert channel type {channel_type!r}")
     return config
