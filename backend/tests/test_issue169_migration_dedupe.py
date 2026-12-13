@@ -150,7 +150,13 @@ def test_0064_chains_off_0063_and_is_the_sole_head() -> None:
     """A second head would leave ``alembic upgrade head`` ambiguous. Stated
     against the chain's *shape* (same rationale as the 0059 test): what must
     stay true is a single linear list with exactly one head — and that
-    ``0064`` sits directly on ``0063``."""
+    ``0064`` sits directly on ``0063``.
+
+    The head's *identity* is deliberately not asserted: hardcoding the tip
+    (``heads == {"0064"}``) fails the moment the next revision chains on —
+    the brittle-literal failure ``test_issue142``'s docstring documents —
+    so 0065's landing relaxed this literal to the shape check below.
+    """
     assert MIGRATION.revision == "0064"
     assert MIGRATION.down_revision == "0063"
 
@@ -172,7 +178,7 @@ def test_0064_chains_off_0063_and_is_the_sole_head() -> None:
     assert len(revision_ids) == len(set(revision_ids)), "duplicate revision id"
     assert "0063" in revision_ids, "0064's parent is missing from the chain"
     heads = set(revision_ids) - parents
-    assert heads == {"0064"}, f"expected 0064 to be the sole head, got {sorted(heads)}"
+    assert len(heads) == 1, f"expected exactly one head, got {sorted(heads)}"
 
     head = heads.pop()
     seen: set[str] = set()
