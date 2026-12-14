@@ -241,7 +241,20 @@ async def create_action(
         resource_type="remediation_action",
         resource_id=action.id,
         actor_user_id=actor_id,
-        metadata={"name": action.name, "url": action.url},
+        # Issue #261: ``url`` is deliberately NOT recorded — per #234 it is
+        # itself a capability secret (remediation actions target hooks whose
+        # URL frequently embeds a token), gated by the same reveal flag as
+        # the headers on every read path. The audit row is a second read
+        # path around that mask: ``GET /audit-logs`` returns stored metadata
+        # verbatim behind ``require_role("owner", "admin")`` — literally the
+        # ``WriterRole`` check — which a write-scoped key's synthetic admin
+        # membership satisfies. Excluded write-side, as
+        # ``routing_rules._audit_metadata`` drops ``target_config`` and #272
+        # drops the subscriber ``endpoint``. ``name`` is non-sensitive
+        # context; attribution stays on ``resource_id`` + ``actor_user_id``.
+        # The capture-moment response below is deliberately untouched: the
+        # caller that just set the URL still gets it back (#234).
+        metadata={"name": action.name},
         ip_address=ip_addr,
     )
     await db.commit()

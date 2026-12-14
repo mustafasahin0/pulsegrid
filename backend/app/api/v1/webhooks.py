@@ -179,7 +179,18 @@ async def create_webhook(
         resource_type="webhook",
         resource_id=hook.id,
         actor_user_id=actor_id,
-        metadata={"url": hook.url, "events": body.events},
+        # Issue #261: ``url`` is deliberately NOT recorded — it is a
+        # capability secret (possession alone authorises posting to the
+        # endpoint, #114/#124), and the audit row is a second read path
+        # around the #124 mask: ``GET /audit-logs`` returns stored metadata
+        # verbatim behind ``require_role("owner", "admin")`` — literally the
+        # ``WriterRole`` check — so a write-scoped key's synthetic admin
+        # membership both triggers this write and reads the value back.
+        # Excluded write-side, as ``routing_rules._audit_metadata`` drops
+        # ``target_config`` and #272 drops the subscriber ``endpoint``.
+        # ``events`` is a category list, not a value; attribution stays on
+        # ``resource_id`` + ``actor_user_id``.
+        metadata={"events": body.events},
         ip_address=ip_addr,
     )
     await db.commit()
@@ -269,7 +280,14 @@ async def delete_webhook(
         resource_type="webhook",
         resource_id=hook.id,
         actor_user_id=actor_id,
-        metadata={"url": hook.url},
+        # Issue #261: ``url`` is a capability secret and the audit row is a
+        # second read path around the #124 mask (see the create site above
+        # for the full chain) — excluded write-side. ``name`` is
+        # non-sensitive context (the ``AuditLog`` contract: "names, changed
+        # fields"), matching this module's own convention for webhook rows
+        # that carry no URL (``webhook.secret.reveal``); attribution stays
+        # on ``resource_id`` + ``actor_user_id``.
+        metadata={"name": hook.name},
         ip_address=ip_addr,
     )
     await db.delete(hook)
