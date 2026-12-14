@@ -359,12 +359,25 @@ async def _get_org_revision(
 async def _get_revision_by_version(
     db: AsyncSession, org: Organization, monitor_id: int, version: int
 ) -> MonitorRevision:
+    # Issue #186: ``version`` alone was not a key — a concurrent writer could
+    # leave two rows for one (monitor, version) and this un-ordered
+    # ``db.scalar`` resolved to whichever the planner returned first, so a
+    # diff could compare against a snapshot the operator never asked for.
+    # ``uq_monitor_revisions_monitor_version`` (migration 0066) now makes the
+    # tie impossible; the explicit ``id`` order makes the single row this
+    # returns deterministic by construction rather than by the planner.
+    # ``id DESC`` is the same tiebreak direction the history list uses and the
+    # same row migration 0066 keeps (the highest id of a duplicate group), so
+    # a row that predates the constraint — or one written after a downgrade —
+    # still resolves to the row the dedupe would have survived.
     revision = await db.scalar(
-        select(MonitorRevision).where(
+        select(MonitorRevision)
+        .where(
             MonitorRevision.monitor_id == monitor_id,
             MonitorRevision.org_id == org.id,
             MonitorRevision.version == version,
         )
+        .order_by(MonitorRevision.id.desc())
     )
     if revision is None:
         raise HTTPException(status_code=404, detail="Revision not found")
@@ -415,7 +428,12 @@ async def list_revisions(
             MonitorRevision.monitor_id == monitor_id,
             MonitorRevision.org_id == org.id,
         )
-        .order_by(MonitorRevision.version.desc())
+        # Issue #186: ``version`` alone left tied rows in planner-defined
+        # order, and because this query is paginated a tie could move a row
+        # across a page boundary between two identical requests. ``id DESC``
+        # is the deterministic tiebreak the issue asks for; it also matches
+        # the row migration 0066 keeps (the highest id of a duplicate group).
+        .order_by(MonitorRevision.version.desc(), MonitorRevision.id.desc())
         .limit(limit)
     )
     reveal_secrets = can_reveal_credentials(

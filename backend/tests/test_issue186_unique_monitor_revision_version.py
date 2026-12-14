@@ -65,7 +65,12 @@ Properties pinned down here:
   flushing inside the function);
 * a lost race reaches the client as a **409**, never as an unmapped
   ``IntegrityError`` (there is no global handler for one), and a
-  collision that is *not* this race still bare-raises.
+  collision that is *not* this race still bare-raises;
+* the deterministic ``id`` tiebreak issue #186 asks for alongside the
+  constraint — the by-version lookup resolves to the row the dedupe keeps
+  (the highest id), the paginated history listing orders by
+  ``(version DESC, id DESC)``, and a rejected writer can retry into the
+  next distinct sequential version.
 """
 
 from __future__ import annotations
@@ -92,6 +97,7 @@ from sqlalchemy.pool import NullPool
 from app.api.v1 import monitors as monitors_api
 from app.api.v1.monitor_revisions import (
     REVISION_CONFLICT_DETAIL,
+    _get_revision_by_version,
     record_revision,
     revision_race_conflict,
 )
@@ -864,3 +870,136 @@ async def test_an_unattributable_integrity_error_still_raises(
 
     with pytest.raises(IntegrityError):
         await auth_client.patch(f"{MONITORS}/{monitor_id}", json={"timeout_ms": 1234})
+
+
+# ---------------------------------------------------------------------------
+# issue #186's third ask: a deterministic ``id`` tiebreak
+# ---------------------------------------------------------------------------
+
+
+async def test_the_by_version_lookup_resolves_to_the_row_the_dedupe_keeps(
+    pre_0066: Any,
+) -> None:
+    """The by-version lookup returns the HIGHEST id, not the planner's pick.
+
+    ``pre_0066`` strips the constraint, which makes a duplicate
+    ``(monitor_id, version)`` pair insertable again — the exact state the
+    un-ordered ``db.scalar`` used to resolve ambiguously. The lookup now
+    orders by ``id DESC``, so it returns id 502: the same row migration
+    0066 keeps, so a row that predates the constraint (or one written
+    after a downgrade) still resolves to the row the dedupe would have
+    survived. Without the explicit tiebreak this assertion has no
+    guaranteed answer at all.
+
+    ``org`` is read for its ``id`` only — the query joins nothing — so a
+    transient namespace stands in, and SQLite does not enforce the foreign
+    keys here (the convention the 0057/0063/0064/0065 migration tests use).
+    """
+    async with engine.begin() as conn:
+        for row in (
+            _revision_row(501, 55, 4, summary="first writer"),
+            _revision_row(502, 55, 4, summary="second writer"),
+        ):
+            await conn.execute(TABLE.insert().values(**row))
+
+    async with AsyncSessionLocal() as db:
+        revision = await _get_revision_by_version(
+            db, SimpleNamespace(id=100), 55, 4
+        )
+
+    assert revision.id == 502, (
+        "the by-version lookup must resolve to the highest id — the row "
+        "migration 0066 keeps — rather than to whichever duplicate the "
+        "planner returned first"
+    )
+
+
+async def test_history_listing_orders_by_version_then_id(auth_client: Any) -> None:
+    """The listing's new ``(version DESC, id DESC)`` order, end to end.
+
+    Issue #186 asks for ``id`` as a deterministic tiebreak here too, and
+    this query is the one that needs it most: it is paginated, so a tied
+    version could otherwise move a row across a page boundary between two
+    identical requests. Ties cannot exist once 0066 is applied, so what
+    is observable on a healthy table is pinned here — strictly newest
+    version first, no version twice — while the tiebreak direction itself
+    is pinned by the lookup test above, which uses the same ``id DESC``.
+    """
+    monitor = await _create_monitor(auth_client, name="Listing")
+    monitor_id = monitor["id"]
+    for timeout in (1500, 2500):
+        resp = await auth_client.patch(
+            f"{MONITORS}/{monitor_id}", json={"timeout_ms": timeout}
+        )
+        assert resp.status_code == 200, resp.text
+
+    resp = await auth_client.get(f"{MONITORS}/{monitor_id}/revisions")
+    assert resp.status_code == 200, resp.text
+    rows = resp.json()
+    versions = [row["version"] for row in rows]
+    ids = [row["id"] for row in rows]
+
+    assert versions == sorted(versions, reverse=True), versions
+    assert ids == sorted(ids, reverse=True), f"ids must descend with versions: {ids}"
+    assert len(set(versions)) == len(versions), (
+        f"the listing must not carry a duplicate version: {versions}"
+    )
+
+
+async def test_a_rejected_writer_retries_into_a_distinct_sequential_version(
+    auth_client: Any, monkeypatch
+) -> None:
+    """Issue #186's regression ask, delivered the way this fix delivers it.
+
+    "Two concurrent revisions for one monitor yield distinct sequential
+    versions" is satisfied by *rejection plus retry*, not by silently
+    renumbering: writer A commits version 2, writer B's commit is rejected
+    at the storage layer and surfaces as a 409, and B's retry then reads
+    the new maximum and commits version 3. Renumbering the loser in place
+    was rejected — it would rewrite a version number callers already cite,
+    and could itself collide.
+
+    The stale read is forced for the first PATCH only; the retry runs the
+    real ``record_revision`` against the real ``max(version)``.
+    """
+    monitor = await _create_monitor(auth_client, name="Retry")
+    monitor_id = monitor["id"]
+    await _seed_winning_revision(monitor_id, 2)
+
+    real_record_revision = monitors_api.record_revision
+    state = {"stale": True}
+
+    async def _stale_once(db, org_id, target, **kwargs):
+        revision = await real_record_revision(db, org_id, target, **kwargs)
+        if state["stale"]:
+            # What this request computed before the concurrent writer
+            # committed — the version that is now taken.
+            revision.version = 2
+        return revision
+
+    monkeypatch.setattr(monitors_api, "record_revision", _stale_once)
+
+    first = await auth_client.patch(
+        f"{MONITORS}/{monitor_id}", json={"timeout_ms": 1234}
+    )
+    assert first.status_code == 409, first.text
+    assert first.json()["detail"] == REVISION_CONFLICT_DETAIL
+
+    state["stale"] = False
+    second = await auth_client.patch(
+        f"{MONITORS}/{monitor_id}", json={"timeout_ms": 1234}
+    )
+    assert second.status_code == 200, second.text
+
+    async with AsyncSessionLocal() as db:
+        versions = (
+            await db.execute(
+                select(MonitorRevision.version)
+                .where(MonitorRevision.monitor_id == monitor_id)
+                .order_by(MonitorRevision.version)
+            )
+        ).scalars().all()
+    assert list(versions) == [1, 2, 3], (
+        "a rejected writer must be able to retry into the next distinct "
+        f"sequential version; got {list(versions)}"
+    )

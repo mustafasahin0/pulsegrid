@@ -44,15 +44,17 @@ executed verbatim by ``tests/test_issue186_unique_monitor_revision_version.py``)
   ``backend/alembic``), so deleting a loser can never orphan a row, and
   ``monitor.restore`` audit metadata stores ``restored_from_version`` as
   a version *number*, not an id;
-* the highest id is also the row the history list surfaces first: it
-  orders by ``version DESC`` with no id tie-break, which on a duplicate
-  group puts the highest id at the head (measured: ids ``[3, 2, 1]`` for
-  versions ``[1, 2, 2]``), so the surviving row is the one an operator
-  was most likely looking at when the duplicate appeared. Note the
-  *single-row* version lookup does **not** agree with that today — it
-  resolved to the lowest id (``2``) in the same measurement — which is
-  precisely the planner-defined ambiguity this migration removes rather
-  than a contract worth preserving;
+* the highest id is also the row both readers surface first once this fix
+  lands: the history list orders by ``version DESC, id DESC`` and the
+  single-row version lookup orders by ``id DESC`` — the deterministic
+  tiebreak issue #186 asks for, chosen so that it agrees with the row this
+  migration keeps. Before the fix neither query had a tiebreak: measured on
+  a duplicate group, the list surfaced ids ``[3, 2, 1]`` for versions
+  ``[1, 2, 2]`` while the un-ordered ``db.scalar`` lookup resolved to the
+  LOWEST id (``2``), i.e. the two readers disagreed about which row *was*
+  version 2. That is planner-defined ambiguity, and the constraint removes
+  it; the explicit ``id DESC`` keeps the surviving row identifiable for any
+  row that predates the constraint or is written after a downgrade;
 * losing a snapshot is unavoidable: two rows claim one version number and
   the constraint admits only one. Renumbering the loser to a free version
   was rejected — it would rewrite history that callers already cite by
