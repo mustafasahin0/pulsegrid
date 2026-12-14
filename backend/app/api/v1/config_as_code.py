@@ -32,6 +32,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -46,6 +47,7 @@ from app.api.v1.monitor_revisions import (
     changed_fields,
     monitor_snapshot,
     record_revision,
+    revision_race_conflict,
     update_change_summary,
 )
 from app.core.database import get_db
@@ -340,6 +342,42 @@ async def export_config(
     )
 
 
+async def _flush_staged_revisions_or_map_race(
+    db: AsyncSession, revision_attempts: list[tuple[int, int]]
+) -> None:
+    """Flush the revisions this import has staged, mapping a lost race to 409.
+
+    Issue #186: ``record_revision`` only *stages* and autoflush is not disabled
+    on ``AsyncSessionLocal``, so a staged revision's INSERT is executed by
+    whichever comes first — the next query or the next explicit flush. Both can
+    sit far above ``import_config``'s ``except IntegrityError``, which wraps
+    only the final ``commit()``: the unconditional, PK-assigning
+    ``await db.flush()`` that writes the config snapshot is enough on its own,
+    and a single-monitor import reaches it with the revision still pending.
+    There the rejected insert escaped as a bare 500 on an ordinary import
+    instead of the 409 the PATCH and restore paths return.
+
+    Flushing here, immediately after staging, makes the surfacing point
+    deterministic and inside this handler. It is also the last chance it can
+    surface: once the INSERT has succeeded, no later flush or autoflush can
+    raise it again, so the ``commit()`` handler stays correct unchanged.
+
+    Attribution is by re-probe, never by error text — SQLite's message names
+    the columns but not the constraint, and Postgres' names the constraint but
+    not the columns. ``revision_race_conflict`` returns ``None`` for a pair
+    nobody holds and the caller then bare-raises, so a genuine integrity
+    failure stays visible rather than being relabelled a conflict.
+    """
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        conflict = await revision_race_conflict(db, *revision_attempts)
+        if conflict is not None:
+            raise conflict from None
+        raise
+
+
 @router.post("/import", response_model=ConfigImportResult)
 async def import_config(
     body: ConfigImportRequest,
@@ -425,6 +463,13 @@ async def import_config(
     # of an early version that returns 200 while changing nothing. Only
     # ever appended to on a real apply — never a dry run.
     pending_revisions: list[tuple[Monitor, dict[str, Any], str]] = []
+    # Issue #186: the ``(monitor_id, version)`` pairs this import stages,
+    # captured as plain ints as they are written. One commit writes them all,
+    # so a collision with a concurrent PATCH/restore can land on any of them
+    # and the re-probe at the commit below has to be able to name every
+    # candidate — and must not read ``monitor.id`` off an ORM object after
+    # the rollback expires it.
+    revision_attempts: list[tuple[int, int]] = []
     # Names of the monitors THIS payload created — the provenance the update
     # branch below needs in order to choose immediate-vs-deferred.
     # ``existing`` is pre-populated from the org's stored monitors and the
@@ -523,13 +568,19 @@ async def import_config(
                             # the PK a revision references: write now, at the
                             # point in the payload the change happened, not
                             # after the whole plan is applied.
-                            await record_revision(
+                            recorded = await record_revision(
                                 db,
                                 org.id,
                                 monitor,
                                 changed_by_id=actor_id,
                                 change_summary=update_change_summary(revised),
                                 snapshot=after,
+                            )
+                            revision_attempts.append((monitor.id, recorded.version))
+                            # Issue #186: flush now, where the race can still
+                            # be attributed — see the helper's docstring.
+                            await _flush_staged_revisions_or_map_race(
+                                db, revision_attempts
                             )
                         else:
                             # Created earlier in this same payload, so defer
@@ -624,7 +675,7 @@ async def import_config(
         # dry run never reaches the commit below, and the list is only ever
         # appended to under that guard.
         for monitor_row, row_snapshot, summary in pending_revisions:
-            await record_revision(
+            recorded = await record_revision(
                 db,
                 org.id,
                 monitor_row,
@@ -632,6 +683,10 @@ async def import_config(
                 change_summary=summary,
                 snapshot=row_snapshot,
             )
+            revision_attempts.append((monitor_row.id, recorded.version))
+            # Issue #186: same guard as the immediate branch above — a deferred
+            # revision must not stay pending past this point either.
+            await _flush_staged_revisions_or_map_race(db, revision_attempts)
 
     for spec in body.slos:
         # Issue #180: an ambiguous monitor name cannot be resolved to one
@@ -773,7 +828,21 @@ async def import_config(
             },
             ip_address=ip_addr,
         )
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            # Issue #186: this one commit writes the import's monitor rows,
+            # the revisions it staged (#144), the snapshot row and the audit
+            # entry — and the repo has no global IntegrityError handler, so a
+            # revision that lost a version race with a concurrent
+            # PATCH/restore would otherwise be a silent 500 on an ordinary
+            # import. Re-probe every pair this import staged; anything else
+            # stays visible.
+            await db.rollback()
+            conflict = await revision_race_conflict(db, *revision_attempts)
+            if conflict is not None:
+                raise conflict from None
+            raise
         snapshot_id = snapshot.id
 
     return ConfigImportResult(

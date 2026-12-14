@@ -2698,11 +2698,31 @@ class MonitorRevision(Base):
     deleting the user keeps the history, it just clears the
     attribution); writes via API keys leave it NULL. Rows die with
     their monitor (CASCADE) and their org (CASCADE).
+
+    At most one row may exist per ``(monitor_id, version)``:
+    ``record_revision`` computes the next version with an unlocked
+    ``max(version)`` read-then-write, so two concurrent PATCH/restore
+    calls can both read the same maximum and both stage the same
+    version. The ``uq_monitor_revisions_monitor_version`` constraint
+    (migration 0066) is the backstop that rejects the loser instead of
+    letting the audit trail carry one version twice, and lets a
+    ``(monitor_id, version)`` lookup — the one ``/revisions/diff`` uses
+    — resolve to exactly one snapshot instead of whichever the planner
+    returns first (#186). The constraint is unique PER MONITOR, never
+    globally on ``version``: a second monitor legitimately starts again
+    at version 1.
     """
 
     __tablename__ = "monitor_revisions"
     __table_args__ = (
-        Index("ix_monitor_revisions_monitor_version", "monitor_id", "version"),
+        # #186: one revision per (monitor, version). Migration 0066
+        # dedupes pre-existing duplicates (keeping the highest id per
+        # pair) and drops the former non-unique
+        # ``ix_monitor_revisions_monitor_version`` index, whose columns
+        # the unique index below now covers exactly.
+        UniqueConstraint(
+            "monitor_id", "version", name="uq_monitor_revisions_monitor_version"
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
