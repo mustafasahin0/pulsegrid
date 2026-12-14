@@ -455,16 +455,19 @@ async def patch_incident(
     the reopen path above is unaffected (a reopen is always a real
     transition).
 
-    Known interaction with #140 (deliberately NOT changed here): when the
-    reopened incident carries the worker's own ``"<monitor> is down"`` title
-    and the monitor is healthy, the next up cycle's auto-resolve branch is
-    title-eligible and closes it again — the notification above still went out
-    once, but the reopen does not hold. An operator-declared incident (manual
-    create, template declare, inbound ingest) carries its own title, so #140's
-    guard leaves it open. Distinguishing "worker-opened" from
-    "operator-reopened" needs a new ``Incident`` column and migration, which
-    would force every in-flight PR to rechain; #140 logged the same missing
-    discriminator and left it alone for the same reason.
+    Known interaction with #140/#280 (deliberately NOT changed here): when the
+    reopened incident is the worker's own down incident and the monitor is
+    healthy, the next up cycle's auto-resolve branch is marker-eligible and
+    closes it again — the notification above still went out once, but the reopen
+    does not hold. #280 replaced the title comparison that used to decide this
+    with the ``Incident.kind == "monitor_down"`` marker, which a manual reopen
+    neither clears nor re-stamps, so "worker-opened" and "operator-reopened" are
+    still indistinguishable on a reopened row. An operator-declared incident
+    (manual create, template declare, inbound ingest) carries no marker, so
+    #140's guard leaves it open — including one titled exactly
+    ``"<monitor> is down"``, which the old title comparison DID close. Closing
+    the reopen gap needs a transition hook or a new column; #140 logged the same
+    missing discriminator and left it alone for that reason.
 
     Issue #199: the resolve transition is now claimed atomically — a single
     conditional UPDATE that only matches while the row is not resolved — so
