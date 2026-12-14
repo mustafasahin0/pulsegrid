@@ -135,10 +135,11 @@ function compile(srcFile, outFile) {
   );
   fs.writeFileSync(path.join(tmpDir, outFile), compiled.outputText);
 }
-// invite.ts requires ./api at load time, so both must sit in the same tmp dir
-// (plain .js in a package-less dir is CommonJS, and Node caches the shared api
-// instance).
+// invite.ts requires ./api at load time, and api.js requires ./session-sync at
+// load (#259), so all three must sit in the same tmp dir (plain .js in a
+// package-less dir is CommonJS, and Node caches the shared api instance).
 compile("src/lib/api.ts", "api.js");
+compile("src/lib/session-sync.ts", "session-sync.js");
 compile("src/lib/invite.ts", "invite.js");
 const requireFn = createRequire(import.meta.url);
 const { api, ApiError, getAccessToken } = requireFn(path.join(tmpDir, "api.js"));

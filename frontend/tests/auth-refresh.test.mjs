@@ -113,6 +113,22 @@ const compiled = ts.transpileModule(
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulsegrid-issue71-"));
 const apiModulePath = path.join(tmpDir, "api.cjs");
 fs.writeFileSync(apiModulePath, compiled.outputText);
+// api.ts require()s ./session-sync at load (the cross-tab rotation policy,
+// #259), so the sibling has to sit in the same temp dir. Plain .js in a
+// package-less dir is CommonJS, which is what api.cjs's require resolves to.
+fs.writeFileSync(
+  path.join(tmpDir, "session-sync.js"),
+  ts.transpileModule(
+    fs.readFileSync(path.join(frontendDir, "src/lib/session-sync.ts"), "utf8"),
+    {
+      fileName: "session-sync.ts",
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }
+  ).outputText
+);
 const { api, ApiError, getAccessToken } = createRequire(import.meta.url)(
   apiModulePath
 );
