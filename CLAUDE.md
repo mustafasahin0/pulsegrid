@@ -2,9 +2,19 @@
 
 Ground-truth guidance for all Claude Code sessions and agents working in **PulseGrid** (multi-tenant uptime monitoring SaaS).
 
-## Ground-Truth Rules (`.claude/rules/`)
+## Ground-Truth Context & Rules (`.claude/context/` & `.claude/rules/`)
 
-Before adding, changing, or fixing any feature, read the relevant rule files in `.claude/rules/` — they are the authoritative contract for this repository:
+Before adding, changing, or fixing any feature, read the relevant files in `.claude/context/` (how PulseGrid works) and `.claude/rules/` (non-negotiable invariants) — together they are the authoritative contract for this repository:
+
+### Context (`.claude/context/`)
+
+| Context File | Scope |
+| --- | --- |
+| `.claude/context/domain-and-features.md` | PulseGrid domain map across all 45+ `/api/v1` routers and public unauthenticated surfaces |
+| `.claude/context/runtime-and-middleware.md` | FastAPI lifespan, middleware order (`RateLimitMiddleware` + `CORSMiddleware`), `/api/ws`, worker, and frontend session runtime |
+| `.claude/context/ops-and-environments.md` | Docker Compose topology, unit-test vs E2E vs prod environments, `.env.example` contract, and `Makefile` targets |
+
+### Rules (`.claude/rules/`)
 
 | Rule File | Scope |
 | --- | --- |
