@@ -25,6 +25,11 @@ requires owner/admin. Both reads mask the monitored target's header
 credentials for everyone but a *human* writer role (#70 for the export,
 #117 for the snapshot payload), so an open read never hands a member a
 credential they have no business reaching.
+
+Because those masks are what the import receives back, an incoming header
+value equal to the sentinel means "withheld", not "the new value": import
+never writes a mask over a stored credential and reports the withheld
+fields in its plan (#228). See :func:`_guard_withheld_credentials`.
 """
 import json
 from datetime import UTC, datetime
@@ -254,6 +259,124 @@ def _monitor_values(spec: ConfigMonitorImport) -> dict[str, object]:
         "tags": spec.tags,
         "is_active": spec.is_active,
     }
+
+
+def _stored_header_values(monitor: Monitor | None) -> dict[str, str] | None:
+    """The monitor's stored header map, or ``None`` when there is nothing to keep.
+
+    Issue #228: the stored row is the only place a withheld credential's real
+    value still exists, so this is what a masked import has to preserve. A
+    corrupt column yields ``None`` rather than raising — an import must not
+    500 on a row it is about to leave untouched.
+    """
+    if monitor is None or not monitor.request_headers_json:
+        return None
+    try:
+        parsed = json.loads(monitor.request_headers_json)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _withheld_header_keys(spec: ConfigMonitorImport) -> list[str]:
+    """Header keys whose incoming value is the redaction sentinel (#228).
+
+    ``GET /config/export`` and the #117 snapshot mask replace every header
+    *value* with :data:`REDACTED_VALUE` and deliberately keep the keys, so a
+    document handed to a member — or to an API key of either scope, which
+    ``can_reveal_credentials`` masks too — comes back with the key set intact
+    and the values replaced. Matching the sentinel is what separates "the
+    caller was not shown this value" from "this is the value the monitor
+    should send".
+    """
+    headers = spec.request_headers
+    if not isinstance(headers, dict):
+        return []
+    return [key for key, value in headers.items() if value == REDACTED_VALUE]
+
+
+def _guard_withheld_credentials(
+    values: dict[str, object],
+    spec: ConfigMonitorImport,
+    *,
+    stored_headers: dict[str, str] | None,
+) -> list[str]:
+    """Issue #228: make a masked header value mean "no change supplied".
+
+    Without this the import persists the literal ``********`` over the live
+    credential and returns ``200`` — silent, destructive data loss, because
+    :func:`_monitor_changed` diffs headers as *parsed dicts* and so a masked
+    document is guaranteed to look like a change instead of being skipped as
+    unchanged. The standard backup/restore and promote-config-between-
+    environments workflow therefore destroyed the credentials it was carrying.
+
+    A withheld key resolves to the value already stored for it, so the guard
+    is per value rather than all-or-nothing: a document that carries real
+    values next to masked ones still applies the real ones.
+
+    The result is written back only when it differs from what the row already
+    holds. When nothing in the payload contradicts the stored row the key is
+    *removed* from ``values`` entirely, so the column is not rewritten — a
+    re-serialisation would change the raw text and could file a revision
+    snapshot that differs from the stored one — and the ORM row is not marked
+    dirty. That is the trap :func:`_snapshot_read` documents for #117: a mask
+    written back to a live instance persists over the real credential.
+
+    On the create path there is no stored value to resolve to, so a withheld
+    key is simply not written. A monitor without the header is recoverable;
+    one whose probe sends a literal star as its credential fails every check
+    with no visible cause.
+
+    Returns the withheld key names so the caller can report them in the plan.
+    """
+    withheld = _withheld_header_keys(spec)
+    if not withheld:
+        # No sentinel anywhere in the document: keep the established
+        # behaviour exactly, including ``{}`` / ``None`` meaning "no headers"
+        # (which clears the column) and a fully revealed export round-tripping
+        # every credential.
+        return []
+    preserved = dict(stored_headers or {})
+    for key, value in (spec.request_headers or {}).items():
+        if value != REDACTED_VALUE:
+            preserved[key] = value
+    if preserved == (stored_headers or {}):
+        # Nothing supplied that the row does not already hold.
+        values.pop("request_headers_json", None)
+    else:
+        values["request_headers_json"] = json.dumps(preserved) if preserved else None
+    return withheld
+
+
+def _withheld_detail(keys: list[str], *, preserved: bool) -> str | None:
+    """Plan text naming the credential values a masked document withheld.
+
+    Issue #228 requires the substitution to be surfaced rather than applied
+    silently: an import that quietly no-ops on someone's credentials is the
+    same failure with the data loss moved elsewhere. ``ConfigImportItem.detail``
+    is the field the import plan already carries per item and the only one the
+    config page renders, so the notice travels in it for both a real apply and
+    a ``dry_run`` preview.
+
+    Naming the header *keys* is not a new disclosure and is deliberately the
+    other half of the mask: ``redact_headers`` keeps keys by design so a member
+    can see which headers a monitor sends without learning any of their
+    values. No value is ever quoted here.
+
+    Returns ``None`` when nothing was withheld, so an ordinary import's item
+    stays exactly as it was.
+    """
+    if not keys:
+        return None
+    outcome = (
+        "the stored values were preserved"
+        if preserved
+        else "there was no stored value to preserve"
+    )
+    return (
+        f"{len(keys)} credential header value(s) masked in this document "
+        f"({', '.join(keys)}) were not applied — {outcome}"
+    )
 
 
 def _monitor_changed(monitor: Monitor, values: dict[str, object]) -> bool:
@@ -512,6 +635,16 @@ async def import_config(
             )
             continue
         monitor = existing.get(spec.name)
+        # Issue #228: a masked document must not overwrite the credentials it
+        # was masked *from*. Applied here — after the name resolves and before
+        # the change gate — so both the update branch and the create branch
+        # below consume the guarded values, and so a spec already reported as
+        # an error above (an ambiguous name) never reaches it.
+        withheld_keys = _guard_withheld_credentials(
+            values,
+            spec,
+            stored_headers=_stored_header_values(monitor),
+        )
         if monitor is not None:
             # Issue #157: validate the EFFECTIVE (imported type, stored
             # assignment) pair exactly like the monitors PATCH endpoint —
@@ -598,7 +731,14 @@ async def import_config(
             else:
                 action = "unchanged"
             items.append(
-                ConfigImportItem(kind="monitor", name=spec.name, action=action)
+                ConfigImportItem(
+                    kind="monitor",
+                    name=spec.name,
+                    action=action,
+                    # Issue #228: report the withheld credential fields so the
+                    # operator can see what the masked document did *not* apply.
+                    detail=_withheld_detail(withheld_keys, preserved=True),
+                )
             )
             continue
         # Create path — the same plan limit the regular create endpoint
@@ -635,7 +775,16 @@ async def import_config(
             )
         existing[spec.name] = monitor
         monitors_created += 1
-        items.append(ConfigImportItem(kind="monitor", name=spec.name, action="create"))
+        items.append(
+            ConfigImportItem(
+                kind="monitor",
+                name=spec.name,
+                action="create",
+                # Issue #228: on the create path there was no stored value to
+                # preserve, so say so rather than implying one was kept.
+                detail=_withheld_detail(withheld_keys, preserved=False),
+            )
+        )
 
     if not body.dry_run and monitors_created:
         # Assign PKs so the SLO pass can reference the new monitors.
