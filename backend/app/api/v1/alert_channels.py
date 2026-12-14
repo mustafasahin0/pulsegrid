@@ -272,10 +272,16 @@ async def update_alert_channel(
     body: AlertChannelPatchRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> AlertChannelRead:
     channel = await _get_org_channel(db, org, channel_id)
     updates = body.model_dump(exclude_unset=True)
+    # Issue #216: capture the changed field NAMES now, before the config
+    # pop below removes it from ``updates`` — the audit row records that
+    # the config was replaced, never its contents (#69).
+    changed = sorted(updates)
     # V15.2: config replacement (token/webhook rotation) is validated
     # against the channel's immutable type — a config missing keys the
     # type requires is a 422, never stored half-valid. The stored
@@ -293,6 +299,18 @@ async def update_alert_channel(
     # null clears the schedule to always-active).
     for field, value in updates.items():
         setattr(channel, field, value)
+    await record_audit(
+        db,
+        org.id,
+        "alert_channel.update",
+        resource_type="alert_channel",
+        resource_id=channel.id,
+        actor_user_id=actor_id,
+        # Identifying fields only: the type, never the config (it holds
+        # webhook URLs/bot tokens — #69's masking convention).
+        metadata={"type": channel.type, "changed": changed},
+        ip_address=ip_addr,
+    )
     await db.commit()
     # WriterRole-gated, like create: full config back to the caller.
     return _channel_read(channel, reveal_secrets=True)

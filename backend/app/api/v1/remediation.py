@@ -232,10 +232,16 @@ async def update_action(
     body: RemediationActionPatchRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> RemediationActionRead:
     action = await _get_org_action(db, org, action_id)
     updates = body.model_dump(exclude_unset=True)
+    # Issue #216: capture the changed field NAMES now, before the headers
+    # pop below — headers routinely carry the target's Authorization
+    # token (#70) and never enter the audit metadata.
+    changed = sorted(updates)
     if updates.get("monitor_id") is not None:
         await _check_monitor(db, org, updates["monitor_id"])
     if "headers" in updates:
@@ -243,6 +249,19 @@ async def update_action(
         action.headers = updates.pop("headers")
     for field, value in updates.items():
         setattr(action, field, value)
+    await record_audit(
+        db,
+        org.id,
+        "remediation.update",
+        resource_type="remediation_action",
+        resource_id=action.id,
+        actor_user_id=actor_id,
+        # Name + changed field names only; header credentials stay out
+        # of the durable metadata (#70), as does the target URL (it may
+        # carry a token in its query string).
+        metadata={"name": action.name, "changed": changed},
+        ip_address=ip_addr,
+    )
     await db.commit()
     # WriterRole-gated, like create: full headers back to the caller.
     return _action_read(

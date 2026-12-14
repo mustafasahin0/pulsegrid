@@ -264,11 +264,28 @@ async def update_heartbeat(
     org: Organization = Depends(get_current_org),
     membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> HeartbeatRead:
     heartbeat = await _get_org_heartbeat(db, org, heartbeat_id)
-    for field, value in body.model_dump(exclude_unset=True).items():
+    updates = body.model_dump(exclude_unset=True)
+    # Issue #216: the changed field NAMES only — the ping token is a
+    # capability secret (#76) and is not even patchable, so it never
+    # enters the audit metadata.
+    changed = sorted(updates)
+    for field, value in updates.items():
         setattr(heartbeat, field, value)
+    await record_audit(
+        db,
+        org.id,
+        "heartbeat.update",
+        resource_type="heartbeat",
+        resource_id=heartbeat.id,
+        actor_user_id=actor_id,
+        metadata={"name": heartbeat.name, "changed": changed},
+        ip_address=ip_addr,
+    )
     await db.commit()
     # Issue #76: the stored token was not submitted by this caller, so a
     # write-scoped API key gets the mask here — only a human writer role
