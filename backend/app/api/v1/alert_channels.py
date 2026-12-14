@@ -4,6 +4,7 @@ Channels are consumed by the worker's alert dispatcher
 (app/worker.py::dispatch_alerts) whenever an incident is opened or resolved.
 """
 import json
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
@@ -17,7 +18,7 @@ from app.api.deps import (
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.core.redact import can_reveal_credentials
+from app.core.redact import REDACTED_VALUE, can_reveal_credentials, redacted_value_keys
 from app.models import (
     AlertChannel,
     Membership,
@@ -42,7 +43,13 @@ router = APIRouter(prefix="/alert-channels", tags=["alert-channels"])
 # writer roles (owner/admin, mirroring WriterRole above) that create
 # and rotate channels see the full config; everyone else sees a mask.
 _SECRET_CONFIG_KEYS = ("webhook_url", "bot_token")
-_REDACTED_SECRET = "********"
+# An alias, not a second copy (issue #371): the write-side guard below
+# compares against ``REDACTED_VALUE`` from :mod:`app.core.redact`, so the
+# mask a read emits and the mask a write refuses must be the same value by
+# construction. This used to be a verbatim ``"********"`` literal that
+# agreed with the shared sentinel only by coincidence — change one and the
+# other silently stops matching, in both directions.
+_REDACTED_SECRET = REDACTED_VALUE
 _WRITER_ROLES = ("owner", "admin")
 
 
@@ -69,6 +76,47 @@ def _channel_read(
         is_active=channel.is_active,
         created_at=channel.created_at,
     )
+
+
+def _reject_masked_config(config: dict[str, Any] | None) -> None:
+    """Refuse a channel config whose credential is the read-side mask.
+
+    Issue #371. ``_channel_read`` replaces every ``_SECRET_CONFIG_KEYS``
+    value with the sentinel for anyone but a human writer role (#69), so a
+    read-modify-write round trip — GET the channel, PATCH the config back,
+    which is what the dashboard's channel form and any token-rotation
+    script does — stored ``********`` in place of the real credential and
+    answered **200**. The damage is invisible afterwards by construction:
+    the next read masks the literal mask again, so alerts silently stop
+    being delivered and nothing in the API reports why.
+
+    The scan is narrowed to the very tuple the read masks by, so the guard
+    cannot reject — or miss — a key the mask does not. Only ``bot_token``
+    actually reaches this for telegram: a slack/discord/teams
+    ``webhook_url`` of ``********`` is already refused by
+    ``validate_http_url``'s parse (#62), but that is an accident of URL
+    validation rather than a credential rule — it would evaporate with the
+    next change to that validator, and it never applied to a token at all.
+
+    Whole-request rejection, not ``config_as_code``'s drop-and-preserve
+    (#228): an import is a bulk channel with a per-item report
+    (``ConfigImportItem.detail``) and a stored row to preserve against,
+    whereas a PATCH's response *is* the resource row, so "silently keep
+    the old token" is the very failure shape #371 reports. #234 settled on
+    422 for ``remediation.url`` and #124 for ``webhooks.url``; this
+    completes the pattern for the two config-bearing credential fields. No
+    legitimate client breaks — a human writer reads real values back, so
+    only the principal that would destroy a credential can reach the error.
+    """
+    masked = redacted_value_keys(config, only=_SECRET_CONFIG_KEYS)
+    if masked:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                ", ".join(f"config.{key}" for key in masked)
+                + " cannot be set to a redacted value"
+            ),
+        )
 
 
 async def _get_org_channel(
@@ -117,6 +165,11 @@ async def create_alert_channel(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> AlertChannelRead:
+    # Issue #371: a fresh channel is a legitimate carrier for the mask too
+    # (a client that round-trips a masked GET, or copies a channel it can
+    # only read) — refuse before the row exists, so there is nothing to
+    # preserve and no silently dead notifier.
+    _reject_masked_config(body.config)
     channel = AlertChannel(
         org_id=org.id,
         type=body.type,
@@ -296,6 +349,12 @@ async def update_alert_channel(
     # config is what ledger retries/replays re-read at send time.
     if "config" in updates:
         config = updates.pop("config")
+        # Issue #371: before the type validator, not after — ``config``
+        # here is the whole replacement map, and a masked credential must
+        # be named as such rather than surfacing as whatever generic
+        # "requires config.<key>" complaint the type validator happens to
+        # produce for a value that is present but unusable.
+        _reject_masked_config(config)
         try:
             validate_alert_channel_config(channel.type, config)
         except ValueError as exc:

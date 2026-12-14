@@ -16,6 +16,7 @@ role (:func:`app.core.redact.can_reveal_credentials`), mirroring #70
 endpoints). See :func:`_workflow_read`.
 """
 import json
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -30,7 +31,13 @@ from app.api.deps import (
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.core.redact import REDACTED_VALUE, can_reveal_credentials, redact_headers
+from app.core.redact import (
+    REDACTED_VALUE,
+    can_reveal_credentials,
+    is_redacted,
+    redact_headers,
+    redacted_value_keys,
+)
 from app.models import Membership, Organization, SyntheticRun, SyntheticWorkflow
 from app.schemas import (
     SyntheticRunRead,
@@ -126,6 +133,60 @@ def _reveal_for(request: Request, membership: Membership) -> bool:
     )
 
 
+# --- Write side: refusing a mask submitted back (issue #371) ----------------------
+
+
+def _reject_masked_steps(steps: list[dict[str, Any]]) -> None:
+    """Refuse a workflow whose step credentials are the read-side mask.
+
+    ``_workflow_read`` masks every header *value* and the whole ``body``
+    for everyone but a human writer role (:func:`_reveal_for`, #113) —
+    including a ``write``-scoped API key, whose synthetic ``admin``
+    membership passes ``WriterRole`` but is masked on reads. Both writes
+    then serialized what they were given straight into ``steps_json``, so
+    a read-modify-write round trip — GET the workflow, PATCH the steps
+    back, which is exactly what the dashboard edit form and any
+    automation script does — overwrote the real ``Authorization`` /
+    ``X-API-Key`` headers and login bodies with ``********`` and answered
+    **200**. The damage is invisible afterwards by construction: the next
+    read masks the literal mask again, so the workflow just fails every
+    scheduled run and run-now with a 401 from the API under test, with no
+    trace left of the write that caused it.
+
+    Refusing the whole request rather than dropping the affected steps the
+    way ``config_as_code._guard_withheld_credentials`` does for an *import*
+    (#228) is deliberate. An import is a bulk channel with a per-item
+    report (``ConfigImportItem.detail``) and can preserve a stored value
+    per key; a PATCH has no report channel — its response *is* the
+    resource row — and ``steps`` is replaced wholesale with no stable
+    identity, so "keep the old value" would have to guess which step the
+    client meant and would silently invent a mapping. A 422 naming the
+    step index and the field is the contract #234 settled on for
+    ``remediation.url`` and #124 for ``webhooks.url``, and it breaks no
+    legitimate client: a human writer reads real values back, so only the
+    principal that would destroy a credential can reach this error.
+    """
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        masked_headers = redacted_value_keys(step.get("headers"))
+        if masked_headers:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    ", ".join(
+                        f"steps[{index}].headers.{key}" for key in masked_headers
+                    )
+                    + " cannot be set to a redacted value"
+                ),
+            )
+        if is_redacted(step.get("body")):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"steps[{index}].body cannot be set to a redacted value",
+            )
+
+
 # --- Authenticated CRUD ----------------------------------------------------------
 
 
@@ -165,13 +226,20 @@ async def create_workflow(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> SyntheticWorkflowRead:
+    # The schema validated every step (incl. the extract_var/extract_path
+    # pair); serialize them straight into the JSON text column. Hoisted so
+    # the #371 guard can inspect the exact payload that gets stored.
+    steps_payload = [step.model_dump() for step in body.steps]
+    # Issue #371: a create is a legitimate carrier for the mask too — a
+    # client that round-trips a masked GET into a fresh workflow (or
+    # copies one) would otherwise bake ``********`` in as the credential
+    # from the very first run, with nothing to preserve it against.
+    _reject_masked_steps(steps_payload)
     workflow = SyntheticWorkflow(
         org_id=org.id,
         name=body.name,
         interval_seconds=body.interval_seconds,
-        # The schema validated every step (incl. the extract_var/extract_path
-        # pair); serialize them straight into the JSON text column.
-        steps_json=json.dumps([step.model_dump() for step in body.steps]),
+        steps_json=json.dumps(steps_payload),
         is_active=body.is_active,
     )
     db.add(workflow)
@@ -213,6 +281,10 @@ async def update_workflow(
     # under test (#113) and never enter the audit metadata.
     changed = sorted(updates)
     if "steps" in updates:
+        # Issue #371: before the wholesale replace lands the mask, not
+        # after — a PATCH that carries the steps read back from a masked
+        # GET must not overwrite the real headers/bodies with ``********``.
+        _reject_masked_steps(updates["steps"])
         # Steps are replaced wholesale — already revalidated by the schema.
         workflow.steps_json = json.dumps(updates.pop("steps"))
     for field, value in updates.items():

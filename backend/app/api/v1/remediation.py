@@ -27,6 +27,7 @@ from app.core.redact import (
     REDACTED_VALUE,
     can_reveal_credentials,
     redact_headers,
+    redacted_value_keys,
 )
 from app.core.remediation import RUN_SUCCESS, execute_remediation_action
 from app.models import (
@@ -124,6 +125,52 @@ def _reject_masked_url(value: str | None) -> None:
         )
 
 
+def _reject_masked_headers(headers: dict[str, str] | None) -> None:
+    """Refuse header values submitted back as the redaction sentinel.
+
+    Issue #371 — the headers half of the round trip #234 closed for
+    ``url``. :func:`_action_read` masks every header *value* for a caller
+    it may not reveal credentials to, while ``update_action`` replaces the
+    map wholesale (``action.headers = …``) and ``create_action`` stores
+    ``body.headers`` verbatim. So a read-modify-write client — the natural
+    way to toggle ``enabled``, rotate ``method`` or rename the action —
+    sends back what it was shown and the row's real ``Authorization``
+    token is overwritten with eight stars behind a **200**.
+
+    The damage lands on the alerting path and is invisible afterwards:
+    the worker then authenticates with a literal ``********``, every
+    remediation fails against the target, and because the next read masks
+    the field too, even a human owner's GET cannot tell a destroyed
+    credential from an intact one.
+
+    A *human* writer role never trips this — it reads the real values
+    back (:func:`~app.core.redact.can_reveal_credentials`) — so the guard
+    only reaches the principal that would otherwise destroy the
+    credential: an API key of either scope, whose synthetic ``admin``
+    membership passes ``WriterRole`` but is masked on every read. That is
+    why widening the reveal policy would not fix #371 either: the caller
+    doing the damage cannot see the value it is about to replace.
+
+    Rejecting the whole request, rather than dropping the masked keys and
+    applying the rest of the patch, matches :func:`_reject_masked_url`
+    and #124: a partial write would leave the caller believing its
+    headers were applied when they were not. The detail names the
+    offending keys so the client can tell which field to re-send; naming
+    a key is not a disclosure (``redact_headers`` keeps keys by design so
+    a member can see which headers an action sends, and the caller
+    submitted this very payload).
+    """
+    masked = redacted_value_keys(headers)
+    if masked:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                ", ".join(f"headers.{key}" for key in masked)
+                + " cannot be set to a redacted value"
+            ),
+        )
+
+
 async def _get_org_action(
     db: AsyncSession, org: Organization, action_id: int
 ) -> RemediationAction:
@@ -217,6 +264,9 @@ async def create_action(
 ) -> RemediationActionRead:
     # Issue #234: never store the mask as a destination (see the helper).
     _reject_masked_url(body.url)
+    # Issue #371: nor the mask as a credential — a fresh action whose
+    # header is the sentinel would fail every fire with no visible cause.
+    _reject_masked_headers(body.headers)
     if body.monitor_id is not None:
         await _check_monitor(db, org, body.monitor_id)
     action = RemediationAction(
@@ -309,6 +359,12 @@ async def update_action(
     # real endpoint (see the helper) — this runs regardless of the SSRF
     # opt-in, so a read-modify-write PATCH can never destroy the URL.
     _reject_masked_url(updates.get("url"))
+    # Issue #371: the same refusal for the header map, which is the other
+    # credential-bearing field on this row. #234's guard never covered a
+    # headers-only PATCH — ``updates.get("url")`` is None when the client
+    # does not resubmit ``url``, which is exactly the shape that stores
+    # the mask below.
+    _reject_masked_headers(updates.get("headers"))
     if updates.get("monitor_id") is not None:
         await _check_monitor(db, org, updates["monitor_id"])
     if "headers" in updates:

@@ -35,7 +35,7 @@ persisted, keeping the exception type and reason diagnosable.
 """
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from typing import Any
 
 #: Roles that may see full credential values — the tier ``WriterRole``
@@ -124,6 +124,67 @@ def redact_headers_json(raw: str | None) -> str | None:
     if not isinstance(parsed, dict):
         return REDACTED_VALUE
     return json.dumps({str(key): REDACTED_VALUE for key in parsed})
+
+
+# --- Write side: detecting a mask submitted back (issue #371) ----------------------
+
+
+def is_redacted(value: Any) -> bool:
+    """True when *value* is exactly the :data:`REDACTED_VALUE` sentinel.
+
+    The write-side half of the masking policy. A stored value a read
+    replaced with the sentinel means "this caller was not shown the
+    credential"; a write that stores the sentinel verbatim therefore
+    destroys the real one — silently, behind a 200, and unobservable
+    from the API afterwards because the next read masks the field too.
+    Every credential-bearing write field tests its inbound value here
+    instead of re-implementing the comparison, so the sentinel is matched
+    in exactly one place and cannot drift away from
+    :data:`REDACTED_VALUE` (``alert_channels`` used to carry its own
+    verbatim ``"********"`` copy, which agreed only by coincidence).
+
+    No length or format check can substitute: the sentinel is exactly 8
+    characters, so it clears the ``min_length=8`` bound a URL field
+    carries (#124/#234), and a header value or config string carries no
+    bound at all.
+    """
+    return value == REDACTED_VALUE
+
+
+def redacted_value_keys(
+    values: Mapping[str, Any] | None,
+    *,
+    only: Container[str] | None = None,
+) -> list[str]:
+    """Names in *values* whose value is the :data:`REDACTED_VALUE` sentinel.
+
+    :func:`is_redacted` for the mapping-shaped credential fields — a
+    remediation action's ``headers``, an alert channel's ``config``, a
+    routing rule's ``target_config``. Returns the offending *names* so
+    the caller can refuse the write and tell the client which field to
+    re-send (issue #371); naming a key is not a disclosure, because the
+    masked reads keep keys by design (#70) and the caller submitted this
+    very payload.
+
+    *only* narrows the scan to the keys a read may actually mask (e.g.
+    ``("webhook_url", "bot_token")``), so the guard's scope is exactly
+    the mask's scope: a non-secret config value that happened to equal
+    the sentinel is never rejected. Pass the same tuple the read masks
+    by, and the two cannot drift apart for a key added to one and not
+    the other.
+
+    A non-mapping or empty input yields ``[]``. ``None`` is the PATCH
+    spelling of "field not submitted" or "clear the field" — neither is
+    a credential round-trip, and rejecting it would break the explicit
+    null that clears a header map.
+    """
+    if not isinstance(values, Mapping) or not values:
+        return []
+    return [
+        str(key)
+        for key, value in values.items()
+        if (only is None or key in only) and is_redacted(value)
+    ]
 
 
 #: A ``scheme://…`` run: the scheme per RFC 3986 (alpha, then
