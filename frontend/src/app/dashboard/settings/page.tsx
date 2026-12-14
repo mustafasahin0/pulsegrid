@@ -75,11 +75,13 @@ const AUDIT_ACTIONS = [
   "api_key.create",
   "api_key.revoke",
   "alert_channel.create",
+  "alert_channel.update",
   "alert_channel.delete",
   "maintenance_window.create",
   "maintenance_window.delete",
   "org.update",
   "heartbeat.create",
+  "heartbeat.update",
   "heartbeat.delete",
   "escalation_policy.create",
   "escalation_policy.update",
@@ -103,6 +105,14 @@ const AUDIT_ACTIONS = [
   "probe_agent.create",
   "probe_agent.update",
   "probe_agent.delete",
+  // Issue #216: these five families have no other entries in this
+  // partial mirror (their create/delete actions are absent here too);
+  // the new update actions are listed so they are filterable.
+  "workflow.update",
+  "slo.update",
+  "webhook.update",
+  "oncall.update",
+  "remediation.update",
 ] as const;
 
 const AUDIT_PAGE_SIZE = 25;

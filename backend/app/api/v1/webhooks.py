@@ -198,10 +198,17 @@ async def update_webhook(
     org: Organization = Depends(get_current_org),
     membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> WebhookRead:
     hook = await _get_org_webhook(db, org, webhook_id)
     updates = body.model_dump(exclude_unset=True)
+    # Issue #216: capture the changed field NAMES now, before the
+    # ``max_attempts``/``events`` pops below remove them from
+    # ``updates`` — the audit row records the FACT of each change, not
+    # its value (the URL is itself a capability secret, #124).
+    changed = sorted(updates)
     # Issue #124: refuse a round-tripped mask before it can overwrite the
     # real endpoint (see the helper) — this runs regardless of the SSRF
     # opt-in, so a read-modify-write PATCH can never destroy the URL.
@@ -214,6 +221,18 @@ async def update_webhook(
         hook.events = updates.pop("events")
     for field, value in updates.items():
         setattr(hook, field, value)
+    await record_audit(
+        db,
+        org.id,
+        "webhook.update",
+        resource_type="webhook",
+        resource_id=hook.id,
+        actor_user_id=actor_id,
+        # Name + changed field names only. The URL is a capability
+        # secret (#124) and the signing secret is never audited (#182).
+        metadata={"name": hook.name, "changed": changed},
+        ip_address=ip_addr,
+    )
     await db.commit()
     # Issue #124: a PATCH need not carry a url at all (e.g. toggling
     # ``is_active``), so the URL echoed back here is pre-existing rather than

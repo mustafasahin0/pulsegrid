@@ -188,15 +188,37 @@ async def update_schedule(
     body: OnCallSchedulePatchRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> OnCallSchedule:
     schedule = await _get_org_schedule(db, org, schedule_id)
     updates = body.model_dump(exclude_unset=True)
+    # Issue #216: capture the changed field NAMES now, before the
+    # participants pop below — roster names/emails stay out of the audit
+    # metadata (create records the roster COUNT only).
+    changed = sorted(updates)
     if "participants" in updates:
         # Replaced wholesale via the model property (ordered JSON list).
         schedule.participants = updates.pop("participants")
     for field, value in updates.items():
         setattr(schedule, field, value)
+    await record_audit(
+        db,
+        org.id,
+        "oncall.update",
+        resource_type="oncall_schedule",
+        resource_id=schedule.id,
+        actor_user_id=actor_id,
+        # Same shape as create: roster COUNT only — participant names and
+        # emails stay out of the durable metadata.
+        metadata={
+            "name": schedule.name,
+            "participants": len(schedule.participants),
+            "changed": changed,
+        },
+        ip_address=ip_addr,
+    )
     await db.commit()
     return schedule
 

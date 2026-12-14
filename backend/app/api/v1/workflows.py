@@ -200,15 +200,33 @@ async def update_workflow(
     body: SyntheticWorkflowUpdateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> SyntheticWorkflowRead:
     workflow = await _get_org_workflow(db, org, workflow_id)
     updates = body.model_dump(exclude_unset=True)
+    # Issue #216: capture the changed field NAMES now, before the steps
+    # pop below — step headers/bodies carry the credentials for the API
+    # under test (#113) and never enter the audit metadata.
+    changed = sorted(updates)
     if "steps" in updates:
         # Steps are replaced wholesale — already revalidated by the schema.
         workflow.steps_json = json.dumps(updates.pop("steps"))
     for field, value in updates.items():
         setattr(workflow, field, value)
+    await record_audit(
+        db,
+        org.id,
+        "workflow.update",
+        resource_type="workflow",
+        resource_id=workflow.id,
+        actor_user_id=actor_id,
+        # Name + changed field names only; step credentials stay out
+        # of the durable metadata (#113).
+        metadata={"name": workflow.name, "changed": changed},
+        ip_address=ip_addr,
+    )
     await db.commit()
     # WriterRole-gated echo-back (see ``create_workflow``): a writer that
     # just replaced the steps gets the real values back, so the edit form

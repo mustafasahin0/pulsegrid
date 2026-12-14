@@ -278,10 +278,14 @@ async def update_slo(
     body: SloTargetUpdateRequest,
     org: Organization = Depends(get_current_org),
     _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> SloTargetRead:
     slo = await _get_org_slo(db, org, slo_id)
     updates = body.model_dump(exclude_unset=True)
+    # Issue #216: the changed field NAMES — the fact of the change only.
+    changed = sorted(updates)
     # Issue #180: a rename onto a sibling's name, or a move onto a monitor
     # that already has an SLO with this name, would recreate the duplicate
     # the config importer cannot disambiguate. (``SloTargetUpdateRequest``
@@ -316,6 +320,22 @@ async def update_slo(
         )
     for field, value in updates.items():
         setattr(slo, field, value)
+    # Issue #216: staged BEFORE the commit below (like every other
+    # handler) — so the IntegrityError re-probe's ``rollback()`` rolls
+    # the audit row back with the mutation: a rejected update leaves no
+    # audit trail behind, and a committed one always has.
+    await record_audit(
+        db,
+        org.id,
+        "slo.update",
+        resource_type="slo",
+        resource_id=slo.id,
+        actor_user_id=actor_id,
+        # Name + changed field names only — the monitor is identified by
+        # the SLO's own row, no target values here.
+        metadata={"name": slo.name, "changed": changed},
+        ip_address=ip_addr,
+    )
     # Same race as create: a concurrent write can commit the contested name
     # between the probe and this commit. ``rollback()`` expires ORM
     # instances, so the re-probe uses the captured plain values.
