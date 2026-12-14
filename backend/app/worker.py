@@ -1049,6 +1049,73 @@ def _not_ssl_warning():
     return or_(Incident.kind.is_(None), Incident.kind != SSL_INCIDENT_KIND)
 
 
+#: The prefix of the timeline note this module writes when it opens a down
+#: incident (see ``apply_check_results``). ``_worker_opened_down()`` matches on
+#: it to identify pre-fix rows, so the two sites must not drift — the message
+#: below is built from this constant, and
+#: ``test_legacy_unrenamed_row_still_resolves_and_does_not_mask_the_next_outage``
+#: fails if they ever do.
+WORKER_DOWN_NOTE_PREFIX = "Automated check detected DOWN: "
+
+
+def _worker_opened_down():
+    """Predicate: this incident is one the worker itself opened.
+
+    Issue #280. The down-incident auto-resolve branch has to find "the worker's
+    own down incident" again on a later cycle. It cannot compare against
+    ``monitor_down_incident_title(monitor)`` because that embeds the mutable
+    ``monitor.name`` — that comparison *was* the bug. ``Incident.kind`` is the
+    name-independent identity, but it only covers rows opened after the marker
+    existed, and two populations have to be resolved:
+
+    * rows opened **after** the marker existed -> ``kind == "monitor_down"``;
+    * rows the worker opened **before** it existed -> ``kind IS NULL``.
+
+    The second cannot be dropped, and this is the part that is easy to get
+    wrong. The open path's "an incident is already open" test
+    (``_not_ssl_warning()``) is kind-agnostic, so any row this branch refuses
+    to close also *blocks the monitor's next genuine outage*. A swallowed
+    outage is a missed page, not noise. Before this fix the title comparison
+    closed those rows whenever the name happened to be unchanged, so excluding
+    the legacy population would regress the whole pre-fix backlog on the very
+    day this ships.
+
+    The legacy half is identified by the worker's own timeline note rather than
+    by a title shape, and that choice is deliberate. ``" is down"`` is the most
+    natural text an operator types into ``POST /incidents`` (which stamps no
+    marker), so both a title-shape match and a ``LIKE '% is down'`` backfill
+    would claim a human's declared outage for the worker and auto-resolve it on
+    the next up cycle. The timeline note is not operator-facing text: it is
+    written by this module at open time and is never rendered as a title, so it
+    cannot mistake a declaration for the worker's own row.
+
+    Known limits, stated rather than hidden: an operator who deliberately types
+    this internal prefix (``POST /incidents/{id}/updates`` accepts arbitrary
+    message text, and template declares accept an overridden message) makes
+    their row eligible here — a far narrower vector than the title shape it
+    replaces, and one that requires knowing an internal string. Seed data uses
+    the same note, which is correct: those rows stand in for worker-opened ones.
+
+    Also deliberately NOT a backfill. Stamping ``kind`` onto legacy rows would
+    make a misclassification permanent and invisible; this predicate is
+    evaluated per cycle, so a wrong guess costs one open incident, never a
+    suppressed one.
+    """
+    return or_(
+        Incident.kind == MONITOR_DOWN_INCIDENT_KIND,
+        and_(
+            Incident.kind.is_(None),
+            exists(
+                select(IncidentUpdate.id)
+                .where(
+                    IncidentUpdate.incident_id == Incident.id,
+                    IncidentUpdate.message.startswith(WORKER_DOWN_NOTE_PREFIX),
+                )
+            ),
+        ),
+    )
+
+
 #: Issue #280: the marker the worker stamps on the incidents it opens from the
 #: monitor down path, and the only thing that path's lifecycle queries key on.
 #: Same defect class as ``SSL_INCIDENT_KIND`` above, one path over:
@@ -1584,7 +1651,7 @@ async def apply_check_results(
                     # V11.2: fingerprint + cluster upsert (same transaction).
                     await record_incident_recurrence(db, monitor.org_id, incident)
                     message = (
-                        "Automated check detected DOWN: "
+                        f"{WORKER_DOWN_NOTE_PREFIX}"
                         f"{aggregate.error_message or 'unhealthy response'}"
                     )
                     if threshold > 1:
@@ -1683,29 +1750,49 @@ async def apply_check_results(
         # path's "an incident is already open" test so the monitor's next
         # genuine outage opened no incident at all, and was finally
         # mis-resolved by that outage's recovery. Kind equality is
-        # name-independent by construction, exactly as #142 made the SSL path.
+        # name-independent by construction, exactly as #142 made the SSL path;
+        # rows that predate the marker are matched by the worker's own timeline
+        # note instead (see ``_worker_opened_down()``).
         #
-        # The guard is deliberately STRICTER than the title comparison it
-        # replaces, and that is the safe direction on an alerting path.
-        # ``kind IS NULL`` does not match, so an operator-declared incident
-        # titled exactly ``"<name> is down"`` — which the title comparison DID
-        # resolve — is now left open. Leaving one extra incident open is noise;
-        # closing a human's declared outage is a missed page. Legacy
-        # worker-opened rows (created before this fix) are NULL too and are
-        # likewise not eligible here: they are still resolved by the unguarded
-        # ``previous_status == "down"`` branch and by an operator, so nothing
-        # is stranded permanently, but no backfill may claim the marker for
-        # them (see ``MONITOR_DOWN_INCIDENT_KIND`` above for why).
+        # The guard is name-independent in BOTH directions, and that matters
+        # more than it looks. It is WIDER than the title comparison it replaces
+        # for a renamed monitor — the marker still matches a row whose title is
+        # stale, which is #280 — and NARROWER for exactly one population: an
+        # operator-declared incident titled ``"<name> is down"``, which the
+        # title comparison DID resolve and this guard deliberately does not.
+        # Leaving a human's declaration open is recoverable (an operator can
+        # still close it); auto-resolving it would erase a real declared outage,
+        # so that narrowing is the safe direction on an alerting path.
+        #
+        # The cost of that narrowing is stated rather than buried, because it is
+        # NOT free: a look-alike declaration keeps counting as "an incident is
+        # already open", so it blocks the monitor's next outage until an
+        # operator resolves it. That is the pre-existing behaviour for every
+        # declared incident whose title differs from the worker's shape — this
+        # guard never resolved those — and the marker only stops it silently
+        # erasing the declaration in the one case where the two titles happen to
+        # coincide. Trading "erase a human's outage" for "leave it visible" is
+        # the right side of that trade even though it costs a stale row.
+        #
+        # Legacy worker-opened rows (created before the marker existed, so
+        # ``kind IS NULL``) ARE still eligible here, via the worker's own
+        # timeline note in ``_worker_opened_down()``. They have to be: the open
+        # path's "an incident is already open" test is kind-agnostic, so any row
+        # this branch refuses to close also BLOCKS the monitor's next genuine
+        # outage. Excluding them would have stranded the entire pre-fix backlog
+        # on the day this shipped and silently swallowed the outages that
+        # followed — a missed page, not noise. Pinned by
+        # ``test_legacy_unrenamed_row_still_resolves_and_does_not_mask_the_next_outage``.
         resolve_filters = [
             Incident.monitor_id == monitor.id,
             Incident.status != "resolved",
             _not_ssl_warning(),
         ]
         if previous_status != "down":
-            # ``_not_ssl_warning()`` is implied by this predicate (a
-            # ``monitor_down`` row is neither NULL nor ``ssl_warning``); it is
-            # kept so both branches read off one filter list.
-            resolve_filters.append(Incident.kind == MONITOR_DOWN_INCIDENT_KIND)
+            # ``_not_ssl_warning()`` is implied by this predicate (both arms
+            # exclude ``ssl_warning``); it is kept so both branches read off
+            # one filter list.
+            resolve_filters.append(_worker_opened_down())
         open_incidents = (
             await db.scalars(select(Incident).where(*resolve_filters))
         ).all()

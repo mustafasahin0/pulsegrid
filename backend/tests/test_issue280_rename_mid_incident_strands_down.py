@@ -50,9 +50,14 @@ an alerting path where the original defect is *under*-delivery:
 Every behavioural test identifies incidents by TITLE and STATUS, never by the
 ``kind`` marker the fix introduces, so it runs — and fails — unchanged at the
 merge-base as well as at the fixed head. That is the mutation proof that these
-assertions have teeth. The two exceptions are named as such: the precision guard
-that reads ``kind`` to pin the exclusion reason, and the legacy-row test that
-clears the marker to simulate a row created before the fix.
+assertions have teeth. Five tests touch ``kind`` and each says so where it
+lives; they split into two kinds, and the split is why none of them can pass
+vacuously. Two use it as an INPUT — ``_clear_marker`` simulates a row created
+before the fix. Three assert on it as an OUTPUT (the precision guard pinning
+``kind is None``, and the duplicate-block and marker/title tests pinning
+``kind == "monitor_down"``); no unfixed row can satisfy an output assertion, so
+those three fail at the merge-base too. Measured: 6 of the 9 tests in this file
+fail with ``worker.py`` reverted to ``origin/main``.
 """
 from datetime import UTC, datetime, timedelta
 
@@ -489,26 +494,21 @@ async def test_worker_opened_down_incident_carries_the_marker_and_keeps_its_titl
     assert "kind" not in opened["incident"]
 
 
-async def test_legacy_unmarked_down_row_is_not_repaired_but_still_not_stranded_forever(
-    auth_client,
-):
-    """Pins the fix's honest limitation: history is NOT repaired.
+async def test_legacy_unmarked_row_is_resolved_name_independently(auth_client):
+    """The pre-fix population is covered WITHOUT a title match and WITHOUT a backfill.
 
-    ``Incident`` has no worker-vs-operator discriminator, and ``" is down"`` is
-    text an operator would type, so the marker cannot be backfilled from a title
-    shape without risking the auto-resolution of a real declared outage. Rows
-    the worker opened BEFORE this fix therefore keep ``kind IS NULL`` and are
-    not eligible for the narrowed branch.
+    Rows the worker opened before the marker existed are ``kind IS NULL``, and a
+    title comparison cannot reach them once the monitor is renamed — the stored
+    title is stale, which is exactly #280. ``_worker_opened_down()`` covers them
+    through the worker's own timeline note instead, so this row resolves even
+    though *both* title-based discriminators would miss it: the marker is absent
+    and the title no longer matches the monitor's current name.
 
-    Characterisation pin, not a mutation proof: this passes at the merge-base
-    too (the stale title missed there as well). It exists so the limitation is
-    stated by an executable test rather than only in the PR body, and so it
-    fails if anyone "repairs" it by widening the guard back to a title match —
-    or by resolving NULL rows on a name-independent basis.
-
-    Both halves are asserted, because the claim in the code comment is both
-    "not repaired here" AND "not stranded permanently": the unguarded
-    ``previous_status == "down"`` branch still closes the legacy row.
+    That is the proof the legacy discriminator is name-independent, and it is
+    why no migration and no backfill are needed: history does not have to be
+    repaired, because nothing guesses at a title shape. A ``LIKE '% is down'``
+    backfill would have had to guess, and guessing wrong stamps the marker onto
+    an operator's declared outage and auto-resolves a real one.
     """
     monitor = await _create_monitor(auth_client, "Juliet Site")
 
@@ -519,21 +519,82 @@ async def test_legacy_unmarked_down_row_is_not_repaired_but_still_not_stranded_f
 
     await _rename(auth_client, monitor["id"], "Kilo Site")
     await _run_cycle(monitor["id"], "degraded", 1)
-    await _run_cycle(monitor["id"], "up", 2)
+    recovered = await _run_cycle(monitor["id"], "up", 2)
 
-    row = await _get_incident(legacy_id)
-    assert row.status == "investigating", (
-        "a legacy unmarked row was resolved by the narrowed branch — that "
-        "means the guard matched on something other than the marker, i.e. the "
-        "title-shape trap is back"
-    )
-
-    # ...and it is not stranded permanently: a real down->up recovery still
-    # carries it, because that branch has no title or kind filter.
-    await _run_cycle(monitor["id"], "down", 3)
-    await _run_cycle(monitor["id"], "up", 4)
     row = await _get_incident(legacy_id)
     assert row.status == "resolved", (
-        "the legacy row is stranded for good — the unguarded down->up branch "
-        "no longer reaches it"
+        "a legacy worker-opened row was stranded. The pre-fix population must "
+        "still auto-resolve: the open path's dedupe is kind-agnostic, so a row "
+        "this branch refuses to close also blocks the monitor's next genuine "
+        "outage"
     )
+    assert "incident.resolved" in _lifecycle(recovered)
+
+    # The stored title is stale (the monitor is now "Kilo Site"), so nothing
+    # above could have matched on a current-name title comparison. This is the
+    # mutation-proof half: at the merge-base the title the guard builds is
+    # "Kilo Site is down", matches nothing, and this row stays open.
+    assert row.title == "Juliet Site is down", (
+        "the rename must not rewrite incident history"
+    )
+
+
+async def test_legacy_unrenamed_row_still_resolves_and_does_not_mask_the_next_outage(
+    auth_client,
+):
+    """The pre-fix population must not regress when the monitor is NOT renamed.
+
+    Review-found regression, and the reason the marker alone is not a sufficient
+    identity for *legacy* rows. Narrowing the guard to ``kind`` also excludes
+    rows the worker opened BEFORE the fix (``kind IS NULL``), while the open
+    path's "an incident is already open" test stays kind-agnostic. So a legacy
+    row the narrowed branch refuses to close keeps blocking the monitor's next
+    genuine outage — and with the name unchanged that is a pure regression,
+    because the title comparison this fix replaced DID resolve that row.
+
+    The test above covers the legacy row whose name changed (stranded at the
+    merge-base too). This one covers the legacy row whose name did NOT change,
+    where the merge-base resolved it and the marker-only guard does not.
+
+    Sequence (no rename): down -> degraded -> up -> down -> up.
+
+    NOT a mutation proof: this passes at the merge-base, because the title
+    comparison the fix replaced resolved an unrenamed legacy row. It is a
+    regression pin aimed the other way — it fails on any version of the marker
+    guard that drops the legacy population, which is the mistake the first cut
+    of this fix made. Measured: 6 of the 9 tests in this file fail at
+    ``origin/main`` with ``worker.py`` reverted; this one is not among them.
+    """
+    monitor = await _create_monitor(auth_client, "Lima Site")
+
+    first = await _run_cycle(monitor["id"], "down", 0)
+    assert "incident.opened" in _lifecycle(first)
+    legacy_id = _open(await _incidents(monitor["id"]))[0].id
+    await _clear_marker(legacy_id)  # <- the pre-fix population, name unchanged
+
+    await _run_cycle(monitor["id"], "degraded", 1)
+    recovered = await _run_cycle(monitor["id"], "up", 2)
+
+    row = await _get_incident(legacy_id)
+    assert row.status == "resolved", (
+        "a legacy row whose monitor was NEVER renamed stopped auto-resolving: "
+        "the marker-only guard excludes the pre-fix population, and because the "
+        "open path's dedupe is kind-agnostic the strand then masks the next "
+        f"genuine outage. rows={_titles(await _incidents(monitor['id']))}"
+    )
+    assert "incident.resolved" in _lifecycle(recovered)
+
+    # Outage 2 must own its own incident. This half is the one that pages
+    # someone: a swallowed outage is a missed page, not noise.
+    second = await _run_cycle(monitor["id"], "down", 3)
+    assert "incident.opened" in [name for name, _ in second.webhook_events], (
+        "the monitor's next genuine outage opened no incident: the legacy row "
+        "still satisfied 'an incident is already open'"
+    )
+    all_rows = await _incidents(monitor["id"])
+    assert len(all_rows) == 2, f"outage 2 must own its own row. rows={_titles(all_rows)}"
+
+    await _run_cycle(monitor["id"], "up", 4)
+    final = await _incidents(monitor["id"])
+    assert len(final) == 2
+    assert not _open(final), f"both outages must end closed: {_titles(final)}"
