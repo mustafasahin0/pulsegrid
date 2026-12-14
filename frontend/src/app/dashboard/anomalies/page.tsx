@@ -152,7 +152,6 @@ export default function AnomaliesPage() {
 
   /** Load a specific page of the (filtered) event list (pagination). */
   async function loadEventsPage(offset: number) {
-    setEventsOffset(offset);
     try {
       const page = await api.listAnomalyEvents({
         ...(statusFilter ? { status: statusFilter } : {}),
@@ -161,6 +160,10 @@ export default function AnomaliesPage() {
       });
       setEvents(page.items);
       setEventsTotal(page.total);
+      // Commit the offset only once the page is actually on screen, so a
+      // rejected fetch leaves the pager describing the page still shown
+      // instead of advancing past rows that were never loaded (issue #388).
+      setEventsOffset(offset);
     } catch (err) {
       setError(errorMessage(err));
     }
