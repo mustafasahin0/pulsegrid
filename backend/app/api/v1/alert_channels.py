@@ -9,9 +9,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_membership, get_current_org
+from app.api.deps import (
+    WriterRole,
+    get_current_membership,
+    get_current_org,
+    is_api_key_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.redact import can_reveal_credentials
 from app.models import (
     AlertChannel,
     Membership,
@@ -270,7 +276,9 @@ async def retry_notification_delivery(
 async def update_alert_channel(
     channel_id: int,
     body: AlertChannelPatchRequest,
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
@@ -312,8 +320,17 @@ async def update_alert_channel(
         ip_address=ip_addr,
     )
     await db.commit()
-    # WriterRole-gated, like create: full config back to the caller.
-    return _channel_read(channel, reveal_secrets=True)
+    # Issue #254: a PATCH need not carry a config at all (e.g. toggling
+    # ``is_active``), so the config echoed back here is pre-existing rather
+    # than submitted by this caller — a write-scoped key's PATCH response
+    # must not become a harvest channel, so only a human writer role sees
+    # it (#76's PATCH rule, mirrored from webhooks.update #124).
+    return _channel_read(
+        channel,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
+    )
 
 
 @router.delete("/{channel_id}", status_code=status.HTTP_204_NO_CONTENT)
