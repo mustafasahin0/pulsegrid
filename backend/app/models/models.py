@@ -461,15 +461,19 @@ class Incident(Base):
     suppressed_by_dependency: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True
     )
-    # Issue #142: stable identity marker for the worker-opened incident kinds
-    # whose lifecycle the check worker has to find again on a later cycle.
-    # ``"ssl_warning"`` is stamped only by the TLS-expiry path; every other
-    # incident (worker-opened down, heartbeat, operator-declared, template
-    # declare, inbound alert) and every row created before this column leaves
-    # it NULL. NULL means "not the SSL warning" in every query that reads it,
-    # which is the fail-open direction on an alerting path: misclassifying a
-    # row can only let one more incident open, never silence one. The title is
-    # NOT the identity — it embeds the mutable ``monitor.name``.
+    # Issue #142 / #280: stable identity marker for the worker-opened incident
+    # kinds whose lifecycle the check worker has to find again on a later
+    # cycle. ``"ssl_warning"`` is stamped only by the TLS-expiry path and
+    # ``"monitor_down"`` only by the monitor down path; every other incident
+    # (heartbeat, operator-declared, template declare, inbound alert) and every
+    # row created before its path began stamping it leaves it NULL. NULL means
+    # "not this worker kind" in every query that reads it, which is the
+    # fail-open direction on an alerting path: misclassifying a row can only
+    # let one more incident open, never silence one. That is also why neither
+    # marker may be backfilled from a title shape — ``Incident`` carries no
+    # worker-vs-operator discriminator, so a ``LIKE`` cannot tell the worker's
+    # row from an operator's look-alike. The title is NOT the identity — it
+    # embeds the mutable ``monitor.name``.
     kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
