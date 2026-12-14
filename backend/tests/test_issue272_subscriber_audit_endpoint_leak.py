@@ -61,6 +61,11 @@ MASK = REDACTED_VALUE
 THIRD_PARTY_EMAIL = "subscriber.pii@external.example"
 THIRD_PARTY_WEBHOOK = "https://subscriber.example/intake/TOKEN12345"
 
+#: A second, never-deleted subscriber, so the #97 mask on the member-facing
+#: list can be asserted against a non-empty response (the #97 contrast the
+#: issue relies on: the list is masked, the audit log was the second path).
+SURVIVOR_WEBHOOK = "https://survivor.test-host.io/cap/SURVIVORTOKEN272"
+
 #: Fragments that must never appear anywhere in an audit response — the whole
 #: endpoint is dropped, so scheme, host, path, token and query all go together.
 SECRET_FRAGMENTS = (
@@ -171,6 +176,9 @@ async def test_write_scoped_key_cannot_read_back_deleted_webhook_endpoint(
     async with _keyed_client(created["key"]) as keyed:
         await _subscribe(keyed, THIRD_PARTY_WEBHOOK, channel="webhook")
         sub_id = await _subscriber_id(THIRD_PARTY_WEBHOOK)
+        # A survivor keeps the list non-empty, so the #97 mask below is asserted
+        # against a real row rather than an empty response.
+        await _subscribe(keyed, SURVIVOR_WEBHOOK, channel="webhook")
 
         deleted = await keyed.delete(f"{SUBSCRIBERS}/{sub_id}")
         assert deleted.status_code == 204, deleted.text
@@ -178,6 +186,9 @@ async def test_write_scoped_key_cannot_read_back_deleted_webhook_endpoint(
         # #97 baseline: the member-facing read masks the endpoint...
         listed = await keyed.get(SUBSCRIBERS)
         assert listed.status_code == 200, listed.text
+        list_rows = listed.json()
+        assert len(list_rows) == 1, list_rows
+        assert list_rows[0]["endpoint"] == MASK, list_rows
         _assert_no_endpoint(listed.text)
 
         # ...so the audit log is the second read path the issue names. It must
