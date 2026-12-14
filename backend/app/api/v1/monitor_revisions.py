@@ -529,16 +529,18 @@ async def get_revision(
 
 @router.post("/{revision_id}/restore", response_model=MonitorRead)
 async def restore_revision(
+    request: Request,
     monitor_id: int,
     revision_id: int,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     # Admin+ only (owner/admin): restoring rewrites live config, so it
     # is deliberately stricter than a plain read.
     _admin: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
-) -> Monitor:
+) -> MonitorRead:
     """Re-apply a revision's snapshot to the monitor.
 
     The restore itself is recorded as a new revision
@@ -552,6 +554,10 @@ async def restore_revision(
     ``dns`` monitor agent-assigned is a 422, the same invariant create
     and PATCH enforce (issue #205), and the row is left completely
     unchanged.
+
+    The response carries the restored monitor's header credentials
+    masked for everyone but a human writer role — the same policy as the
+    revision reads above and ``monitors._monitor_read`` (issue #227).
     """
     monitor = await _get_org_monitor(db, org, monitor_id)
     revision = await _get_org_revision(db, org, monitor_id, revision_id)
@@ -713,4 +719,25 @@ async def restore_revision(
         monitor.probe_agent_name = await db.scalar(
             select(ProbeAgent.name).where(ProbeAgent.id == monitor.probe_agent_id)
         )
-    return monitor
+    # Issue #227: serialize through the monitor module's redaction helper
+    # instead of returning the raw ORM row. ``response_model=MonitorRead``
+    # validated that row without ever consulting the redaction policy, so
+    # the restored snapshot's headers went back in full — to a caller that
+    # submitted no credentials at all, and (worse) possibly *historical*
+    # ones already rotated out of the live row. An API-key principal is
+    # masked here exactly as it is on every revision read below.
+    #
+    # Restore has no request body, so only the principal rule applies;
+    # the "did this request carry the field" half of
+    # ``monitors._write_response_reveal`` has nothing to test.
+    #
+    # Function-level import: ``app.api.v1.monitors`` imports this module
+    # at module level, so a top-level import here would be circular.
+    from app.api.v1.monitors import _monitor_read
+
+    return _monitor_read(
+        monitor,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
+    )

@@ -15,8 +15,14 @@ to a synthetic ``admin`` membership and so passes every ``WriterRole``
 gate, but a key is a stored, shareable integration credential and must
 never harvest the org's *other* stored credentials — the rule #64
 already encodes for webhook signing secrets and #69 for alert-channel
-config. The deliberate asymmetry: a ``WriterRole``-gated create/update
-still echoes back the headers that same caller submitted.
+config.
+
+Issue #227 extends that rule to the writer-gated *write* responses
+(create / update / revision restore), which used to hardcode
+``reveal_secrets=True``. A write endpoint is a read surface: a key
+masked on GET while getting full values back from one PATCH could simply
+alternate between the two. A human writer still gets values back, but
+only for a credential field that request actually carried.
 """
 import json
 
@@ -309,16 +315,35 @@ async def test_api_keys_never_receive_full_header_credentials(
     assert export["monitors"][0]["request_headers"] == MONITOR_HEADERS
 
 
-async def test_write_scoped_key_create_still_echoes_its_own_headers(
+async def test_write_scoped_key_write_responses_mask_even_its_own_headers(
     auth_client,
 ):
-    """The deliberate asymmetry, pinned so it does not look like an oversight.
+    """Issue #227: a key is masked on writes too — pinned so it does not
+    look like an oversight, in the opposite direction from before.
 
-    A key never *harvests* stored credentials, but a ``WriterRole``-gated
-    create/update echoes back the headers that same caller submitted —
-    it reveals nothing the caller did not already send, and it matches
-    the alert-channel pattern (``create``/``update`` pass
-    ``reveal_secrets=True`` unconditionally).
+    This test used to assert the reverse ("a ``WriterRole``-gated
+    create/update echoes back the headers that same caller submitted — it
+    reveals nothing the caller did not already send"). That justification
+    does not survive contact with the rest of the surface:
+
+    * A write endpoint *is* a read surface. Masking a key on GET while
+      handing full values back from one PATCH made the #70 read-side
+      masking trivially circumvented — the key alternated between the two
+      instead of being masked on both. This module's own header states
+      the policy the write path was exempting it from: "API keys are
+      masked regardless of scope … must never harvest the org's *other*
+      stored credentials".
+    * "reveals nothing the caller did not already send" only holds when
+      the caller did send them. A partial PATCH carries no headers, yet
+      the old unconditional ``reveal_secrets=True`` returned the
+      monitor's whole stored header map — secrets the key never sent and
+      cannot read on any other surface. (``test_issue227_write_response_
+      credential_mask`` covers that case, plus revision restore.)
+
+    So a key gets the key-preserving mask on create and update even for
+    the headers it just submitted, exactly as it does on every read. The
+    mask stays response-only: a key's own create must not persist
+    ``********`` over the credential it just wrote.
     """
     created = await _create_key(auth_client, "Writer key 70", ["read", "write"])
     async with _keyed_client(created["key"]) as keyed:
@@ -331,16 +356,26 @@ async def test_write_scoped_key_create_still_echoes_its_own_headers(
             },
         )
         assert resp.status_code == 201, resp.text
-        assert json.loads(resp.json()["request_headers_json"]) == MONITOR_HEADERS
+        assert MONITOR_SECRET not in resp.text
+        assert json.loads(resp.json()["request_headers_json"]) == (
+            MONITOR_HEADERS_MASKED
+        )
+        monitor_id = resp.json()["id"]
 
         patched = await keyed.patch(
-            f"{MONITORS}/{resp.json()['id']}",
+            f"{MONITORS}/{monitor_id}",
             json={"request_headers_json": json.dumps(MONITOR_HEADERS)},
         )
         assert patched.status_code == 200, patched.text
+        assert MONITOR_SECRET not in patched.text
         assert json.loads(patched.json()["request_headers_json"]) == (
-            MONITOR_HEADERS
+            MONITOR_HEADERS_MASKED
         )
+
+    # Response-only: the human owner still reads the real values back,
+    # so the key's masked write did not persist the mask over them.
+    stored = (await auth_client.get(f"{MONITORS}/{monitor_id}")).json()
+    assert json.loads(stored["request_headers_json"]) == MONITOR_HEADERS
 
 
 # --- Redaction helper edge cases ---------------------------------------------------
