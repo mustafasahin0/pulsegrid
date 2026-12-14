@@ -248,6 +248,74 @@ async def _read_bounded_body(
         return data.decode("utf-8", errors="replace")
 
 
+def _redirect_leaks_credentials(current_url: str, next_url: str) -> bool:
+    """True when ``current_url`` -> ``next_url`` must not carry credentials.
+
+    Issue #256. Mirrors the conditional in the pinned loop below: a hop
+    that crosses hosts, or downgrades https -> http, must never receive
+    tenant credentials — even when it stays on the same host. A
+    same-host, same-scheme hop keeps them, because the operator opt-in
+    exists precisely so self-hosted monitors can send their own
+    ``X-API-Key`` to their own target.
+    """
+    current = urlparse(current_url)
+    target = urlparse(next_url)
+    cross_host = (current.hostname or "").lower() != (target.hostname or "").lower()
+    downgrade = current.scheme.lower() == "https" and target.scheme.lower() == "http"
+    return cross_host or downgrade
+
+
+# Issue #256: per-chain state key for the opt-in redirect strip. httpx
+# copies ``request.extensions`` onto every redirect request it builds, so
+# a marker placed on the first request scopes the strip to this call's
+# chain and to nothing else — the worker shares one long-lived
+# AsyncClient across concurrent checks, so the hook must never act on a
+# foreign request.
+_OPTIN_REDIRECT_STRIP = "pulsegrid_optin_redirect_strip"
+
+
+async def _strip_optin_redirect_credentials(request: httpx.Request) -> None:
+    """Drop tenant credentials from a redirect hop that must not see them.
+
+    Issue #256. Registered as an httpx *request* event hook, which fires
+    once per hop before that hop is sent (verified against httpx 0.29: a
+    single redirect invokes it twice). With the operator opt-in on,
+    :func:`_ssrf_guarded_request` lets httpx follow redirects natively,
+    and httpx only manages the headers *it* owns: it pops
+    ``Authorization`` on a cross-origin hop and ``Cookie`` in favour of
+    its cookie store, but tenant-supplied ``X-API-Key`` and
+    ``Proxy-Authorization`` survive every hop, and ``Authorization``
+    survives a same-origin one.
+
+    The strip is conditional, exactly like the pinned loop's: the
+    credential reaches the intended first hop and any same-host,
+    same-scheme hop, and is dropped only when the next hop crosses hosts
+    or downgrades to plaintext. Stripping before the first send instead
+    would remove the credential from the *intended* target too,
+    silently breaking the self-hosted monitors the opt-in exists to serve.
+
+    Stateless by design — all per-chain state lives in the request's
+    ``extensions`` — so registering it once per client is safe under
+    concurrency and it no-ops for every request that is not part of an
+    opt-in guarded chain. It only ever deletes headers from the outgoing
+    request; the caller's dict and any stored value are never touched, so
+    a mask can never be written back over a real credential.
+    """
+    state = request.extensions.get(_OPTIN_REDIRECT_STRIP)
+    if not isinstance(state, dict):
+        return  # not a request from the opt-in guarded path
+    previous = state.get("last_url")
+    state["last_url"] = str(request.url)
+    if previous is None or not _redirect_leaks_credentials(
+        previous, str(request.url)
+    ):
+        return  # first hop, or same host and scheme: the target is intended
+    for name in [
+        key for key in request.headers if key.lower() in _SENSITIVE_REDIRECT_HEADERS
+    ]:
+        del request.headers[name]
+
+
 async def _ssrf_guarded_request(
     client: httpx.AsyncClient,
     method: str,
@@ -263,7 +331,8 @@ async def _ssrf_guarded_request(
     resolved, validated as public, and pinned to the validated IP with
     the original Host/SNI preserved; a redirect to a non-public target
     raises :class:`SSRFBlocked` instead of being followed. With the
-    opt-in on, this is exactly the legacy single-request behaviour.
+    opt-in on, targets are neither pinned nor validated, but redirect
+    hops still carry the same conditional credential strip (issue #256).
 
     Issue #77: the response is returned *streaming* — the body is not
     buffered here. Callers must consume it through :func:`_read_bounded_body`
@@ -271,12 +340,23 @@ async def _ssrf_guarded_request(
     redirect-hop bodies in the pinned loop are closed without being read.
     """
     if settings.ssrf_allow_private_targets:
+        # Issue #256: register the per-hop credential strip once per
+        # client. It is deliberately never unregistered — the worker
+        # shares a single long-lived AsyncClient across concurrent
+        # checks, so removing it when one call finishes would drop it for
+        # the calls still in flight, failing open. The hook is stateless
+        # and scoped by a per-request marker, so it is a no-op for every
+        # other request on the client.
+        hooks = client.event_hooks["request"]
+        if _strip_optin_redirect_credentials not in hooks:
+            hooks.append(_strip_optin_redirect_credentials)
         request = client.build_request(
             method,
             url,
             timeout=timeout,
             headers=headers,
             content=content,
+            extensions={_OPTIN_REDIRECT_STRIP: {"last_url": None}},
         )
         return await client.send(request, stream=True, follow_redirects=True)
     current_url = url
