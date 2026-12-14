@@ -77,12 +77,16 @@ def upgrade() -> None:
     # incident escalation state.
     with op.batch_alter_table("monitors") as batch_op:
         batch_op.add_column(
-            sa.Column(
-                "escalation_policy_id",
-                sa.Integer(),
-                sa.ForeignKey("escalation_policies.id", ondelete="SET NULL"),
-                nullable=True,
-            )
+            sa.Column("escalation_policy_id", sa.Integer(), nullable=True)
+        )
+        # Named constraint: batch mode (SQLite copy-and-move) requires it;
+        # on PostgreSQL this renders as ALTER TABLE ADD CONSTRAINT.
+        batch_op.create_foreign_key(
+            "fk_monitors_escalation_policy_id",
+            "escalation_policies",
+            ["escalation_policy_id"],
+            ["id"],
+            ondelete="SET NULL",
         )
         batch_op.create_index(
             "ix_monitors_escalation_policy_id", ["escalation_policy_id"]
