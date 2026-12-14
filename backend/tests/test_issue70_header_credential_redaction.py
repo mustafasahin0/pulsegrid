@@ -192,8 +192,10 @@ async def test_member_remediation_reads_redact_header_credentials(auth_client):
 
     single = (await member.get(f"{ACTIONS}/{action['id']}")).json()
     assert single["headers"]["Authorization"] == MASK
-    # The action's target URL stays readable — it is not the secret here.
-    assert single["url"] == "https://hooks.test.io/remediate"
+    # Issue #234: the action's target URL is itself a capability secret
+    # (it frequently embeds a token in its path/query) and is masked for
+    # members just like the header credentials.
+    assert single["url"] == MASK
 
 
 async def test_owner_and_admin_remediation_reads_see_full_headers(auth_client):

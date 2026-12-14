@@ -23,7 +23,11 @@ from app.api.deps import (
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.core.redact import can_reveal_credentials, redact_headers
+from app.core.redact import (
+    REDACTED_VALUE,
+    can_reveal_credentials,
+    redact_headers,
+)
 from app.core.remediation import RUN_SUCCESS, execute_remediation_action
 from app.models import (
     Membership,
@@ -49,20 +53,29 @@ def _action_read(
     *,
     reveal_secrets: bool = False,
 ) -> RemediationActionRead:
-    """Serialize an action, masking its headers unless the caller may see them.
+    """Serialize an action, masking its credentials unless revealed.
 
     Issue #70: action headers routinely carry the ``Authorization``
     (or equivalent) token for the target webhook, and reads are open to
     every org member — so only a *human* writer role (the tier that
     creates/rotates actions) keeps the full headers, while members and
     API keys of either scope get every value masked.
+
+    Issue #234: ``url`` is itself a capability secret — remediation
+    actions target hooks whose URL frequently embeds a token in its path
+    or query string, and possession authorises firing arbitrary requests
+    at it. It is therefore gated by the same flag as the headers. The
+    mask is applied to the response object, never to the ORM row:
+    writing it back would dirty the live instance and could persist the
+    mask over the real URL, silently breaking every remediation delivery
+    (the #97/#124 ORM-mutation trap).
     """
     headers = (
         dict(action.headers or {})
         if reveal_secrets
         else redact_headers(action.headers)
     )
-    return RemediationActionRead(
+    read = RemediationActionRead(
         id=action.id,
         org_id=action.org_id,
         name=action.name,
@@ -78,6 +91,37 @@ def _action_read(
         enabled=action.enabled,
         created_at=action.created_at,
     )
+    if not reveal_secrets:
+        read.url = REDACTED_VALUE
+    return read
+
+
+def _reject_masked_url(value: str | None) -> None:
+    """Refuse a masked value submitted back as the action URL.
+
+    Issue #234 (mirroring #124): masking ``url`` on the member-facing
+    read creates a round-trip that did not exist before — a
+    read-modify-write client (the natural way to toggle ``enabled``:
+    read the row, send the whole object back) can overwrite the real
+    capability URL with ``********``, silently breaking every
+    remediation delivery without surfacing an error. A write-scoped API
+    key is the principal that can both read the mask and pass the
+    ``WriterRole`` gate. The save-time SSRF validation only rejects it
+    while ``ssrf_allow_private_targets`` is off —
+    :func:`~app.core.ssrf.validate_http_url` early-returns otherwise, and
+    the repo's own test conftest turns that opt-in on suite-wide — so the
+    guard has to be config-independent. ``REDACTED_VALUE`` is exactly 8
+    characters, so it also clears ``RemediationActionPatchRequest.url``'s
+    ``min_length=8`` and would otherwise reach the worker as a real
+    destination. 422 matches how every other rejected save-time URL is
+    reported (``SSRFBlocked`` is a ``ValueError`` raised from the schema
+    validator, which FastAPI renders as 422).
+    """
+    if value == REDACTED_VALUE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="url cannot be set to a redacted value",
+        )
 
 
 async def _get_org_action(
@@ -171,6 +215,8 @@ async def create_action(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> RemediationActionRead:
+    # Issue #234: never store the mask as a destination (see the helper).
+    _reject_masked_url(body.url)
     if body.monitor_id is not None:
         await _check_monitor(db, org, body.monitor_id)
     action = RemediationAction(
@@ -199,7 +245,8 @@ async def create_action(
         ip_address=ip_addr,
     )
     await db.commit()
-    # WriterRole-gated: full headers back to the caller that set them.
+    # WriterRole-gated: full headers and url back to the caller that set
+    # them (capture moment — nothing pre-existing is revealed, #234).
     return _action_read(
         action,
         await _monitor_name(db, org.id, action.monitor_id),
@@ -215,7 +262,8 @@ async def get_action(
     membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
 ) -> RemediationActionRead:
-    """Member-facing read — action headers masked for non-writers (#70)."""
+    """Member-facing read — headers (#70) and url (#234) masked for
+    non-writers (API keys of either scope included)."""
     action = await _get_org_action(db, org, action_id)
     return _action_read(
         action,
@@ -242,6 +290,10 @@ async def update_action(
     # pop below — headers routinely carry the target's Authorization
     # token (#70) and never enter the audit metadata.
     changed = sorted(updates)
+    # Issue #234: refuse a round-tripped mask before it can overwrite the
+    # real endpoint (see the helper) — this runs regardless of the SSRF
+    # opt-in, so a read-modify-write PATCH can never destroy the URL.
+    _reject_masked_url(updates.get("url"))
     if updates.get("monitor_id") is not None:
         await _check_monitor(db, org, updates["monitor_id"])
     if "headers" in updates:
@@ -263,7 +315,9 @@ async def update_action(
         ip_address=ip_addr,
     )
     await db.commit()
-    # WriterRole-gated, like create: full headers back to the caller.
+    # WriterRole-gated, like create: full headers and url back to the
+    # caller. (The write-scoped-API-key PATCH-echo harvest channel is
+    # issue #254's scope, not this fix's.)
     return _action_read(
         action,
         await _monitor_name(db, org.id, action.monitor_id),
