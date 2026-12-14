@@ -60,6 +60,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Test
+        # Frontend regression gate (issue #269): `npm test` runs
+        # `node --test tests/` — the auth-refresh / invite-accept /
+        # cross-tab-refresh guards — which no required check ran before,
+        # so those security-relevant flows could regress and merge green.
+        # This step must stay inside the `frontend` job: the job name
+        # above ("Frontend (build)") is a required status-check context
+        # in the "Protect main" ruleset, so a failure here blocks merges.
+        # Do NOT rename the job or split this step into a new job — a
+        # renamed or new job reports a check context that is not in
+        # required_status_checks, so the guards would stop gating merges.
+        # (The job name is now slightly inaccurate on purpose; renaming it
+        # would make every PR unmergeable until the ruleset is edited.)
+        run: npm test
+
       - name: Build
         run: npm run build
 

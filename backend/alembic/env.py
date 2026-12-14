@@ -9,12 +9,39 @@ from app.core.config import settings
 from app.models import Base
 
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.database_url)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+
+
+def engine_options() -> dict[str, str]:
+    """The ``[alembic]`` section with the live ``DATABASE_URL`` overlaid.
+
+    The URL must not be stored through
+    ``config.set_main_option("sqlalchemy.url", ...)``: that value is handed to
+    ``configparser.ConfigParser.set``, whose ``BasicInterpolation.before_set``
+    raises on any raw ``%`` that is not part of a ``%(name)s`` reference
+    (alembic's own docstring for ``set_main_option`` documents the escaping
+    requirement). A ``DATABASE_URL`` with percent-encoded credentials — ``%40``
+    for ``@``, ``%23`` for ``#``, ``%3A`` for ``:`` — is standard practice when
+    the password contains one of those characters, and storing it that way made
+    every alembic command die with ``ValueError: invalid interpolation syntax``
+    at import time, before a connection was even attempted.
+
+    Overlaying the key in the dict passed to the engine factory keeps the URL
+    byte-for-byte intact. The section is merged rather than replaced so that
+    any ``sqlalchemy.*`` pool or ``echo`` option added to ``alembic.ini`` later
+    still applies.
+
+    The offline path is deliberately left alone: it passes
+    ``settings.database_url`` straight to ``context.configure(url=...)``, and
+    escaping the URL there would put a literal ``%%`` into the emitted SQL.
+    """
+    options = dict(config.get_section(config.config_ini_section, {}))
+    options["sqlalchemy.url"] = settings.database_url
+    return options
 
 
 def run_migrations_offline() -> None:
@@ -42,7 +69,7 @@ def do_run_migrations(connection) -> None:
 
 async def run_async_migrations() -> None:
     connectable = async_engine_from_config(
-        config.get_section(config.config_ini_section, {}),
+        engine_options(),
         prefix="sqlalchemy.",
         poolclass=None,
     )
