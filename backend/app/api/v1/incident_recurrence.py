@@ -8,8 +8,9 @@ runbooks.py use):
   one: exact fingerprint matches first, then title-token Jaccard
   similarity. Top 5, never including the incident itself. Both
   candidate sources are bounded (issue #197): fingerprint matches are
-  fetched directly by their indexed fingerprint, and the Jaccard pool
-  is capped at the ``SIMILAR_CANDIDATE_CAP`` most recent incidents.
+  fetched directly by their indexed fingerprint within
+  ``SIMILAR_FP_GROUP_CAP``, and the Jaccard pool is capped at the
+  ``SIMILAR_CANDIDATE_CAP`` most recent incidents.
 * ``router`` (``/incident-clusters``) — the recurring-pattern list
   (sorted by ``occurrence_count``, optional ``days`` window on
   ``last_seen``) and single-cluster fetch.
@@ -40,11 +41,44 @@ SIMILAR_LIMIT = 5
 # every incident the org ever recorded to return five rows: the pool
 # is the ``SIMILAR_CANDIDATE_CAP`` most recent other incidents (exact
 # fingerprint matches are fetched separately by their indexed
-# fingerprint, capped at ``SIMILAR_LIMIT``). Trade-off: an incident
-# whose only claim to similarity is older than the most recent
+# fingerprint, bounded by ``SIMILAR_FP_GROUP_CAP``). Trade-off: an
+# incident whose only claim to similarity is older than the most recent
 # SIMILAR_CANDIDATE_CAP non-matching incidents is no longer considered
 # — a top-5 panel does not justify O(history) work per request.
 SIMILAR_CANDIDATE_CAP = 500
+# Issue #338: bound on the group-0 (exact fingerprint match) fetch.
+#
+# This is a COST bound, not a selection rule, and the distinction is
+# the whole fix. Group 0 is ranked by descending similarity *after*
+# the fetch, and the ``[:SIMILAR_LIMIT]`` slice happens after that
+# sort, so the response is "the N most similar" only if the fetch
+# delivers every member the ranking has to choose between. Bounding
+# this fetch at ``SIMILAR_LIMIT`` made the endpoint return the N
+# *newest* matches as soon as a group outgrew N, silently preferring
+# recency over similarity — the "most slots group 0 can occupy in the
+# top-5" argument is true of the slot count and says nothing about
+# which incidents fill those slots.
+#
+# Group 0 is therefore read under a bound far above the response size.
+# It is a much smaller set than the pool this endpoint already scores:
+# one recurrence group is a single monitor/heartbeat target plus one
+# normalized title, whereas ``SIMILAR_CANDIDATE_CAP`` guards the
+# org-wide append-only history.
+#
+# Trade-off, stated rather than implied: a group larger than this cap
+# is still truncated newest-first, so recency can still beat similarity
+# for a group of more than SIMILAR_FP_GROUP_CAP same-fingerprint
+# incidents whose titles have diverged (a title PATCH does not
+# recompute the fingerprint, so patched rows stay in the group at a
+# lower similarity than their group-mates). Raising the cap narrows
+# that window; it cannot close it, because ``title_similarity`` is a
+# Python-side Jaccard over normalized tokens and cannot be expressed in
+# SQL, so no query can order a fingerprint group by similarity.
+#
+# A separate constant from ``SIMILAR_CANDIDATE_CAP`` even though both
+# are 500 today: they bound different sets and must stay free to move
+# independently.
+SIMILAR_FP_GROUP_CAP = 500
 # Default window for the cluster list; ?days= narrows it.
 DEFAULT_CLUSTER_DAYS = 90
 
@@ -68,31 +102,47 @@ async def list_similar_incidents(
 
     Ranking: incidents sharing the exact fingerprint (same monitor /
     heartbeat target *and* the same normalized title tokens) come
-    first, newest first; the rest are ranked by title-token Jaccard
-    similarity, then recency. Zero-similarity incidents are dropped.
+    first, most similar first with recency breaking ties; the rest are
+    ranked by title-token Jaccard similarity, then recency.
+    Zero-similarity incidents are dropped.
 
-    Issue #197: both candidate sources are bounded before scoring, so
-    the request's cost no longer grows with the org's total incident
-    history. Exact fingerprint matches are fetched directly by the
-    indexed ``fingerprint`` column, newest first, capped at
-    ``SIMILAR_LIMIT`` — the most slots group 0 can occupy in the
-    top-5; when the group is larger the newest matches are shown
-    (for unpatched titles a same-fingerprint pair always scores 1.0,
-    so recency is the documented tie-break anyway — the fingerprint
-    is stamped at creation and never recomputed, and a title PATCH is
-    the only way it can diverge from the title). The Jaccard pool is
-    the ``SIMILAR_CANDIDATE_CAP`` most recent other incidents,
-    fingerprint matches excluded in SQL. Each candidate's similarity
-    is computed once and reused for the returned rows (the old code
-    recomputed it for the five rows it returned).
+    Issue #197 bounded both candidate sources before scoring, so the
+    request's cost no longer grows with the org's total incident
+    history. Issue #338 corrects how the group-0 half of that bound was
+    justified: exact fingerprint matches are fetched directly by the
+    indexed ``fingerprint`` column, newest first, bounded by
+    ``SIMILAR_FP_GROUP_CAP`` — a cost bound, not a selection rule. The
+    ranking and the ``[:SIMILAR_LIMIT]`` slice both happen after the
+    fetch, so the response holds the five most similar matches rather
+    than the five newest for any group up to that bound. Bounding group
+    0 at ``SIMILAR_LIMIT`` instead made a larger group return its
+    newest members: the old "the most slots group 0 can occupy in the
+    top-5" justification is true of the slot count and silent about
+    which incidents fill them, and its fallback — "for unpatched titles
+    a same-fingerprint pair always scores 1.0, so recency is the
+    documented tie-break anyway" — only holds while titles are
+    unpatched. The fingerprint is stamped at creation and never
+    recomputed, and ``patch_incident`` sets ``title`` without
+    recomputing it, so a PATCHed row stays in its group at a lower
+    similarity than its group-mates; that is exactly the case the
+    ranking exists to order. The residual trade-off is a group larger
+    than ``SIMILAR_FP_GROUP_CAP``, still truncated newest-first. The
+    Jaccard pool is the ``SIMILAR_CANDIDATE_CAP`` most recent other
+    incidents, fingerprint matches excluded in SQL. Each candidate's
+    similarity is computed once and reused for the returned rows (the
+    old code recomputed it for the five rows it returned).
     """
     incident = await _get_org_incident(db, org, incident_id)
 
-    # Group 0: exact fingerprint matches — bounded by SIMILAR_LIMIT
-    # because a larger group can never occupy more slots in the
-    # top-5 response. Similarity is still computed per match (at most
-    # SIMILAR_LIMIT times) so a title patched after creation reports
-    # its true current similarity, exactly as the old code did.
+    # Group 0: exact fingerprint matches. Fetched newest-first under
+    # SIMILAR_FP_GROUP_CAP, which bounds this request's cost and does
+    # NOT select the response — the similarity sort below and the
+    # [:SIMILAR_LIMIT] slice after it do that. Similarity is computed
+    # per match (at most SIMILAR_FP_GROUP_CAP times) so a title patched
+    # after creation reports its true current similarity, exactly as the
+    # old code did. Capping this fetch at SIMILAR_LIMIT (issue #338) is
+    # what made a larger group return its newest members instead of its
+    # most similar ones.
     fp_rows: list[tuple[int, float, float, Incident]] = []
     if incident.fingerprint is not None:
         fp_matches = (
@@ -104,7 +154,7 @@ async def list_similar_incidents(
                     Incident.id != incident.id,
                 )
                 .order_by(Incident.started_at.desc())
-                .limit(SIMILAR_LIMIT)
+                .limit(SIMILAR_FP_GROUP_CAP)
             )
         ).all()
         for candidate in fp_matches:

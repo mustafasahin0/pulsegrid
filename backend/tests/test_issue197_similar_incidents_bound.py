@@ -6,8 +6,10 @@ The old handler loaded every other incident the org had ever recorded
 (no LIMIT, no time window), Jaccard-scored each one, sorted, and only
 then sliced ``[:SIMILAR_LIMIT]`` — and recomputed the similarity for
 the five rows it returned. The fix fetches exact fingerprint matches
-directly by the indexed ``fingerprint`` column (capped at
-``SIMILAR_LIMIT``) and caps the Jaccard pool at the
+directly by the indexed ``fingerprint`` column (bounded at
+``SIMILAR_LIMIT`` when #197 landed; issue #338 re-attributed that fetch
+to ``SIMILAR_FP_GROUP_CAP``, because it is a cost bound and not a
+selection rule) and caps the Jaccard pool at the
 ``SIMILAR_CANDIDATE_CAP`` most recent other incidents, reusing each
 candidate's computed similarity for the returned rows.
 
@@ -25,11 +27,21 @@ Three assertions:
    LIMIT at all), so it is the load-bound regression proof.
 3. ``test_similar_scoring_calls_are_bounded`` — a spy on
    ``title_similarity`` shows at most ``SIMILAR_CANDIDATE_CAP +
-   SIMILAR_LIMIT`` scoring calls per request no matter how many
-   incidents the org has, and no candidate is scored twice (the old
-   handler re-scored the five returned rows). At the unfixed head the
-   cap constant does not exist and the spy would record one call per
-   historical candidate plus five re-scores, so this fails there too.
+   SIMILAR_LIMIT`` scoring calls per request for this seed, and no
+   candidate is scored twice (the old handler re-scored the five
+   returned rows). At the unfixed head the cap constant does not
+   exist and the spy would record one call per historical candidate
+   plus five re-scores, so this fails there too.
+
+   Issue #338 deliberately does NOT widen that ``+ SIMILAR_LIMIT`` term
+   to ``+ SIMILAR_FP_GROUP_CAP``, even though it widened the group-0
+   fetch: this seed holds only two same-fingerprint rows, so the bound
+   it measures is pool-determined and the tighter number is still a
+   real ceiling here. Writing the looser sum would let the assertion
+   pass at the pre-#197 head (~560 recorded calls), turning a regression
+   proof into a tautology. The general per-request ceiling under #338 is
+   pinned behaviourally instead, by
+   ``test_issue338_similar_group0_similarity_selection.py``.
 
 Seed layout: the target plus five named candidates carry distinct
 ``started_at`` ages (minutes 1-6) and real fingerprints (the two exact
@@ -227,9 +239,13 @@ async def test_similar_scoring_calls_are_bounded(auth_client, monkeypatch):
     assert resp.status_code == 200, resp.text
 
     # Bounded compute: at most the candidate window plus the
-    # fingerprint matches (≤ SIMILAR_LIMIT) are ever scored, even
-    # though 556 other incidents exist. At the unfixed head this seed
-    # yields 555 loop calls plus 5 re-scores of the returned rows.
+    # fingerprint matches are ever scored, even though 556 other
+    # incidents exist. This seed holds two of them, so it sits under
+    # either SIMILAR_LIMIT or issue #338's wider SIMILAR_FP_GROUP_CAP —
+    # the bound stays written against SIMILAR_LIMIT on purpose, because
+    # that is the number that still fails at the unfixed head (see the
+    # module docstring). At the unfixed head this seed yields 555 loop
+    # calls plus 5 re-scores of the returned rows.
     assert len(calls) <= cap + SIMILAR_LIMIT
     # The bound is not vacuous: 554 candidates are pool-eligible and
     # the window keeps only the 500 most recent, so it is the cap —
