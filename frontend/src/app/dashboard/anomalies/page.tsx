@@ -145,7 +145,14 @@ export default function AnomaliesPage() {
   // Re-apply the status filter whenever it changes (skip the initial load).
   useEffect(() => {
     if (!loading) {
-      refreshEvents().catch((err) => setError(errorMessage(err)));
+      // A successful filter reload supersedes any earlier failure, so clear
+      // the stale banner here — the same convention loadEventsPage (issue
+      // #391) and the action handlers follow (issue #394). Deliberately not
+      // inside refreshEvents: the ack/evaluate handlers Promise.all it with
+      // refreshOpenCount, and a late clear there would wipe a real failure.
+      refreshEvents()
+        .then(() => setError(null))
+        .catch((err) => setError(errorMessage(err)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter]);
