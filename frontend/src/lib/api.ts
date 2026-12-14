@@ -139,6 +139,8 @@ import type {
   WebhookTestResult,
   WorkflowStep,
 } from "./types";
+import { coordinateTokenRotation } from "./session-sync";
+import type { RotationPorts } from "./session-sync";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
@@ -220,14 +222,17 @@ function authHeaders(): Record<string, string> {
   return headers;
 }
 
-// --- Silent session refresh (#71) ------------------------------------------------
-/** Exchange the stored refresh token for a fresh token pair via
- *  POST /auth/refresh (the backend rotates both). Resolves null when no
- *  refresh token is stored or the backend rejects it — callers then fall
- *  back to the logged-out path. */
-async function refreshTokens(): Promise<TokenPair | null> {
-  const refreshToken = getRefreshToken();
-  if (!refreshToken) return null;
+// --- Silent session refresh (#71, #259) -------------------------------------------
+/** The network half of a rotation: exchange ONE stored refresh token for a
+ *  fresh pair via POST /auth/refresh. The backend spends the token it is given
+ *  and mints a replacement in the same family (#116/#252), so this must run at
+ *  most once per expiry across the whole browser — `coordinateTokenRotation`
+ *  below is what guarantees that. Resolves null when the backend rejects the
+ *  token or the request failed. It deliberately does NOT touch storage, so a
+ *  tab that loses a race leaves the winner's pair intact. */
+async function exchangeRefreshToken(
+  refreshToken: string
+): Promise<TokenPair | null> {
   try {
     const res = await fetch(`${API_BASE}/auth/refresh`, {
       method: "POST",
@@ -246,7 +251,6 @@ async function refreshTokens(): Promise<TokenPair | null> {
     ) {
       return null;
     }
-    setTokens(tokens as TokenPair);
     return tokens as TokenPair;
   } catch {
     // Network or parse failure: treat as a rejected refresh.
@@ -254,12 +258,72 @@ async function refreshTokens(): Promise<TokenPair | null> {
   }
 }
 
+/** Web Locks for this platform, or undefined where there is none — the API is
+ *  unavailable outside a secure context and in older browsers. Resolved per
+ *  call so an SSR pass and a test double are both handled correctly. */
+function rotationLockManager() {
+  if (typeof navigator === "undefined") return undefined;
+  return navigator.locks;
+}
+
+async function withRotationLock<T>(
+  name: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const locks = rotationLockManager();
+  // No Web Locks: run unsynchronized. The coordinator still re-reads storage
+  // afterwards and adopts a pair another tab rotated in the meantime, so a
+  // losing tab degrades to "this request survives and the family dies at the
+  // next expiry" instead of "every tab is logged out now" — never worse than
+  // the behaviour it replaces.
+  if (!locks) return fn();
+  return locks.request(name, fn);
+}
+
+/** The environment `coordinateTokenRotation` runs against. All browser I/O
+ *  lives here and in `exchangeRefreshToken`; the coordination policy itself is
+ *  pure and lives in ./session-sync, so it is testable in Node (#259). */
+const rotationPorts: RotationPorts = {
+  read: () => ({ access: getAccessToken(), refresh: getRefreshToken() }),
+  write: (tokens) => setTokens(tokens),
+  withLock: withRotationLock,
+  exchange: exchangeRefreshToken,
+};
+
+/** Rotate the stored session and resolve with the pair to retry with.
+ *
+ *  Cross-tab (#259): localStorage is shared per origin and every dashboard tab
+ *  fires its own requests on mount, so N restored tabs used to present the same
+ *  refresh token N times. The backend reads the second presentation as a replay
+ *  and revokes the whole family — including the replacement the first caller had
+ *  just been handed — and each loser then cleared the shared storage and
+ *  bounced, logging out every tab in the browser. The exchange is now
+ *  serialized across tabs and, decisively, storage is RE-READ once the lock is
+ *  held, so a tab that queued behind another adopts the fresh pair instead of
+ *  presenting the token it snapshotted before it waited. Serializing alone is
+ *  not enough: the loser's snapshot would still be the spent one.
+ *
+ *  Resolves null only when the session is genuinely unusable, so the callers'
+ *  logged-out path is unchanged for a real revocation — the backend's replay
+ *  detail is never read as "safe to retry with the stored token". */
+async function refreshTokens(): Promise<TokenPair | null> {
+  return coordinateTokenRotation(rotationPorts);
+}
+
 /** Single-flight wrapper (#71): a burst of concurrent 401s shares one
  *  in-flight exchange instead of stampeding POST /auth/refresh.
  *
+ *  This guard is PER TAB — `refreshInFlight` is module state, and every tab has
+ *  its own module instance. It was never enough on its own, which is what #259
+ *  was: the cross-tab half lives in `refreshTokens`/`coordinateTokenRotation`.
+ *  Do not "simplify" the two into one another.
+ *
  *  Exported for the WebSocket hook (#184): the org stream is now bounded by
  *  the access token's ``exp``, so it renews through the same single-flight
- *  exchange rather than opening a second, unsynchronized rotation path. */
+ *  exchange rather than opening a second, unsynchronized rotation path. Callers
+ *  only test the returned pair for truthiness; the pair's fields are read from
+ *  storage by `authHeaders()` on the next request, so an adopted pair is used
+ *  exactly like a freshly rotated one. */
 let refreshInFlight: Promise<TokenPair | null> | null = null;
 
 export function singleFlightRefresh(): Promise<TokenPair | null> {
@@ -313,8 +377,11 @@ async function fetchWithRefresh(
     // retry with the fresh access token before giving up. The exchange is
     // single-flight across concurrent 401s (singleFlightRefresh) because the
     // backend rotates both tokens — a second concurrent exchange would
-    // invalidate the first and log the user out. Only the first attempt
-    // refreshes, so a persistently-rejected session cannot loop.
+    // invalidate the first and log the user out — and serialized across tabs
+    // with a re-read inside the lock (#259), because the backend spends each
+    // refresh token exactly once and reads a second presentation as theft.
+    // Only the first attempt refreshes, so a persistently-rejected session
+    // cannot loop.
     let refreshed: TokenPair | null = null;
     if (!isRetry && getRefreshToken() && !NO_REFRESH_PATHS.has(path)) {
       refreshed = await singleFlightRefresh();

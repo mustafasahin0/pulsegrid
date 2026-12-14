@@ -205,8 +205,9 @@ after(() => {
 });
 
 // --- Compile the real modules against the mock server ------------------------
-// session-bootstrap.js require()s ./api at load, so both land as CommonJS
-// .js files in the same temp dir (api.ts's only import is type-only).
+// session-bootstrap.js require()s ./api at load, and api.js require()s
+// ./session-sync at load (#259), so all three land as CommonJS .js files in
+// the same temp dir.
 process.env.NEXT_PUBLIC_API_URL = `http://127.0.0.1:${port}/api/v1`;
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulsegrid-issue200-"));
 after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -217,6 +218,7 @@ const compilerOptions = {
 };
 for (const [srcRel, outName] of [
   ["src/lib/api.ts", "api.js"],
+  ["src/lib/session-sync.ts", "session-sync.js"],
   ["src/lib/session-bootstrap.ts", "session-bootstrap.js"],
 ]) {
   const compiled = ts.transpileModule(
