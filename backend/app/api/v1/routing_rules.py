@@ -28,6 +28,8 @@ reasoning as the audit metadata below and alert channels, #69), the
 member-facing reads mask the credential keys for everyone but a *human*
 writer role — API keys of either scope included.
 """
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,7 +41,11 @@ from app.api.deps import (
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
-from app.core.redact import REDACTED_VALUE, can_reveal_credentials
+from app.core.redact import (
+    REDACTED_VALUE,
+    can_reveal_credentials,
+    redacted_value_keys,
+)
 from app.core.routing import org_rules, rules_firing
 from app.models import Membership, Organization, RoutingRule
 from app.schemas import (
@@ -120,6 +126,47 @@ def _audit_metadata(rule: RoutingRule) -> dict[str, object]:
     }
 
 
+def _reject_masked_target_config(target_config: dict[str, Any] | None) -> None:
+    """Refuse a routing target whose credential is the read-side mask.
+
+    Issue #371. ``_rule_read`` masks every ``_SECRET_CONFIG_KEYS`` value in
+    ``target_config`` for anyone but a human writer role (#87), so a
+    read-modify-write round trip — GET the routing table, PATCH the rule
+    back — stored ``********`` in place of the channel webhook URL or the
+    Telegram bot token and answered **200**. The damage is invisible
+    afterwards by construction: the next read masks the literal mask again,
+    so the rule keeps matching and "succeeding" while every dispatch it
+    routes fails against the third party, with nothing in the API reporting
+    why.
+
+    This surface is the least guarded of the five #371 names: alert-channel
+    config at least runs ``validate_alert_channel_config`` (#69), whose URL
+    parse happens to refuse a mask for slack/discord/teams, whereas
+    ``target_config`` has **no** validator on either write — the value goes
+    straight to the model's JSON property. So the mask is stored verbatim
+    for every key here, and no existing check would ever notice.
+
+    The scan is narrowed to the same tuple the read masks by, so the guard
+    cannot reject — or miss — a key the mask does not; a non-secret target
+    value that happened to equal the sentinel (an email list entry, a
+    severity tag) is left alone. Whole-request rejection rather than
+    ``config_as_code``'s drop-and-preserve (#228): a PATCH's response *is*
+    the resource row, so silently keeping the old credential is the very
+    failure shape #371 reports. Same contract as #234 (``remediation.url``)
+    and #124 (``webhooks.url``), and it breaks no legitimate client — a
+    human writer reads real values back.
+    """
+    masked = redacted_value_keys(target_config, only=_SECRET_CONFIG_KEYS)
+    if masked:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                ", ".join(f"target_config.{key}" for key in masked)
+                + " cannot be set to a redacted value"
+            ),
+        )
+
+
 # --- CRUD ---------------------------------------------------------------------
 @router.get("", response_model=list[RoutingRuleRead])
 async def list_routing_rules(
@@ -149,6 +196,10 @@ async def create_routing_rule(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> RoutingRule:
+    # Issue #371: a fresh rule is a legitimate carrier for the mask too (a
+    # client that round-trips a masked GET, or copies a rule it can only
+    # read) — refuse before the row exists.
+    _reject_masked_target_config(body.target_config)
     rule = RoutingRule(
         org_id=org.id,
         name=body.name,
@@ -229,6 +280,12 @@ async def update_routing_rule(
 ) -> RoutingRule:
     rule = await _get_org_rule(db, org, rule_id)
     updates = body.model_dump(exclude_unset=True)
+    # Issue #371: before the wholesale setattr loop below — a PATCH that
+    # carries the target_config read back from a masked GET must not
+    # overwrite the real webhook URL / bot token with ``********``. The
+    # schema already rejects an explicit null (``target_config cannot be
+    # null``, #135), so what is left here is a dict or an absent key.
+    _reject_masked_target_config(updates.get("target_config"))
     for field, value in updates.items():
         setattr(rule, field, value)
     await record_audit(
