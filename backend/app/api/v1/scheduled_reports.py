@@ -29,7 +29,7 @@ Mutations are writer-gated (owner/admin) and audited.
 import json
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -261,15 +261,47 @@ async def run_scheduled_report(
 @router.get("/{report_id}/runs", response_model=list[ReportRunRead])
 async def list_report_runs(
     report_id: int,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
 ) -> list[ReportRunRead]:
+    """Recent runs for *report_id*, newest first (drives the history drawer).
+
+    Issue #217: ``limit`` / ``offset`` bound the page. ``ReportRun`` rows are
+    appended one per manual run and nothing in ``backend/app`` prunes them
+    (only the parent's ``ON DELETE CASCADE`` removes any), so the unbounded
+    list made one GET cost the sum of the whole run history — and every row
+    carries ``summary_json``, the full rendered digest (per-monitor uptime
+    stats, incident counts, summary JSON). The bounds mirror
+    ``GET /audit-logs`` and #208's config-snapshot list: same parameter
+    names, same default 50 and maximum 200, and the same
+    ``created_at`` desc + ``id`` desc ordering that ``offset`` pages through.
+
+    The default is 50 rather than the tighter 20/100 shape used by
+    ``list_workflow_runs`` deliberately: the reports-page drawer has no
+    pagination UI, so a small default would silently hide history users can
+    see today. 50 keeps every realistic history intact on the first page.
+
+    ``summary_json`` deliberately stays on the row. The issue's second
+    suggestion (metadata-only list, digest served from a per-run fetch) is a
+    response-schema change with a far wider blast radius than the defect
+    requires, and #208 is the in-repo precedent for why it is unsafe: a
+    credential-redaction test reads the payload field off the LIST endpoint.
+    So this fix bounds the transfer and changes nothing about what a row
+    contains — ``test_every_row_keeps_summary`` pins that.
+
+    The tenant predicate is untouched: ``_get_org_report`` still 404s a
+    foreign ``report_id`` before any row is read.
+    """
     report = await _get_org_report(db, org, report_id)
     runs = (
         await db.scalars(
             select(ReportRun)
             .where(ReportRun.report_id == report.id)
             .order_by(ReportRun.created_at.desc(), ReportRun.id.desc())
+            .offset(offset)
+            .limit(limit)
         )
     ).all()
     return [_run_read(run) for run in runs]
