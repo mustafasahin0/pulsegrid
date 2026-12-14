@@ -270,14 +270,28 @@ export function singleFlightRefresh(): Promise<TokenPair | null> {
   return refreshInFlight;
 }
 
-// --- Core request ----------------------------------------------------------------
-async function request<T>(
+// --- Core fetch with the silent-refresh policy (#71, #214) -----------------------
+/** One API fetch carrying the #71 session policy, shared by the JSON request
+ *  helper below and by the blob-download helpers (#214) so an expired access
+ *  token behaves identically everywhere: a single-flighted refresh exchange,
+ *  one retry with the fresh token, and only then the logged-out path.
+ *
+ *  The policy lives here and nowhere else. It used to live inside request()
+ *  alone, which is exactly how #214 happened: the blob helpers share
+ *  authHeaders() with request() but had no copy of the refresh path, so every
+ *  export failed with an auth error on an idle tab. Sharing a header builder
+ *  is not sharing the refresh path.
+ *
+ *  Returns the FINAL response with its body UNCONSUMED — the caller decides
+ *  how to read it (JSON for request(), blob() for downloads). A retry
+ *  re-issues the fetch rather than re-reading a consumed body, and rebuilds
+ *  the headers so the retry carries the freshly rotated access token. */
+async function fetchWithRefresh(
   path: string,
   init: RequestInit = {},
   isRetry = false
-): Promise<T> {
+): Promise<Response> {
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
     ...(init.headers as Record<string, string> | undefined),
   };
   // Bearer token + selected-org header (#80); the stored token wins over
@@ -288,6 +302,45 @@ async function request<T>(
     ...init,
     headers,
     cache: "no-store",
+  });
+
+  const canBounceToLogin =
+    typeof window !== "undefined" &&
+    !window.location.pathname.startsWith("/login");
+  if (res.status === 401 && canBounceToLogin) {
+    // Expired access token (#71): exchange the stored refresh token once and
+    // retry with the fresh access token before giving up. The exchange is
+    // single-flight across concurrent 401s (singleFlightRefresh) because the
+    // backend rotates both tokens — a second concurrent exchange would
+    // invalidate the first and log the user out. Only the first attempt
+    // refreshes, so a persistently-rejected session cannot loop.
+    let refreshed: TokenPair | null = null;
+    if (!isRetry && getRefreshToken() && !NO_REFRESH_PATHS.has(path)) {
+      refreshed = await singleFlightRefresh();
+    }
+    if (refreshed) {
+      return fetchWithRefresh(path, init, true);
+    }
+    // Expired/invalid session: bounce to login (except from the login page).
+    clearTokens();
+    window.location.href = "/login";
+  }
+
+  return res;
+}
+
+// --- Core request ----------------------------------------------------------------
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  isRetry = false
+): Promise<T> {
+  const res = await fetchWithRefresh(path, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init.headers as Record<string, string> | undefined),
+    },
   });
 
   if (res.status === 204) return undefined as T;
@@ -303,34 +356,48 @@ async function request<T>(
       data && typeof data === "object" && "detail" in data
         ? String((data as { detail: unknown }).detail)
         : res.statusText;
-    const canBounceToLogin =
-      typeof window !== "undefined" &&
-      !window.location.pathname.startsWith("/login");
-    // Expired access token (#71): exchange the stored refresh token once
-    // (single-flight across concurrent 401s) and retry the request with the
-    // fresh access token before giving up. Only the first attempt refreshes,
-    // so a persistently-rejected session cannot loop.
-    if (
-      res.status === 401 &&
-      canBounceToLogin &&
-      !isRetry &&
-      getRefreshToken() &&
-      !NO_REFRESH_PATHS.has(path)
-    ) {
-      const refreshed = await singleFlightRefresh();
-      if (refreshed) {
-        return request<T>(path, init, true);
-      }
-    }
-    // Expired/invalid session: bounce to login (except from the login page).
-    if (res.status === 401 && canBounceToLogin) {
-      clearTokens();
-      window.location.href = "/login";
-    }
     throw new ApiError(detail, res.status);
   }
 
   return data as T;
+}
+
+// --- Blob downloads (#214) --------------------------------------------------------
+/** The shared implementation behind every export helper in this client: fetch
+ *  through fetchWithRefresh() above — so an export started from an idle tab
+ *  silently refreshes and retries instead of failing with an auth error — then
+ *  save the response as a file.
+ *
+ *  `fallbackName` names the download when the response carries no
+ *  content-disposition filename; a parsed disposition name wins when present. */
+async function downloadBlob(
+  path: string,
+  fallbackName: string
+): Promise<void> {
+  const res = await fetchWithRefresh(path);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const data = await res.json();
+      if (data && typeof data === "object" && "detail" in data) {
+        detail = String((data as { detail: unknown }).detail);
+      }
+    } catch {
+      // non-JSON error body — keep the status text
+    }
+    throw new ApiError(detail, res.status);
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get("content-disposition") || "";
+  const match = disposition.match(/filename="?([^";]+)"?/);
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = match ? match[1] : fallbackName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function errorMessage(err: unknown): string {
@@ -751,37 +818,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   /** V4.4: downloads the incident's postmortem as a Markdown file. */
-  downloadPostmortem: async (incidentId: number) => {
-    const headers = authHeaders();
-    const res = await fetch(
-      `${API_BASE}/incidents/${incidentId}/postmortem.md`,
-      { headers, cache: "no-store" }
-    );
-    if (!res.ok) {
-      let detail = res.statusText;
-      try {
-        const data = await res.json();
-        if (data && typeof data === "object" && "detail" in data) {
-          detail = String((data as { detail: unknown }).detail);
-        }
-      } catch {
-        // non-JSON error body — keep the status text
-      }
-      throw new ApiError(detail, res.status);
-    }
-    const blob = await res.blob();
-    const disposition = res.headers.get("content-disposition") || "";
-    const match = disposition.match(/filename="?([^";]+)"?/);
-    const fallback = `postmortem-${incidentId}.md`;
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = match ? match[1] : fallback;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  },
+  downloadPostmortem: (incidentId: number) =>
+    downloadBlob(
+      `/incidents/${incidentId}/postmortem.md`,
+      `postmortem-${incidentId}.md`
+    ),
 
   // Action items (V12.4)
   listActionItems: (params?: {
@@ -1828,37 +1869,11 @@ export const api = {
 
   // SLA report export (V3.4) — downloads the file via a blob URL because the
   // JSON request helper above can't handle binary/attachment responses.
-  downloadSlaReport: async (days: number, format: "csv" | "json") => {
-    const headers = authHeaders();
-    const res = await fetch(
-      `${API_BASE}/reports/sla?days=${days}&format=${format}`,
-      { headers, cache: "no-store" }
-    );
-    if (!res.ok) {
-      let detail = res.statusText;
-      try {
-        const data = await res.json();
-        if (data && typeof data === "object" && "detail" in data) {
-          detail = String((data as { detail: unknown }).detail);
-        }
-      } catch {
-        // non-JSON error body — keep the status text
-      }
-      throw new ApiError(detail, res.status);
-    }
-    const blob = await res.blob();
-    const disposition = res.headers.get("content-disposition") || "";
-    const match = disposition.match(/filename="?([^";]+)"?/);
-    const fallback = `sla-report-${days}d.${format}`;
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = match ? match[1] : fallback;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  },
+  downloadSlaReport: (days: number, format: "csv" | "json") =>
+    downloadBlob(
+      `/reports/sla?days=${days}&format=${format}`,
+      `sla-report-${days}d.${format}`
+    ),
 
   // Alert fatigue analytics (V11.3)
   getAlertFatigue: (days = 30) =>
@@ -1871,101 +1886,23 @@ export const api = {
     request<DeadLetterItem[]>(`/analytics/deliveries/dead-letter?limit=${limit}`),
   // Delivery-health CSV export (V14.4) — blob download, same pattern as
   // the alert-fatigue export below.
-  downloadDeliveryHealthCsv: async (days: number) => {
-    const headers = authHeaders();
-    const res = await fetch(
-      `${API_BASE}/analytics/delivery-health/export.csv?days=${days}`,
-      { headers, cache: "no-store" }
-    );
-    if (!res.ok) {
-      let detail = res.statusText;
-      try {
-        const data = await res.json();
-        if (data && typeof data === "object" && "detail" in data) {
-          detail = String((data as { detail: unknown }).detail);
-        }
-      } catch {
-        // non-JSON error body — keep the status text
-      }
-      throw new ApiError(detail, res.status);
-    }
-    const blob = await res.blob();
-    const disposition = res.headers.get("content-disposition") || "";
-    const match = disposition.match(/filename="?([^";]+)"?/);
-    const fallback = `delivery-health-${days}d.csv`;
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = match ? match[1] : fallback;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  },
+  downloadDeliveryHealthCsv: (days: number) =>
+    downloadBlob(
+      `/analytics/delivery-health/export.csv?days=${days}`,
+      `delivery-health-${days}d.csv`
+    ),
 
   // Alert fatigue CSV export (V11.3) — blob download, same as the SLA report.
-  downloadAlertFatigueCsv: async (days: number) => {
-    const headers = authHeaders();
-    const res = await fetch(`${API_BASE}/analytics/alert-fatigue/export.csv?days=${days}`, {
-      headers,
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      let detail = res.statusText;
-      try {
-        const data = await res.json();
-        if (data && typeof data === "object" && "detail" in data) {
-          detail = String((data as { detail: unknown }).detail);
-        }
-      } catch {
-        // non-JSON error body — keep the status text
-      }
-      throw new ApiError(detail, res.status);
-    }
-    const blob = await res.blob();
-    const disposition = res.headers.get("content-disposition") || "";
-    const match = disposition.match(/filename="?([^";]+)"?/);
-    const fallback = `alert-fatigue-${days}d.csv`;
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = match ? match[1] : fallback;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  },
+  downloadAlertFatigueCsv: (days: number) =>
+    downloadBlob(
+      `/analytics/alert-fatigue/export.csv?days=${days}`,
+      `alert-fatigue-${days}d.csv`
+    ),
 
   // Reliability scorecards CSV export (V12.3) — blob download, same pattern.
-  downloadScorecardsCsv: async (weeks: number) => {
-    const headers = authHeaders();
-    const res = await fetch(`${API_BASE}/scorecards/export.csv?weeks=${weeks}`, {
-      headers,
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      let detail = res.statusText;
-      try {
-        const data = await res.json();
-        if (data && typeof data === "object" && "detail" in data) {
-          detail = String((data as { detail: unknown }).detail);
-        }
-      } catch {
-        // non-JSON error body — keep the status text
-      }
-      throw new ApiError(detail, res.status);
-    }
-    const blob = await res.blob();
-    const disposition = res.headers.get("content-disposition") || "";
-    const match = disposition.match(/filename="?([^";]+)"?/);
-    const fallback = `scorecards-${weeks}w.csv`;
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = match ? match[1] : fallback;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  },
+  downloadScorecardsCsv: (weeks: number) =>
+    downloadBlob(
+      `/scorecards/export.csv?weeks=${weeks}`,
+      `scorecards-${weeks}w.csv`
+    ),
 };
