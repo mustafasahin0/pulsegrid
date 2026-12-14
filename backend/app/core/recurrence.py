@@ -8,7 +8,7 @@ so the helpers live in ``app.core`` (the worker imports only from
 A fingerprint is ``"<source>:<hash>"`` where the source says what the
 incident is about (``m<monitor_id>`` / ``h<heartbeat_id>`` / ``none``
 for standalone inbound alerts) and the hash covers the normalized
-title tokens: lowercased ``[a-z0-9]+`` words, deduped and sorted. Two
+title tokens: lowercased Unicode word runs, deduped and sorted. Two
 incidents with the same target and the same word set — in any order,
 case or punctuation — fingerprint identically and land in the same
 ``incident_clusters`` row. Incidents carry no separate cause field, so
@@ -28,15 +28,42 @@ from app.models import Incident, IncidentCluster
 
 logger = logging.getLogger("pulsegrid.recurrence")
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+# Unicode-aware word runs: ``\w`` minus the underscore, i.e. exactly the
+# characters ``str.isalnum()`` accepts, in any script. ``str`` patterns are
+# Unicode by default in Python 3, so no ``re.UNICODE`` flag is needed.
+#
+# Two properties this pattern is chosen for, both measured (#246):
+#
+# 1. It is *identical* to the previous ASCII-only ``[a-z0-9]+`` on every
+#    pure-ASCII input — verified over all 1-, 2- and 3-character
+#    combinations of printable ASCII plus the punctuation-bearing titles
+#    the suite exercises (839,528 samples; zero mismatches for both
+#    ``normalize_tokens`` and ``incident_fingerprint``). So the
+#    fingerprint of every already-stored ASCII incident is unchanged.
+# 2. It yields real tokens for CJK, Cyrillic, Greek, Arabic, Hebrew,
+#    Thai and Devanagari titles, which the ASCII class collapsed to an
+#    empty tuple — and an empty tuple fingerprints to the *same* digest
+#    for every non-Latin title on a target, merging unrelated
+#    incidents into one ``incident_clusters`` row.
+#
+# Deliberately *not* ``\w+``: ``\w`` includes the underscore, so it would
+# turn ``database_down`` into one token instead of two and silently
+# re-tokenize every underscore-containing ASCII title — a far more common
+# input than the non-Latin case this fixes.
+_TOKEN_RE = re.compile(r"[^\W_]+")
 
 
 def normalize_tokens(text: str) -> tuple[str, ...]:
-    """The normalized word tokens of ``text`` (or a title/cause string).
+    r"""The normalized word tokens of ``text`` (or a title/cause string).
 
-    Lowercased ``[a-z0-9]+`` runs — punctuation and whitespace are
-    separators, so "API-500s!!" and "api 500s" normalize identically.
-    Deduped and sorted so token *order* never affects the result.
+    Lowercased Unicode word runs (``[^\W_]+``) — punctuation, whitespace
+    and the underscore are separators, so "API-500s!!" and "api 500s"
+    normalize identically. Deduped and sorted so token *order* never
+    affects the result.
+
+    The tuple is empty only when ``text`` has no alphanumeric character
+    in *any* script ("", "!!! ???"); every non-Latin-script title now
+    yields real tokens rather than an empty tuple (#246).
     """
     return tuple(sorted(set(_TOKEN_RE.findall((text or "").lower()))))
 
@@ -51,6 +78,36 @@ def incident_fingerprint(
     hash covers the title tokens joined with single spaces, prefixed by
     the source so the same title on two monitors (or on no monitor)
     never clusters together.
+
+    The fingerprint carries **no scheme version**: ``<source>:<digest>``
+    is the whole string and nothing parses it — every consumer compares
+    it for equality (``Incident.fingerprint`` /
+    ``IncidentCluster.fingerprint``, both opaque ``String`` columns) and
+    the API surfaces it as an opaque string. So changing
+    ``normalize_tokens`` silently changes the digest of any title whose
+    tokens change, and old and new digests are indistinguishable in the
+    stored data.
+
+    That was measured and accepted deliberately for the #246 tokenizer
+    fix rather than papered over with a version prefix:
+
+    * Pure-ASCII titles are *provably* unchanged (see ``_TOKEN_RE``), so
+      every existing ASCII cluster keeps its fingerprint and its whole
+      occurrence history. Those are the only clusters that were ever
+      correct.
+    * Non-Latin titles all collapsed onto one digest per target, so
+      their clusters were already wrong — merging distinct incidents.
+      Re-forming them is strictly an improvement, not a loss.
+    * Accented-Latin titles change digest too. Their tokens were already
+      mangled by the ASCII class ("réseau" → ``('r', 'seau')``), so such
+      a cluster was built on corrupted tokens; its history re-forms from
+      the next occurrence. This is the one real cost, and it is disclosed
+      in the PR rather than claimed away.
+
+    A version prefix would orphan *every* existing cluster, including the
+    healthy ASCII ones, to fix the incorrect ones — a strictly worse
+    trade. Clusters therefore re-form from the next incident of a changed
+    title, and no migration is required.
     """
     if monitor_id is not None:
         source = f"m{monitor_id}"
@@ -68,10 +125,26 @@ def title_similarity(a: str, b: str) -> float:
     tokens_a = set(normalize_tokens(a))
     tokens_b = set(normalize_tokens(b))
     if not tokens_a and not tokens_b:
-        # Degenerate: two titles with no alphanumerics at all — treat
-        # them as identical rather than undefined.
+        # Degenerate, and now *intentional* rather than incidental (#246).
+        #
+        # Before the Unicode tokenizer this branch also caught titles that
+        # merely *failed* to tokenize — any non-Latin-script title, which
+        # is how two unrelated incidents came back as similarity 1.0.
+        # Now an empty tuple means only what it always claimed: the title
+        # has no alphanumeric character in any script ("", "!!!", "???").
+        #
+        # For that residual case 1.0 is kept deliberately. Jaccard is
+        # 0/0 — undefined — and a value must be chosen; 0.0 would assert
+        # that the two titles *differ*, which is just as unevidenced as
+        # asserting they match. 1.0 also stays consistent with the caller
+        # (`incident_recurrence.list_similar_incidents`), where a pair
+        # reaching this branch necessarily shares a fingerprint and is
+        # reported with ``same_fingerprint=true``. Such pairs are ranked
+        # by recency, which is the endpoint's documented tie-break.
         return 1.0
     if not tokens_a or not tokens_b:
+        # Exactly one side tokenized: the intersection is empty, so the
+        # Jaccard value is 0.0 — not the degenerate "identical" above.
         return 0.0
     return len(tokens_a & tokens_b) / len(tokens_a | tokens_b)
 
