@@ -30,7 +30,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -815,6 +815,8 @@ async def import_config(
 @router.get("/snapshots", response_model=list[ConfigSnapshotRead])
 async def list_config_snapshots(
     request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     org: Organization = Depends(get_current_org),
     membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
@@ -827,6 +829,18 @@ async def list_config_snapshots(
     The read stays open to members — only the credential *values* are
     masked, so the history, its metadata and every non-credential payload
     field remain readable.
+
+    Issue #208: ``limit`` / ``offset`` page the history. Snapshots are
+    append-only and each row stores a whole import document (every
+    monitor spec — headers and bodies included — plus every SLO spec),
+    and nothing prunes them, so an unbounded list made one GET cost the
+    sum of every historical import on each config page load. The bounds
+    mirror ``GET /audit-logs``: same parameter names, same default 50 and
+    maximum 200, same ``created_at`` desc + ``id`` desc ordering that
+    ``offset`` pages through. ``payload_json`` stays on the row — the
+    config page's "Load into import" viewer and #117's member-read
+    masking both read it off this list — so the fix bounds the transfer
+    without dropping the field.
     """
     rows = list(
         (
@@ -834,6 +848,8 @@ async def list_config_snapshots(
                 select(ConfigSnapshot)
                 .where(ConfigSnapshot.org_id == org.id)
                 .order_by(ConfigSnapshot.created_at.desc(), ConfigSnapshot.id.desc())
+                .offset(offset)
+                .limit(limit)
             )
         ).all()
     )
