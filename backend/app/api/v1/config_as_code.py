@@ -76,6 +76,7 @@ from app.schemas import (
     ConfigMonitorExport,
     ConfigMonitorImport,
     ConfigSloExport,
+    ConfigSnapshotListResponse,
     ConfigSnapshotRead,
 )
 
@@ -1005,7 +1006,7 @@ async def import_config(
     )
 
 
-@router.get("/snapshots", response_model=list[ConfigSnapshotRead])
+@router.get("/snapshots", response_model=ConfigSnapshotListResponse)
 async def list_config_snapshots(
     request: Request,
     limit: int = Query(default=50, ge=1, le=200),
@@ -1013,7 +1014,7 @@ async def list_config_snapshots(
     org: Organization = Depends(get_current_org),
     membership: Membership = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
-) -> list[ConfigSnapshotRead]:
+) -> ConfigSnapshotListResponse:
     """Snapshot history, newest first (id tie-breaks same-second applies).
 
     Member-facing read: the stored import document's monitor header
@@ -1034,12 +1035,21 @@ async def list_config_snapshots(
     config page's "Load into import" viewer and #117's member-read
     masking both read it off this list — so the fix bounds the transfer
     without dropping the field.
+
+    Issue #350: the response is now a ``ConfigSnapshotListResponse``
+    envelope (``items`` / ``total`` / ``limit`` / ``offset``) mirroring
+    ``AuditLogListResponse``, so the client can report the org's true
+    snapshot count and paginate through the full history.
     """
+    conditions = [ConfigSnapshot.org_id == org.id]
+    total = await db.scalar(
+        select(func.count()).select_from(ConfigSnapshot).where(*conditions)
+    )
     rows = list(
         (
             await db.scalars(
                 select(ConfigSnapshot)
-                .where(ConfigSnapshot.org_id == org.id)
+                .where(*conditions)
                 .order_by(ConfigSnapshot.created_at.desc(), ConfigSnapshot.id.desc())
                 .offset(offset)
                 .limit(limit)
@@ -1052,4 +1062,9 @@ async def list_config_snapshots(
     reveal_secrets = can_reveal_credentials(
         membership.role, is_api_key=is_api_key_principal(request)
     )
-    return [_snapshot_read(row, reveal_secrets=reveal_secrets) for row in rows]
+    return ConfigSnapshotListResponse(
+        items=[_snapshot_read(row, reveal_secrets=reveal_secrets) for row in rows],
+        total=total or 0,
+        limit=limit,
+        offset=offset,
+    )

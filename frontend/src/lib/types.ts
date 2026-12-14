@@ -1882,6 +1882,14 @@ export interface ConfigSnapshot {
   created_at: string;
 }
 
+/** Paginated snapshot history — mirrors ``AuditLogListResponse``. */
+export interface ConfigSnapshotListResponse {
+  items: ConfigSnapshot[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 // --- Downtime cost & business impact calculator (V10.3) ------------------------
 
 /** What a slice of the estate costs when it's down. */

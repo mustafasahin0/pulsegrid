@@ -4013,6 +4013,15 @@ class ConfigSnapshotRead(BaseModel):
     created_at: datetime
 
 
+class ConfigSnapshotListResponse(BaseModel):
+    """Paginated snapshot history — mirrors ``AuditLogListResponse``."""
+
+    items: list[ConfigSnapshotRead]
+    total: int
+    limit: int
+    offset: int
+
+
 # --- V10.3: downtime cost & business impact calculator ------------------------------
 
 
