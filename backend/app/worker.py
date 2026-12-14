@@ -3842,7 +3842,9 @@ async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
     monitor path. A scan that finds the heartbeat already ``down`` inside
     such a window is silent: no incident is ever created there, so the
     open-incident dedupe cannot cover it and repeat cycles would otherwise
-    re-emit ``heartbeat.down`` for the whole window (issue #121). Returns
+    re-emit ``heartbeat.down`` for the whole window (issue #121). A check-in
+    that lands mid-scan is never clobbered: the transition is re-derived from
+    the row's current state and written conditionally (issue #284). Returns
     ``(org_id, events)`` per org with activity and commits; callers dispatch
     webhooks/alerts/live events in fresh sessions like ``_process_monitor``.
     """
@@ -3870,7 +3872,103 @@ async def check_heartbeats(db) -> list[tuple[int, CheckEvents]]:
             # is owed, so there is nothing to report — skip the cycle exactly
             # like the dedupe above does.
             continue
-        heartbeat.status = "down"
+        # Issue #284: the ping endpoint (``heartbeat_ping``) is an independent
+        # writer of this row — a different process, a different session,
+        # committing ``last_ping_at``/``status='up'`` and auto-resolving the
+        # open incident. ``_overdue_heartbeats`` loaded this object at
+        # selection time, so by now a ping may have landed and this in-memory
+        # copy is stale. Assigning ``status`` on it and letting the scan's
+        # single end-of-loop commit flush emits the column-scoped
+        # ``UPDATE heartbeats SET status='down' WHERE heartbeats.id = ?``
+        # captured in the issue: SQLAlchemy writes only the attributes whose
+        # in-memory value differs from the loaded snapshot, so the ping's
+        # fresh ``last_ping_at`` survives while its ``status='up'`` is
+        # clobbered — and the dedupe above has already been defeated by the
+        # ping's auto-resolve, so a second incident opens. Heartbeats are the
+        # first row in this repo written by two processes; #82's ``monitor``
+        # lock has no analogue here (that path only re-writes freshly
+        # computed aggregates), so this establishes the pattern.
+        #
+        # The transition is therefore re-derived from the row's CURRENT state
+        # and made conditional in SQL, in two layers:
+        #
+        # 1. re-read the baseline and interval columns and recompute the
+        #    deadline with the same arithmetic ``heartbeat_is_overdue`` uses.
+        #    A projection rather than the entity, because the identity map
+        #    still holds the stale copy; a ping that moved the baseline past
+        #    the deadline drops the row here, before any event is emitted.
+        # 2. write ``status`` through a conditional UPDATE whose WHERE
+        #    carries the same ``coalesce(last_ping_at, created_at) < cutoff``
+        #    bound ``_overdue_heartbeats`` selects on, so the database
+        #    re-evaluates due-ness against the latest committed row at write
+        #    time. A ping landing between (1) and the write makes it match
+        #    zero rows and the row is dropped — closing that residual window
+        #    atomically on every engine instead of relying on a read that can
+        #    itself race.
+        #
+        # The cutoff is computed in Python and bound as a parameter, never
+        # compared as ``last_ping_at == <snapshot>``: SQLite stores these
+        # datetimes as fixed-width TEXT, and the section banner above
+        # (issue #202) documents why equality/tie comparisons and SQL interval
+        # arithmetic are unsafe there. ``synchronize_session=False`` keeps the
+        # Core write out of the identity map, and the stale in-memory
+        # ``status`` is deliberately left alone — re-dirtying it would re-emit
+        # exactly the unconditional ``UPDATE ... SET status`` that caused the
+        # clobber. Nothing reads ``heartbeat.status`` below this point (the
+        # payloads carry id/name only) and the caller runs each scan in its
+        # own per-cycle session, so the copy is never observed afterwards.
+        #
+        # Placement: the gate sits AFTER the #121 guard on purpose. That guard
+        # reads the stale ``status``, but a landed ping always writes
+        # ``'up'``, so the only divergent case is ``status=='down'`` inside a
+        # maintenance window, where the guard's ``continue`` and this gate's
+        # zero-row skip leave the same state. Gating first would take the row's
+        # write lock on every suppressed cycle of a maintenance window,
+        # widening the window in which a concurrent ping blocks — the
+        # unfixed code already holds it from its first flush, so the gate must
+        # not start earlier than the transition it guards.
+        current = (
+            await db.execute(
+                select(
+                    Heartbeat.last_ping_at,
+                    Heartbeat.created_at,
+                    Heartbeat.expected_interval_seconds,
+                    Heartbeat.grace_seconds,
+                ).where(Heartbeat.id == heartbeat.id)
+            )
+        ).first()
+        baseline = (current[0] or current[1]) if current is not None else None
+        if baseline is None:
+            # Deleted mid-scan (both timestamps NULL): nothing to mark down.
+            continue
+        if baseline.tzinfo is None:
+            baseline = baseline.replace(tzinfo=UTC)
+        span = timedelta(seconds=current[2] + current[3])
+        if not baseline + span < now:
+            # Mirrors ``heartbeat_is_overdue`` against the re-read baseline.
+            logger.debug(
+                "heartbeat %s: recovered before the transition (ping race) — skipping",
+                heartbeat.id,
+            )
+            continue  # a ping landed after selection — no outage to report
+        applied = await db.execute(
+            update(Heartbeat)
+            .where(
+                Heartbeat.id == heartbeat.id,
+                # The selection's own predicate (``_overdue_heartbeats``):
+                # ``coalesce(last_ping_at, created_at) < now - span``, cutoff
+                # computed in Python and bound. The database decides from the
+                # latest committed row, not from anything this transaction saw.
+                func.coalesce(Heartbeat.last_ping_at, Heartbeat.created_at) < now - span,
+            )
+            .values(status="down")
+            .execution_options(synchronize_session=False)
+        )
+        if applied.rowcount == 0:
+            # A ping committed between the re-read and the write. The row is
+            # no longer overdue, so the incident and every derived event below
+            # would be false.
+            continue
         heartbeat_payload = {"id": heartbeat.id, "name": heartbeat.name}
         events = CheckEvents()
         events.live_events.append(
