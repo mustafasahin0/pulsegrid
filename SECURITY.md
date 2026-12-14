@@ -52,8 +52,25 @@ to remain anonymous.
 - The raw key is returned **exactly once** at creation. The stored prefix is
   a non-secret display hint only.
 - Accepted via the `X-API-Key` header alongside JWT Bearer auth on all
-  `/api/v1/*` endpoints. Keys are org-scoped and resolve to the org's
-  first membership (the owner) for RBAC purposes.
+  `/api/v1/*` endpoints.
+- A key is a **dedicated principal, never a human user** (issue #64): its
+  org comes from the key itself and it resolves to a transient synthetic
+  membership — never to a membership row — so keys keep working when members
+  are removed, and removing the org's first member cannot silently rebind a
+  key to a different person. Audit rows written under a key carry
+  `actor_user_id=None`.
+- Keys carry **explicit scopes**: `read` (the default for a new key) and
+  `write` (which implies `read`). A `read`-scoped key may use safe methods
+  only (`GET`, `HEAD`, `OPTIONS`); every other method requires `write` and
+  otherwise returns **403**. The synthetic RBAC role mirrors the scopes —
+  `write` is admin-equivalent for `WriterRole` gates, otherwise `member` —
+  so a key is never owner-equivalent. Stored scopes are normalized
+  defensively on every read: unknown values are dropped, `write` implies
+  `read`, and a corrupt or empty value fails closed to read-only.
+- Credential- and team-administration surfaces (API-key CRUD, org settings,
+  invites/members, probe-agent admin, `/auth/me`, personal saved searches,
+  webhook secret reveal) are **human-JWT-only**: a scoped integration key
+  cannot reach them even with the `write` scope.
 - `last_used_at` is stamped on every authenticated request for auditability.
 - Keys can be revoked (deleted) at any time; revocation takes effect
   immediately.
@@ -83,6 +100,34 @@ to remain anonymous.
 - Outbound webhook deliveries are signed with **HMAC-SHA256** in the
   `X-PulseGrid-Signature` header so receivers can verify authenticity.
 - Signing secrets are shown once at creation; store them securely.
+
+### Realtime WebSocket
+
+- The dashboard streams org-scoped events over `/api/ws`, mounted as an
+  absolute path (no `/api/v1` prefix).
+- The access JWT is offered as the **`Sec-WebSocket-Protocol`** handshake
+  header value — a single subprotocol, which browsers pass as
+  `new WebSocket(url, [token])` — and the server echoes it back on accept.
+  When several comma-separated subprotocols are offered, only the first is
+  read as the credential.
+- The JWT is **never** accepted as a `?token=` query parameter, and that
+  parameter is not read at all. A URL query string lands in nginx/uvicorn
+  access logs and proxy history, where a still-valid bearer credential would
+  stay replayable (issue #79). A client that sends `?token=` is therefore
+  just unauthenticated and is closed with 1008.
+- The offered subprotocol is echoed back only after a charset check
+  (printable ASCII `0x21`–`0x7e`, at most 4096 characters), so a credential
+  can never be reflected into a handshake response header in an unsafe form.
+- Missing or invalid credentials complete the handshake and are then closed
+  with code **1008** (policy violation) before any event is sent, so clients
+  always observe the close code instead of a failed handshake.
+- An optional `?org=<slug>` query parameter selects one of the caller's orgs;
+  a slug they are not a member of is also closed with 1008 rather than
+  silently binding to another org's stream. A slug is not a credential, so —
+  unlike the JWT — it may ride in the URL.
+- A stream does not outlive its credential (issue #184): it closes with the
+  same 1008 when the token's `exp` passes mid-stream, or when the membership
+  it was resolved through stops existing (re-checked every 60 seconds).
 
 ### Public status page
 
@@ -139,10 +184,21 @@ to remain anonymous.
   default to `http://localhost:3000`; tighten them per deployment. A
   wildcard origin combined with credentials is rejected outside development.
 - Rate limiting is per-IP only; there is no per-account lockout.
-- API keys have no per-key scopes or expiry yet (org-wide write access).
-- The WebSocket stream authenticates via an access JWT passed as a
-  `?token=` query parameter (browsers cannot set headers on WS handshakes);
-  missing or invalid tokens are rejected before any data flows.
+- API keys have **no expiry and no forced rotation** yet: a leaked key stays
+  valid until it is explicitly revoked (deleted). Per-key scopes do exist —
+  `read` by default, `write` for mutations (see "API keys" above) — so the
+  unbounded part is the key lifetime, not the privilege model.
+- Credential-bearing routes are kept out of access logs on both sides. nginx
+  turns `access_log` off for them, and the backend drops the matching uvicorn
+  request lines (`backend/app/core/accesslog.py`, installed at app import
+  time), so the suppression also covers direct `:8000` access that bypasses
+  nginx. The families are the realtime WebSocket handshake, heartbeat pings,
+  inbound ingestion, the public on-call calendar/`.ics` feed, and the public
+  dashboard share view. The ping/ingest/calendar/share tokens **never
+  expire**, and uvicorn also logs WebSocket handshake lines, so a stale
+  `?token=` client would otherwise leave a replayable bearer credential in
+  shipped container logs. Suppression drops the request line only —
+  exception tracebacks on those routes still log with their stacks.
 - **No TLS in the shipped stack** (issue #201): the compose deployment
   serves plaintext HTTP and nginx has no TLS listener. Transport encryption
   must come from a terminator you place in front (see "Transport
