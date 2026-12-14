@@ -159,6 +159,28 @@ async def list_similar_incidents(
         ).all()
         for candidate in fp_matches:
             similarity = title_similarity(incident.title, candidate.title)
+            # Issue #378: group 0 is not exempt from this endpoint's own
+            # contract — "Zero-similarity incidents are dropped" (and "the
+            # response holds the five most similar matches"). A row keeps the
+            # fingerprint it was created with, because ``patch_incident`` sets
+            # ``title`` without recomputing it, so a renamed incident can sit
+            # in this group at similarity 0.0. Appending those unconditionally
+            # meant the ``(group, -similarity)`` sort ranked a 0% match ahead
+            # of every positive one — the panel led with "Same pattern"
+            # incidents at "0% match" — and once the group held
+            # ``SIMILAR_LIMIT`` of them they filled the whole response,
+            # crowding the identical incident out of it entirely. The Jaccard
+            # loop below has always filtered here; mirroring it makes the
+            # sort and the ``[:SIMILAR_LIMIT]`` slice mean what they claim.
+            #
+            # The filter can only remove rows that are already wrong. A pair
+            # sharing a fingerprint and an unchanged title scores exactly 1.0
+            # — the fingerprint hashes the normalized tokens, and
+            # ``title_similarity``'s degenerate branches return 1.0, never
+            # 0.0 — so nothing legitimately identical is dropped, and
+            # ``test_issue378_similar_zero_similarity_group0`` pins both halves.
+            if similarity <= 0.0:
+                continue
             fp_rows.append((0, -similarity, similarity, candidate))
 
     # Group 1: Jaccard ranking over a recency-capped pool of the org's
