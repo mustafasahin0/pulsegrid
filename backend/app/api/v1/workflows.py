@@ -198,7 +198,9 @@ async def create_workflow(
 async def update_workflow(
     workflow_id: int,
     body: SyntheticWorkflowUpdateRequest,
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
@@ -228,10 +230,13 @@ async def update_workflow(
         ip_address=ip_addr,
     )
     await db.commit()
-    # WriterRole-gated echo-back (see ``create_workflow``): a writer that
-    # just replaced the steps gets the real values back, so the edit form
-    # round-trips.
-    return _workflow_read(workflow, reveal_secrets=True)
+    # Issue #254: a PATCH need not carry steps at all (e.g. renaming or
+    # toggling ``is_active``), so the step credentials echoed back here are
+    # pre-existing rather than submitted by this caller — a write-scoped
+    # key's PATCH response must not become a harvest channel, so only a
+    # human writer role sees them (#76's PATCH rule, mirrored from
+    # webhooks.update #124). The list path already gates on the same helper.
+    return _workflow_read(workflow, reveal_secrets=_reveal_for(request, membership))
 
 
 @router.delete("/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)

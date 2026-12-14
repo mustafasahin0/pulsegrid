@@ -278,7 +278,9 @@ async def get_action(
 async def update_action(
     action_id: int,
     body: RemediationActionPatchRequest,
+    request: Request,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
@@ -315,13 +317,19 @@ async def update_action(
         ip_address=ip_addr,
     )
     await db.commit()
-    # WriterRole-gated, like create: full headers and url back to the
-    # caller. (The write-scoped-API-key PATCH-echo harvest channel is
-    # issue #254's scope, not this fix's.)
+    # Issue #254: a PATCH need not carry headers/url at all (e.g. renaming
+    # or toggling ``enabled``), so the secrets echoed back here are
+    # pre-existing rather than submitted by this caller — a write-scoped
+    # key's PATCH response must not become a harvest channel, so only a
+    # human writer role sees them (#76's PATCH rule, mirrored from
+    # webhooks.update #124). The list/get paths already gate on the same
+    # helper.
     return _action_read(
         action,
         await _monitor_name(db, org.id, action.monitor_id),
-        reveal_secrets=True,
+        reveal_secrets=can_reveal_credentials(
+            membership.role, is_api_key=is_api_key_principal(request)
+        ),
     )
 
 
