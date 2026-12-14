@@ -164,6 +164,12 @@ export default function AnomaliesPage() {
       // rejected fetch leaves the pager describing the page still shown
       // instead of advancing past rows that were never loaded (issue #388).
       setEventsOffset(offset);
+      // The page is on screen and correct, so any error still in state
+      // describes a load that has already been superseded. Clear it here —
+      // the same "a fresh action drops the stale banner" convention the rule
+      // and ack handlers follow — otherwise the banner keeps showing an old
+      // failure next to data that loaded fine (issue #391).
+      setError(null);
     } catch (err) {
       setError(errorMessage(err));
     }
