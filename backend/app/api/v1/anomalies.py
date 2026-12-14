@@ -386,16 +386,37 @@ async def evaluate_monitor(
 async def list_anomaly_events(
     event_status: AnomalyEventStatus | None = Query(default=None, alias="status"),
     monitor_id: int | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
 ) -> list[AnomalyEvent]:
+    """Recent anomaly events for the org, newest first.
+
+    Issue #235: ``limit`` / ``offset`` bound the page. ``AnomalyEvent`` rows
+    are append-only (every rule trip inserts a row) and nothing in
+    ``backend/app`` prunes them, so an unbounded list made one GET cost the
+    org's entire anomaly history on each anomalies dashboard page load. The
+    bounds mirror ``GET /audit-logs`` and #217/#208's paged lists: same
+    parameter names, same default 50 and maximum 200, and the same
+    ``detected_at`` desc + ``id`` desc ordering that ``offset`` pages through.
+
+    The default is 50 (not the tighter 20 used by ``list_workflow_runs``) to
+    match the established paged-list convention and keep a realistic first
+    page intact without a pagination UI. The response shape is unchanged — a
+    bare JSON list of ``AnomalyEventRead`` rows.
+    """
     stmt = select(AnomalyEvent).where(AnomalyEvent.org_id == org.id)
     if event_status is not None:
         stmt = stmt.where(AnomalyEvent.status == event_status)
     if monitor_id is not None:
         stmt = stmt.where(AnomalyEvent.monitor_id == monitor_id)
     rows = (
-        await db.scalars(stmt.order_by(AnomalyEvent.detected_at.desc(), AnomalyEvent.id.desc()))
+        await db.scalars(
+            stmt.order_by(AnomalyEvent.detected_at.desc(), AnomalyEvent.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
     ).all()
     return list(rows)
 
