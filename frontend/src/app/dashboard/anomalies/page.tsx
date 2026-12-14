@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Check,
   Loader2,
@@ -42,6 +42,10 @@ function fmtNum(value: number | null, digits = 2): string {
   return value.toFixed(digits);
 }
 
+/** Events page size — mirrors the repo's paged-list convention
+ * (``AUDIT_PAGE_SIZE`` / ``SNAPSHOT_PAGE_SIZE``). */
+const ANOMALY_EVENT_PAGE_SIZE = 25;
+
 interface RuleModalState {
   mode: "create" | "edit";
   /** Set when editing. */
@@ -56,6 +60,11 @@ export default function AnomaliesPage() {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [rules, setRules] = useState<AnomalyRule[]>([]);
   const [events, setEvents] = useState<AnomalyEvent[]>([]);
+  const [eventsTotal, setEventsTotal] = useState(0);
+  const [eventsOffset, setEventsOffset] = useState(0);
+  // True org-wide open-event count — never derived from the loaded page
+  // (issue #363: open events older than the newest page must still count).
+  const [openCount, setOpenCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,19 +93,35 @@ export default function AnomaliesPage() {
   );
 
   const refresh = useCallback(async () => {
-    const [ruleList, eventList] = await Promise.all([
+    const [ruleList, eventPage, openPage] = await Promise.all([
       api.listAnomalyRules(),
-      api.listAnomalyEvents(),
+      api.listAnomalyEvents({ limit: ANOMALY_EVENT_PAGE_SIZE, offset: 0 }),
+      api.listAnomalyEvents({ status: "open", limit: 1 }),
     ]);
     setRules(ruleList);
-    setEvents(eventList);
+    setEvents(eventPage.items);
+    setEventsTotal(eventPage.total);
+    setEventsOffset(0);
+    setOpenCount(openPage.total);
   }, []);
 
   const refreshEvents = useCallback(async () => {
-    const params: { status?: AnomalyEventStatus; monitor_id?: number } = {};
-    if (statusFilter) params.status = statusFilter;
-    setEvents(await api.listAnomalyEvents(params));
+    const page = await api.listAnomalyEvents({
+      ...(statusFilter ? { status: statusFilter } : {}),
+      limit: ANOMALY_EVENT_PAGE_SIZE,
+      offset: 0,
+    });
+    setEvents(page.items);
+    setEventsTotal(page.total);
+    setEventsOffset(0);
   }, [statusFilter]);
+
+  /** True open-event count for the badge — independent of the status filter
+   * and of the loaded page (issue #363). */
+  const refreshOpenCount = useCallback(async () => {
+    const page = await api.listAnomalyEvents({ status: "open", limit: 1 });
+    setOpenCount(page.total);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -125,10 +150,21 @@ export default function AnomaliesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter]);
 
-  const openEvents = useMemo(
-    () => events.filter((e) => e.status === "open").length,
-    [events]
-  );
+  /** Load a specific page of the (filtered) event list (pagination). */
+  async function loadEventsPage(offset: number) {
+    setEventsOffset(offset);
+    try {
+      const page = await api.listAnomalyEvents({
+        ...(statusFilter ? { status: statusFilter } : {}),
+        limit: ANOMALY_EVENT_PAGE_SIZE,
+        offset,
+      });
+      setEvents(page.items);
+      setEventsTotal(page.total);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
 
   function openCreate() {
     setRuleModal({
@@ -236,7 +272,7 @@ export default function AnomaliesPage() {
       }
       const result = await api.evaluateAnomaly(monitorId, payload);
       setEvalResult(result);
-      await refreshEvents();
+      await Promise.all([refreshEvents(), refreshOpenCount()]);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -249,7 +285,7 @@ export default function AnomaliesPage() {
     setError(null);
     try {
       await api.acknowledgeAnomalyEvent(event.id);
-      await refreshEvents();
+      await Promise.all([refreshEvents(), refreshOpenCount()]);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -510,9 +546,9 @@ export default function AnomaliesPage() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-5 py-3">
               <h2 className="text-sm font-medium text-zinc-200">
                 Anomaly events
-                {openEvents > 0 ? (
+                {openCount > 0 ? (
                   <span className="ml-2 rounded-full bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-400">
-                    {openEvents} open
+                    {openCount} open
                   </span>
                 ) : null}
               </h2>
@@ -606,6 +642,42 @@ export default function AnomaliesPage() {
                 </table>
               </div>
             )}
+            {eventsTotal > ANOMALY_EVENT_PAGE_SIZE ? (
+              <div className="flex items-center justify-between border-t border-zinc-800 px-5 py-3">
+                <p className="text-xs text-zinc-600">
+                  {eventsOffset + 1}–
+                  {Math.min(
+                    eventsOffset + ANOMALY_EVENT_PAGE_SIZE,
+                    eventsTotal
+                  )}{" "}
+                  of {eventsTotal} events
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    disabled={eventsOffset === 0}
+                    onClick={() =>
+                      loadEventsPage(
+                        Math.max(0, eventsOffset - ANOMALY_EVENT_PAGE_SIZE)
+                      )
+                    }
+                    className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
+                  >
+                    Prev
+                  </button>
+                  <button
+                    disabled={
+                      eventsOffset + ANOMALY_EVENT_PAGE_SIZE >= eventsTotal
+                    }
+                    onClick={() =>
+                      loadEventsPage(eventsOffset + ANOMALY_EVENT_PAGE_SIZE)
+                    }
+                    className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </section>
         </div>
       )}

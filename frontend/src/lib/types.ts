@@ -1467,6 +1467,14 @@ export interface AnomalyEvent {
   detected_at: string;
 }
 
+/** Paginated anomaly event history — mirrors ``AuditLogListResponse``. */
+export interface AnomalyEventListResponse {
+  items: AnomalyEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 /** Outcome of evaluating one rule. Baseline statistics are null when the
  * window held fewer than two samples (nothing to compare against). */
 export interface AnomalyEvaluationResult {

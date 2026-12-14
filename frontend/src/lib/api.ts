@@ -16,6 +16,7 @@ import type {
   AlertSilence,
   AnomalyEvaluateResponse,
   AnomalyEvent,
+  AnomalyEventListResponse,
   AnomalyEventStatus,
   AnomalyMetric,
   AnomalyRule,
@@ -1497,13 +1498,19 @@ export const api = {
   listAnomalyEvents: (params: {
     status?: AnomalyEventStatus;
     monitor_id?: number;
+    limit?: number;
+    offset?: number;
   } = {}) => {
     const qs = new URLSearchParams();
     if (params.status) qs.set("status", params.status);
     if (params.monitor_id !== undefined)
       qs.set("monitor_id", String(params.monitor_id));
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
     const query = qs.toString();
-    return request<AnomalyEvent[]>(`/anomalies/events${query ? `?${query}` : ""}`);
+    return request<AnomalyEventListResponse>(
+      `/anomalies/events${query ? `?${query}` : ""}`
+    );
   },
   acknowledgeAnomalyEvent: (id: number) =>
     request<AnomalyEvent>(`/anomalies/events/${id}/ack`, { method: "POST" }),

@@ -3095,6 +3095,15 @@ class AnomalyEventRead(BaseModel):
     detected_at: datetime
 
 
+class AnomalyEventListResponse(BaseModel):
+    """Paginated anomaly event history — mirrors ``AuditLogListResponse``."""
+
+    items: list[AnomalyEventRead]
+    total: int
+    limit: int
+    offset: int
+
+
 class AnomalyEvaluateRequest(BaseModel):
     """Optional evaluation body: an explicit observed value (defaults to
     the monitor's latest recorded latency) and/or a single rule to run."""
