@@ -12,10 +12,11 @@ The fix pages the list with ``limit`` / ``offset`` mirroring ``GET
 default 50 and maximum 200, and the same ``detected_at`` desc + ``id`` desc
 ordering that ``offset`` pages through.
 
-The response shape stays a bare JSON list of ``AnomalyEventRead`` rows (no
-envelope, no total) — the same convention as the sibling paged list endpoints
-in this repo (``/audit-logs`` is the only envelope-style outlier). The fix
-bounds the transfer without changing what a row contains.
+Issue #363 later wrapped this list in an ``AnomalyEventListResponse``
+envelope (``items`` / ``total`` / ``limit`` / ``offset``, mirroring
+``AuditLogListResponse``) so clients can report the org's true open-event
+count; the helpers here unwrap ``items``. The bounding this file guards is
+unchanged.
 
 The load-bearing guard is structural: a ``before_cursor_execute`` listener
 asserts the ISSUED SQL carries a LIMIT (fails on the pre-fix head, which
@@ -143,7 +144,7 @@ async def _seed_events(
 async def _list_events(client, **params):
     resp = await client.get(BASE, params=params or None)
     assert resp.status_code == 200, resp.text
-    return resp.json()
+    return resp.json()["items"]
 
 
 def _ids(events: list[dict]) -> list[int]:
@@ -170,11 +171,12 @@ async def test_default_request_returns_one_capped_page_newest_first(auth_client)
 
 
 async def test_default_limit_is_50_not_20(auth_client):
-    """The dashboard has no pagination UI, so the default must stay at 50.
+    """The default stays at 50 — the repo's paged-list convention.
 
     ``list_workflow_runs`` uses 20/100; this endpoint deliberately mirrors the
     50/200 audit/list convention so a small default does not silently hide
-    recent history.
+    recent history. Issue #363 added dashboard pagination controls on top of
+    the envelope, but the API default is unchanged.
     """
     org_id = await _org_id("Test Org")
     monitor_id, rule_id = await _seed_monitor_rule(org_id)
@@ -306,6 +308,9 @@ async def test_list_query_carries_a_limit_and_returns_one_page(
     org_id = ? ORDER BY detected_at DESC, id DESC`` with NO LIMIT and returned
     all 55 seeded rows. Post-fix the same request must issue a LIMIT and
     return exactly one page.
+
+    Issue #363 added a COUNT query for the envelope's total, so the
+    endpoint now issues two reads: a count and the bounded page.
     """
     org_id = await _org_id("Test Org")
     monitor_id, rule_id = await _seed_monitor_rule(org_id)
@@ -317,9 +322,14 @@ async def test_list_query_carries_a_limit_and_returns_one_page(
 
     reads = _event_reads(captured_sql)
     assert reads, "no query touched anomaly_events — SQL capture is broken"
-    assert len(reads) == 1, f"expected exactly one history read, got {len(reads)}"
-    query = reads[0].upper()
-    assert "LIMIT" in query, f"the events list issued no LIMIT (issue #235):\n{reads[0]}"
+    # #363: count query + page query = 2 reads.
+    assert len(reads) == 2, f"expected count + page reads, got {len(reads)}"
+    # One of them must carry LIMIT (the page query).
+    page_queries = [q for q in reads if "LIMIT" in q.upper()]
+    assert len(page_queries) == 1, (
+        f"expected exactly one LIMIT-carrying read, got {len(page_queries)}"
+    )
+    query = page_queries[0].upper()
     assert "ORDER BY" in query
     # The page actually bounded: 50 of the 55 seeded rows came back.
     assert len(events) == DEFAULT_LIMIT
@@ -336,10 +346,14 @@ async def test_offset_page_query_carries_limit_and_offset(auth_client, captured_
     events = await _list_events(auth_client, limit=10, offset=40)
 
     reads = _event_reads(captured_sql)
-    assert len(reads) == 1
-    query = reads[0].upper()
-    assert "LIMIT" in query and "OFFSET" in query, (
-        f"the paged events list did not issue both bounds:\n{reads[0]}"
+    # #363: count query + page query = 2 reads.
+    assert len(reads) == 2
+    # The page query must carry both LIMIT and OFFSET.
+    page_queries = [
+        q for q in reads if "LIMIT" in q.upper() and "OFFSET" in q.upper()
+    ]
+    assert len(page_queries) == 1, (
+        f"the paged events list did not issue both bounds:\n{reads}"
     )
     assert len(events) == 10
     assert events[0]["observed_value"] == 100.0 + 14

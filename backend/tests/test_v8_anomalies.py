@@ -280,7 +280,7 @@ async def test_org_isolation(auth_client):
     assert empty.json() == []
     empty_events = await other.get("/api/v1/anomalies/events")
     assert empty_events.status_code == 200
-    assert empty_events.json() == []
+    assert empty_events.json()["items"] == []
 
     foreign_id = rule["id"]
     assert (
@@ -338,7 +338,7 @@ async def test_evaluate_triggers_anomaly(auth_client):
     # The event is listed and persisted with the baseline statistics.
     events = await auth_client.get("/api/v1/anomalies/events")
     assert events.status_code == 200, events.text
-    listed = events.json()
+    listed = events.json()["items"]
     assert len(listed) == 1
     assert listed[0]["id"] == body["events"][0]["id"]
     assert listed[0]["rule_id"] == rule["id"]
@@ -378,7 +378,7 @@ async def test_evaluate_below_threshold(auth_client):
 
     events = await auth_client.get("/api/v1/anomalies/events")
     assert events.status_code == 200
-    assert events.json() == []
+    assert events.json()["items"] == []
 
 
 async def test_evaluate_insufficient_and_flat_baseline(auth_client):
@@ -584,24 +584,24 @@ async def test_events_filters_and_ack(auth_client):
     # Unfiltered listing: newest first.
     listing = await auth_client.get("/api/v1/anomalies/events")
     assert listing.status_code == 200, listing.text
-    ids = [e["id"] for e in listing.json()]
+    ids = [e["id"] for e in listing.json()["items"]]
     assert ids == [web_event_id, api_event_id]
 
     # status filter.
     open_only = await auth_client.get("/api/v1/anomalies/events?status=open")
     assert open_only.status_code == 200
-    assert len(open_only.json()) == 2
+    assert len(open_only.json()["items"]) == 2
     acked_only = await auth_client.get("/api/v1/anomalies/events?status=acknowledged")
     assert acked_only.status_code == 200
-    assert acked_only.json() == []
+    assert acked_only.json()["items"] == []
 
     # monitor_id filter.
     api_only = await auth_client.get(
         f"/api/v1/anomalies/events?monitor_id={api_monitor['id']}"
     )
     assert api_only.status_code == 200
-    assert [e["id"] for e in api_only.json()] == [api_event_id]
-    assert api_only.json()[0]["rule_id"] == api_rule["id"]
+    assert [e["id"] for e in api_only.json()["items"]] == [api_event_id]
+    assert api_only.json()["items"][0]["rule_id"] == api_rule["id"]
 
     # Bad status filter is a 422.
     bad = await auth_client.get("/api/v1/anomalies/events?status=resolved")
@@ -617,11 +617,11 @@ async def test_events_filters_and_ack(auth_client):
 
     # Filters now reflect the ack.
     open_only = await auth_client.get("/api/v1/anomalies/events?status=open")
-    assert [e["id"] for e in open_only.json()] == [web_event_id]
+    assert [e["id"] for e in open_only.json()["items"]] == [web_event_id]
     acked_only = await auth_client.get(
         "/api/v1/anomalies/events?status=acknowledged"
     )
-    assert [e["id"] for e in acked_only.json()] == [api_event_id]
+    assert [e["id"] for e in acked_only.json()["items"]] == [api_event_id]
 
     # Unknown event is a 404; the other org cannot ack ours.
     missing = await auth_client.post("/api/v1/anomalies/events/999999/ack")
@@ -632,7 +632,7 @@ async def test_events_filters_and_ack(auth_client):
 
     # The event is still open for its owner and the rule row is intact.
     intact = await auth_client.get("/api/v1/anomalies/events?status=open")
-    assert [e["id"] for e in intact.json()] == [web_event_id]
+    assert [e["id"] for e in intact.json()["items"]] == [web_event_id]
     async with AsyncSessionLocal() as db:
         assert await db.get(AnomalyRule, web_rule["id"]) is not None
 

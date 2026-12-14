@@ -20,7 +20,7 @@ import statistics
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WriterRole, get_current_org
@@ -37,6 +37,7 @@ from app.schemas import (
     AnomalyEvaluateRequest,
     AnomalyEvaluateResponse,
     AnomalyEvaluationResult,
+    AnomalyEventListResponse,
     AnomalyEventRead,
     AnomalyEventStatus,
     AnomalyRuleCreateRequest,
@@ -382,7 +383,7 @@ async def evaluate_monitor(
 
 
 # --- Events -------------------------------------------------------------------------
-@router.get("/events", response_model=list[AnomalyEventRead])
+@router.get("/events", response_model=AnomalyEventListResponse)
 async def list_anomaly_events(
     event_status: AnomalyEventStatus | None = Query(default=None, alias="status"),
     monitor_id: int | None = Query(default=None),
@@ -390,8 +391,8 @@ async def list_anomaly_events(
     offset: int = Query(default=0, ge=0),
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
-) -> list[AnomalyEvent]:
-    """Recent anomaly events for the org, newest first.
+) -> AnomalyEventListResponse:
+    """Recent anomaly events for the org, newest first, with the true total.
 
     Issue #235: ``limit`` / ``offset`` bound the page. ``AnomalyEvent`` rows
     are append-only (every rule trip inserts a row) and nothing in
@@ -402,23 +403,39 @@ async def list_anomaly_events(
     ``detected_at`` desc + ``id`` desc ordering that ``offset`` pages through.
 
     The default is 50 (not the tighter 20 used by ``list_workflow_runs``) to
-    match the established paged-list convention and keep a realistic first
-    page intact without a pagination UI. The response shape is unchanged — a
-    bare JSON list of ``AnomalyEventRead`` rows.
+    match the established paged-list convention. Issue #363 reverses #235's
+    bare-list response shape — the same reversal #364 made for config
+    snapshots in #350 — because the anomalies dashboard derives its
+    open-events badge from the loaded page: any unacknowledged event older
+    than the newest 50 rows vanished from the badge count and the badge
+    showed a false all-clear. The envelope (``items`` / ``total`` / ``limit``
+    / ``offset``, mirroring ``AuditLogListResponse``) lets the client report
+    the org's true open count and page past the first page; the bounding
+    itself is unchanged.
     """
-    stmt = select(AnomalyEvent).where(AnomalyEvent.org_id == org.id)
+    conditions = [AnomalyEvent.org_id == org.id]
     if event_status is not None:
-        stmt = stmt.where(AnomalyEvent.status == event_status)
+        conditions.append(AnomalyEvent.status == event_status)
     if monitor_id is not None:
-        stmt = stmt.where(AnomalyEvent.monitor_id == monitor_id)
+        conditions.append(AnomalyEvent.monitor_id == monitor_id)
+    total = await db.scalar(
+        select(func.count()).select_from(AnomalyEvent).where(*conditions)
+    )
     rows = (
         await db.scalars(
-            stmt.order_by(AnomalyEvent.detected_at.desc(), AnomalyEvent.id.desc())
+            select(AnomalyEvent)
+            .where(*conditions)
+            .order_by(AnomalyEvent.detected_at.desc(), AnomalyEvent.id.desc())
             .offset(offset)
             .limit(limit)
         )
     ).all()
-    return list(rows)
+    return AnomalyEventListResponse(
+        items=[AnomalyEventRead.model_validate(row) for row in rows],
+        total=total or 0,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post("/events/{event_id}/ack", response_model=AnomalyEventRead)
