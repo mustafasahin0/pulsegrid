@@ -4,6 +4,7 @@ V11.1: create and update also record a config revision (see
 ``app.api.v1.monitor_revisions``) — a PATCH that changes nothing
 records no revision, so the history stays a change log.
 """
+import json
 import math
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -31,7 +32,11 @@ from app.api.v1.monitor_revisions import (
 )
 from app.core.database import get_db
 from app.core.events import publish_org_event
-from app.core.redact import can_reveal_credentials, redact_headers_json
+from app.core.redact import (
+    REDACTED_VALUE,
+    can_reveal_credentials,
+    redact_headers_json,
+)
 from app.core.remediation import run_remediation_from_events
 from app.core.ssrf import (
     validate_dns_hostname,
@@ -300,6 +305,130 @@ def _write_response_reveal(
     return "request_headers_json" in submitted
 
 
+# --- Issue #380: a masked header value means "no change supplied" -------------------
+#
+# The read side is deliberate and stays as it is: ``redact_headers_json``
+# replaces *every* value in ``request_headers_json`` with the sentinel while
+# keeping the keys, because header names are arbitrary and a deny-list of
+# credential-ish names would be bypassed by the first non-standard one
+# (``app/core/redact.py``). The defect is entirely write-side — a client that
+# reads a monitor and writes the response body back unchanged was storing the
+# literal ``********`` over every real header value, credential or not.
+#
+# The root cause is the same one #228 settled for the config-import surface
+# (see ``config_as_code._guard_withheld_credentials`` and that module's
+# ``test_issue228_config_import_masked_credential_clobber``), so the semantics
+# are reproduced here rather than reinvented: matching the sentinel is what
+# separates "the caller was not shown this value" from "this is the value the
+# monitor should send".
+
+
+def _parse_header_document(raw: str | None) -> dict[str, str] | None:
+    """Parse a ``request_headers_json`` payload into a dict, else ``None``.
+
+    ``None`` covers the absent/empty value *and* anything the write-side
+    validator would already have rejected (corrupt JSON, a non-object
+    payload), so a guard built on this helper can never turn a ``422`` into a
+    ``500``. A corrupt *stored* row likewise reads as ``{}`` rather than
+    raising — a write must not 500 on a row it is about to leave untouched.
+    """
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _withheld_header_keys(parsed: dict[str, str] | None) -> list[str]:
+    """Keys of *parsed* whose value is the redaction sentinel (#380).
+
+    Naming the keys is not a disclosure and is deliberately the other half of
+    the mask: the read side keeps them so a caller can still see which headers
+    a monitor sends. No value is ever quoted.
+    """
+    if not parsed:
+        return []
+    return [key for key, value in parsed.items() if value == REDACTED_VALUE]
+
+
+def _reject_masked_headers_on_create(body: MonitorCreateRequest) -> None:
+    """Issue #380: refuse a sentinel submitted to ``POST /monitors``.
+
+    A create has no stored row to preserve anything *from*, so a masked value
+    here cannot mean "no change" — it can only mean the probe would send a
+    literal star as its credential. That fails every check with no visible
+    cause (the same reasoning ``config_as_code`` documents for the import
+    path), so it is rejected instead of stored. The client is doing a
+    read-modify-write against a *different* monitor, or hand-writing a body it
+    never read; either way ``422`` names the keys and asks for the real
+    values, which is recoverable in a way a silently-starred header is not.
+    """
+    withheld = _withheld_header_keys(_parse_header_document(body.request_headers_json))
+    if not withheld:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail=(
+            "request_headers_json contains a masked credential value "
+            f"({REDACTED_VALUE!r}) for {', '.join(withheld)}. A masked value "
+            "means 'no change supplied' on update, where the stored value is "
+            "preserved; a create has no stored value to preserve, so "
+            "submitting one would send a literal placeholder as the header. "
+            "Send the real value."
+        ),
+    )
+
+
+def _preserve_masked_headers(
+    updates: dict[str, Any], stored_raw: str | None
+) -> list[str]:
+    """Issue #380: make a masked header value mean "no change supplied" on PATCH.
+
+    ``updates`` is the ``exclude_unset`` dump of the request body, so the
+    field is only present when the client actually sent it. The guard is
+    **per value**, not all-or-nothing: a document carrying real values next
+    to masked ones still applies the real ones and keeps the stored value for
+    each withheld key.
+
+    Three shipped behaviours are deliberately preserved:
+
+    * ``None`` / ``""`` mean "no headers" and still **clear** the column —
+      ``test_issue135_explicit_null_patch_422`` rules that an explicit null is
+      a legitimate clear, and reinterpreting it as "no change supplied" would
+      be a silent regression of that documented convention. Only a masked
+      value *inside a dict* means "no change".
+    * When nothing supplied contradicts the stored row the field is **removed**
+      from ``updates`` entirely, so the column is not rewritten. That keeps the
+      ORM row clean and, because ``changed_fields`` is computed right after the
+      setattr loop below, stops a read-modify-write from filing a
+      ``MonitorRevision`` that differs from the stored snapshot — the revision
+      history stays a change log, not an access log.
+    * A **fully revealed** document (a human writer reading its own monitor)
+      carries no sentinel, so it round-trips every credential unchanged.
+
+    Returns the withheld key names; empty for an ordinary patch.
+    """
+    parsed = _parse_header_document(updates.get("request_headers_json"))
+    withheld = _withheld_header_keys(parsed)
+    if not withheld:
+        return []
+    stored = _parse_header_document(stored_raw) or {}
+    preserved = dict(stored)
+    for key, value in parsed.items():
+        if value != REDACTED_VALUE:
+            preserved[key] = value
+    if preserved == stored:
+        # Nothing supplied that the row does not already hold.
+        updates.pop("request_headers_json", None)
+    else:
+        updates["request_headers_json"] = (
+            json.dumps(preserved) if preserved else None
+        )
+    return withheld
+
+
 @router.get("", response_model=list[MonitorRead])
 async def list_monitors(
     request: Request,
@@ -384,6 +513,9 @@ async def create_monitor(
         await _check_monitor_group(db, org, body.group_id)
     if body.probe_agent_id is not None:
         await _check_probe_agent(db, org, body.probe_agent_id)
+    # Issue #380: a create cannot preserve anything, so a submitted sentinel
+    # is refused rather than stored as the literal header the probe would send.
+    _reject_masked_headers_on_create(body)
     monitor = Monitor(org_id=org.id, **body.model_dump())
     db.add(monitor)
     # The probe above is check-then-act: a concurrent create can commit the
@@ -660,6 +792,12 @@ async def update_monitor(
             status_code=status.HTTP_409_CONFLICT,
             detail="A monitor with this name already exists in your organization",
         )
+    # Issue #380: resolve a masked header value to "no change supplied"
+    # *before* the snapshot/setattr loop, so a preserved field is dropped from
+    # ``updates`` and ``changed_fields`` below never sees it. A read-modify-write
+    # of a monitor a client may not reveal credentials for therefore leaves the
+    # row — and the revision history — exactly as it was.
+    _preserve_masked_headers(updates, monitor.request_headers_json)
     # V11.1: snapshot before/after; a PATCH that changes nothing records
     # no revision (the history stays a change log, not an access log).
     before = monitor_snapshot(monitor)
