@@ -235,6 +235,32 @@ async def test_webhook_update_audits_without_leaking_url_or_secret(auth_client):
     assert listed.json()["total"] == 1
 
 
+async def test_webhook_update_null_max_attempts_is_not_a_change(auth_client):
+    """``WebhookPatchRequest`` deliberately accepts an explicit-null
+    ``max_attempts`` ("leave unchanged" — the column is NOT NULL), and the
+    handler pops it before applying anything. A no-op null must not be
+    recorded as a change: the audit row would then claim a field was
+    modified when the stored value is untouched, which is the exact
+    inaccuracy this issue is about."""
+    created = await auth_client.post(
+        "/api/v1/webhooks",
+        json={"url": "https://hooks.example.com/216/nullmax", "name": "wh-nullmax"},
+    )
+    assert created.status_code == 201, created.text
+    hook_id = created.json()["id"]
+    assert created.json()["max_attempts"] == 5
+
+    patched = await auth_client.patch(
+        f"/api/v1/webhooks/{hook_id}", json={"max_attempts": None}
+    )
+    assert patched.status_code == 200, patched.text
+    # The stored value really is unchanged...
+    assert patched.json()["max_attempts"] == 5
+    # ...so the audit row must not list it as changed.
+    row = await _single_update_row("webhook.update", "webhook", hook_id)
+    assert _meta(row) == {"name": "wh-nullmax", "changed": []}
+
+
 async def test_workflow_update_audits_without_leaking_step_credentials(auth_client):
     created = await auth_client.post(
         "/api/v1/workflows",

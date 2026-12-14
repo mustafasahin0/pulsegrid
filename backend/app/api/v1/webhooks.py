@@ -204,18 +204,20 @@ async def update_webhook(
 ) -> WebhookRead:
     hook = await _get_org_webhook(db, org, webhook_id)
     updates = body.model_dump(exclude_unset=True)
-    # Issue #216: capture the changed field NAMES now, before the
-    # ``max_attempts``/``events`` pops below remove them from
-    # ``updates`` — the audit row records the FACT of each change, not
-    # its value (the URL is itself a capability secret, #124).
+    if updates.get("max_attempts") is None:
+        # max_attempts is NOT NULL; an explicit null means "leave unchanged".
+        updates.pop("max_attempts", None)
+    # Issue #216: capture the changed field NAMES after the no-op null
+    # ``max_attempts`` pop above (an explicit null leaves the stored value
+    # unchanged, so it is not a change) but before the ``events`` pop — a
+    # replaced-wholesale field still counts as changed. The audit row
+    # records the FACT of each change, not its value (the URL is itself a
+    # capability secret, #124).
     changed = sorted(updates)
     # Issue #124: refuse a round-tripped mask before it can overwrite the
     # real endpoint (see the helper) — this runs regardless of the SSRF
     # opt-in, so a read-modify-write PATCH can never destroy the URL.
     _reject_masked_url(updates.get("url"))
-    if updates.get("max_attempts") is None:
-        # max_attempts is NOT NULL; an explicit null means "leave unchanged".
-        updates.pop("max_attempts", None)
     if "events" in updates:
         # Replaced wholesale via the model property (None => all events).
         hook.events = updates.pop("events")
