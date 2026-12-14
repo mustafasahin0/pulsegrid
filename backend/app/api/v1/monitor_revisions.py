@@ -543,6 +543,12 @@ async def restore_revision(
     history stays a truthful timeline. FK targets in the snapshot
     (escalation policy, group, probe agent) must still exist in the
     org — a 400 otherwise, never a dangling id.
+
+    The effective restored row (snapshot over stored values) is
+    validated before it is applied: a snapshot that would leave a
+    ``dns`` monitor agent-assigned is a 422, the same invariant create
+    and PATCH enforce (issue #205), and the row is left completely
+    unchanged.
     """
     monitor = await _get_org_monitor(db, org, monitor_id)
     revision = await _get_org_revision(db, org, monitor_id, revision_id)
@@ -565,21 +571,53 @@ async def restore_revision(
         await _check_org_reference(
             db, org, ProbeAgent, snapshot["probe_agent_id"], "Probe agent"
         )
-    # V16.4 fix (Issue #62 SSRF): a restored UNASSIGNED monitor must
-    # not smuggle a private target past the save-time guard (snapshots
-    # can predate the guard or be hand-edited) — it would return to
-    # cloud execution. Agent-assigned restores follow the same
-    # exemption as create/update: the trusted runner executes them.
-    # Validation runs against the EFFECTIVE restored row (snapshot
-    # over stored values for fields the snapshot carries).
+    # Validation below runs against the EFFECTIVE restored row: the
+    # snapshot's value for a field it carries, the stored one otherwise.
+    # ``monitor_type`` falls back the same way PATCH does (``or``, so an
+    # explicit null in a hand-edited snapshot cannot blank the type), and
+    # ``probe_agent_id`` distinguishes an ABSENT key from an explicit
+    # null — a legacy snapshot carries no key at all, while a modern one
+    # that stores ``null`` means "unassigned". Both guards run before
+    # anything is applied, so a rejected restore leaves the row wholly
+    # untouched (no partial field application, no revision row).
+    effective_type = snapshot.get("monitor_type") or monitor.monitor_type
+    effective_url = snapshot.get("url") or monitor.url
     effective_agent_id = (
         snapshot["probe_agent_id"]
         if "probe_agent_id" in snapshot
         else monitor.probe_agent_id
     )
+    # Issue #205: a DNS monitor can never be agent-assigned. Create
+    # (``schemas.MonitorCreateRequest``) and PATCH
+    # (``monitors.update_monitor``) both reject the effective
+    # (dns, assigned) pair with this 422; restore was the one save-time
+    # write path that did not. The hole needs only a legacy snapshot —
+    # one written before ``probe_agent_id`` joined
+    # ``MONITOR_CONFIG_FIELDS`` carries no such key, so the fallback
+    # above resolves to the monitor's STORED assignment and the setattr
+    # loop below applies ``monitor_type=dns`` while leaving the
+    # assignment in place. Nothing downstream checks such a row: the
+    # cloud worker skips agent-assigned monitors, agent job polling has
+    # no ``monitor_type`` filter and the shipped runner refuses dns
+    # jobs — so the monitor is checked by nobody and posts a permanent
+    # false DOWN plus incidents, instead of the clean 422 PATCH returns
+    # for the identical end state. The test is on the effective pair,
+    # so a snapshot that DOES carry ``probe_agent_id`` alongside dns is
+    # rejected too and key presence cannot bypass the guard.
+    if effective_type == "dns" and effective_agent_id is not None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "DNS monitors cannot be assigned to a probe agent "
+                "(only http/tcp monitors can in V16)"
+            ),
+        )
+    # V16.4 fix (Issue #62 SSRF): a restored UNASSIGNED monitor must
+    # not smuggle a private target past the save-time guard (snapshots
+    # can predate the guard or be hand-edited) — it would return to
+    # cloud execution. Agent-assigned restores follow the same
+    # exemption as create/update: the trusted runner executes them.
     if effective_agent_id is None:
-        effective_type = snapshot.get("monitor_type") or monitor.monitor_type
-        effective_url = snapshot.get("url") or monitor.url
         try:
             if effective_type == "http":
                 validate_http_url(effective_url)
