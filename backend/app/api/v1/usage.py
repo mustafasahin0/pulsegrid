@@ -10,8 +10,12 @@ Two endpoints under ``/api/v1/usage``:
   enforce — so the summary can never contradict enforcement. The other
   three limits are informational metering values from the org's
   ``org_quotas`` row, auto-provisioned with their defaults the first time
-  it is read (the UNIQUE constraint on ``org_id`` makes concurrent
-  first-reads race-safe).
+  it is read. The UNIQUE constraint on ``org_id`` keeps that
+  provisioning duplicate-free; it does *not* make a racing first-read
+  free — the loser's session is rolled back, which expires every ORM
+  instance in it including the caller's ``org``, so both endpoints below
+  read the Organization columns they need into locals *before* calling
+  the helper (#219).
 * ``PATCH /quotas`` — adjust the informational metering limits
   (owner/admin only, audit-logged). ``plan_tier`` / ``max_monitors`` are
   billing-owned (#61, #93) and rejected with 422 if sent.
@@ -73,15 +77,32 @@ async def _get_or_provision_quota(
 ) -> OrgQuota:
     """The org's quota row, auto-provisioning the defaults if missing.
 
-    The UNIQUE constraint on ``org_id`` is the lock: if two first-reads
-    race, the loser's flush raises ``IntegrityError`` and it re-reads
-    the winner's row instead of creating a duplicate.
+    The UNIQUE constraint on ``org_id`` is what keeps provisioning
+    duplicate-free: if two first-reads race, the loser's flush raises
+    ``IntegrityError`` and it re-reads the winner's row instead of
+    creating a second one.
+
+    That is *not* a general race-safety guarantee (#219). Clearing the
+    loser's failed INSERT needs ``Session.rollback()``, and rollback
+    expires every persistent instance in the session — ``org`` included,
+    since ``get_current_org`` loaded it on the same session and
+    ``expire_on_rollback`` stays at SQLAlchemy's default ``True``. So
+    this returns a freshly-read ``quota`` but leaves ``org`` expired,
+    and attribute access on an expired instance in an async session
+    raises ``MissingGreenlet`` (an unhandled 500 on the loser's request
+    only). Callers must therefore capture every ``Organization``
+    attribute they need *before* calling this and must not touch ``org``
+    afterwards — the rule ``auth.py``'s register race handler already
+    follows ("after a rollback the previous attempt's objects are
+    expired, so they must never be reused").
     """
     quota = await db.scalar(select(OrgQuota).where(OrgQuota.org_id == org.id))
     if quota is not None:
         return quota
-    # Capture the id before any possible rollback — rollback expires
-    # ORM instances, and reloading them would need a greenlet sync.
+    # Capture the id before the possible rollback below: rollback expires
+    # ORM instances, so reading ``org.id`` afterwards would need a
+    # greenlet sync. Callers are bound by the same rule (#219) — see the
+    # docstring, and the captured locals in both endpoints.
     org_id = org.id
     quota = OrgQuota(org_id=org_id)
     db.add(quota)
@@ -114,11 +135,19 @@ async def get_usage_summary(
     db: AsyncSession = Depends(get_db),
 ) -> UsageSummary:
     """Plan tier + every metered resource's live count vs. its limit."""
+    # #219: read every Organization attribute this endpoint needs into
+    # locals BEFORE the provisioning helper. Its race-loser path rolls the
+    # session back, which expires ``org``; touching it afterwards raises
+    # MissingGreenlet and 500s the loser's first read. The values are the
+    # same either way — the helper never writes the org row.
+    org_id = org.id
+    org_plan = org.plan
+    org_max_monitors = org.max_monitors
     quota = await _get_or_provision_quota(db, org)
     resources: list[UsageResource] = []
     for name, model, filters, limit_field in _RESOURCES:
         query = select(func.count()).select_from(model).where(
-            model.org_id == org.id
+            model.org_id == org_id
         )
         for field, value in filters.items():
             query = query.where(getattr(model, field).is_(value))
@@ -127,7 +156,9 @@ async def get_usage_summary(
         # that monitor creation / config import enforce — reading it here
         # is what keeps the displayed limit identical to the enforced one.
         limit = (
-            org.max_monitors if limit_field is None else getattr(quota, limit_field)
+            org_max_monitors
+            if limit_field is None
+            else getattr(quota, limit_field)
         )
         resources.append(
             UsageResource(
@@ -139,7 +170,7 @@ async def get_usage_summary(
         )
     return UsageSummary(
         # #93: the org's billing-owned plan — not a quotas-row copy.
-        plan_tier=org.plan,
+        plan_tier=org_plan,
         updated_at=quota.updated_at,
         resources=resources,
     )
@@ -160,13 +191,17 @@ async def update_quotas(
     and rejected by the request schema (422) — the enforced monitor limit
     lives on the Organization row and is not tenant-writable here.
     """
+    # #219: captured BEFORE the helper — its race-loser path rolls the
+    # session back and expires ``org``, so ``record_audit`` below must be
+    # handed the local id, not an attribute read off the expired instance.
+    org_id = org.id
     quota = await _get_or_provision_quota(db, org)
     updates = body.model_dump(exclude_unset=True)
     for field, value in updates.items():
         setattr(quota, field, value)
     await record_audit(
         db,
-        org.id,
+        org_id,
         "org_quota.update",
         resource_type="org_quota",
         resource_id=quota.id,
