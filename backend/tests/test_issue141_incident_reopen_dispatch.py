@@ -725,13 +725,14 @@ async def test_reopen_of_an_operator_declared_incident_survives_a_healthy_cycle(
 ):
     """The fix is not a no-op for an operator-declared incident.
 
-    #140's auto-resolve branch only admits the worker's own deterministic
-    ``"<monitor> is down"`` title when the previous cycle was not a down one,
-    so a declared incident reopened by hand stays open across healthy cycles —
-    and stays notifyable, acknowledgeable and escalatable.
+    #140's auto-resolve branch only admits the worker's own down incident —
+    since #280 identified by its ``Incident.kind`` marker rather than by the
+    ``"<monitor> is down"`` title it used to compare against — when the previous
+    cycle was not a down one, so a declared incident reopened by hand stays open
+    across healthy cycles and stays notifyable, acknowledgeable and escalatable.
     """
     monitor = await _create_monitor(auth_client, "DeclaredReopen")
-    # previous_status becomes "up", so the steady-healthy title guard is live.
+    # previous_status becomes "up", so the steady-healthy guard is live.
     await _run_cycle(monitor["id"], "up", 0)
 
     incident = await _create_incident(
@@ -763,14 +764,15 @@ async def test_reopen_of_a_worker_titled_incident_is_still_auto_resolved_by_140(
     (#140 auto-resolves it), an operator acknowledges and then reopens the
     resolved incident by hand. #141 makes that reopen notify once and clear
     the acknowledgement — but on the *next* healthy cycle #140's auto-resolve
-    branch is title-eligible for the worker's own deterministic title and
-    closes it again.
+    branch is marker-eligible for the worker's own down incident and closes it
+    again, so the reopen still does not hold.
 
-    This test is a characterisation pin, not an endorsement: distinguishing
-    "worker-opened" from "operator-reopened" needs a new ``Incident`` column
-    and an Alembic migration, which would force every in-flight PR to rechain.
-    #140 logged the same missing discriminator and left it alone for the same
-    reason. If #140's semantics ever change, this test must change with them.
+    This test is a characterisation pin, not an endorsement: #280 gave the
+    worker-opened down incident a stable ``Incident.kind`` marker, but a manual
+    reopen neither clears nor re-stamps it, so "worker-opened" and
+    "operator-reopened" remain indistinguishable on a reopened row. Closing
+    that gap needs a transition hook or a new column, not just the marker. If
+    the auto-resolve semantics ever change, this test must change with them.
     """
     monitor = await _create_monitor(auth_client, "WorkerTitled")
 
