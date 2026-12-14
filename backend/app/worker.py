@@ -3810,10 +3810,18 @@ async def _escalation_suppression(
     :class:`AlertSilence` (:func:`is_alert_silenced`, previously consulted
     only by :func:`dispatch_alerts`), an active maintenance window
     (:func:`_maintenance_suppresses`, previously only by
-    :func:`apply_check_results`), and the V12.2 ``suppressed_by_dependency``
-    collateral flag that :class:`~app.models.Incident` documents as "skipped
-    by alert/webhook dispatch, subscriber notifications, and V12.1
-    remediation actions".
+    :func:`apply_check_results`), and the V12.2 dependency collateral rule.
+
+    Issue #292: the dependency leg evaluates the monitor's CURRENT upstream
+    state (:func:`_down_dependencies`) rather than trusting the one-shot
+    ``Incident.suppressed_by_dependency`` stamp. The stamp records *why* the
+    incident opened, not that the monitor is *still* collateral; reading it
+    here held an incident forever after its upstream recovered — and since
+    the initial alert was suppressed at creation, the escalation page was
+    the incident's only remaining notification. The stamp keeps its
+    creation-time meaning for the dispatch/webhook/remediation legs; the
+    escalation hold is now time-bounded like its silence and maintenance
+    siblings (one extra indexed lookup per due step).
 
     Returns ``(reason, silence)``: *reason* names the holding mechanism
     (``"silence"`` / ``"maintenance"`` / ``"dependency"``) and *silence* is
@@ -3835,7 +3843,12 @@ async def _escalation_suppression(
             return "silence", silence
         if await _maintenance_suppresses(db, monitor):
             return "maintenance", None
-        if incident.suppressed_by_dependency:
+        # Issue #292: the stamp records why the incident OPENED, not that
+        # the monitor is still collateral. Ask current state instead — one
+        # extra indexed lookup per due step, exactly like the silence and
+        # maintenance legs above — so a recovered upstream releases the hold
+        # instead of leaving a still-down monitor permanently un-paged.
+        if await _down_dependencies(db, monitor):
             return "dependency", None
     except Exception as exc:  # noqa: BLE001 — fail open, never drop a page
         logger.warning(
@@ -3859,10 +3872,13 @@ async def escalate_incidents(db) -> list[tuple[int, CheckEvents]]:
     returns ``(org_id, events)`` per escalation for live-event dispatch.
 
     Issue #152: a step whose incident is silenced, inside an active
-    maintenance window, or flagged ``suppressed_by_dependency`` is HELD —
-    the step does not advance and no page goes out, mirroring the
-    inactive-channel hold below, so escalation resumes once the suppression
-    lifts. The check fails open (see :func:`_escalation_suppression`).
+    maintenance window, or whose monitor currently has a down upstream
+    dependency is HELD — the step does not advance and no page goes out,
+    mirroring the inactive-channel hold below, so escalation resumes once
+    the suppression lifts. Issue #292: the dependency leg is re-evaluated
+    from current state on every sweep rather than read from the incident's
+    creation-time stamp, so a recovered upstream releases the hold. The
+    check fails open (see :func:`_escalation_suppression`).
     """
     now = datetime.now(UTC)
     incidents = (

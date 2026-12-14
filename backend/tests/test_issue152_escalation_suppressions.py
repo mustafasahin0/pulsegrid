@@ -32,7 +32,7 @@ from sqlalchemy import select
 
 from app import worker
 from app.core.database import AsyncSessionLocal
-from app.models import AlertSilence, Incident, IncidentUpdate
+from app.models import AlertSilence, Incident, IncidentUpdate, Monitor
 
 
 # --- Helpers ---------------------------------------------------------------------
@@ -165,6 +165,22 @@ async def _set_suppressed_by_dependency(incident_id: int) -> None:
     async with AsyncSessionLocal() as db:
         incident = await db.get(Incident, incident_id)
         incident.suppressed_by_dependency = True
+        await db.commit()
+
+
+async def _link_dependency(client, monitor_id: int, upstream_id: int) -> None:
+    resp = await client.post(
+        f"/api/v1/monitors/{monitor_id}/dependencies",
+        json={"depends_on_monitor_id": upstream_id},
+    )
+    assert resp.status_code == 201, resp.text
+
+
+async def _set_monitor_status(monitor_id: int, status: str) -> None:
+    """Pin a monitor's cached status (the worker normally writes it)."""
+    async with AsyncSessionLocal() as db:
+        monitor = await db.get(Monitor, monitor_id)
+        monitor.last_status = status
         await db.commit()
 
 
@@ -311,9 +327,19 @@ async def test_window_for_other_monitor_does_not_hold(auth_client, monkeypatch):
 
 # --- Dependency suppression ---------------------------------------------------------
 async def test_suppressed_by_dependency_holds_escalation(auth_client, monkeypatch):
-    """A V12.2 collateral incident must not escalate to a channel."""
+    """A V12.2 collateral incident is held while its upstream is still down.
+
+    Issue #292: the escalation hold is now evaluated from the monitor's
+    CURRENT dependency state, not from the creation-time stamp alone — a
+    recovered upstream releases it (see
+    ``test_issue292_dependency_escalation_hold.py``). This case keeps the
+    collateral incident and the still-down upstream, so the hold applies.
+    """
     sent = await _capture_dispatch(monkeypatch)
     channel, policy, monitor, incident = await _armed(auth_client)
+    upstream = await _create_monitor(auth_client, policy["id"], name="Upstream")
+    await _link_dependency(auth_client, monitor["id"], upstream["id"])
+    await _set_monitor_status(upstream["id"], "down")
     await _set_suppressed_by_dependency(incident["id"])
 
     results = await _sweep()
@@ -372,11 +398,12 @@ async def test_fail_open_when_maintenance_check_raises(auth_client, monkeypatch)
     assert (await _incident_row(incident["id"])).current_escalation_step == 1
 
 
-async def test_fail_open_when_dependency_flag_unreadable(auth_client, monkeypatch):
-    """The dependency leg fails open too: an unreadable flag must not hold.
+async def test_fail_open_when_dependency_check_raises(auth_client, monkeypatch):
+    """The dependency leg fails open too: a raising check must not hold.
 
-    Drives the helper directly with the two query checks stubbed out, so the
-    only thing that can raise is the ``suppressed_by_dependency`` read.
+    Issue #292: the escalation leg now reads the monitor's current
+    dependency state, so this stubs the two query checks before it and
+    makes ``_down_dependencies`` itself raise.
     """
 
     async def no_silence(db, org_id, monitor_id, severity):
@@ -385,22 +412,22 @@ async def test_fail_open_when_dependency_flag_unreadable(auth_client, monkeypatc
     async def no_window(db, monitor):
         return False
 
+    async def boom(db, monitor):
+        raise RuntimeError("dependency lookup exploded")
+
     monkeypatch.setattr(worker, "is_alert_silenced", no_silence)
     monkeypatch.setattr(worker, "_maintenance_suppresses", no_window)
+    monkeypatch.setattr(worker, "_down_dependencies", boom)
 
-    class ExplodingFlag:
+    class FakeRow:
         id = 999
         org_id = 1
         severity = "critical"
 
-        @property
-        def suppressed_by_dependency(self):
-            raise RuntimeError("column unreadable")
-
     async with AsyncSessionLocal() as db:
         reason, silence = await worker._escalation_suppression(
-            db, ExplodingFlag(), ExplodingFlag()
+            db, FakeRow(), FakeRow()
         )
 
-    assert reason is None, "an unreadable flag was treated as a suppression"
+    assert reason is None, "a failing dependency check was treated as a suppression"
     assert silence is None

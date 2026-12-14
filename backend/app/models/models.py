@@ -453,7 +453,11 @@ class Incident(Base):
     # monitor's upstream dependencies was already down (collateral
     # failure). Such incidents stay visible on dashboards but are skipped
     # by alert/webhook dispatch, subscriber notifications, and V12.1
-    # remediation actions. NULL/False otherwise (incl. pre-V12.2 rows).
+    # remediation actions. It records the CREATION-TIME cause only: the
+    # escalation sweep does not trust it and instead re-evaluates the
+    # monitor's current dependency state every sweep (issue #292), so a
+    # recovered upstream releases a held escalation. NULL/False otherwise
+    # (incl. pre-V12.2 rows).
     suppressed_by_dependency: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True
     )
