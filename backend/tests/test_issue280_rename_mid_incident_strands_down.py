@@ -21,10 +21,12 @@ rename while a down incident was open produced, at the merge-base:
   the unguarded branch closed the stranded row, emitting an ``incident.resolved``
   for an outage that never had its own incident.
 
-The fix makes ``Incident.kind == "monitor_down"`` the identity and leaves the
-title as display text — the same treatment #142/PR #279 gave the SSL warning
-path, on the column that migration already added, with NO new migration and NO
-backfill.
+The fix makes provenance, not title, the identity. ``_worker_opened_down()``
+matches a row that carries the ``monitor_down`` marker OR is unmarked but
+carries the worker's own timeline note — the second arm covering the pre-fix
+backlog with NO new migration and NO backfill — and the title is left as
+display text only. Same treatment #142/PR #279 gave the SSL warning path, on
+the column that migration already added.
 
 Three properties beyond "the rename is handled" are pinned here, because this is
 an alerting path where the original defect is *under*-delivery:
@@ -47,10 +49,10 @@ an alerting path where the original defect is *under*-delivery:
   (``test_operator_declared_exact_down_title_is_still_resolved_by_a_direct_
   down_up_cycle``).
 
-Every behavioural test identifies incidents by TITLE and STATUS, never by the
-``kind`` marker the fix introduces, so it runs — and fails — unchanged at the
-merge-base as well as at the fixed head. That is the mutation proof that these
-assertions have teeth. Five tests touch ``kind`` and each says so where it
+The behavioural tests identify incidents by TITLE and STATUS, not by the
+``kind`` marker, so they run — and fail — unchanged at the merge-base as well
+as at the fixed head. That is the mutation proof that these assertions have
+teeth. Five tests touch ``kind`` and each says so where it
 lives; they split into two kinds, and the split is why none of them can pass
 vacuously. Two use it as an INPUT — ``_clear_marker`` simulates a row created
 before the fix. Three assert on it as an OUTPUT (the precision guard pinning
@@ -353,8 +355,15 @@ async def test_operator_declared_exact_down_title_is_not_auto_resolved(auth_clie
     backfilling ``kind`` from ``LIKE '% is down'``, would keep that bug (or
     reintroduce it): the worker would close a human's declaration on the
     monitor's behalf, dropping a real declared outage. A missed page is the
-    worst direction on an alerting path, so the guard is deliberately stricter
-    than the title it replaces and leaves NULL rows alone.
+    worst direction on an alerting path, so the guard is deliberately narrower
+    than the title it replaces for exactly this population.
+
+    ``kind IS NULL`` on its own is NOT the discriminator, and this test would
+    be misread if it were taken that way: legacy worker-opened rows are NULL
+    too, and they ARE resolved, by the timeline-note arm of
+    ``_worker_opened_down()`` (the two legacy tests below pin that). What
+    excludes a declaration is the absence of BOTH the marker and the worker's
+    own note.
     """
     monitor = await _create_monitor(auth_client, "Echo Site")
 
