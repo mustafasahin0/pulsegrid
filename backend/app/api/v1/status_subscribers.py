@@ -33,6 +33,16 @@ back to the ORM row, so public subscribe/unsubscribe and worker broadcast
 delivery keep working with the real endpoint after any member read
 (issue #97).
 
+Issue #272 (the audit log is a second read path): the same ``endpoint`` was
+also written into the ``status_subscriber.delete`` audit row's metadata, and
+``GET /audit-logs`` hands stored metadata back verbatim to
+``require_role("owner", "admin")`` — the very check that defines
+``WriterRole`` — so a write-scoped API key's synthetic admin membership could
+delete a subscriber and then read its address back out of the trail, defeating
+the mask above. The write now excludes ``endpoint`` (keeping the non-sensitive
+``channel``), matching :func:`~app.api.v1.routing_rules._audit_metadata`, which
+drops ``target_config`` because it "holds webhook URLs and email addresses".
+
 Issue #137 (one row per subscriber): both public subscribe routers deduped by
 check-then-insert with no DB constraint behind the check, so two concurrent
 subscribes for the same address both observed "no row" and both inserted —
@@ -469,7 +479,20 @@ async def delete_subscriber(
         resource_type="status_subscriber",
         resource_id=sub.id,
         actor_user_id=actor_id,
-        metadata={"channel": sub.channel, "endpoint": sub.endpoint},
+        # Issue #272: ``endpoint`` is deliberately NOT recorded — it is the
+        # subscriber's personal email address or a webhook URL that may embed a
+        # capability token, and the audit row is a second read path around the
+        # #97 mask on every subscriber read: ``GET /audit-logs`` returns stored
+        # metadata verbatim (``_read``) behind
+        # ``require_role("owner", "admin")``, which *is* ``WriterRole`` — so a
+        # write-scoped key's synthetic admin membership both triggers this write
+        # and reads the value back. Excluded write-side, exactly as
+        # :func:`~app.api.v1.routing_rules._audit_metadata` drops
+        # ``target_config`` for the same reason. ``channel`` is a category, not
+        # a value (the routing-rule row keeps ``target_channel`` likewise), and
+        # the row stays attributable through ``resource_id`` and
+        # ``actor_user_id`` — the non-reversible identifier the issue asks for.
+        metadata={"channel": sub.channel},
         ip_address=ip_addr,
     )
     await db.delete(sub)
