@@ -270,14 +270,16 @@ async def get_routing_rule(
 
 @router.patch("/{rule_id}", response_model=RoutingRuleRead)
 async def update_routing_rule(
+    request: Request,
     rule_id: int,
     body: RoutingRulePatchRequest,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
-) -> RoutingRule:
+) -> RoutingRuleRead:
     rule = await _get_org_rule(db, org, rule_id)
     updates = body.model_dump(exclude_unset=True)
     # Issue #371: before the wholesale setattr loop below — a PATCH that
@@ -300,7 +302,20 @@ async def update_routing_rule(
     )
     await db.commit()
     await db.refresh(rule)
-    return rule
+    # Issue #382: a PATCH need not carry ``target_config`` at all (e.g.
+    # renaming a rule, toggling ``is_active``, reordering ``priority``), so
+    # the credential values echoed back here are pre-existing rather than
+    # submitted by this caller. Returning the raw row made the #87 read
+    # mask trivially circumventable: a ``write``-scoped key resolves to a
+    # synthetic ``admin`` membership, passes ``WriterRole``, and could
+    # harvest the org's stored webhook URLs / bot tokens with one
+    # unrelated-field edit. Only a human writer role sees them, on the
+    # same helper the list/get/simulate reads use (#254's PATCH rule, as
+    # on workflows.update and webhooks.update #124). The mask stays
+    # response-side — the stored row is never touched. Create is
+    # deliberately left as the echo-back case: there the caller supplied
+    # the value it gets back.
+    return _rule_read(rule, reveal_secrets=_reveal_for(request, membership))
 
 
 @router.delete("/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
