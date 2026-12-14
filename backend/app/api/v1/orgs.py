@@ -147,7 +147,7 @@ async def create_invite(
     existing_member = await db.scalar(
         select(Membership)
         .join(User, User.id == Membership.user_id)
-        .where(Membership.org_id == org.id, User.email == email)
+        .where(Membership.org_id == org.id, func.lower(User.email) == email)
     )
     if existing_member is not None:
         raise HTTPException(
