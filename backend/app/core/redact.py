@@ -77,9 +77,19 @@ def can_reveal_credentials(role: str | None, *, is_api_key: bool) -> bool:
     ``bot_token`` for API keys of either scope (#69), and webhook
     signing-secret reveal is human-JWT-only (#64).
 
-    Writer-gated ``create``/``update`` responses are a separate case and
-    deliberately do not use this: they echo back credentials the caller
-    itself just submitted, so they pass ``reveal_secrets=True``.
+    The writer-gated *write* responses (``create`` / ``update`` /
+    revision ``restore``) obey this rule too, not a separate one
+    (issue #227). They used to hardcode ``reveal_secrets=True`` on the
+    theory that they "echo back credentials the caller itself just
+    submitted" — which is false in both directions. A partial PATCH
+    (``{"name": …}``) carries no headers, yet the response returned the
+    monitor's whole stored header map; and ``restore`` re-applies a
+    *historical* snapshot, so it echoed credentials the caller never
+    sent at all, sometimes ones long since rotated out of the live row.
+    Because a ``write``-scoped key resolves to a synthetic ``admin``
+    membership and passes every ``WriterRole`` gate, that made the
+    read-side masking above trivially circumvented: one PATCH harvested
+    the target credentials the same key is masked away from on GET.
     """
     return is_writer_role(role) and not is_api_key
 

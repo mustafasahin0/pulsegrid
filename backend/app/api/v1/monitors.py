@@ -234,10 +234,16 @@ def _monitor_read(monitor: Monitor, *, reveal_secrets: bool) -> MonitorRead:
     Issue #70: ``request_headers_json`` routinely carries credentials
     for the monitored target (the schema's own example is an
     ``X-API-Key`` secret). Member-facing reads (list/get) mask every
-    value unless the caller is a *human* writer role; the
-    ``WriterRole``-gated create/update responses echo the full headers
-    back to the caller that may rotate them, mirroring the alert-channel
-    config pattern.
+    value unless the caller is a *human* writer role, mirroring the
+    alert-channel config pattern.
+
+    Issue #227: the ``WriterRole``-gated write responses come through
+    here too rather than bypassing the helper with an unconditional
+    reveal — ``create``/``update`` decide via
+    :func:`_write_response_reveal`, and ``monitor_revisions.
+    restore_revision`` applies the principal rule directly. Keeping one
+    serializer means a credential field added to ``MonitorRead`` cannot
+    be leaked by one endpoint that forgot to mask it.
 
     The mask is applied to the response object, never to the ORM row —
     writing it back would mark the live instance dirty and could
@@ -249,6 +255,49 @@ def _monitor_read(monitor: Monitor, *, reveal_secrets: bool) -> MonitorRead:
             monitor.request_headers_json
         )
     return read
+
+
+def _write_response_reveal(
+    request: Request,
+    membership: Membership,
+    submitted: Iterable[str],
+) -> bool:
+    """Reveal policy for a writer-gated *write* response (issue #227).
+
+    ``create`` and ``update`` used to pass ``reveal_secrets=True``
+    unconditionally. Two independent leaks followed, and each condition
+    below closes one:
+
+    * **Principal.** :func:`~app.core.redact.can_reveal_credentials` is
+      the single policy every surface shares, and a write endpoint is a
+      surface. A ``write``-scoped API key resolves to a synthetic
+      ``admin`` membership, so it passes the ``WriterRole`` gate here —
+      but a key is a stored, shareable integration credential and must
+      never harvest the org's *other* stored credentials. Masking keys
+      on the reads (#70) was worth little while one PATCH revealed what
+      the same key could not read on GET.
+    * **Submitted.** The old justification — "they echo back credentials
+      the caller itself just submitted" — only holds when the caller
+      actually sent them. ``{"name": …}`` carries no headers, yet the
+      response returned the monitor's whole stored header map, including
+      secrets the caller never submitted. Requiring the field to be in
+      ``model_fields_set`` (the same test
+      ``MonitorUpdateRequest``'s validator applies at
+      ``schemas.py``) means a response only ever echoes what the request
+      carried.
+
+    Revision ``restore`` has no request body, so its endpoint applies the
+    principal rule alone — see ``monitor_revisions.restore_revision``.
+
+    The mask stays response-only: :func:`_monitor_read` applies it to the
+    serialized object and never to the ORM row, so a masked write
+    response cannot persist ``********`` over the live credential.
+    """
+    if not can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
+    ):
+        return False
+    return "request_headers_json" in submitted
 
 
 @router.get("", response_model=list[MonitorRead])
@@ -291,8 +340,10 @@ async def list_monitors(
     "", response_model=MonitorRead, status_code=status.HTTP_201_CREATED
 )
 async def create_monitor(
+    request: Request,
     body: MonitorCreateRequest,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
@@ -402,9 +453,17 @@ async def create_monitor(
     )
     await db.commit()
     await _attach_monitor_read_extras(db, [monitor])
-    # WriterRole-gated: the caller configures these headers, so the
-    # create response echoes them back in full.
-    return _monitor_read(monitor, reveal_secrets=True)
+    # Issue #227: a write response follows the same principal rule as
+    # the reads, and only echoes a credential field this request
+    # actually carried. A human caller that submitted headers still
+    # gets them back; an API-key principal never does, whatever scope
+    # it holds.
+    return _monitor_read(
+        monitor,
+        reveal_secrets=_write_response_reveal(
+            request, membership, body.model_fields_set
+        ),
+    )
 
 
 @router.post("/bulk", response_model=MonitorBulkResult)
@@ -497,9 +556,11 @@ async def get_monitor(
 
 @router.patch("/{monitor_id}", response_model=MonitorRead)
 async def update_monitor(
+    request: Request,
     monitor_id: int,
     body: MonitorUpdateRequest,
     org: Organization = Depends(get_current_org),
+    membership: Membership = Depends(get_current_membership),
     _writer: None = Depends(WriterRole),
     actor_id: int = Depends(get_actor_id),
     db: AsyncSession = Depends(get_db),
@@ -652,8 +713,15 @@ async def update_monitor(
         # Neither race — a genuine integrity failure stays visible.
         raise
     await _attach_monitor_read_extras(db, [monitor])
-    # WriterRole-gated, like create: full headers back to the caller.
-    return _monitor_read(monitor, reveal_secrets=True)
+    # Issue #227: like create, but the "submitted" test is what matters
+    # most here — a PATCH that only renames the monitor must not echo
+    # the stored header map back at a caller that never sent it.
+    return _monitor_read(
+        monitor,
+        reveal_secrets=_write_response_reveal(
+            request, membership, body.model_fields_set
+        ),
+    )
 
 
 @router.delete("/{monitor_id}", status_code=status.HTTP_204_NO_CONTENT)
