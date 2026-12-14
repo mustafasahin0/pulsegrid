@@ -69,12 +69,16 @@ def upgrade() -> None:
 
     with op.batch_alter_table("incidents") as batch_op:
         batch_op.add_column(
-            sa.Column(
-                "heartbeat_id",
-                sa.Integer(),
-                sa.ForeignKey("heartbeats.id", ondelete="CASCADE"),
-                nullable=True,
-            )
+            sa.Column("heartbeat_id", sa.Integer(), nullable=True)
+        )
+        # Named constraint: batch mode (SQLite copy-and-move) requires it;
+        # on PostgreSQL this renders as ALTER TABLE ADD CONSTRAINT.
+        batch_op.create_foreign_key(
+            "fk_incidents_heartbeat_id",
+            "heartbeats",
+            ["heartbeat_id"],
+            ["id"],
+            ondelete="CASCADE",
         )
         batch_op.create_index("ix_incidents_heartbeat_id", ["heartbeat_id"])
         batch_op.alter_column("monitor_id", existing_type=sa.Integer(), nullable=True)
