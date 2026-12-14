@@ -83,7 +83,7 @@ async def _import_cfg(auth_client, payload: dict) -> dict:
 async def _snapshots(auth_client) -> list[dict]:
     resp = await auth_client.get(f"{BASE}/snapshots")
     assert resp.status_code == 200, resp.text
-    return resp.json()
+    return resp.json()["items"]
 
 
 async def _register_extra_client(email: str, org_name: str) -> AsyncClient:

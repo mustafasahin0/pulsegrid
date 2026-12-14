@@ -151,7 +151,7 @@ async def _seed_snapshots(org_id: int, count: int = SEED_COUNT) -> list[int]:
 async def _list_snapshots(client, **params):
     resp = await client.get(f"{BASE}/snapshots", params=params or None)
     assert resp.status_code == 200, resp.text
-    return resp.json()
+    return resp.json()["items"]
 
 
 async def _make_teammate(auth_client, email: str, role: str = "member") -> AsyncClient:
@@ -292,7 +292,7 @@ async def test_member_reads_stay_masked_on_a_capped_page(auth_client):
         resp = await member.get(f"{BASE}/snapshots")
         assert resp.status_code == 200, resp.text
         assert SECRET not in resp.text, "a member read leaked a header credential"
-        snaps = resp.json()
+        snaps = resp.json()["items"]
         assert len(snaps) == DEFAULT_LIMIT
         for snap in snaps:
             headers = json.loads(snap["payload_json"])["monitors"][0]["request_headers"]
@@ -348,6 +348,9 @@ async def test_list_query_carries_a_limit_and_returns_one_page(
     org_id = ? ORDER BY created_at DESC, id DESC`` with NO LIMIT and
     returned all 55 seeded rows. Post-fix the same request must issue a
     LIMIT and return exactly one page.
+
+    Issue #350 added a COUNT query for the envelope's total, so the
+    endpoint now issues two reads: a count and the bounded page.
     """
     org_id = await _org_id("Test Org")
     await _seed_snapshots(org_id)
@@ -358,9 +361,14 @@ async def test_list_query_carries_a_limit_and_returns_one_page(
 
     reads = _snapshot_reads(captured_sql)
     assert reads, "no query touched config_snapshots — SQL capture is broken"
-    assert len(reads) == 1, f"expected exactly one history read, got {len(reads)}"
-    query = reads[0].upper()
-    assert "LIMIT" in query, f"the snapshot list issued no LIMIT (issue #208):\n{reads[0]}"
+    # #350: count query + page query = 2 reads.
+    assert len(reads) == 2, f"expected count + page reads, got {len(reads)}"
+    # One of them must carry LIMIT (the page query).
+    page_queries = [q for q in reads if "LIMIT" in q.upper()]
+    assert len(page_queries) == 1, (
+        f"expected exactly one LIMIT-carrying read, got {len(page_queries)}"
+    )
+    query = page_queries[0].upper()
     assert "ORDER BY" in query
     # The page actually bounded: 50 of the 55 seeded rows came back.
     assert len(snaps) == DEFAULT_LIMIT
@@ -376,10 +384,14 @@ async def test_offset_page_query_carries_limit_and_offset(auth_client, captured_
     snaps = await _list_snapshots(auth_client, limit=10, offset=40)
 
     reads = _snapshot_reads(captured_sql)
-    assert len(reads) == 1
-    query = reads[0].upper()
-    assert "LIMIT" in query and "OFFSET" in query, (
-        f"the paged snapshot list did not issue both bounds:\n{reads[0]}"
+    # #350: count query + page query = 2 reads.
+    assert len(reads) == 2
+    # The page query must carry both LIMIT and OFFSET.
+    page_queries = [
+        q for q in reads if "LIMIT" in q.upper() and "OFFSET" in q.upper()
+    ]
+    assert len(page_queries) == 1, (
+        f"the paged snapshot list did not issue both bounds:\n{reads}"
     )
     assert len(snaps) == 10
     assert _names(snaps) == [f"apply-{i:02d}" for i in range(14, 4, -1)]

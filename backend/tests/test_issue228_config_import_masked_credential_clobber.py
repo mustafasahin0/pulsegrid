@@ -286,7 +286,7 @@ async def test_masked_snapshot_payload_fed_back_to_import_preserves_credentials(
     try:
         snapshots = await member.get(f"{CONFIG_BASE}/snapshots")
         assert snapshots.status_code == 200, snapshots.text
-        payload = json.loads(snapshots.json()[0]["payload_json"])
+        payload = json.loads(snapshots.json()["items"][0]["payload_json"])
         # The member's view is masked — otherwise this proves nothing.
         assert payload["monitors"][0]["request_headers"] == MASKED_HEADERS, payload
     finally:

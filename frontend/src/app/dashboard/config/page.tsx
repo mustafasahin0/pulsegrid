@@ -58,6 +58,8 @@ function actionCls(action: ConfigImportItem["action"]): string {
   }
 }
 
+const SNAPSHOT_PAGE_SIZE = 25;
+
 function actionLabel(action: ConfigImportItem["action"]): string {
   return action.charAt(0).toUpperCase() + action.slice(1);
 }
@@ -66,6 +68,8 @@ export default function ConfigAsCodePage() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [exportDoc, setExportDoc] = useState<ConfigExport | null>(null);
   const [snapshots, setSnapshots] = useState<ConfigSnapshot[]>([]);
+  const [snapshotTotal, setSnapshotTotal] = useState(0);
+  const [snapshotOffset, setSnapshotOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,22 +85,29 @@ export default function ConfigAsCodePage() {
   const isWriter = me?.role === "owner" || me?.role === "admin";
 
   const refresh = useCallback(async () => {
-    const [doc, snaps] = await Promise.all([
+    const [doc, resp] = await Promise.all([
       api.exportConfig(),
-      api.listConfigSnapshots(),
+      api.listConfigSnapshots({ limit: SNAPSHOT_PAGE_SIZE, offset: 0 }),
     ]);
     setExportDoc(doc);
-    setSnapshots(snaps);
+    setSnapshots(resp.items);
+    setSnapshotTotal(resp.total);
+    setSnapshotOffset(0);
   }, []);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.me(), api.exportConfig(), api.listConfigSnapshots()])
-      .then(([meResp, doc, snaps]) => {
+    Promise.all([
+      api.me(),
+      api.exportConfig(),
+      api.listConfigSnapshots({ limit: SNAPSHOT_PAGE_SIZE, offset: 0 }),
+    ])
+      .then(([meResp, doc, resp]) => {
         if (cancelled) return;
         setMe(meResp);
         setExportDoc(doc);
-        setSnapshots(snaps);
+        setSnapshots(resp.items);
+        setSnapshotTotal(resp.total);
       })
       .catch((err) => {
         if (!cancelled) setError(errorMessage(err));
@@ -154,6 +165,21 @@ export default function ConfigAsCodePage() {
     setImportJson(json);
     setImportResult(null);
     setError(null);
+  }
+
+  /** Load a specific page of snapshot history (pagination). */
+  async function loadSnapshotsPage(offset: number) {
+    setSnapshotOffset(offset);
+    try {
+      const resp = await api.listConfigSnapshots({
+        limit: SNAPSHOT_PAGE_SIZE,
+        offset,
+      });
+      setSnapshots(resp.items);
+      setSnapshotTotal(resp.total);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
   }
 
   /**
@@ -266,7 +292,7 @@ export default function ConfigAsCodePage() {
         />
         <KpiCard
           label="Snapshots"
-          value={String(snapshots.length)}
+          value={String(snapshotTotal)}
           sub="applied imports recorded"
           icon={History}
           accent="text-emerald-400"
@@ -486,8 +512,8 @@ export default function ConfigAsCodePage() {
               Snapshot history
             </p>
             <p className="text-xs text-zinc-500">
-              Every applied import, newest first — payloads are
-              re-importable as-is.
+              {snapshotTotal} applied {snapshotTotal === 1 ? "import" : "imports"},
+              newest first — payloads are re-importable as-is.
             </p>
           </div>
         </div>
@@ -548,6 +574,35 @@ export default function ConfigAsCodePage() {
             ))}
           </ul>
         )}
+        {snapshotTotal > SNAPSHOT_PAGE_SIZE && !loading ? (
+          <div className="mt-4 flex items-center justify-between">
+            <p className="text-xs text-zinc-600">
+              {snapshotTotal} {snapshotTotal === 1 ? "snapshot" : "snapshots"}
+            </p>
+            <div className="flex gap-2">
+              <button
+                disabled={snapshotOffset === 0}
+                onClick={() =>
+                  loadSnapshotsPage(Math.max(0, snapshotOffset - SNAPSHOT_PAGE_SIZE))
+                }
+                className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                Prev
+              </button>
+              <button
+                disabled={
+                  snapshotOffset + SNAPSHOT_PAGE_SIZE >= snapshotTotal
+                }
+                onClick={() =>
+                  loadSnapshotsPage(snapshotOffset + SNAPSHOT_PAGE_SIZE)
+                }
+                className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );

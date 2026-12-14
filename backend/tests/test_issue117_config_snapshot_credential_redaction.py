@@ -164,7 +164,7 @@ async def test_member_snapshot_reads_redact_rotated_header_credentials(auth_clie
         # anywhere in the response.
         assert OLD_SECRET not in resp.text and NEW_SECRET not in resp.text
 
-        snaps = resp.json()
+        snaps = resp.json()["items"]
         assert len(snaps) == 1
         snap = snaps[0]
         assert _payload_of(snap)["monitors"][0]["request_headers"] == EXPECTED_MASKED
@@ -188,7 +188,7 @@ async def test_member_snapshot_reads_redact_rotated_header_credentials(auth_clie
         await member.aclose()
 
     # Sanity: the very same data is full-value for the human owner.
-    owner_snaps = (await auth_client.get(f"{BASE}/snapshots")).json()
+    owner_snaps = (await auth_client.get(f"{BASE}/snapshots")).json()["items"]
     assert _payload_of(owner_snaps[0])["monitors"][0]["request_headers"] == OLD_HEADERS
 
 
@@ -203,7 +203,7 @@ async def test_owner_and_admin_snapshot_reads_see_full_headers(auth_client):
     admin = await _make_teammate(auth_client, "admin117@test.io", role="admin")
     try:
         for client in (auth_client, admin):
-            snaps = (await client.get(f"{BASE}/snapshots")).json()
+            snaps = (await client.get(f"{BASE}/snapshots")).json()["items"]
             assert (
                 _payload_of(snaps[0])["monitors"][0]["request_headers"] == OLD_HEADERS
             )
@@ -230,7 +230,7 @@ async def test_api_keys_never_receive_full_snapshot_payload(auth_client, scopes)
         listed = await keyed.get(f"{BASE}/snapshots")
         assert listed.status_code == 200, listed.text
         assert OLD_SECRET not in listed.text
-        snaps = listed.json()
+        snaps = listed.json()["items"]
         assert (
             _payload_of(snaps[0])["monitors"][0]["request_headers"] == EXPECTED_MASKED
         )
@@ -238,7 +238,7 @@ async def test_api_keys_never_receive_full_snapshot_payload(auth_client, scopes)
         await keyed.aclose()
 
     # The human owner still sees the full value on the very same row.
-    owner_snaps = (await auth_client.get(f"{BASE}/snapshots")).json()
+    owner_snaps = (await auth_client.get(f"{BASE}/snapshots")).json()["items"]
     assert _payload_of(owner_snaps[0])["monitors"][0]["request_headers"] == OLD_HEADERS
 
 
@@ -271,7 +271,7 @@ async def test_member_mask_is_response_only_and_stored_payload_is_untouched(
     assert OLD_SECRET in after
 
     # And the owner still reads the full stored document afterwards.
-    owner_snaps = (await auth_client.get(f"{BASE}/snapshots")).json()
+    owner_snaps = (await auth_client.get(f"{BASE}/snapshots")).json()["items"]
     assert _payload_of(owner_snaps[0])["monitors"][0]["request_headers"] == OLD_HEADERS
 
 
@@ -286,7 +286,7 @@ async def test_payload_monitor_without_headers_stays_null_for_member(auth_client
     await _apply_import(auth_client, name="plain apply", headers=None)
     member = await _make_teammate(auth_client, "reader117@test.io", role="member")
     try:
-        listed = (await member.get(f"{BASE}/snapshots")).json()
+        listed = (await member.get(f"{BASE}/snapshots")).json()["items"]
         entry = _payload_of(listed[0])["monitors"][0]
         assert entry["request_headers"] is None
     finally:
@@ -314,7 +314,7 @@ async def test_corrupt_stored_payload_is_masked_whole_for_member(auth_client):
         resp = await member.get(f"{BASE}/snapshots")
         assert resp.status_code == 200, resp.text
         assert OLD_SECRET not in resp.text
-        assert resp.json()[0]["payload_json"] == MASK
+        assert resp.json()["items"][0]["payload_json"] == MASK
     finally:
         await member.aclose()
 
@@ -326,12 +326,12 @@ async def test_snapshot_masking_never_crosses_orgs(auth_client):
 
     other = await _register_client(auth_client, "other117@test.io", "Other Org 117")
     try:
-        assert (await other.get(f"{BASE}/snapshots")).json() == []
+        assert (await other.get(f"{BASE}/snapshots")).json()["items"] == []
     finally:
         await other.aclose()
 
     # The source org's history is intact and still full-value for its owner.
-    snaps = (await auth_client.get(f"{BASE}/snapshots")).json()
+    snaps = (await auth_client.get(f"{BASE}/snapshots")).json()["items"]
     assert len(snaps) == 1
     assert _payload_of(snaps[0])["monitors"][0]["request_headers"] == OLD_HEADERS
 
@@ -354,7 +354,7 @@ async def test_reads_stay_open_to_members_and_import_stays_writer_gated(auth_cli
         assert (await anon.get(f"{BASE}/snapshots")).status_code == 401
         # The member's masked read wrote nothing: still one monitor, one snapshot.
         assert len((await auth_client.get(MONITORS_BASE)).json()) == 1
-        assert len((await auth_client.get(f"{BASE}/snapshots")).json()) == 1
+        assert len((await auth_client.get(f"{BASE}/snapshots")).json()["items"]) == 1
     finally:
         await member.aclose()
         await anon.aclose()

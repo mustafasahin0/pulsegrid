@@ -31,6 +31,7 @@ import type {
   ConfigMonitor,
   ConfigSlo,
   ConfigSnapshot,
+  ConfigSnapshotListResponse,
   CustomDashboard,
   DashboardDataResponse,
   DashboardStats,
@@ -1791,7 +1792,16 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   /** Applied-import history, newest first (payload included). */
-  listConfigSnapshots: () => request<ConfigSnapshot[]>("/config/snapshots"),
+  listConfigSnapshots: (params: {
+    limit?: number;
+    offset?: number;
+  } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<ConfigSnapshotListResponse>(`/config/snapshots${suffix}`);
+  },
 
   // Downtime cost & business impact (V10.3)
   /** The org's cost profiles, alphabetical by name. */
