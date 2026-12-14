@@ -38,7 +38,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_org
@@ -577,27 +577,42 @@ class _HealthBucket:
         self._last_error_key: tuple[datetime, int] | None = None
         self.last_delivered_at: datetime | None = None
 
-    def note_error(self, error: str | None, at: datetime | None, row_id: int) -> None:
-        if not error or at is None:
-            return
-        key = (at, row_id)
-        if self._last_error_key is None or key > self._last_error_key:
-            self._last_error_key = key
-            self.last_error = error
+    def load_aggregate(self, row) -> None:
+        """Assign the five scalars from one SQL-aggregate row (issue #332).
+
+        Replaces the ``note_outcome``/``note_error``/``note_delivered``
+        passes this class used to drive off every ledger row: each
+        ``(source, target_id)`` key now arrives from exactly one grouped
+        database row (the query groups by target), so this assigns rather
+        than accumulates. The SQL mirrors the old arithmetic exactly —
+        ``attempts``/``delivered``/``failed`` count each logical group's
+        latest attempt only, while ``last_error`` and ``last_delivered_at``
+        were read off *every* row in the window and still are (``err_rn``
+        / ``MAX``), including attempts a later one superseded.
+        """
+        self.attempts = int(row.attempts or 0)
+        self.delivered = int(row.delivered or 0)
+        self.failed = int(row.failed or 0)
+        self.last_error = row.last_error
+        self.last_delivered_at = (
+            _utc(row.last_delivered_at)
+            if row.last_delivered_at is not None
+            else None
+        )
+        # The same ``(timestamp, id)`` key the old ``note_error`` compared,
+        # so the org-totals loop below still picks the globally newest
+        # error across buckets (including the orphan notification bucket).
+        self._last_error_key = (
+            (_utc(row.last_error_ts), row.last_error_id)
+            if row.last_error_ts is not None and row.last_error_id is not None
+            else None
+        )
 
     def note_delivered(self, at: datetime | None) -> None:
         if at is not None and (
             self.last_delivered_at is None or at > self.last_delivered_at
         ):
             self.last_delivered_at = at
-
-    def note_outcome(self, status: str) -> None:
-        self.attempts += 1
-        if status == "delivered" or status == "sent":
-            self.delivered += 1
-        elif status in ("failed", "dead"):
-            self.failed += 1
-        # retry_scheduled / queued: in-flight, counted in attempts only.
 
     def to_target(
         self, source: str, target_id: int | None, label: str
@@ -616,7 +631,124 @@ class _HealthBucket:
 
 
 def _group_key(group_id: str | None, row_id: int) -> str:
+    # Reference implementation for the SQL mirror ``_group_key_expr``
+    # (which ``_dead_letter_items`` and ``_health_aggregate`` both build
+    # on). No Python caller remains since issue #332 moved every grouping
+    # into SQL; the helper stays so the two documented mirrors keep a
+    # named source of truth.
     return group_id if group_id else f"row:{row_id}"
+
+
+def _health_error_flag(error_col, ts_col):
+    """SQL mirror of the ``note_error`` skip rule (issue #332).
+
+    The Python pass that used to drive this ignored a ledger row when its
+    error text was falsy (``None`` *or* ``""``) or when its timestamp was
+    ``None``. Both halves have to survive the rewrite, or a blank error
+    string starts counting as the newest error.
+    """
+    return case(
+        (error_col.isnot(None) & (error_col != "") & ts_col.isnot(None), 1),
+        else_=0,
+    )
+
+
+def _health_aggregate(
+    *,
+    row_id,
+    target_id,
+    status,
+    ts,
+    error_message,
+    delivered_ts,
+    rank_partitions=None,
+    rank_order=None,
+    join=(),
+    where=(),
+):
+    """One SQL-aggregate row per ``(source, target_id)`` for a ledger.
+
+    Issue #332: ``_build_delivery_health`` loaded *every* ledger row in
+    the window into Python to reduce five scalars per target, and each row
+    drags ``payload_json`` (a TEXT column this report never reads) along
+    with it. This pushes the whole reduction into the database and
+    projects only the columns it needs, so the response shape is unchanged
+    while the scan stops being unbounded in row count and in bytes.
+
+    It mirrors the old arithmetic exactly:
+
+    * ``attempts``/``delivered``/``failed`` count only each logical
+      group's newest attempt. ``rank_order=None`` selects the subscriber
+      ledger, whose rows have no groups and all count directly.
+    * ``last_error``/``last_delivered_at`` were read off *every* row in
+      the window — including attempts a later one superseded — and the
+      ungated ``MAX``/``err_rn`` columns do the same. Gating them would
+      silently under-report.
+    * Grouping by ``target_id`` keeps the orphan notification bucket
+      (``channel_id IS NULL``): NULLs form one group, so those rows still
+      reach the org totals even though no per-target row lists them.
+
+    Only the columns named above are projected — never ``payload_json``.
+    """
+    has_error = _health_error_flag(error_message, ts)
+    cols = [
+        row_id.label("row_id"),
+        target_id.label("target_id"),
+        status.label("status"),
+        error_message.label("error_message"),
+        has_error.label("has_error"),
+        ts.label("ts"),
+        delivered_ts.label("delivered_ts"),
+        # Newest *error-carrying* row per target, tie-broken by id exactly
+        # as the Python ``(timestamp, id)`` tuple comparison did. The
+        # ``has_error`` half of the partition is what makes ``err_rn = 1``
+        # mean "newest row that actually carries an error"; the outer
+        # ``has_error = 1`` guard drops the other partition's own rank-1.
+        func.row_number()
+        .over(
+            partition_by=[target_id, has_error],
+            order_by=[ts.desc(), row_id.desc()],
+        )
+        .label("err_rn"),
+    ]
+    if rank_order is not None:
+        cols.append(
+            func.row_number()
+            .over(partition_by=rank_partitions, order_by=rank_order)
+            .label("rn")
+        )
+    stmt = select(*cols)
+    if join:
+        stmt = stmt.join(*join)
+    windowed = stmt.where(*where).subquery()
+    # ``rn = 1`` is a logical group's newest attempt; ``true()`` counts
+    # every row for the ungated subscriber ledger.
+    gate = windowed.c.rn == 1 if rank_order is not None else true()
+    newest_error = (windowed.c.has_error == 1) & (windowed.c.err_rn == 1)
+    st = windowed.c.status
+    return (
+        select(
+            windowed.c.target_id.label("target_id"),
+            func.sum(case((gate, 1), else_=0)).label("attempts"),
+            func.sum(case((gate & st.in_(("delivered", "sent")), 1), else_=0)).label(
+                "delivered"
+            ),
+            func.sum(case((gate & st.in_(("failed", "dead")), 1), else_=0)).label(
+                "failed"
+            ),
+            func.max(case((newest_error, windowed.c.error_message), else_=None)).label(
+                "last_error"
+            ),
+            func.max(windowed.c.delivered_ts).label("last_delivered_at"),
+            func.max(case((newest_error, windowed.c.ts), else_=None)).label(
+                "last_error_ts"
+            ),
+            func.max(case((newest_error, windowed.c.row_id), else_=None)).label(
+                "last_error_id"
+            ),
+        )
+        .group_by(windowed.c.target_id)
+    )
 
 
 async def _build_delivery_health(
@@ -668,118 +800,117 @@ async def _build_delivery_health(
         bucket("subscriber_webhook", sub.id, "Subscriber Webhook")
 
     # (a) Webhook deliveries: logical by group_id within the window.
-    webhook_rows = (
-        await db.scalars(
-            select(WebhookDelivery)
-            .join(
-                WebhookEndpoint,
-                WebhookDelivery.endpoint_id == WebhookEndpoint.id,
-            )
-            .where(
-                WebhookEndpoint.org_id == org.id,
-                WebhookDelivery.delivered_at >= window_start,
-            )
-            .order_by(WebhookDelivery.delivered_at, WebhookDelivery.id)
-        )
-    ).all()
     # Issue #124: labels come from the non-secret name/id, never ep.url
     # (a capability secret) — see ``_endpoint_label``.
+    # Issue #332: reduced in SQL, so no ledger row (and none of its
+    # ``payload_json``) is materialised here.
     endpoint_labels = {ep.id: _endpoint_label(ep) for ep in endpoints}
-    latest_webhook: dict[tuple[int, str], WebhookDelivery] = {}
-    for row in webhook_rows:
-        key = (row.endpoint_id, _group_key(row.group_id, row.id))
-        current = latest_webhook.get(key)
-        if current is None or (row.attempt or 1, row.id) > (
-            current.attempt or 1,
-            current.id,
-        ):
-            latest_webhook[key] = row
-    for row in latest_webhook.values():
-        b = bucket(
-            "webhook", row.endpoint_id, endpoint_labels.get(row.endpoint_id, "")
+    webhook_agg = await db.execute(
+        _health_aggregate(
+            row_id=WebhookDelivery.id,
+            target_id=WebhookDelivery.endpoint_id,
+            status=WebhookDelivery.status,
+            ts=WebhookDelivery.delivered_at,
+            error_message=WebhookDelivery.error_message,
+            delivered_ts=case(
+                (WebhookDelivery.status == "delivered", WebhookDelivery.delivered_at),
+                else_=None,
+            ),
+            rank_partitions=[
+                WebhookDelivery.endpoint_id,
+                _group_key_expr(WebhookDelivery),
+            ],
+            rank_order=_latest_attempt_order(WebhookDelivery),
+            join=(
+                WebhookEndpoint,
+                WebhookDelivery.endpoint_id == WebhookEndpoint.id,
+            ),
+            where=(
+                WebhookEndpoint.org_id == org.id,
+                WebhookDelivery.delivered_at >= window_start,
+            ),
         )
-        b.note_outcome(row.status)
-    for row in webhook_rows:
-        b = bucket(
-            "webhook", row.endpoint_id, endpoint_labels.get(row.endpoint_id, "")
-        )
-        at = _utc(row.delivered_at) if row.delivered_at is not None else None
-        b.note_error(row.error_message, at, row.id)
-        if row.status == "delivered":
-            b.note_delivered(at)
+    )
+    for row in webhook_agg.all():
+        b = bucket("webhook", row.target_id, endpoint_labels.get(row.target_id, ""))
+        b.load_aggregate(row)
 
     # (b) Alert notifications: logical by group_id within the window.
     # Orphan groups (channel deleted -> channel_id NULL) aggregate into
     # a bucket with target_id None: counted in org totals, listed in
-    # no per-target row.
-    notification_rows = (
-        await db.scalars(
-            select(NotificationDelivery)
-            .where(
+    # no per-target row. ``GROUP BY channel_id`` keeps that NULL group,
+    # so the rewrite preserves it rather than dropping the rows.
+    # NOTE: the logical-group rank is keyed on the group alone — *not*
+    # scoped by ``channel_id`` — because the Python dict it replaces was.
+    channel_labels = {ch.id: _channel_label(ch) for ch in channels}
+    notification_agg = await db.execute(
+        _health_aggregate(
+            row_id=NotificationDelivery.id,
+            target_id=NotificationDelivery.channel_id,
+            status=NotificationDelivery.status,
+            ts=NotificationDelivery.created_at,
+            error_message=NotificationDelivery.error_message,
+            delivered_ts=case(
+                (
+                    NotificationDelivery.status == "delivered",
+                    NotificationDelivery.created_at,
+                ),
+                else_=None,
+            ),
+            rank_partitions=[_group_key_expr(NotificationDelivery)],
+            rank_order=_latest_attempt_order(NotificationDelivery),
+            where=(
                 NotificationDelivery.org_id == org.id,
                 NotificationDelivery.created_at >= window_start,
-            )
-            .order_by(NotificationDelivery.created_at, NotificationDelivery.id)
+            ),
         )
-    ).all()
-    channel_labels = {ch.id: _channel_label(ch) for ch in channels}
-    latest_notification: dict[str, NotificationDelivery] = {}
-    for row in notification_rows:
-        group_key = _group_key(row.group_id, row.id)
-        current = latest_notification.get(group_key)
-        if current is None or (row.attempt or 1, row.id) > (
-            current.attempt or 1,
-            current.id,
-        ):
-            latest_notification[group_key] = row
-    for row in latest_notification.values():
+    )
+    for row in notification_agg.all():
         b = bucket(
             "notification",
-            row.channel_id,
-            channel_labels.get(row.channel_id, "") if row.channel_id else "",
+            row.target_id,
+            channel_labels.get(row.target_id, "") if row.target_id else "",
         )
-        b.note_outcome(row.status)
-    for row in notification_rows:
-        b = bucket(
-            "notification",
-            row.channel_id,
-            channel_labels.get(row.channel_id, "") if row.channel_id else "",
-        )
-        at = _utc(row.created_at) if row.created_at is not None else None
-        b.note_error(row.error_message, at, row.id)
-        if row.status == "delivered":
-            b.note_delivered(at)
+        b.load_aggregate(row)
 
-    # (c) Subscriber-webhook rows: counted directly (no groups).
-    subscriber_rows = (
-        await db.scalars(
-            select(SubscriberNotification)
-            .join(
+    # (c) Subscriber-webhook rows: counted directly (no groups), so the
+    # aggregate runs ungated and without a rank window.
+    subscriber_labels = {s.id: "Subscriber Webhook" for s in subscribers}
+    subscriber_agg = await db.execute(
+        _health_aggregate(
+            row_id=SubscriberNotification.id,
+            target_id=SubscriberNotification.subscriber_id,
+            status=SubscriberNotification.status,
+            ts=SubscriberNotification.created_at,
+            error_message=SubscriberNotification.last_error,
+            delivered_ts=case(
+                (
+                    SubscriberNotification.status == "sent",
+                    func.coalesce(
+                        SubscriberNotification.delivered_at,
+                        SubscriberNotification.created_at,
+                    ),
+                ),
+                else_=None,
+            ),
+            join=(
                 StatusSubscriber,
                 SubscriberNotification.subscriber_id == StatusSubscriber.id,
-            )
-            .where(
+            ),
+            where=(
                 StatusSubscriber.org_id == org.id,
                 StatusSubscriber.channel == "webhook",
                 SubscriberNotification.created_at >= window_start,
-            )
-            .order_by(SubscriberNotification.created_at, SubscriberNotification.id)
+            ),
         )
-    ).all()
-    subscriber_labels = {s.id: "Subscriber Webhook" for s in subscribers}
-    for row in subscriber_rows:
+    )
+    for row in subscriber_agg.all():
         b = bucket(
             "subscriber_webhook",
-            row.subscriber_id,
-            subscriber_labels.get(row.subscriber_id, ""),
+            row.target_id,
+            subscriber_labels.get(row.target_id, ""),
         )
-        b.note_outcome(row.status)
-        created = _utc(row.created_at) if row.created_at is not None else None
-        b.note_error(row.last_error, created, row.id)
-        if row.status == "sent":
-            b.note_delivered(
-                _utc(row.delivered_at) if row.delivered_at is not None else created
-            )
+        b.load_aggregate(row)
 
     targets = [
         b.to_target(source, target_id, labels.get((source, target_id), ""))
