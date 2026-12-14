@@ -94,6 +94,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
+from app.api.v1 import config_as_code
 from app.api.v1 import monitors as monitors_api
 from app.api.v1.monitor_revisions import (
     REVISION_CONFLICT_DETAIL,
@@ -117,6 +118,10 @@ TABLE = MonitorRevision.__table__
 CONSTRAINT_NAME = "uq_monitor_revisions_monitor_version"
 
 MONITORS = "/api/v1/monitors"
+
+#: The third write path that stages a revision (issue #186 covers all three:
+#: monitor PATCH, restore, and config import).
+CONFIG_IMPORT = "/api/v1/config/import"
 
 
 def _load_migration(path: Path, name: str) -> Any:
@@ -1002,4 +1007,90 @@ async def test_a_rejected_writer_retries_into_a_distinct_sequential_version(
     assert list(versions) == [1, 2, 3], (
         "a rejected writer must be able to retry into the next distinct "
         f"sequential version; got {list(versions)}"
+    )
+
+
+async def test_config_import_maps_a_lost_version_race_to_409(
+    auth_client: Any, monkeypatch
+) -> None:
+    """The import path must honour the same 409 contract as PATCH and restore.
+
+    ``import_config`` stages the revision for a *stored* monitor inside the
+    spec loop, but the only ``except IntegrityError`` in the function wraps
+    ``await db.commit()`` at the very end. ``record_revision`` only stages and
+    autoflush is not disabled on ``AsyncSessionLocal``, so the rejected INSERT
+    is executed by whichever comes first — the next query or the next explicit
+    flush, of which the snapshot's own ``await db.flush()`` is enough — and
+    every one of those points sits above the handler. A lost version race on
+    ``POST /config/import`` therefore escaped as a bare 500 on an ordinary
+    import, which is exactly the silent-500 outcome trap #2 forbids.
+
+    Seeded and wrapped exactly as in ``test_patch_maps_a_lost_version_race_to_409``
+    above, because the interleaving cannot be arranged on the suite's
+    single-connection engine (module docstring): the concurrent writer's row
+    is committed and ``record_revision`` is wrapped only to return the version
+    a *stale* ``max(version)`` read would have computed. The staging, the
+    flush, the rollback, the re-probe and the translation are all real code.
+
+    Also asserted: the rejected import leaves no partial write and the
+    concurrent writer's row survives.
+    """
+    monitor = await _create_monitor(
+        auth_client,
+        name="ImportLoser",
+        url="https://import-race.test.io/health",
+    )
+    monitor_id = monitor["id"]
+    original_timeout = monitor["timeout_ms"]
+    await _seed_winning_revision(monitor_id, 2)
+
+    real_record_revision = config_as_code.record_revision
+
+    async def _stale_version_writer(db, org_id, target, **kwargs):
+        revision = await real_record_revision(db, org_id, target, **kwargs)
+        # What this request computed before the concurrent writer
+        # committed — the version that is now taken.
+        revision.version = 2
+        return revision
+
+    monkeypatch.setattr(config_as_code, "record_revision", _stale_version_writer)
+
+    resp = await auth_client.post(
+        CONFIG_IMPORT,
+        json={
+            "name": "import",
+            "dry_run": False,
+            "monitors": [
+                {
+                    "name": "ImportLoser",
+                    "url": "https://import-race.test.io/health",
+                    "timeout_ms": original_timeout + 1,
+                }
+            ],
+            "slos": [],
+        },
+    )
+
+    assert resp.status_code == 409, (
+        "a config import that lost the version race must map to 409, not "
+        f"escape as an unmapped IntegrityError; got {resp.status_code}"
+    )
+    assert resp.json()["detail"] == REVISION_CONFLICT_DETAIL
+
+    async with AsyncSessionLocal() as db:
+        stored = await db.get(Monitor, monitor_id)
+        assert stored is not None
+        assert stored.timeout_ms == original_timeout, (
+            "the rejected import left a partial write behind"
+        )
+        versions = (
+            await db.execute(
+                select(MonitorRevision.version)
+                .where(MonitorRevision.monitor_id == monitor_id)
+                .order_by(MonitorRevision.version)
+            )
+        ).scalars().all()
+    assert list(versions) == [1, 2], (
+        "the loser's revision must not be committed, and the concurrent "
+        f"writer's must survive; got {list(versions)}"
     )

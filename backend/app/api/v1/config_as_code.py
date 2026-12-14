@@ -342,6 +342,42 @@ async def export_config(
     )
 
 
+async def _flush_staged_revisions_or_map_race(
+    db: AsyncSession, revision_attempts: list[tuple[int, int]]
+) -> None:
+    """Flush the revisions this import has staged, mapping a lost race to 409.
+
+    Issue #186: ``record_revision`` only *stages* and autoflush is not disabled
+    on ``AsyncSessionLocal``, so a staged revision's INSERT is executed by
+    whichever comes first — the next query or the next explicit flush. Both can
+    sit far above ``import_config``'s ``except IntegrityError``, which wraps
+    only the final ``commit()``: the unconditional, PK-assigning
+    ``await db.flush()`` that writes the config snapshot is enough on its own,
+    and a single-monitor import reaches it with the revision still pending.
+    There the rejected insert escaped as a bare 500 on an ordinary import
+    instead of the 409 the PATCH and restore paths return.
+
+    Flushing here, immediately after staging, makes the surfacing point
+    deterministic and inside this handler. It is also the last chance it can
+    surface: once the INSERT has succeeded, no later flush or autoflush can
+    raise it again, so the ``commit()`` handler stays correct unchanged.
+
+    Attribution is by re-probe, never by error text — SQLite's message names
+    the columns but not the constraint, and Postgres' names the constraint but
+    not the columns. ``revision_race_conflict`` returns ``None`` for a pair
+    nobody holds and the caller then bare-raises, so a genuine integrity
+    failure stays visible rather than being relabelled a conflict.
+    """
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        conflict = await revision_race_conflict(db, *revision_attempts)
+        if conflict is not None:
+            raise conflict from None
+        raise
+
+
 @router.post("/import", response_model=ConfigImportResult)
 async def import_config(
     body: ConfigImportRequest,
@@ -541,6 +577,11 @@ async def import_config(
                                 snapshot=after,
                             )
                             revision_attempts.append((monitor.id, recorded.version))
+                            # Issue #186: flush now, where the race can still
+                            # be attributed — see the helper's docstring.
+                            await _flush_staged_revisions_or_map_race(
+                                db, revision_attempts
+                            )
                         else:
                             # Created earlier in this same payload, so defer
                             # it — carrying the snapshot taken right here,
@@ -643,6 +684,9 @@ async def import_config(
                 snapshot=row_snapshot,
             )
             revision_attempts.append((monitor_row.id, recorded.version))
+            # Issue #186: same guard as the immediate branch above — a deferred
+            # revision must not stay pending past this point either.
+            await _flush_staged_revisions_or_map_race(db, revision_attempts)
 
     for spec in body.slos:
         # Issue #180: an ambiguous monitor name cannot be resolved to one

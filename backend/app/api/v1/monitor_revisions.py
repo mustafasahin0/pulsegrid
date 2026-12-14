@@ -433,6 +433,9 @@ async def list_revisions(
         # across a page boundary between two identical requests. ``id DESC``
         # is the deterministic tiebreak the issue asks for; it also matches
         # the row migration 0066 keeps (the highest id of a duplicate group).
+        # Under 0066 this query's pair cannot tie, so the secondary key only
+        # still bites for rows that predate it or were written after a
+        # downgrade — belt-and-braces for that population, not a live tiebreak.
         .order_by(MonitorRevision.version.desc(), MonitorRevision.id.desc())
         .limit(limit)
     )
