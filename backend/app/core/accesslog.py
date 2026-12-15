@@ -1,6 +1,6 @@
-"""Keep URL-borne credentials out of uvicorn's logs (issues #79, #203, #222).
+"""Keep URL-borne credentials out of uvicorn's logs (#79, #203, #222, #408).
 
-Five route families carry their secret in the URL itself: the realtime
+Five route families carried their secret in the URL before #408 landed: the realtime
 WebSocket (``/api/ws`` — the access JWT used to ride in ``?token=`` until
 #79 moved it to the ``Sec-WebSocket-Protocol`` header, but stale clients
 may still send it), heartbeat pings (``/api/v1/ping/<token>``), inbound
@@ -14,6 +14,22 @@ included — to ``uvicorn.access`` for every HTTP request, plus WebSocket
 handshake lines (path + query) to ``uvicorn.error``. Container logs are
 routinely aggregated/shipped, so a credential in a URL becomes a
 replayable bearer secret for anyone with log access.
+
+#408 added a sixth family — the public status-page subscriber capability
+tokens — across three routes: ``GET
+/api/v1/status/<slug>/subscribe/confirm?token=…`` (the issue #98 double
+opt-in link the confirmation email carries), ``GET
+/api/v1/status/<slug>/unsubscribe?token=…``, and ``POST
+/api/v1/public/status/<org_slug>/unsubscribe/<token>``. These are
+*single-use capability* tokens rather than permanent credentials — the
+confirm token is consumed on success, the unsubscribe token deactivates a
+subscription — but the harm is the same shape and, for confirm, the harm
+#98/#122 were filed to prevent: whoever reads the logs completes an opt-in
+the address owner never performed, or opts an address out. Two of the three
+carry the token in the **query string**, so their alternatives are anchored
+on the literal route shape rather than on a token prefix; ``#403`` hashing
+``confirm_token`` at rest does not help here, because the URL still carries
+the plaintext that gets logged.
 
 nginx mirrors this with ``access_log off`` on the same locations
 (nginx/nginx.conf); this filter is the backend-side equivalent and also
@@ -55,14 +71,36 @@ from urllib.parse import unquote
 
 # Request targets that may carry a credential: the WS endpoint and the
 # token path prefixes (ping/ingest #79; oncall calendar + public
-# dashboard share #203). \b after /api/ws keeps the match precise (no
-# other route starts with /api/ws); each token prefix ends in a slash so
-# only the credential-bearing subtree is suppressed — the authenticated
-# siblings (/api/v1/oncall/schedules/<id>/calendar-token and
+# dashboard share #203; status-subscriber confirm/unsubscribe #408).
+# \b after /api/ws keeps the match precise (no other route starts with
+# /api/ws); each token prefix ends in a slash so only the
+# credential-bearing subtree is suppressed — the authenticated siblings
+# (/api/v1/oncall/schedules/<id>/calendar-token and
 # /api/v1/dashboards/...) and every other route keep logging.
+#
+# The #408 alternatives are anchored on the literal ROUTE SHAPE, never on
+# a bare /api/v1/status/ or /api/v1/public/status/ prefix: the public
+# status page (GET /api/v1/status/<slug>), its badge/feed/history routes,
+# the tokenless POST .../subscribe, and the authenticated
+# /api/v1/status-subscribers routes all live under those strings and must
+# keep logging. [^/]+ is the slug/org_slug path segment, so the trailing
+# slash after it is what keeps /api/v1/status-subscribers out (a bare
+# prefix would match it — the same reason the five above end in slashes).
+#
+# - /status/<slug>/subscribe/confirm and /status/<slug>/unsubscribe carry
+#   the token in the QUERY STRING. filter() searches the whole message, so
+#   matching the path shape is enough to drop the line that also holds
+#   ?token=…; the token itself needs no pattern. \b (not $) keeps this
+#   precise — .../unsubscribeXYZ and the tokenless .../subscribe are not
+#   matched — while still covering a trailing-slash variant, which the
+#   router 307-redirects but whose request line still carries the token.
+# - /public/status/<org_slug>/unsubscribe/ carries it in the PATH, so it
+#   is a token prefix like the five above and ends in a slash.
 _CREDENTIAL_PATH = re.compile(
     r"/api/ws\b|/api/v1/ping/|/api/v1/ingest/"
     r"|/api/v1/oncall/calendar/|/api/v1/public/dashboards/"
+    r"|/api/v1/status/[^/]+/(subscribe/confirm|unsubscribe)\b"
+    r"|/api/v1/public/status/[^/]+/unsubscribe/"
 )
 
 # uvicorn.access logs every HTTP request line (path + query);
