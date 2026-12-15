@@ -292,6 +292,8 @@ export default function SettingsPage() {
       });
       setAuditLogs(resp.items);
       setAuditTotal(resp.total);
+      // Commit the offset only once the page is actually on screen (#399).
+      setAuditOffset(offset);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -301,9 +303,9 @@ export default function SettingsPage() {
 
   useEffect(() => {
     if (tab === "audit" && isWriter) {
-      void loadAuditLogs(auditOffset, auditAction);
+      void loadAuditLogs(0, auditAction);
     }
-  }, [tab, isWriter, auditOffset, auditAction, loadAuditLogs]);
+  }, [tab, isWriter, auditAction, loadAuditLogs]);
 
   // Map user id -> email so audit rows can show who acted.
   const actorEmails = new Map<number, string>(
@@ -1433,7 +1435,6 @@ export default function SettingsPage() {
               value={auditAction}
               onChange={(e) => {
                 setAuditAction(e.target.value);
-                setAuditOffset(0);
               }}
               className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-300 focus:border-zinc-600 focus:outline-none"
               aria-label="Filter by action"
@@ -1520,7 +1521,10 @@ export default function SettingsPage() {
               <button
                 disabled={auditLoading || auditOffset === 0}
                 onClick={() =>
-                  setAuditOffset(Math.max(0, auditOffset - AUDIT_PAGE_SIZE))
+                  void loadAuditLogs(
+                    Math.max(0, auditOffset - AUDIT_PAGE_SIZE),
+                    auditAction
+                  )
                 }
                 className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
               >
@@ -1530,7 +1534,9 @@ export default function SettingsPage() {
                 disabled={
                   auditLoading || auditOffset + AUDIT_PAGE_SIZE >= auditTotal
                 }
-                onClick={() => setAuditOffset(auditOffset + AUDIT_PAGE_SIZE)}
+                onClick={() =>
+                  void loadAuditLogs(auditOffset + AUDIT_PAGE_SIZE, auditAction)
+                }
                 className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
               >
                 Next
