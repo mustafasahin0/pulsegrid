@@ -77,6 +77,7 @@ from app.api.deps import (
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.redact import REDACTED_VALUE, can_reveal_credentials
+from app.core.security import hash_confirmation_token
 from app.models import (
     Incident,
     Membership,
@@ -133,7 +134,7 @@ async def _get_org_subscriber(
 
 # --- Public subscribe / unsubscribe -------------------------------------------------
 async def send_subscription_confirmation(
-    org: Organization, sub: StatusSubscriber
+    org: Organization, sub: StatusSubscriber, confirm_token: str
 ) -> bool:
     """Email the double-opt-in confirmation link for a pending email row (#98).
 
@@ -146,10 +147,15 @@ async def send_subscription_confirmation(
     the repo's other status emails. Shared with the legacy
     :mod:`~app.api.v1.status` subscribe endpoint (imported there — this
     module owns the subscriber domain).
+
+    ``confirm_token`` is the **plaintext** the link carries, passed in by the
+    caller rather than read off ``sub``: since #403 the column holds only its
+    SHA-256 digest, so the row can no longer supply the value the email needs.
+    Every caller holds the plaintext at this point because each one generates
+    the token immediately before calling — there is no resend path that would
+    have to recover it from storage.
     """
-    confirm_url = (
-        f"/api/v1/status/{org.slug}/subscribe/confirm?token={sub.confirm_token}"
-    )
+    confirm_url = f"/api/v1/status/{org.slug}/subscribe/confirm?token={confirm_token}"
     body = (
         f"{sub.endpoint} was submitted to subscribe to {org.name}'s "
         f"status updates.\n\n"
@@ -222,9 +228,13 @@ async def apply_existing_subscription(
             status="already_subscribed", message=already_subscribed_message
         )
     if existing.channel == "email":
-        existing.confirm_token = secrets.token_urlsafe(32)
+        # #403: rotate to a fresh plaintext and store only its digest. The
+        # plaintext is what the newly emailed link carries and is handed to
+        # the mailer as an argument — the rotated row never supplies it.
+        raw_token = secrets.token_urlsafe(32)
+        existing.confirm_token = hash_confirmation_token(raw_token)
         await db.commit()
-        await send_subscription_confirmation(org, existing)
+        await send_subscription_confirmation(org, existing, raw_token)
         return SubscribeResponse(
             status="confirmation_sent", message=CONFIRMATION_SENT_MESSAGE
         )
@@ -336,12 +346,17 @@ async def public_subscribe(
     # subscribers activate immediately as before (their URL is the
     # subscriber's own endpoint for the org's public status data).
     is_email = body.channel == "email"
+    # #403: the plaintext exists only long enough to be hashed into the row
+    # and emailed; the link the subscriber clicks carries this value.
+    raw_confirm_token = secrets.token_urlsafe(32) if is_email else None
     sub = StatusSubscriber(
         org_id=org.id,
         channel=body.channel,
         endpoint=body.endpoint,
         unsubscribe_token=secrets.token_urlsafe(32),
-        confirm_token=secrets.token_urlsafe(32) if is_email else None,
+        confirm_token=(
+            hash_confirmation_token(raw_confirm_token) if is_email else None
+        ),
         is_active=not is_email,
     )
     db.add(sub)
@@ -374,7 +389,7 @@ async def public_subscribe(
         raise
 
     if is_email:
-        await send_subscription_confirmation(org, sub)
+        await send_subscription_confirmation(org, sub, raw_confirm_token)
         return SubscribeResponse(
             status="confirmation_sent", message=CONFIRMATION_SENT_MESSAGE
         )

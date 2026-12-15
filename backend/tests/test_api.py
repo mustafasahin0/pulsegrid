@@ -1565,7 +1565,7 @@ async def _get_subscriber(email: str):
         )
 
 
-async def test_status_subscribe_unsubscribe_flow(auth_client):
+async def test_status_subscribe_unsubscribe_flow(auth_client, emailed_confirm_token):
     # Unknown slug -> 404.
     resp = await auth_client.post(
         "/api/v1/status/nope/subscribe", json={"email": "sub@test.io"}
@@ -1586,7 +1586,9 @@ async def test_status_subscribe_unsubscribe_flow(auth_client):
     assert resp.status_code == 201
     assert resp.json()["status"] == "confirmation_sent"
 
-    # The tokens live in the DB only — grab them directly.
+    # The unsubscribe token lives in the DB and is grabbed directly. The
+    # confirmation token does not (#403): the row holds only its digest, so the
+    # presentable value comes out of the mail the way the recipient's does.
     sub = await _get_subscriber("sub@test.io")
     assert sub is not None
     assert sub.is_active is False
@@ -1597,7 +1599,7 @@ async def test_status_subscribe_unsubscribe_flow(auth_client):
     # Confirming activates the subscription.
     resp = await auth_client.get(
         "/api/v1/status/test-org/subscribe/confirm",
-        params={"token": sub.confirm_token},
+        params={"token": emailed_confirm_token("sub@test.io")},
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "confirmed"
@@ -1824,7 +1826,7 @@ async def test_status_page_branding_and_org_update(auth_client):
 
 
 async def test_incident_open_resolve_notifies_status_subscribers(
-    auth_client, monkeypatch
+    auth_client, monkeypatch, emailed_confirm_token
 ):
     sent: list[tuple[list[str], str, str]] = []
 
@@ -1838,11 +1840,13 @@ async def test_incident_open_resolve_notifies_status_subscribers(
         "/api/v1/status/test-org/subscribe", json={"email": "ops@test.io"}
     )
     # Issue #98: email subscriptions are pending until confirmed — confirm
-    # so this test's incident fan-out expectations hold.
-    sub = await _get_subscriber("ops@test.io")
+    # so this test's incident fan-out expectations hold. #403: the link's
+    # token is only in the mail, the row holds its digest.
+    pending = await _get_subscriber("ops@test.io")
+    assert pending is not None and pending.is_active is False
     confirm = await auth_client.get(
         "/api/v1/status/test-org/subscribe/confirm",
-        params={"token": sub.confirm_token},
+        params={"token": emailed_confirm_token("ops@test.io")},
     )
     assert confirm.status_code == 200, confirm.text
     mon = await _create_monitor(auth_client)

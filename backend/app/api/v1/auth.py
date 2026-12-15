@@ -21,6 +21,7 @@ from app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    hash_invite_token,
     hash_password,
     verify_password,
 )
@@ -425,7 +426,13 @@ async def accept_invite(
     its own insert, and returns the same 410/409 a sequential second accept
     would — never an unhandled IntegrityError 500.
     """
-    invite = await db.scalar(select(OrgInvite).where(OrgInvite.token == body.token))
+    # #403: ``OrgInvite.token`` holds a digest, so the presented token is
+    # hashed before the lookup — the same equal-value-lookup pattern the API
+    # key and probe-agent token already use. A row read from the database
+    # therefore never yields a value that can be replayed here.
+    invite = await db.scalar(
+        select(OrgInvite).where(OrgInvite.token == hash_invite_token(body.token))
+    )
     if invite is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invite not found")
     if invite.accepted_at is not None:

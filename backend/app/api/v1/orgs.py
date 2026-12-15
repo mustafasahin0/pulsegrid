@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import WriterRole, get_current_org, require_human_principal
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
+from app.core.security import hash_invite_token
 from app.models import Membership, Organization, OrgInvite, User
 from app.schemas import (
     InviteCreateRequest,
@@ -177,6 +178,11 @@ async def create_invite(
                 detail="A pending invite for this email already exists",
             )
 
+    # #403: generated here and only here. The digest goes into the row, the
+    # plaintext into the single creation response — nothing downstream can
+    # read it back, which is the whole point of hashing it at rest.
+    raw_token = secrets.token_urlsafe(32)
+
     try:
         async with db.begin_nested():
             # Re-inviting after expiry is deliberate (the guard above rejects
@@ -202,7 +208,10 @@ async def create_invite(
                 org_id=org.id,
                 email=email,
                 role=body.role,
-                token=secrets.token_urlsafe(32),
+                # #403: store the digest, hand the plaintext back once below.
+                # The row must never hold a value that mints a membership on
+                # its own, so ``raw_token`` lives only in this request.
+                token=hash_invite_token(raw_token),
                 expires_at=now + timedelta(days=INVITE_TTL_DAYS),
             )
             db.add(invite)
@@ -246,4 +255,8 @@ async def create_invite(
         ip_address=ip_addr,
     )
     await db.commit()
-    return InviteRead.model_validate(invite)
+    # #403: the committed row holds only the digest, so the plaintext this
+    # response must carry (#75: returned exactly once, here and nowhere else)
+    # comes from ``raw_token`` — validating the row would serialize the hash.
+    read = InviteRead.model_validate(invite)
+    return read.model_copy(update={"token": raw_token})

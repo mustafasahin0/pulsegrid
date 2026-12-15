@@ -105,6 +105,35 @@ def hash_probe_agent_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+# --- Invite & status-confirmation tokens (issue #403) ----------------------------
+#: Both are *equality-lookup* bearer secrets in the same class as the API key
+#: and probe-agent token above: the database only ever has to answer "does
+#: this presented token belong to that row?", never "what is that row's
+#: token?". Storing the digest instead of the value keeps every read path to
+#: the database — a replica, a ``pg_dump`` backup, a leaked read-only
+#: credential, any future surface that serialises rows — from handing out a
+#: replayable credential. That is the rationale ``RefreshToken`` already
+#: documents for storing the JWT's ``jti`` and deliberately never the token
+#: string itself.
+#:
+#: The plaintext is generated once by the caller (``secrets.token_urlsafe(32)``)
+#: and travels only to the person it was issued to — the invite creation
+#: response, or the double-opt-in confirmation email. It is never read back
+#: off the row, so ``send_subscription_confirmation`` takes it as an argument
+#: rather than rebuilding the link from ``StatusSubscriber.confirm_token``.
+#:
+#: SHA-256 is the right primitive here and not a password hash: these are
+#: 256-bit random tokens, not human-chosen secrets, so there is nothing to
+#: brute-force and no need for a slow KDF. A digest also fits the existing
+#: ``String(64)`` columns exactly, which is why #403 needed no schema change.
+def hash_invite_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def hash_confirmation_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 # --- Metrics scrape token (issue #94) ------------------------------------------
 #: The only auth scheme the Prometheus endpoint accepts for its scrape
 #: secret. Bearer only, and header only: a query-string token would persist

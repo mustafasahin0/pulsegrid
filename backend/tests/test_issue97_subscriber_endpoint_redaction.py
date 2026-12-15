@@ -39,6 +39,7 @@ from app.core.database import AsyncSessionLocal
 from app.core.redact import REDACTED_VALUE
 from app.main import app
 from app.models import StatusSubscriber
+from tests.conftest import captured_confirmation_mails, confirm_token_in
 
 SUBSCRIBERS = "/api/v1/status-subscribers"
 NOTIFICATIONS = f"{SUBSCRIBERS}/notifications"
@@ -79,11 +80,15 @@ async def _seed_subscribers(auth_client) -> None:
     """Both third-party subscriber shapes the issue names — the email one
     CONFIRMED, because issue #98 makes brand-new email subscriptions
     pending until the address owner clicks the emailed confirm link (these
-    tests are about endpoint masking, not the confirmation flow)."""
-    await _subscribe(auth_client, THIRD_PARTY_EMAIL)
-    sub = await _get_subscriber(THIRD_PARTY_EMAIL)
+    tests are about endpoint masking, not the confirmation flow).
+
+    The link is read out of the captured mail: since #403 the row stores only
+    its digest, and this helper owns the subscribe POST, so the capture is
+    scoped here rather than threaded through every caller."""
+    with captured_confirmation_mails() as mails:
+        await _subscribe(auth_client, THIRD_PARTY_EMAIL)
     confirm = await auth_client.get(
-        CONFIRM_URL, params={"token": sub.confirm_token}
+        CONFIRM_URL, params={"token": confirm_token_in(mails, THIRD_PARTY_EMAIL)}
     )
     assert confirm.status_code == 200, confirm.text
     await _subscribe(auth_client, THIRD_PARTY_WEBHOOK, channel="webhook")

@@ -53,6 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1 import status_subscribers
 from app.core.database import AsyncSessionLocal
+from app.core.security import hash_confirmation_token
 from app.models import Organization, StatusSubscriber, SubscriberNotification
 
 LEGACY_SUBSCRIBE_URL = "/api/v1/status/test-org/subscribe"
@@ -199,7 +200,15 @@ def _rival(
     token: str = WINNER_TOKEN,
     **extra,
 ) -> StatusSubscriber:
-    """A competitor row, exactly as a concurrent request would have inserted it."""
+    """A competitor row, exactly as a concurrent request would have inserted it.
+
+    Callers pass a *plaintext* ``confirm_token`` and it is hashed here, because
+    that is what the handler does since #403: the row a concurrent writer leaves
+    behind holds a digest, never the token its link carries. ``unsubscribe_token``
+    is deliberately out of #403's scope and stays as passed.
+    """
+    if extra.get("confirm_token"):
+        extra["confirm_token"] = hash_confirmation_token(extra["confirm_token"])
     return StatusSubscriber(
         org_id=org_id,
         channel=channel,
@@ -403,7 +412,7 @@ async def test_one_unsubscribe_ends_delivery_after_the_race(
 
 
 async def test_one_confirm_link_ends_delivery_after_the_race(
-    auth_client, monkeypatch
+    auth_client, monkeypatch, emailed_confirm_token
 ):
     """The email half of "incomplete unsubscribe": a raced pending subscription
     must have exactly one confirmable row, so following the emailed link (or
@@ -430,8 +439,11 @@ async def test_one_confirm_link_ends_delivery_after_the_race(
 
     rows = await _rows(endpoint)
     assert len(rows) == 1
-    token = rows[0].confirm_token
+    # The link the subscriber actually received (#403: the surviving row holds
+    # only its digest, so the token has to come out of the mail).
+    token = emailed_confirm_token(endpoint)
     assert token, "the surviving pending row must carry a live confirm link"
+    assert rows[0].confirm_token != token
 
     resp = await auth_client.get(CONFIRM_URL, params={"token": token})
     assert resp.status_code == 200, resp.text

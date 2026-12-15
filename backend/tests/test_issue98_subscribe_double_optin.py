@@ -34,12 +34,20 @@ async def _get_subscriber(endpoint: str):
         )
 
 
-async def _confirm(client, endpoint: str):
-    """Follow the emailed double-opt-in link for *endpoint*."""
+async def _confirm(client, endpoint: str, token_for):
+    """Follow the emailed double-opt-in link for *endpoint*.
+
+    The token comes out of the captured mail, not out of
+    ``StatusSubscriber.confirm_token``: since #403 that column holds only the
+    SHA-256 digest of the token, so presenting its contents proves nothing and
+    must never activate anything (asserted in
+    ``test_issue403_token_hash_at_rest.py``). Walking the mail is what the real
+    recipient does, so every test below keeps testing the same guarantee.
+    """
     sub = await _get_subscriber(endpoint)
     assert sub is not None
     assert sub.confirm_token, "pending subscription must carry a confirm token"
-    return await client.get(CONFIRM_URL, params={"token": sub.confirm_token})
+    return await client.get(CONFIRM_URL, params={"token": token_for(endpoint)})
 
 
 async def _create_monitor(client):
@@ -112,7 +120,9 @@ async def test_new_email_subscription_is_pending_until_confirmed(auth_client):
     assert pub.confirm_token
 
 
-async def test_unsubscribed_address_is_not_reactivated_by_subscribe(auth_client):
+async def test_unsubscribed_address_is_not_reactivated_by_subscribe(
+    auth_client, emailed_confirm_token
+):
     """The issue's verbatim reproduction: "existing inactive subscriber +
     POST subscribe with that email -> is_active=True with no proof of
     address ownership". That silent reactivation defeats opt-out and must
@@ -122,7 +132,7 @@ async def test_unsubscribed_address_is_not_reactivated_by_subscribe(auth_client)
         LEGACY_SUBSCRIBE_URL, json={"email": "victim@test.io"}
     )
     assert resp.status_code == 201
-    resp = await _confirm(auth_client, "victim@test.io")
+    resp = await _confirm(auth_client, "victim@test.io", emailed_confirm_token)
     assert resp.status_code == 200
     sub = await _get_subscriber("victim@test.io")
     assert sub.is_active is True
@@ -155,7 +165,7 @@ async def test_unsubscribed_address_is_not_reactivated_by_subscribe(auth_client)
     assert (await _get_subscriber("victim@test.io")).is_active is False
 
 
-async def test_confirm_activates_and_is_single_use(auth_client):
+async def test_confirm_activates_and_is_single_use(auth_client, emailed_confirm_token):
     """The confirmation link is the only path to activation, and the token
     is consumed on success — a replay can never reactivate anything."""
     await auth_client.post(
@@ -163,7 +173,7 @@ async def test_confirm_activates_and_is_single_use(auth_client):
     )
     sub = await _get_subscriber("confirm@test.io")
     assert sub.is_active is False
-    token = sub.confirm_token
+    token = emailed_confirm_token("confirm@test.io")
 
     resp = await auth_client.get(CONFIRM_URL, params={"token": token})
     assert resp.status_code == 200
@@ -190,14 +200,16 @@ async def test_invalid_confirm_token_is_rejected(auth_client):
     assert (await _get_subscriber("bogus@test.io")).is_active is False
 
 
-async def test_unsubscribe_invalidates_pending_confirmation(auth_client):
+async def test_unsubscribe_invalidates_pending_confirmation(
+    auth_client, emailed_confirm_token
+):
     """Opt-out must also kill a pending confirmation link, so a stale
     emailed token can never reactivate the address later."""
     await auth_client.post(
         LEGACY_SUBSCRIBE_URL, json={"email": "pending@test.io"}
     )
     sub = await _get_subscriber("pending@test.io")
-    token = sub.confirm_token
+    token = emailed_confirm_token("pending@test.io")
     assert token
 
     resp = await auth_client.get(
@@ -226,13 +238,15 @@ async def test_pending_subscriber_gets_no_incident_email(auth_client, monkeypatc
     )
 
 
-async def test_confirmed_subscriber_gets_incident_email(auth_client, monkeypatch):
+async def test_confirmed_subscriber_gets_incident_email(
+    auth_client, monkeypatch, emailed_confirm_token
+):
     """After the owner confirms, the address is a normal active subscriber
     again: incident fan-out emails and stamps a delivered row."""
     sent = _capture_sent(monkeypatch)
 
     await auth_client.post(LEGACY_SUBSCRIBE_URL, json={"email": "loud@test.io"})
-    resp = await _confirm(auth_client, "loud@test.io")
+    resp = await _confirm(auth_client, "loud@test.io", emailed_confirm_token)
     assert resp.status_code == 200
     assert resp.json()["status"] == "confirmed"
 

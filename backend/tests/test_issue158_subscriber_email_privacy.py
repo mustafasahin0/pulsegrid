@@ -32,6 +32,7 @@ from sqlalchemy import select
 from app import worker
 from app.core.database import AsyncSessionLocal
 from app.models import StatusSubscriber, SubscriberNotification
+from tests.conftest import captured_confirmation_mails, confirm_token_in
 
 SUBSCRIBE_URL = "/api/v1/public/status/test-org/subscribe"
 CONFIRM_URL = "/api/v1/status/test-org/subscribe/confirm"
@@ -56,11 +57,17 @@ async def _get_subscriber(endpoint: str):
         )
 
 
-async def _confirm(client, endpoint: str):
-    """Follow the emailed double-opt-in link (#98) so an email row activates."""
+async def _confirm(client, endpoint: str, mails):
+    """Follow the emailed double-opt-in link (#98) so an email row activates.
+
+    ``mails`` is a ``captured_confirmation_mails()`` capture: since #403 the row
+    holds only a digest of the token, so the only token worth presenting is the
+    one that was mailed."""
     sub = await _get_subscriber(endpoint)
     assert sub is not None
-    resp = await client.get(CONFIRM_URL, params={"token": sub.confirm_token})
+    resp = await client.get(
+        CONFIRM_URL, params={"token": confirm_token_in(mails, endpoint)}
+    )
     assert resp.status_code == 200, resp.text
     return resp
 
@@ -97,10 +104,11 @@ async def _row_statuses() -> dict[str, str]:
 
 
 async def _subscribe_two_emails_and_hook(client):
-    await _subscribe(client, ALICE)
-    await _confirm(client, ALICE)
-    await _subscribe(client, BOB)
-    await _confirm(client, BOB)
+    with captured_confirmation_mails() as mails:
+        await _subscribe(client, ALICE)
+        await _confirm(client, ALICE, mails)
+        await _subscribe(client, BOB)
+        await _confirm(client, BOB, mails)
     await _subscribe(client, HOOK, channel="webhook")
 
 

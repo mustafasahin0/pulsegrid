@@ -37,12 +37,17 @@ async def _subscribe(client, endpoint, channel=None):
     return await client.post(SUBSCRIBE_URL, json=body)
 
 
-async def _confirm(client, endpoint: str):
+async def _confirm(client, endpoint: str, token_for):
     """Follow the emailed double-opt-in link (issue #98) so an email row
-    activates — needed whenever a test expects fan-out to a subscriber."""
+    activates — needed whenever a test expects fan-out to a subscriber.
+
+    ``token_for`` is the conftest ``emailed_confirm_token`` capture: since #403
+    ``confirm_token`` holds only a SHA-256 digest, so the token a test may
+    present is the one that was mailed, never the column's contents.
+    """
     sub = await _get_subscriber(endpoint)
     assert sub is not None
-    resp = await client.get(CONFIRM_URL, params={"token": sub.confirm_token})
+    resp = await client.get(CONFIRM_URL, params={"token": token_for(endpoint)})
     assert resp.status_code == 200, resp.text
     return resp
 
@@ -85,7 +90,7 @@ async def _notifications():
 
 
 # --- Public subscribe -------------------------------------------------------------
-async def test_public_subscribe_email_and_webhook(client):
+async def test_public_subscribe_email_and_webhook(client, emailed_confirm_token):
     await _register_org(client)
 
     # Unknown slug -> 404.
@@ -124,7 +129,7 @@ async def test_public_subscribe_email_and_webhook(client):
 
     # Confirm via the emailed link, then duplicate -> 200 already_subscribed
     # (no second row).
-    await _confirm(client, "sub@test.io")
+    await _confirm(client, "sub@test.io", emailed_confirm_token)
     resp = await _subscribe(client, "sub@test.io")
     assert resp.status_code == 200
     assert resp.json()["status"] == "already_subscribed"
@@ -146,7 +151,9 @@ async def test_public_subscribe_email_and_webhook(client):
     assert resp.json()["status"] == "already_subscribed"
 
 
-async def test_public_subscribe_does_not_reactivate_without_confirmation(client):
+async def test_public_subscribe_does_not_reactivate_without_confirmation(
+    client, emailed_confirm_token
+):
     """Issue #98: re-subscribing an unsubscribed (or pending) address must
     NOT silently reactivate it — opt-out can only be undone by the
     confirmation link emailed to the address. Replaces the former
@@ -175,7 +182,7 @@ async def test_public_subscribe_does_not_reactivate_without_confirmation(client)
 
     # The owner confirms via the emailed link -> active; already active ->
     # 200 already_subscribed.
-    await _confirm(client, "again@test.io")
+    await _confirm(client, "again@test.io", emailed_confirm_token)
     resp = await _subscribe(client, "again@test.io")
     assert resp.status_code == 200
     assert resp.json()["status"] == "already_subscribed"
@@ -325,7 +332,9 @@ async def test_delete_subscriber_removes_notifications(auth_client):
 
 
 # --- Fan-out -------------------------------------------------------------------------
-async def test_incident_open_fans_out_to_subscribers(auth_client, monkeypatch):
+async def test_incident_open_fans_out_to_subscribers(
+    auth_client, monkeypatch, emailed_confirm_token
+):
     sent: list[tuple[list[str], str]] = []
 
     async def fake_send(to_addrs, subject, body):
@@ -335,7 +344,7 @@ async def test_incident_open_fans_out_to_subscribers(auth_client, monkeypatch):
     monkeypatch.setattr(worker, "send_email_alert", fake_send)
 
     await _subscribe(auth_client, "ops@test.io")
-    await _confirm(auth_client, "ops@test.io")  # #98: pending until confirmed
+    await _confirm(auth_client, "ops@test.io", emailed_confirm_token)  # #98
     await _subscribe(auth_client, "https://hooks.test.io/p", channel="webhook")
     mon = await _create_monitor(auth_client)
     inc = await _create_incident(auth_client, mon["id"])
@@ -381,14 +390,16 @@ async def test_incident_open_fans_out_to_subscribers(auth_client, monkeypatch):
     assert len(await _notifications()) == 2
 
 
-async def test_fan_out_marks_failed_when_email_fails(auth_client, monkeypatch):
+async def test_fan_out_marks_failed_when_email_fails(
+    auth_client, monkeypatch, emailed_confirm_token
+):
     async def fail_send(to_addrs, subject, body):
         return False
 
     monkeypatch.setattr(worker, "send_email_alert", fail_send)
 
     await _subscribe(auth_client, "ops@test.io")
-    await _confirm(auth_client, "ops@test.io")  # #98: pending until confirmed
+    await _confirm(auth_client, "ops@test.io", emailed_confirm_token)  # #98
     mon = await _create_monitor(auth_client)
     await _create_incident(auth_client, mon["id"])
 
@@ -419,11 +430,13 @@ async def _true_send(to_addrs, subject, body):
     return True
 
 
-async def test_public_update_fans_out_private_does_not(auth_client, monkeypatch):
+async def test_public_update_fans_out_private_does_not(
+    auth_client, monkeypatch, emailed_confirm_token
+):
     monkeypatch.setattr(worker, "send_email_alert", _true_send)
 
     await _subscribe(auth_client, "ops@test.io")
-    await _confirm(auth_client, "ops@test.io")  # #98: pending until confirmed
+    await _confirm(auth_client, "ops@test.io", emailed_confirm_token)  # #98
     mon = await _create_monitor(auth_client)
     inc = await _create_incident(auth_client, mon["id"])
     assert len(await _notifications()) == 1  # from the open
