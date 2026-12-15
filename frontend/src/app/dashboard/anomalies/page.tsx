@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   Loader2,
@@ -169,14 +169,49 @@ export default function AnomaliesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter]);
 
+  // Issue #406: request ordering for the events list. `eventsReqRef` is a
+  // monotonic request counter — every pager click takes the next id, and a
+  // status-filter change invalidates every request still in flight. Unlike a
+  // sticky boolean "stale" flag (which can stay set forever and swallow later
+  // loads — #397's mutation battery measured that exact shape), each pager
+  // request captures its own id, so a fresh request is never born stale.
+  const eventsReqRef = useRef(0);
+
+  /** Takes the next pager request id and returns the staleness predicate
+   * `loadEventsPage` checks after its await (issue #406). The predicate goes
+   * stale as soon as a newer pager click or a status-filter change bumps the
+   * counter. */
+  function beginPagerRequest() {
+    const reqId = ++eventsReqRef.current;
+    return () => reqId !== eventsReqRef.current;
+  }
+
+  /** Applies a status-filter change and invalidates any pager page fetch still
+   * in flight, so its late response cannot overwrite the filter reload's
+   * page 0 (issue #406). This is the only `setStatusFilter` call site in the
+   * file, so every filter change passes through here — one tick earlier than
+   * the `[statusFilter]` effect, whose semantics #397 shipped and this fix
+   * deliberately leaves untouched. */
+  function changeStatusFilter(value: AnomalyEventStatus | "") {
+    eventsReqRef.current += 1;
+    setStatusFilter(value);
+  }
+
   /** Load a specific page of the (filtered) event list (pagination). */
-  async function loadEventsPage(offset: number) {
+  async function loadEventsPage(offset: number, isStale?: () => boolean) {
     try {
       const page = await api.listAnomalyEvents({
         ...(statusFilter ? { status: statusFilter } : {}),
         limit: ANOMALY_EVENT_PAGE_SIZE,
         offset,
       });
+      // Issue #406: while this fetch is in flight, a newer pager click or a
+      // status-filter change can commit a newer page. Same OPTIONAL
+      // staleness predicate #397 gave refreshEvents — checked after the await
+      // and BEFORE the commits, so a superseded response cannot overwrite the
+      // newer state; optional so callers that pass no predicate keep
+      // committing unconditionally.
+      if (isStale?.()) return;
       setEvents(page.items);
       setEventsTotal(page.total);
       // Commit the offset only once the page is actually on screen, so a
@@ -190,6 +225,10 @@ export default function AnomaliesPage() {
       // failure next to data that loaded fine (issue #391).
       setError(null);
     } catch (err) {
+      // A superseded fetch must not raise the banner over state a newer
+      // interaction already committed — the same convention the
+      // [statusFilter] effect's `if (!cancelled)` guards follow (#391/#394).
+      if (isStale?.()) return;
       setError(errorMessage(err));
     }
   }
@@ -583,7 +622,7 @@ export default function AnomaliesPage() {
               <select
                 value={statusFilter}
                 onChange={(e) =>
-                  setStatusFilter(e.target.value as AnomalyEventStatus | "")
+                  changeStatusFilter(e.target.value as AnomalyEventStatus | "")
                 }
                 className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-300 focus:border-emerald-500/50 focus:outline-none"
               >
@@ -685,7 +724,8 @@ export default function AnomaliesPage() {
                     disabled={eventsOffset === 0}
                     onClick={() =>
                       loadEventsPage(
-                        Math.max(0, eventsOffset - ANOMALY_EVENT_PAGE_SIZE)
+                        Math.max(0, eventsOffset - ANOMALY_EVENT_PAGE_SIZE),
+                        beginPagerRequest()
                       )
                     }
                     className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
@@ -697,7 +737,10 @@ export default function AnomaliesPage() {
                       eventsOffset + ANOMALY_EVENT_PAGE_SIZE >= eventsTotal
                     }
                     onClick={() =>
-                      loadEventsPage(eventsOffset + ANOMALY_EVENT_PAGE_SIZE)
+                      loadEventsPage(
+                        eventsOffset + ANOMALY_EVENT_PAGE_SIZE,
+                        beginPagerRequest()
+                      )
                     }
                     className={`${secondaryBtnCls} disabled:cursor-not-allowed disabled:opacity-50`}
                   >
