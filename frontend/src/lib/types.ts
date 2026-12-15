@@ -2147,3 +2147,85 @@ export interface ActionItemCreatePayload {
   status?: "open" | "in_progress" | "done";
   due_date?: string | null;
 }
+
+// --- Agentic incident triage ------------------------------------------------------
+// The agent writes these rows; the API only reads them back and exposes the
+// decision endpoints. ``evidence`` / ``payload`` arrive already parsed and
+// already redacted server-side, so the UI never re-scrubs them.
+
+/** One tool step of an investigation trace. */
+export interface AgentInvestigationStep {
+  id: number;
+  investigation_id: number;
+  org_id: number;
+  /** 1-based position in the run; the trace renders in this order. */
+  step_order: number;
+  tool_name: string;
+  /** ``completed``, ``skipped`` (precondition absent) or ``failed``. */
+  status: string;
+  summary: string;
+  /** Redacted, size-capped tool output. Never contains credentials. */
+  evidence: Record<string, unknown>;
+  duration_ms: number;
+  created_at: string;
+}
+
+/** A proposal awaiting — or carrying — a human decision. */
+export interface AgentProposedAction {
+  id: number;
+  investigation_id: number;
+  org_id: number;
+  action_type: string;
+  title: string;
+  rationale: string;
+  /** Executor parameters; re-validated against live org rows on approval. */
+  payload: Record<string, unknown>;
+  /** ``pending``, ``approved``, ``rejected`` or ``failed``. */
+  status: "pending" | "approved" | "rejected" | "failed";
+  decided_by_user_id: number | null;
+  decided_at: string | null;
+  /** What the approval did, or why it failed / was declined. */
+  execution_result: string | null;
+  executed_resource_id: number | null;
+  created_at: string;
+}
+
+/** One triage run. List form — carries counts, not the trace. */
+export interface AgentInvestigation {
+  id: number;
+  org_id: number;
+  incident_id: number;
+  /** Resolved server-side; null when the incident is gone. */
+  incident_title: string | null;
+  triggered_by_user_id: number | null;
+  /** ``running``, ``completed`` or ``failed``. */
+  status: string;
+  /** ``deterministic`` or ``llm``. */
+  provider: string;
+  model_name: string | null;
+  /** Sanitized reason an ``llm`` run degraded; never a key or raw exception. */
+  fallback_reason: string | null;
+  summary: string;
+  root_cause_hypothesis: string;
+  /** 0-100 heuristic confidence in the hypothesis. */
+  confidence_score: number;
+  step_count: number;
+  pending_action_count: number;
+  started_at: string;
+  completed_at: string | null;
+  created_at: string;
+}
+
+/** Detail form: the same run plus the full trace and every proposal. */
+export interface AgentInvestigationDetail extends AgentInvestigation {
+  steps: AgentInvestigationStep[];
+  proposed_actions: AgentProposedAction[];
+}
+
+/** GET /agent-investigations — paginated, mirrors the audit-log envelope. */
+export interface AgentInvestigationListResponse {
+  items: AgentInvestigation[];
+  total: number;
+  limit: number;
+  offset: number;
+}

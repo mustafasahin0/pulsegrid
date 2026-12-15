@@ -4854,3 +4854,119 @@ class ActionItemSummary(BaseModel):
     in_progress: int
     done: int
     overdue: int
+
+
+# --- Agentic incident triage -------------------------------------------------
+# Read models mirror app.core.agent_triage's persisted rows. The agent writes
+# these tables; the API only reads them back and exposes the decision
+# endpoints. Nothing here accepts an agent-authored value as trusted input:
+# approval re-validates every payload parameter against the live org rows.
+
+
+class AgentInvestigationStepRead(BaseModel):
+    """One tool step of an investigation trace.
+
+    ``evidence`` is the parsed, **already-redacted** ``evidence_json`` (the
+    model's ``evidence`` property), so a member-facing read never has to
+    re-scrub it. ``status`` is ``completed``, ``skipped`` (precondition
+    absent — e.g. a heartbeat incident has no monitor to inspect) or
+    ``failed`` (the tool raised; the run continued).
+    """
+
+    model_config = ORM
+
+    id: int
+    investigation_id: int
+    org_id: int
+    step_order: int
+    tool_name: str
+    status: str
+    summary: str
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    duration_ms: int
+    created_at: datetime
+
+
+class AgentProposedActionRead(BaseModel):
+    """A proposal awaiting (or carrying) a human decision.
+
+    ``status`` is ``pending`` until an ``owner``/``admin`` decides, then
+    ``approved`` (executed — ``execution_result`` and ``executed_resource_id``
+    record what happened) or ``rejected``. ``failed`` marks an approval whose
+    execution raised, which is deliberately distinguishable from a decline.
+    """
+
+    model_config = ORM
+
+    id: int
+    investigation_id: int
+    org_id: int
+    action_type: str
+    title: str
+    rationale: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    status: str
+    decided_by_user_id: int | None
+    decided_at: datetime | None
+    execution_result: str | None
+    executed_resource_id: int | None
+    created_at: datetime
+
+
+class AgentProposedActionRejectRequest(BaseModel):
+    """``POST /agent-proposed-actions/{action_id}/reject`` body.
+
+    ``reason`` is optional free text the decider supplies for the audit log
+    and for the next reader of this trace. Length-capped like every other
+    user-authored note field; it is stored verbatim and never interpreted.
+    """
+
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class AgentInvestigationRead(BaseModel):
+    """One triage run, list form.
+
+    ``provider`` is ``deterministic`` when the heuristic engine produced the
+    synthesis and ``llm`` when a configured endpoint did; ``fallback_reason``
+    is a sanitized explanation of why an ``llm`` run degraded to the
+    heuristic engine (never the key, never a raw exception string).
+    ``step_count`` / ``pending_action_count`` let a list render without
+    fetching the trace; the detail endpoint carries the rows themselves.
+    """
+
+    model_config = ORM
+
+    id: int
+    org_id: int
+    incident_id: int
+    incident_title: str | None = None
+    triggered_by_user_id: int | None
+    status: str
+    provider: str
+    model_name: str | None
+    fallback_reason: str | None
+    summary: str
+    root_cause_hypothesis: str
+    confidence_score: int
+    step_count: int = 0
+    pending_action_count: int = 0
+    started_at: datetime
+    completed_at: datetime | None
+    created_at: datetime
+
+
+class AgentInvestigationDetailRead(AgentInvestigationRead):
+    """Detail form: the same row plus the full trace and every proposal."""
+
+    steps: list[AgentInvestigationStepRead] = Field(default_factory=list)
+    proposed_actions: list[AgentProposedActionRead] = Field(default_factory=list)
+
+
+class AgentInvestigationListResponse(BaseModel):
+    """Paginated investigation history — mirrors ``AuditLogListResponse``."""
+
+    items: list[AgentInvestigationRead]
+    total: int
+    limit: int
+    offset: int

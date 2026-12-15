@@ -3010,3 +3010,246 @@ class ActionItem(Base):
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class AgentInvestigation(Base):
+    """One bounded agentic triage run against a single incident (V17).
+
+    The agent is **human-in-the-loop and read-only**: it never mutates
+    production state itself. A run collects org-scoped telemetry through a
+    fixed sequence of tool steps (:class:`AgentInvestigationStep`),
+    synthesizes a root-cause hypothesis, and *proposes* follow-up actions
+    (:class:`AgentProposedAction`) that an ``owner``/``admin`` must approve
+    before anything is written. See ``app/core/agent_triage.py``.
+
+    ``provider`` records which synthesizer produced the conclusion:
+    ``deterministic`` (the zero-config heuristic engine, always available)
+    or ``llm`` (an operator-configured OpenAI-compatible endpoint). When an
+    LLM run fails — SSRF block, timeout, HTTP error, unparseable reply —
+    the run falls back to deterministic synthesis and stamps
+    ``fallback_reason`` with a *sanitized* explanation, so a degraded
+    configuration is visible instead of silent. ``AGENT_LLM_API_KEY`` is
+    never stored on this row, never logged, and never returned.
+
+    ``org_id`` and ``incident_id`` are both denormalised onto the row (and
+    onto both child tables) so every read can be scoped by the caller's
+    org in a single indexed predicate — the multi-tenant invariant
+    (``.claude/rules/security-and-tenancy.md``) is enforced at the query,
+    not by joining through the incident.
+    """
+
+    __tablename__ = "agent_investigations"
+    __table_args__ = (
+        # The dashboard's primary access path is "investigations for this
+        # incident, newest first" within one org; the composite index covers
+        # the org + incident filter and the created_at ordering together so
+        # the list endpoint never sorts a scanned set.
+        Index("ix_agent_investigations_org_incident", "org_id", "incident_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+    # NULL for API-key principals: the synthetic key user has no id (issue
+    # #64), so a run triggered by a write-scoped key is attributed to the
+    # org rather than impersonating a human. Mirrors AuditLog.actor_user_id.
+    triggered_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), default="completed", server_default="completed"
+    )  # running | completed | failed
+    provider: Mapped[str] = mapped_column(
+        String(32), default="deterministic", server_default="deterministic"
+    )  # deterministic | llm
+    model_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Sanitized reason an LLM run fell back to deterministic synthesis.
+    # Never carries the API key, the request body, or a raw exception
+    # string that could embed the configured destination URL.
+    fallback_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    summary: Mapped[str] = mapped_column(Text, default="", server_default="")
+    root_cause_hypothesis: Mapped[str] = mapped_column(
+        Text, default="", server_default=""
+    )
+    # 0-100, clamped by the synthesizer. Not a percentage of anything
+    # measurable — it is the engine's stated confidence in the hypothesis,
+    # surfaced so a reviewer can weigh it.
+    confidence_score: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    steps: Mapped[list["AgentInvestigationStep"]] = relationship(
+        back_populates="investigation",
+        cascade="all, delete-orphan",
+        order_by="AgentInvestigationStep.step_order",
+    )
+    proposed_actions: Mapped[list["AgentProposedAction"]] = relationship(
+        back_populates="investigation",
+        cascade="all, delete-orphan",
+        order_by="AgentProposedAction.id",
+    )
+
+
+class AgentInvestigationStep(Base):
+    """One tool step of an :class:`AgentInvestigation` — the audit trace.
+
+    Persisted so an engineer can see *why* the agent reached its
+    conclusion: which tool ran, what it concluded, how long it took, and
+    whether it succeeded. ``status`` is ``completed``, ``skipped`` (the
+    step's precondition was absent — e.g. a heartbeat incident has no
+    monitor, so the check-inspection step has nothing to read) or
+    ``failed`` (the tool raised; the run continues, because one broken
+    telemetry source must not abort triage).
+
+    ``evidence_json`` holds a **bounded, redacted** JSON object. Every
+    value that could carry a credential or a destination URL is passed
+    through ``app.core.redact`` before it is written — the step trace is
+    readable by any org member, including ``member`` role, so it is a
+    member-facing surface and is held to the same rule as a monitor's
+    request headers (issue #70). ``duration_ms`` is measured per step so a
+    slow tool is visible without inferring it from wall-clock timestamps.
+    """
+
+    __tablename__ = "agent_investigation_steps"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    investigation_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_investigations.id", ondelete="CASCADE"), index=True
+    )
+    # Denormalised from the parent so a step can be org-scoped in one
+    # predicate without joining (and so a stray query cannot read another
+    # org's trace by guessing an investigation id).
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    step_order: Mapped[int] = mapped_column(Integer)
+    tool_name: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(
+        String(32), default="completed", server_default="completed"
+    )  # completed | skipped | failed
+    summary: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # JSON-serialized bounded dict; redacted before persistence. '{}' when
+    # the step produced no evidence.
+    evidence_json: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    investigation: Mapped["AgentInvestigation"] = relationship(
+        back_populates="steps"
+    )
+
+    @property
+    def evidence(self) -> dict[str, Any]:
+        """``evidence_json`` parsed into the read form (``{}`` when empty).
+
+        Same defensive pattern as :attr:`Monitor.regions`: the step trace is
+        a member-facing surface, so a hand-edited or truncated row degrades
+        to an empty dict instead of raising inside a list response. A
+        non-object JSON value (an array, a bare string) also degrades, since
+        the writer only ever serializes a dict.
+        """
+        if not self.evidence_json:
+            return {}
+        try:
+            parsed = json.loads(self.evidence_json)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+
+class AgentProposedAction(Base):
+    """A typed follow-up the agent *proposed*; nothing runs until approved.
+
+    This table is the human-in-the-loop boundary. The agent writes only
+    proposals here — it never creates an ``ActionItem``, posts an
+    ``IncidentUpdate``, attaches a runbook, or acknowledges an incident on
+    its own. ``owner``/``admin`` approve (which executes the mutation
+    through ``app.core.agent_triage.execute_proposed_action``) or reject
+    with an optional reason, and every decision is audited.
+
+    ``action_type`` selects the executor: ``create_action_item``,
+    ``post_incident_update``, ``attach_runbook`` or ``acknowledge_incident``.
+    ``payload_json`` carries that action's parameters (e.g.
+    ``{"runbook_id": 7}``).
+
+    ``status`` is ``pending`` until decided, then ``approved`` (executed —
+    ``executed_resource_id`` and ``execution_result`` record what happened)
+    or ``rejected``. ``failed`` is reserved for an approval whose execution
+    raised, so a broken proposal is distinguishable from one a human
+    declined. Deciding an already-decided action is a 409 at the API layer;
+    the status transition is claimed atomically so two concurrent approvals
+    cannot both execute the same proposal (the #172 claim pattern).
+    """
+
+    __tablename__ = "agent_proposed_actions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    investigation_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_investigations.id", ondelete="CASCADE"), index=True
+    )
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    action_type: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(255))
+    rationale: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # JSON-serialized action parameters. '{}' when the action needs none.
+    payload_json: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
+    status: Mapped[str] = mapped_column(
+        String(32), default="pending", server_default="pending"
+    )  # pending | approved | rejected | failed
+    # NULL for API-key principals and for a decider whose user row was
+    # deleted later (SET NULL keeps the decision row, unattributed).
+    decided_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Human-readable outcome of execution, or the reject reason. Sanitized:
+    # it can quote an exception, so it never carries the LLM key or a raw
+    # destination URL.
+    execution_result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # PK of the row the approved action created/modified (ActionItem id,
+    # IncidentUpdate id, IncidentRunbookRun id, or the incident id for an
+    # acknowledgement). NULL until approved.
+    executed_resource_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    investigation: Mapped["AgentInvestigation"] = relationship(
+        back_populates="proposed_actions"
+    )
+
+    @property
+    def payload(self) -> dict[str, Any]:
+        """``payload_json`` parsed into the read form (``{}`` when empty).
+
+        Degrades like :attr:`AgentInvestigationStep.evidence`. The executor
+        re-validates every parameter it reads from here against the live org
+        rows rather than trusting this dict, so a corrupt payload surfaces as
+        a rejected approval, not as a crash while rendering a list.
+        """
+        if not self.payload_json:
+            return {}
+        try:
+            parsed = json.loads(self.payload_json)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}

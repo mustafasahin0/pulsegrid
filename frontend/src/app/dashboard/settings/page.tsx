@@ -113,6 +113,11 @@ const AUDIT_ACTIONS = [
   "webhook.update",
   "oncall.update",
   "remediation.update",
+  // Agentic incident triage: a run is triggered by a writer and each
+  // proposal decision is a separate audited mutation.
+  "agent_investigation.triggered",
+  "agent_action.approved",
+  "agent_action.rejected",
 ] as const;
 
 const AUDIT_PAGE_SIZE = 25;

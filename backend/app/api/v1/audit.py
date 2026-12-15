@@ -99,6 +99,11 @@ AUDIT_ACTIONS = (
     "probe_agent.create",
     "probe_agent.update",
     "probe_agent.delete",
+    # Agentic incident triage: triggering a run and each proposal decision
+    # are separate audited mutations (the run itself mutates no tenant data).
+    "agent_investigation.triggered",
+    "agent_action.approved",
+    "agent_action.rejected",
 )
 
 

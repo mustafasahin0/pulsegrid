@@ -126,6 +126,32 @@ class Settings(BaseSettings):
     ssrf_allow_private_targets: bool = False
     ssrf_allowed_hosts: str = ""
 
+    # Agentic incident triage (app.core.agent_triage). The whole feature is
+    # OPTIONAL and degrades to the deterministic heuristic engine when unset:
+    # an empty agent_llm_api_url or agent_llm_api_key means no outbound call
+    # is ever attempted. The key is a deployment-level secret (one per
+    # deployment, not per tenant) — it is never logged, never echoed in an
+    # API response, and never written into an investigation row. The
+    # configured URL still goes through the SSRF guard before it is called,
+    # exactly like every other operator-supplied outbound target.
+    agent_llm_api_url: str = ""
+    agent_llm_api_key: str = ""
+    agent_llm_model: str = "gpt-4o-mini"
+    agent_llm_timeout_seconds: float = 15.0
+
+    @property
+    def agent_llm_configured(self) -> bool:
+        """True when an LLM endpoint is usable for triage synthesis.
+
+        Both halves are required: a URL without a key would fail auth on
+        every synthesis, and a key without a URL has nowhere to send. Either
+        half alone is treated as unconfigured so the deterministic engine
+        runs instead of burning the request timeout on a guaranteed failure.
+        """
+        return bool(
+            self.agent_llm_api_url.strip() and self.agent_llm_api_key.strip()
+        )
+
     # Worker. There is no global check-timeout knob: every check is bounded
     # by its monitor's own timeout_ms (issue #127 removed the dead
     # check_timeout_seconds setting, which no application code ever read).
