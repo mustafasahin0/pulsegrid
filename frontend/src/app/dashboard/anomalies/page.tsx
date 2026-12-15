@@ -105,12 +105,16 @@ export default function AnomaliesPage() {
     setOpenCount(openPage.total);
   }, []);
 
-  const refreshEvents = useCallback(async () => {
+  const refreshEvents = useCallback(async (isStale?: () => boolean) => {
     const page = await api.listAnomalyEvents({
       ...(statusFilter ? { status: statusFilter } : {}),
       limit: ANOMALY_EVENT_PAGE_SIZE,
       offset: 0,
     });
+    // A filter reload that React has already moved past must not commit — the
+    // guard is OPTIONAL so the ack/evaluate handlers (which call this with no
+    // argument via Promise.all) keep their current semantics (issue #397).
+    if (isStale?.()) return;
     setEvents(page.items);
     setEventsTotal(page.total);
     setEventsOffset(0);
@@ -144,16 +148,24 @@ export default function AnomaliesPage() {
 
   // Re-apply the status filter whenever it changes (skip the initial load).
   useEffect(() => {
+    let cancelled = false;
     if (!loading) {
       // A successful filter reload supersedes any earlier failure, so clear
       // the stale banner here — the same convention loadEventsPage (issue
       // #391) and the action handlers follow (issue #394). Deliberately not
       // inside refreshEvents: the ack/evaluate handlers Promise.all it with
       // refreshOpenCount, and a late clear there would wipe a real failure.
-      refreshEvents()
-        .then(() => setError(null))
-        .catch((err) => setError(errorMessage(err)));
+      refreshEvents(() => cancelled)
+        .then(() => {
+          if (!cancelled) setError(null);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(errorMessage(err));
+        });
     }
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter]);
 
