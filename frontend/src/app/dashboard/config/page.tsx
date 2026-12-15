@@ -169,7 +169,6 @@ export default function ConfigAsCodePage() {
 
   /** Load a specific page of snapshot history (pagination). */
   async function loadSnapshotsPage(offset: number) {
-    setSnapshotOffset(offset);
     try {
       const resp = await api.listConfigSnapshots({
         limit: SNAPSHOT_PAGE_SIZE,
@@ -177,6 +176,10 @@ export default function ConfigAsCodePage() {
       });
       setSnapshots(resp.items);
       setSnapshotTotal(resp.total);
+      // Commit the offset only once the page is actually on screen, so a
+      // rejected fetch leaves the pager describing the page still shown
+      // instead of advancing past rows that were never loaded (#399).
+      setSnapshotOffset(offset);
     } catch (err) {
       setError(errorMessage(err));
     }
