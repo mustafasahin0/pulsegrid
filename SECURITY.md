@@ -193,11 +193,18 @@ to remain anonymous.
   request lines (`backend/app/core/accesslog.py`, installed at app import
   time), so the suppression also covers direct `:8000` access that bypasses
   nginx. The families are the realtime WebSocket handshake, heartbeat pings,
-  inbound ingestion, the public on-call calendar/`.ics` feed, and the public
-  dashboard share view. The ping/ingest/calendar/share tokens **never
+  inbound ingestion, the public on-call calendar/`.ics` feed, the public
+  dashboard share view, and the status-page subscriber opt-in/opt-out links
+  (issue #408). The ping/ingest/calendar/share tokens **never
   expire**, and uvicorn also logs WebSocket handshake lines, so a stale
   `?token=` client would otherwise leave a replayable bearer credential in
-  shipped container logs. Suppression drops the request line only —
+  shipped container logs. The subscriber links are single-use capability
+  tokens rather than permanent credentials — the confirm token is consumed on
+  success, the unsubscribe token deactivates a subscription — but the logged
+  harm is the same shape: whoever reads the logs can complete an opt-in the
+  address owner never performed, or opt an address out. Hashing a token at
+  rest does not help here, because the URL still carries the plaintext that
+  gets logged. Suppression drops the request line only —
   exception tracebacks on those routes still log with their stacks.
 - **No TLS in the shipped stack** (issue #201): the compose deployment
   serves plaintext HTTP and nginx has no TLS listener. Transport encryption
