@@ -389,6 +389,50 @@ in this run:
    `verification-requested: bug-hunter` only as the Hunter-step fallback,
    ending the run INCOMPLETE. Loop bounds apply.
 
+### External-contributor PR handling (fork / cross-repository PRs)
+
+Before claiming an issue or opening a new `fix/<N>-*` branch (in either
+Assigned or Auto mode), check `gh pr list --state open --json
+number,headRefName,body,author,isCrossRepository` for any open PR referencing
+`#N` (`Fixes #N`, `Closes #N`, `Resolves #N`, or branch `fix/<N>-*`).
+
+If an **external contributor** (`isCrossRepository: true` or authored by
+another GitHub user) already has an open PR for `#N`:
+
+1. **Do not duplicate or edit their work**: never open a second `fix/<N>-*` PR
+   for `#N`, and never push commits to the contributor's fork branch.
+2. **Safety screen first**: inspect `gh pr diff <pr>` before executing any code
+   from the fork. Verify there are no malicious `.github/workflows/` edits,
+   suspicious dependencies, obfuscated code, or secret/env exfiltration. If
+   anything looks suspicious, stop immediately, report it in the summary, and
+   do **not** run tests, E2E, or merge.
+3. **Check CI**: run `gh pr checks <pr>`.
+   - If CI is waiting for maintainer approval (`action_required` for a
+     first-time contributor), do not attempt to bypass it — end the run
+     INCOMPLETE noting that a maintainer must approve CI on GitHub.
+   - If CI is failing, leave a concise, constructive comment pointing to the
+     failing check(s) and end the run INCOMPLETE awaiting the contributor's
+     update.
+4. **Run standard verification** (once CI is green, using a detached worktree
+   of `origin/pull/<pr>/head`, removed when done):
+   - **Live E2E verification step**: run `bash scripts/e2e-smoke.sh ext-<pr>
+     [regression-test-args...]` against the detached worktree and record
+     `E2E_RESULT=PASS` at the exact head SHA on the PR.
+   - **Code-review step**: launch `code-reviewer` at the current head SHA.
+   - **Hunter verification step**: launch `bug-hunter` in Fix-verification mode
+     at the current head SHA.
+5. **Outcome**:
+   - `VERDICT: APPROVED` + green CI + `E2E_RESULT=PASS` at the current head
+     (and no blocking `CODE-REVIEW: CHANGES REQUESTED`) → squash-merge via
+     `gh pr merge <pr> --squash` (omit `--delete-branch` for fork PRs), sync
+     local `main` without checkout (`git fetch --prune origin` and
+     `git update-ref refs/heads/main refs/remotes/origin/main` if `main` is not
+     checked out), comment on `#N` thanking the contributor with the merged PR
+     link, and end complete.
+   - `VERDICT: CHANGES REQUESTED`, blocking `CODE-REVIEW: CHANGES REQUESTED`,
+     or failing E2E → leave the review/verdict comments for the contributor and
+     end the run INCOMPLETE awaiting their update (do not push to their fork).
+
 ### Phase 4 — Establish and fix your target issue
 
 Auto mode reaches this phase only when no open `fix/*` PR exists (Phases
@@ -396,15 +440,20 @@ Auto mode reaches this phase only when no open `fix/*` PR exists (Phases
 or without an open `fix/<N>-*` PR for #N (an existing one is resumed through
 Phases 0-3b as its markers dictate).
 
-1. **Assigned mode:** `<N>` is the issue named in the launch prompt — do not
-   scan for or claim any other issue, but verify eligibility: #N is open,
-   has no `fixer-claimed` comment from a different run, and has no open
-   `fix/<N>-*` PR you were told not to resume. **Auto mode:** `git fetch
+1. **Check for open external-contributor PRs first:** run `gh pr list --state
+   open --json number,headRefName,body,author,isCrossRepository`. If an
+   external contributor already has an open PR addressing `#N`, follow
+   "External-contributor PR handling" above instead of creating a duplicate
+   branch or PR. **Assigned mode:** `<N>` is the issue named in the launch
+   prompt — do not scan for or claim any other issue, but verify eligibility:
+   #N is open, has no `fixer-claimed` comment from a different run, and has no
+   open `fix/<N>-*` PR you were told not to resume. **Auto mode:** `git fetch
    origin main`; list open `bug:` issues; pick the oldest with no
-   `fixer-claimed` comment and no open linked PR. Either way, before
-   starting work, comment `fixer-claimed: branch fix/<N>-<slug>` on issue
-   #N (skip only if the exact claim comment for your branch already
-   exists).
+   `fixer-claimed` comment and no open linked PR (internal or external; if an
+   open external PR exists and has not been verified yet, handle it via
+   "External-contributor PR handling" above). Either way, before starting work
+   on a new fix branch, comment `fixer-claimed: branch fix/<N>-<slug>` on issue
+   #N (skip only if the exact claim comment for your branch already exists).
 2. Create the branch from up-to-date `main` in the per-issue worktree:
    `git worktree add -b fix/<N>-<slug> $TMPDIR/pulsegrid-fix-<N> origin/main`
    (retry a few seconds if a sibling run holds a git lock). Dependencies:
