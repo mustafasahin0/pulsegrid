@@ -12,6 +12,7 @@ from app import worker
 from app.core.database import AsyncSessionLocal
 from app.main import app
 from app.models import MaintenanceNotice, MaintenanceWindow, StatusSubscriber
+from tests.conftest import captured_confirmation_mails, confirm_token_in
 
 NOTICES_URL = "/api/v1/maintenance-windows/notices"
 MAINTENANCE_URL = "/api/v1/public/status/test-org/maintenance"
@@ -64,8 +65,13 @@ async def _subscribe(client, email):
     """Subscribe an email address through the public status-page endpoint
     and confirm it. Issue #98 made brand-new email subscriptions pending
     until the address owner clicks the emailed confirm link — these tests
-    are about maintenance-notice delivery, not the confirmation flow."""
-    resp = await client.post(SUBSCRIBE_URL, json={"email": email})
+    are about maintenance-notice delivery, not the confirmation flow.
+
+    The link is taken out of the captured mail (#403: the row stores only its
+    digest), and the capture is scoped to this helper's own POST so none of the
+    callers has to know about it."""
+    with captured_confirmation_mails() as mails:
+        resp = await client.post(SUBSCRIBE_URL, json={"email": email})
     assert resp.status_code == 201, resp.text
     async with AsyncSessionLocal() as db:
         sub = await db.scalar(
@@ -74,7 +80,9 @@ async def _subscribe(client, email):
             )
         )
     assert sub is not None
-    confirm = await client.get(CONFIRM_URL, params={"token": sub.confirm_token})
+    confirm = await client.get(
+        CONFIRM_URL, params={"token": confirm_token_in(mails, email.lower())}
+    )
     assert confirm.status_code == 200, confirm.text
     return resp
 

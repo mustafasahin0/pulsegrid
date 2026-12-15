@@ -57,6 +57,7 @@ from app.api.v1.status_subscribers import (
 )
 from app.core.database import get_db
 from app.core.maintenance import IcsEvent, as_utc, to_ics
+from app.core.security import hash_confirmation_token
 from app.models import (
     CheckResult,
     Heartbeat,
@@ -531,12 +532,15 @@ async def subscribe(
 
     # Issue #98: brand-new email subscriptions start pending (double
     # opt-in) — the row is activated only by the confirmation link.
+    # Issue #403: the link carries a plaintext that is never persisted — the
+    # row stores its digest and the mailer receives the plaintext directly.
+    raw_confirm_token = secrets.token_urlsafe(32)
     sub = StatusSubscriber(
         org_id=org.id,
         channel="email",
         endpoint=email,
         unsubscribe_token=secrets.token_urlsafe(32),
-        confirm_token=secrets.token_urlsafe(32),
+        confirm_token=hash_confirmation_token(raw_confirm_token),
         is_active=False,
     )
     db.add(sub)
@@ -567,7 +571,7 @@ async def subscribe(
         if settled is not None:
             return settled
         raise
-    await send_subscription_confirmation(org, sub)
+    await send_subscription_confirmation(org, sub, raw_confirm_token)
     return SubscribeResponse(
         status="confirmation_sent", message=CONFIRMATION_SENT_MESSAGE
     )
@@ -586,10 +590,14 @@ async def confirm_subscription(
     a stale link can never undo an opt-out.
     """
     org = await _get_org(db, slug)
+    # #403: ``confirm_token`` holds a digest, so the token from the link is
+    # hashed before the lookup. Presenting the emailed plaintext still
+    # activates the row; presenting anything else — including a value read
+    # straight out of the database — matches nothing.
     sub = await db.scalar(
         select(StatusSubscriber).where(
             StatusSubscriber.org_id == org.id,
-            StatusSubscriber.confirm_token == token,
+            StatusSubscriber.confirm_token == hash_confirmation_token(token),
         )
     )
     if sub is None:

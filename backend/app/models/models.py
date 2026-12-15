@@ -715,7 +715,13 @@ class OrgInvite(Base):
     """Email invite for a user to join an organization with a given role.
 
     The token is the shareable secret (returned once, in the invite payload);
-    acceptance is single-use and time-boxed via ``expires_at``.
+    acceptance is single-use and time-boxed via ``expires_at``. Only its
+    SHA-256 digest is stored (#403): ``POST /orgs/invites`` generates the
+    plaintext, hands it back in that one response, and writes
+    :func:`~app.core.security.hash_invite_token` of it, so a database read
+    yields an inert digest rather than a credential that still mints a
+    membership. ``POST /auth/accept-invite`` looks the presented token up by
+    the same digest.
 
     At most one *live pending* invite may exist per (org, mailbox): the
     partial unique index ``uq_org_invite_pending`` enforces it at the
@@ -737,6 +743,8 @@ class OrgInvite(Base):
     role: Mapped[str] = mapped_column(
         String(20), default="member", server_default="member"
     )  # admin | member (owners cannot be invited)
+    #: SHA-256 digest of the invite token, never the token itself (#403) —
+    #: the plaintext exists only in the one creation response that issued it.
     token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     accepted_at: Mapped[datetime | None] = mapped_column(
@@ -1233,6 +1241,14 @@ class StatusSubscriber(Base):
     #: Issue #98: single-use double-opt-in token. Pending email rows carry it
     #: until the owner activates via the confirm link; consumed (NULL) on
     #: confirmation and on unsubscribe. Webhook rows never carry one.
+    #:
+    #: Issue #403: what is carried is the SHA-256 *digest* of the token, never
+    #: the token. The plaintext is generated at subscribe time, goes only into
+    #: the confirmation email, and is passed to
+    #: :func:`~app.api.v1.status_subscribers.send_subscription_confirmation`
+    #: as an argument — the row is never read back to rebuild the link, so a
+    #: database read yields an inert digest instead of a link that still
+    #: activates an address its owner never touched.
     confirm_token: Mapped[str | None] = mapped_column(
         String(64), nullable=True, unique=True, index=True
     )

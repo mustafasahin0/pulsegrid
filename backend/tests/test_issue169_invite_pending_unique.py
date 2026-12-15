@@ -48,6 +48,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.database import AsyncSessionLocal, get_db
+from app.core.security import hash_invite_token
 from app.main import app
 from app.models import AuditLog, Organization, OrgInvite
 
@@ -78,6 +79,10 @@ async def _seed_invite(
 ) -> int:
     """Insert one invite row and return its id.
 
+    ``token`` is the **plaintext** the invitee would hold; the row stores its
+    digest, exactly as ``POST /orgs/invites`` has since #403 — so a test can
+    keep using a readable literal and still present it through the API.
+
     ``superseded_at`` is only passed once the model carries the column
     (post-fix), so the reproduction test runs on the unfixed head too and
     fails there for the right reason.
@@ -86,7 +91,7 @@ async def _seed_invite(
         "org_id": org_id,
         "email": email,
         "role": "member",
-        "token": token,
+        "token": hash_invite_token(token),
         "expires_at": datetime.now(UTC) + timedelta(days=expires_in_days),
     }
     if superseded:
@@ -113,6 +118,10 @@ async def _mailbox_rows(org_id: int, email: str) -> list[dict]:
     """Every invite row for one (org, mailbox), case-insensitively.
 
     Returned as plain dicts so assertions never touch detached ORM state.
+    ``token_hash`` is the stored digest, not a token (#403): the column has
+    never held one since invite tokens started being hashed at rest, so there
+    is no plaintext here to assert on — callers compare against
+    ``hash_invite_token(<the literal they seeded>)``.
     """
     async with AsyncSessionLocal() as db:
         rows = (
@@ -127,7 +136,7 @@ async def _mailbox_rows(org_id: int, email: str) -> list[dict]:
             {
                 "id": row.id,
                 "email": row.email,
-                "token": row.token,
+                "token_hash": row.token,
                 "accepted": row.accepted_at is not None,
                 "superseded": row.superseded_at is not None,
             }
@@ -222,7 +231,7 @@ async def test_duplicate_pending_invite_is_rejected_at_db_level(client):
                 org_id=org_id,
                 email="dup@test.io",
                 role="member",
-                token="repro-token-2",
+                token=hash_invite_token("repro-token-2"),
                 expires_at=datetime.now(UTC) + timedelta(days=1),
             )
         )
@@ -250,11 +259,11 @@ async def test_partial_index_allows_history_superseded_and_cross_org_rows(client
     rows_a = await _mailbox_rows(org_a, "coexist@test.io")
     assert len(rows_a) == 4
     assert len(_pending(rows_a)) == 1
-    assert _pending(rows_a)[0]["token"] == "hist-live"
+    assert _pending(rows_a)[0]["token_hash"] == hash_invite_token("hist-live")
 
     rows_b = await _mailbox_rows(org_b, "coexist@test.io")
     assert len(rows_b) == 1
-    assert rows_b[0]["token"] == "hist-other-org"
+    assert rows_b[0]["token_hash"] == hash_invite_token("hist-other-org")
 
 
 # --- The conditional guard still works (expired does not block re-invite) ----
@@ -278,7 +287,9 @@ async def test_expired_pending_does_not_block_reinvite(auth_client):
     async with AsyncSessionLocal() as db:
         await db.execute(
             update(OrgInvite)
-            .where(OrgInvite.token == token_one)
+            # #403: the row is keyed by the digest of the token this response
+            # handed back, not by the token itself.
+            .where(OrgInvite.token == hash_invite_token(token_one))
             .values(expires_at=datetime.now(UTC) - timedelta(hours=1))
         )
         await db.commit()
@@ -293,9 +304,9 @@ async def test_expired_pending_does_not_block_reinvite(auth_client):
 
     rows = await _mailbox_rows(org_id, "reinvite@test.io")
     assert len(rows) == 2  # the displaced row survives; nothing is deleted
-    by_token = {row["token"]: row for row in rows}
-    assert by_token[token_one]["superseded"] is True
-    assert by_token[token_two]["superseded"] is False
+    by_token = {row["token_hash"]: row for row in rows}
+    assert by_token[hash_invite_token(token_one)]["superseded"] is True
+    assert by_token[hash_invite_token(token_two)]["superseded"] is False
     assert len(_pending(rows)) == 1
 
     members = await auth_client.get("/api/v1/orgs/members")
@@ -366,7 +377,9 @@ async def test_concurrent_creator_collision_returns_409(auth_client, race_db):
 
     rows = await _mailbox_rows(org_id, "race@test.io")
     assert len(rows) == 1  # the loser's row was rolled back
-    assert rows[0]["token"] == "race-winner-token"  # the winner survived
+    assert rows[0]["token_hash"] == hash_invite_token(
+        "race-winner-token"
+    )  # the winner survived
     assert rows[0]["accepted"] is False
     assert rows[0]["superseded"] is False
 
@@ -406,7 +419,7 @@ async def test_unattributable_collision_is_not_masked(auth_client, race_db):
 
     rows = await _mailbox_rows(org_id, "mask@test.io")
     assert len(rows) == 1
-    assert rows[0]["token"] == "mask-winner-token"
+    assert rows[0]["token_hash"] == hash_invite_token("mask-winner-token")
 
 
 # --- Superseded tokens cannot mint memberships -------------------------------

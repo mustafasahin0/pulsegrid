@@ -21,7 +21,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
-from app.core.security import hash_password
+from app.core.security import hash_invite_token, hash_password
 from app.main import app
 from app.models import Membership, Organization, OrgInvite, User
 
@@ -83,7 +83,13 @@ async def _seed_legacy_user(
 
 
 async def _seed_legacy_invite(email: str, token: str) -> int:
-    """Insert an org + a pending invite whose email kept mixed case."""
+    """Insert an org + a pending invite whose email kept mixed case.
+
+    ``token`` is the plaintext the invitee holds; the row stores its digest, as
+    every invite row has since #403 — including pre-existing ones, which the
+    #403 data migration rewrites in place. So "legacy" here means the *email*
+    casing is untouched by canonicalization, not that the token is stored raw.
+    """
     async with AsyncSessionLocal() as db:
         org = Organization(
             name="Invite Org", slug="invite-org", plan="free", max_monitors=3
@@ -95,7 +101,7 @@ async def _seed_legacy_invite(email: str, token: str) -> int:
                 org_id=org.id,
                 email=email,
                 role="member",
-                token=token,
+                token=hash_invite_token(token),
                 expires_at=datetime.now(UTC) + timedelta(days=1),
             )
         )

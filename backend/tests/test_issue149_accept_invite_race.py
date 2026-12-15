@@ -36,7 +36,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.api.v1.auth import _reload_invite
 from app.core.database import AsyncSessionLocal, get_db
-from app.core.security import hash_password
+from app.core.security import hash_invite_token, hash_password
 from app.main import app
 from app.models import Membership, OrgInvite, User
 
@@ -103,7 +103,7 @@ async def _stale_invite(token: str) -> OrgInvite:
     shows the invite as pending. Other fields are the real row's.
     """
     async with AsyncSessionLocal() as s:
-        real = await s.scalar(select(OrgInvite).where(OrgInvite.token == token))
+        real = await s.scalar(select(OrgInvite).where(OrgInvite.token == hash_invite_token(token)))
         assert real is not None
         return OrgInvite(
             id=real.id,
@@ -134,7 +134,7 @@ async def _invite_token(auth_client: AsyncClient, email: str) -> str:
 async def _counts(token: str, email: str | None) -> tuple[int, int, int | None]:
     """(users with email, memberships for the invite's org+email, accepted?)."""
     async with AsyncSessionLocal() as s:
-        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == token))
+        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == hash_invite_token(token)))
         users = 0
         if email is not None:
             users = await s.scalar(
@@ -214,7 +214,7 @@ async def test_new_user_race_accepted_invite_returns_410(
 
     # The winner's full committed accept state.
     async with AsyncSessionLocal() as s:
-        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == token))
+        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == hash_invite_token(token)))
         winner = User(
             email=email,
             hashed_password=hash_password("racepass1"),
@@ -250,7 +250,7 @@ async def test_new_user_race_accepted_invite_returns_410(
     assert memberships == 1
     assert accepted is not None
     async with AsyncSessionLocal() as s:
-        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == token))
+        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == hash_invite_token(token)))
         member = await s.scalar(
             select(Membership).where(
                 Membership.org_id == invite.org_id,
@@ -289,7 +289,7 @@ async def test_membership_collision_accepted_invite_returns_410(
 
     # The concurrent winner's committed state: membership + consumed invite.
     async with AsyncSessionLocal() as s:
-        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == token))
+        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == hash_invite_token(token)))
         winner_user = await s.scalar(
             select(User).where(func.lower(User.email) == email)
         )
@@ -328,7 +328,7 @@ async def test_membership_collision_accepted_invite_returns_410(
     assert memberships == 1
     assert accepted is not None
     async with AsyncSessionLocal() as s:
-        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == token))
+        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == hash_invite_token(token)))
         survivor = await s.scalar(
             select(Membership).where(
                 Membership.user_id == winner_user.id,
@@ -394,14 +394,14 @@ async def test_reload_invite_sees_committed_truth_over_identity_map(
     token = await _invite_token(auth_client, "reload149@test.io")
 
     async with AsyncSessionLocal() as s:
-        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == token))
+        invite = await s.scalar(select(OrgInvite).where(OrgInvite.token == hash_invite_token(token)))
         assert invite.accepted_at is None
         await s.commit()  # the handler's pre-race read, committed cleanly
 
         # The winner consumes the invite in a separate session.
         async with AsyncSessionLocal() as s2:
             row = await s2.scalar(
-                select(OrgInvite).where(OrgInvite.token == token)
+                select(OrgInvite).where(OrgInvite.token == hash_invite_token(token))
             )
             row.accepted_at = datetime.now(UTC)
             await s2.commit()
