@@ -221,10 +221,16 @@ for (const [what, text] of [
   );
 }
 // Sanity: the effect really is the status-filter reload path, and the helper
-// it calls really is the one the issue pins.
+// it calls really is the one the issue pins. Matched on the CALL, not on an
+// empty argument list: issue #397's guard reaches the row commits through an
+// OPTIONAL staleness predicate (`refreshEvents(() => cancelled)`), so pinning
+// `()` here would assert on the call's signature instead of on the wiring this
+// test exists to guard. The relaxed form still fails if the effect stops
+// calling the helper at all, and every behavioural guarantee of this file
+// (the verbatim-substring block above and the harness below it) is unchanged.
 assert.ok(
-  /refreshEvents\(\)/.test(effectCallbackSrc),
-  "the [statusFilter] effect no longer calls refreshEvents()"
+  /refreshEvents\(/.test(effectCallbackSrc),
+  "the [statusFilter] effect no longer calls the refreshEvents helper"
 );
 assert.ok(
   /listAnomalyEvents/.test(refreshEventsSrc),
