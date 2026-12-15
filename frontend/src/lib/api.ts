@@ -10,6 +10,10 @@ import type {
   ActionItemCreatePayload,
   ActionItemSummary,
   ActiveHoursWindow,
+  AgentInvestigation,
+  AgentInvestigationDetail,
+  AgentInvestigationListResponse,
+  AgentProposedAction,
   AlertChannel,
   AlertChannelType,
   AlertFatigueReport,
@@ -1988,5 +1992,50 @@ export const api = {
     downloadBlob(
       `/scorecards/export.csv?weeks=${weeks}`,
       `scorecards-${weeks}w.csv`
+    ),
+
+  // Agentic incident triage. Reads are open to any org member; the trigger
+  // and the two decision endpoints are writer-only and return 403 otherwise.
+  listAgentInvestigations: (params?: {
+    incident_id?: number;
+    status?: "running" | "completed" | "failed";
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.incident_id !== undefined)
+      qs.set("incident_id", String(params.incident_id));
+    if (params?.status) qs.set("status", params.status);
+    qs.set("limit", String(params?.limit ?? 20));
+    qs.set("offset", String(params?.offset ?? 0));
+    return request<AgentInvestigationListResponse>(
+      `/agent-investigations?${qs.toString()}`
+    );
+  },
+  listIncidentInvestigations: (incidentId: number, limit = 20) =>
+    request<AgentInvestigationListResponse>(
+      `/incidents/${incidentId}/investigations?limit=${limit}`
+    ),
+  getAgentInvestigation: (id: number) =>
+    request<AgentInvestigationDetail>(`/agent-investigations/${id}`),
+  triggerIncidentInvestigation: (incidentId: number) =>
+    request<AgentInvestigationDetail>(
+      `/incidents/${incidentId}/investigations`,
+      { method: "POST" }
+    ),
+  approveAgentAction: (id: number) =>
+    request<AgentProposedAction>(
+      `/agent-proposed-actions/${id}/approve`,
+      { method: "POST" }
+    ),
+  rejectAgentAction: (id: number, reason?: string) =>
+    request<AgentProposedAction>(
+      `/agent-proposed-actions/${id}/reject`,
+      {
+        method: "POST",
+        // ``reason`` is optional server-side; sending an explicit null keeps
+        // the request shape identical whether or not the on-call typed one.
+        body: JSON.stringify({ reason: reason?.trim() || null }),
+      }
     ),
 };

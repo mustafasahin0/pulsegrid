@@ -9,6 +9,7 @@ import {
   Award,
   BarChart3,
   BellOff,
+  Bot,
   Boxes,
   CalendarClock,
   CircleDollarSign,
@@ -55,6 +56,7 @@ import type { MeResponse, UserOrgRead } from "@/lib/types";
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/dashboard/incidents", label: "Incidents", icon: AlertTriangle },
+  { href: "/dashboard/agent-triage", label: "AI Triage", icon: Bot },
   { href: "/dashboard/action-items", label: "Action Items", icon: ListTodo },
   { href: "/dashboard/recurring-incidents", label: "Recurring", icon: Repeat },
   { href: "/dashboard/sla", label: "SLA", icon: Gauge },

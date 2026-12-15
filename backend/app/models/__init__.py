@@ -2,6 +2,9 @@
 from app.models.base import Base
 from app.models.models import (
     ActionItem,
+    AgentInvestigation,
+    AgentInvestigationStep,
+    AgentProposedAction,
     AlertChannel,
     AlertSilence,
     AnomalyEvent,
@@ -67,6 +70,9 @@ from app.models.models import (
 
 __all__ = [
     "ActionItem",
+    "AgentInvestigation",
+    "AgentInvestigationStep",
+    "AgentProposedAction",
     "AlertChannel",
     "AlertSilence",
     "AnomalyEvent",
