@@ -1,6 +1,6 @@
 """Keep URL-borne credentials out of uvicorn's logs (#79, #203, #222, #408).
 
-Five route families carry their secret in the URL itself: the realtime
+Five route families carried their secret in the URL before #408 landed: the realtime
 WebSocket (``/api/ws`` — the access JWT used to ride in ``?token=`` until
 #79 moved it to the ``Sec-WebSocket-Protocol`` header, but stale clients
 may still send it), heartbeat pings (``/api/v1/ping/<token>``), inbound

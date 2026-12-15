@@ -551,10 +551,26 @@ def test_nginx_token_uris_resolve_to_a_regex_location_with_access_log_off(uri):
 @requires_nginx_conf
 @pytest.mark.parametrize("uri", NGINX_TOKEN_URIS)
 def test_nginx_token_uris_would_otherwise_have_hit_the_generic_api_location(uri):
-    """Control for the test above: these ARE ``/api/`` paths, so the regex
-    locations genuinely override a prefix match rather than matching something
-    ``/api/`` would never have served."""
-    assert uri.startswith("/api/"), uri
+    """Counterfactual control for the test above: with the two #408 locations
+    SUBTRACTED from the parsed config, each of these URIs must resolve to the
+    generic ``/api/`` prefix location.
+
+    That is what makes the regex blocks a genuine override of a prefix match
+    rather than the serving of a URI ``/api/`` would never have taken. Asserting
+    only ``uri.startswith("/api/")`` would check the input data instead of the
+    resolver, and would still pass if every location in the file were deleted.
+    """
+    new = _new_locations()
+    assert new, "the #408 locations are gone, so there is nothing to subtract"
+    without_new = [entry for entry in _nginx_locations() if entry not in new]
+    assert len(without_new) == len(_nginx_locations()) - len(new), without_new
+    resolved = _pick_location(without_new, uri)
+    assert resolved is not None, f"no location matches {uri} without the new blocks"
+    params, _body = resolved
+    assert params.strip() == "/api/", (
+        f"{uri} resolved to {params!r} once the #408 locations were subtracted, "
+        "expected /api/ — this control no longer demonstrates an override"
+    )
 
 
 @requires_nginx_conf
