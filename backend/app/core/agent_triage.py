@@ -427,7 +427,11 @@ async def _tool_deployments(ctx: _ToolContext) -> _ToolResult:
 
     stmt = select(Deployment).where(
         Deployment.org_id == ctx.org.id,
+        # Closed interval anchored on the incident start — the same window
+        # the deployments correlate endpoint enforces: a release that landed
+        # *after* the incident began did not cause it (#411).
         Deployment.deployed_at >= window_start,
+        Deployment.deployed_at <= started,
     )
     if ctx.incident.monitor_id is not None:
         # Narrow to the deployments that could have caused *this* monitor's
