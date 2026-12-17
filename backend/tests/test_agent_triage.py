@@ -220,6 +220,20 @@ async def _add_deployment(org_id: int, version: str, minutes_before: int) -> Non
         await db.commit()
 
 
+async def _backdate_incident(incident_id: int, minutes: int) -> None:
+    """Move an incident's ``started_at`` ``minutes`` into the past.
+
+    Lets a test seed a deployment that is ordinary past data (minutes ago)
+    yet still lands *after* the incident started, without inventing future
+    timestamps.
+    """
+    async with AsyncSessionLocal() as db:
+        incident = await db.get(Incident, incident_id)
+        assert incident is not None, incident_id
+        incident.started_at = datetime.now(UTC) - timedelta(minutes=minutes)
+        await db.commit()
+
+
 async def _add_dependency(
     org_id: int, monitor_id: int, name: str, last_status: str
 ) -> int:
@@ -453,6 +467,45 @@ async def test_out_of_window_deployment_is_not_correlated(auth_client):
 
     assert body["steps"][1]["evidence"]["deployment_count"] == 0
     assert "v1.0.0" not in body["root_cause_hypothesis"]
+
+
+async def test_post_incident_deployment_is_not_blamed_as_the_cause(auth_client):
+    """Upper window bound: a release that landed AFTER the incident started.
+
+    Regression for #411. The correlate endpoint documents the window as the
+    closed interval ``[started_at - window, started_at]`` — "deployments
+    after the incident started are not 'before' it" — and the triage engine
+    claims the same narrowing, but its predicate was open above, so a routine
+    post-incident release was reported as the incident's root cause (with a
+    negative ``minutes_before_incident`` in the persisted evidence).
+    """
+    monitor, incident = await _seed(auth_client)
+    org_id = await _org_id_for_incident(incident["id"])
+    # The incident began 30 minutes ago. Two routine releases bracket its
+    # start: one well inside the window (a genuine suspect) and one 5
+    # minutes ago — ordinary past data, but AFTER the incident began, so it
+    # must never be correlated as its cause.
+    await _backdate_incident(incident["id"], 30)
+    await _add_deployment(org_id, "v9.9.9", 5)
+    await _add_deployment(org_id, "v8.8.0", 185)
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][1]["evidence"]
+    assert evidence["deployment_count"] == 1
+    assert [row["version"] for row in evidence["deployments"]] == ["v8.8.0"]
+    # No self-contradicting persisted evidence: the correlated deployment
+    # landed before the incident start, so its delta is positive — a
+    # post-incident release used to persist negative minutes here.
+    minutes = evidence["deployments"][0]["minutes_before_incident"]
+    assert minutes is not None and minutes >= 0
+    # The narrative and the follow-up item name the genuine pre-incident
+    # release, never the post-incident one.
+    assert "v9.9.9" not in body["root_cause_hypothesis"]
+    assert "v8.8.0" in body["root_cause_hypothesis"]
+    item = _proposal(body, "create_action_item")
+    assert "v8.8.0" in item["title"]
+    assert "v9.9.9" not in item["title"]
 
 
 async def test_failing_upstream_dependency_is_the_leading_hypothesis(auth_client):
