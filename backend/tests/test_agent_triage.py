@@ -183,17 +183,35 @@ async def _owner_user_id(auth_client) -> int:
     return resp.json()["members"][0]["id"]
 
 
-async def _add_checks(monitor_id: int, rows: list[tuple[str, int | None]]):
-    """Insert synthetic check history (``(status, latency_ms)`` per row)."""
+async def _add_checks(
+    monitor_id: int,
+    rows: list[tuple[str, int | None]],
+    *,
+    checked_at: datetime | None = None,
+):
+    """Insert synthetic check history (``(status, latency_ms)`` per row).
+
+    Rows are stamped one second apart, oldest first, ending at ``checked_at``
+    (default: now), so the newest row is also the last one inserted — the
+    insertion order the tool's ``checked_at DESC, id DESC`` ordering depends
+    on.
+
+    The explicit instant exists for the #415 window tests. The triage engine
+    now reads only ``[started_at - CHECK_WINDOW_HOURS, started_at]``, so rows
+    seeded at "now" against an incident opened moments earlier land *after*
+    the incident started and are correctly ignored; a test that wants them
+    read has to say when they were taken.
+    """
+    base = checked_at if checked_at is not None else datetime.now(UTC)
     async with AsyncSessionLocal() as db:
-        for status, latency in rows:
+        for offset, (status, latency) in enumerate(rows):
             db.add(
                 CheckResult(
                     monitor_id=monitor_id,
                     status=status,
                     latency_ms=latency,
                     error_message="connection refused" if status == "down" else None,
-                    checked_at=datetime.now(UTC),
+                    checked_at=base - timedelta(seconds=len(rows) - 1 - offset),
                 )
             )
         await db.commit()
@@ -471,9 +489,15 @@ async def test_step_evidence_is_persisted_and_scoped_to_the_org(auth_client):
 async def test_check_history_is_capped_and_summarised(auth_client):
     """Telemetry volume is bounded: the window and the echoed detail both cap."""
     monitor, incident = await _seed(auth_client)
+    # Seeded inside the causal window (#415): the newest row lands exactly at
+    # the incident start, which is where the worker stamps ``started_at`` from
+    # the check that opened the incident.
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    await _set_incident_started_at(incident["id"], started)
     await _add_checks(
         monitor["id"],
         [("down", 5000), ("up", 120), ("down", 4999), ("up", 130), ("up", 125), ("down", 5)],
+        checked_at=started,
     )
 
     body = await _trigger(auth_client, incident["id"])
@@ -502,7 +526,13 @@ async def test_check_history_is_capped_and_summarised(auth_client):
 async def test_check_window_is_bounded_by_the_history_limit(auth_client):
     """More history than ``CHECK_HISTORY_LIMIT`` rows is never read into Python."""
     monitor, incident = await _seed(auth_client)
-    await _add_checks(monitor["id"], [("up", 100)] * (agent_triage.CHECK_HISTORY_LIMIT + 9))
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    await _set_incident_started_at(incident["id"], started)
+    await _add_checks(
+        monitor["id"],
+        [("up", 100)] * (agent_triage.CHECK_HISTORY_LIMIT + 9),
+        checked_at=started,
+    )
 
     body = await _trigger(auth_client, incident["id"])
 
@@ -750,6 +780,202 @@ async def test_simultaneous_same_fingerprint_incident_is_not_prior_evidence(
     evidence = body["steps"][3]["evidence"]
     assert evidence["recurrence_count"] == 0
     assert evidence["prior_incident_ids"] == []
+
+
+# --- Issue #415: the check-history read is anchored at the incident start ------
+#
+# ``_tool_deployments`` (#411) and the anomaly and recurrence predicates in
+# ``_tool_anomalies_and_recurrence`` (#413) all narrow to a closed interval
+# ending at ``started_at``, because telemetry that post-dates an incident
+# cannot explain it. ``_tool_monitor_checks`` was the one read left open above:
+# it took the ``CHECK_HISTORY_LIMIT`` newest ``check_results`` rows for the
+# monitor as of *now*. Those rows are the only source of ``window`` and
+# ``status_counts``, which feed both the "full outage of this service" and the
+# "the cause is likely local to this service" hypotheses and the ``down``
+# confidence bonus — so for any incident not a few minutes old, the conclusion
+# was built entirely from checks taken after it began.
+#
+# The bound is CLOSED (``<= started_at``), unlike the strict recurrence bound:
+# the worker stamps ``Incident.started_at`` *from* a check result's
+# ``checked_at``, so the row at the start instant is the check that opened the
+# incident and must not be dropped.
+
+
+async def test_post_incident_checks_are_not_read_as_the_incidents_evidence(auth_client):
+    """Upper check bound: telemetry taken AFTER the incident started.
+
+    Regression for #415. With the default ``interval_seconds = 60``,
+    ``CHECK_HISTORY_LIMIT`` rows span about ten minutes, so essentially every
+    incident that is not a few minutes old — every long-running
+    ``investigating`` incident and every resolved incident re-triaged — was
+    triaged on checks taken entirely after it began, and its own evidence was
+    never read at all.
+    """
+    monitor, incident = await _seed(auth_client)
+    # The incident began 10 hours ago; these checks ran moments ago, i.e. long
+    # after it. Nothing else is seeded, so the honest conclusion is "unknown".
+    started = datetime.now(UTC) - timedelta(hours=10)
+    await _set_incident_started_at(incident["id"], started)
+    await _add_checks(monitor["id"], [("down", 5000)] * agent_triage.CHECK_HISTORY_LIMIT)
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][0]["evidence"]
+    assert evidence["window"] == 0
+    assert evidence["status_counts"] == {}
+    assert evidence["recent"] == []
+    # The evidence states which period it describes.
+    assert evidence["check_window_hours"] == agent_triage.CHECK_WINDOW_HOURS
+    # Present state is read off the monitor row rather than the excluded
+    # rows, so the narrowing does not lose it.
+    assert "monitor_last_status" in evidence
+    # The fabricated causal claim is gone from the conclusion, not merely from
+    # the counts: the full-outage branch must not fire on evidence that cannot
+    # describe the incident.
+    assert "full outage of this service" not in body["root_cause_hypothesis"]
+    assert "No corroborating telemetry signal" in body["root_cause_hypothesis"]
+    assert body["confidence_score"] == agent_triage.CONFIDENCE_MIN
+    assert "has no check history in the examined window" in body["summary"]
+
+
+async def test_pre_incident_checks_are_still_correlated(auth_client):
+    """The window still works: narrowing is not disabling.
+
+    The mirror of the regression above. Checks inside
+    ``[started_at - CHECK_WINDOW_HOURS, started_at]`` are the incident's own
+    evidence, so they must still be read, still drive the hypothesis, and
+    still earn the bonus.
+    """
+    monitor, incident = await _seed(auth_client)
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    await _set_incident_started_at(incident["id"], started)
+    await _add_checks(monitor["id"], [("down", 5000)] * 6, checked_at=started)
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][0]["evidence"]
+    assert evidence["window"] == 6
+    assert evidence["status_counts"] == {"down": 6}
+    # Every in-window check failed, so the full-outage branch is the honest
+    # conclusion: 55 for the branch plus the capped +15 ``down`` bonus.
+    assert "full outage of this service" in body["root_cause_hypothesis"]
+    assert body["confidence_score"] == 55 + 15
+    # The narrative says which checks it counted, now that "the last N" is no
+    # longer the most recent N overall.
+    assert "before the incident" in body["summary"]
+
+
+async def test_check_at_the_incident_start_instant_is_still_counted(auth_client):
+    """Tie-break: the check bound is CLOSED (``<= started_at``).
+
+    The strict recurrence bound (#413) excludes its tie because that count
+    feeds an ordinal claim about *earlier* incidents. This read makes no such
+    claim, and the worker stamps ``Incident.started_at`` from a check result's
+    ``checked_at`` when it opens a monitor-down or SSL incident — so the row at
+    the start instant is the check that opened the incident, the most
+    causally relevant row there is, and a strict ``<`` would silently drop it.
+    """
+    monitor, incident = await _seed(auth_client)
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    await _set_incident_started_at(incident["id"], started)
+    # One row stamped at exactly the incident start.
+    await _add_checks(monitor["id"], [("down", 5000)], checked_at=started)
+
+    body = await _trigger(auth_client, incident["id"])
+
+    assert body["steps"][0]["evidence"]["window"] == 1
+
+
+async def test_check_older_than_the_window_is_not_read(auth_client):
+    """Lower bound: a check taken before ``started_at - CHECK_WINDOW_HOURS``.
+
+    The same below-anchor the sibling tools apply, and paired with an
+    inside-window control in this one run so a passing assertion cannot mean
+    "the bound excluded everything".
+    """
+    monitor, incident = await _seed(auth_client)
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    await _set_incident_started_at(incident["id"], started)
+    stale = started - timedelta(hours=agent_triage.CHECK_WINDOW_HOURS + 1)
+    await _add_checks(monitor["id"], [("down", 5000)], checked_at=stale)
+    await _add_checks(
+        monitor["id"], [("up", 100)], checked_at=started - timedelta(minutes=5)
+    )
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][0]["evidence"]
+    # Only the recent row survives. The stale one plainly pre-dates the
+    # incident, but it is outside the stated window and says nothing about the
+    # conditions this incident opened under.
+    assert evidence["window"] == 1
+    assert evidence["status_counts"] == {"up": 1}
+
+
+async def test_window_horizon_is_pinned_at_both_ends(auth_client):
+    """The horizon's VALUE, pinned by behaviour rather than by the constant.
+
+    The two tests above derive their fixtures from ``CHECK_WINDOW_HOURS``, so
+    they prove a lower bound exists but cannot notice the horizon moving: widen
+    the constant and their stale row moves with it. This test uses absolute
+    offsets instead — 12 hours back must still be the incident's evidence, 48
+    hours back must not be — so widening the window (a 720h constant would
+    admit the 48h row) or narrowing it (a 1h constant would drop the 12h row)
+    both fail here.
+
+    It also pins the invariant the constant's own comment claims: the check
+    horizon and the anomaly horizon are deliberately equal, so one triage run
+    cannot describe two different causal periods.
+    """
+    monitor, incident = await _seed(auth_client)
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    await _set_incident_started_at(incident["id"], started)
+    # Inside a 24h horizon, outside anything shorter. Marked ``down`` so a
+    # leak of the stale row is visible in the counts rather than hidden.
+    await _add_checks(monitor["id"], [("down", 5000)], checked_at=started - timedelta(hours=12))
+    # Outside a 24h horizon, well inside a much wider one.
+    await _add_checks(monitor["id"], [("up", 100)], checked_at=started - timedelta(hours=48))
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][0]["evidence"]
+    # Exactly the 12h row. If the 48h row leaked in the counts would read
+    # ``{"down": 1, "up": 1}``; if the 12h row were dropped they would read
+    # ``{}``.
+    assert evidence["window"] == 1
+    assert evidence["status_counts"] == {"down": 1}
+    assert evidence["check_window_hours"] == agent_triage.ANOMALY_WINDOW_HOURS
+
+
+async def test_post_incident_recovery_does_not_mask_the_full_outage_claim(auth_client):
+    """The second wrong outcome: post-incident rows diluting the window.
+
+    Where the monitor recovered after the incident, the post-incident ``up``
+    rows used to be counted alongside the pre-incident ones, so
+    ``down == check_window`` stopped holding and the stronger full-outage
+    branch was suppressed in favour of the weaker "cause is likely local to
+    this service" one — with the bonus computed from a pre/post mix.
+    """
+    monitor, incident = await _seed(auth_client)
+    started = datetime.now(UTC) - timedelta(hours=10)
+    await _set_incident_started_at(incident["id"], started)
+    # Five failures inside the window, then a recovery ten hours after the
+    # incident began.
+    await _add_checks(
+        monitor["id"], [("down", 5000)] * 5, checked_at=started - timedelta(hours=1)
+    )
+    await _add_checks(monitor["id"], [("up", 100)] * 5)
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][0]["evidence"]
+    assert evidence["window"] == 5
+    assert evidence["status_counts"] == {"down": 5}
+    # The incident's own evidence was 100% down, so the full-outage branch is
+    # the one that holds — not the diluted reading the recovery produced.
+    assert "full outage of this service" in body["root_cause_hypothesis"]
+    assert "likely local to this service" not in body["root_cause_hypothesis"]
+    assert body["confidence_score"] == 55 + 15
 
 
 async def test_failing_upstream_dependency_is_the_leading_hypothesis(auth_client):
@@ -1433,6 +1659,12 @@ def _chat_completion(summary, hypothesis, confidence, *, model="triage-mini"):
 async def test_credential_bearing_urls_are_stripped_before_persistence(auth_client):
     """Telemetry text is scrubbed *before* it lands on a member-readable row."""
     monitor, incident = await _seed(auth_client)
+    # Seeded inside the causal window (#415): the engine now reads only
+    # ``[started_at - CHECK_WINDOW_HOURS, started_at]``, so a leak stamped at
+    # "now" against an incident opened moments earlier falls outside the
+    # window, is never read, and the scrub would go unexercised.
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    await _set_incident_started_at(incident["id"], started)
     leaky = f"TLS handshake failed for {METADATA_URL}?token={FAKE_LLM_KEY}"
     async with AsyncSessionLocal() as db:
         db.add(
@@ -1441,7 +1673,7 @@ async def test_credential_bearing_urls_are_stripped_before_persistence(auth_clie
                 status="down",
                 latency_ms=None,
                 error_message=leaky,
-                checked_at=datetime.now(UTC),
+                checked_at=started,
             )
         )
         await db.commit()
