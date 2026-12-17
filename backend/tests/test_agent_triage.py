@@ -50,6 +50,8 @@ from app.models import (
     AgentInvestigation,
     AgentInvestigationStep,
     AgentProposedAction,
+    AnomalyEvent,
+    AnomalyRule,
     AuditLog,
     CheckResult,
     Deployment,
@@ -232,6 +234,82 @@ async def _backdate_incident(incident_id: int, minutes: int) -> None:
         assert incident is not None, incident_id
         incident.started_at = datetime.now(UTC) - timedelta(minutes=minutes)
         await db.commit()
+
+
+async def _set_incident_started_at(incident_id: int, started_at: datetime) -> None:
+    """Pin an incident's ``started_at`` to one exact instant.
+
+    ``_backdate_incident`` derives its own ``now()``, which cannot be
+    reproduced to the microsecond from the caller. The window-bound tests
+    below need an event and an incident start that are *exactly* equal, so
+    they name the instant explicitly and seed both rows from it.
+    """
+    async with AsyncSessionLocal() as db:
+        incident = await db.get(Incident, incident_id)
+        assert incident is not None, incident_id
+        incident.started_at = started_at
+        await db.commit()
+
+
+async def _add_anomaly_rule(org_id: int, monitor_id: int) -> int:
+    """One active anomaly rule for ``monitor_id``; returns its id.
+
+    ``AnomalyEvent.rule_id`` is a non-null FK, so an event needs a rule to
+    hang off. The rule itself is irrelevant to the window under test — only
+    the event's ``detected_at`` matters.
+    """
+    async with AsyncSessionLocal() as db:
+        rule = AnomalyRule(
+            org_id=org_id,
+            monitor_id=monitor_id,
+            metric="latency_ms",
+            z_score_threshold=2.0,
+            baseline_window_hours=24,
+            is_active=True,
+        )
+        db.add(rule)
+        await db.commit()
+        return rule.id
+
+
+async def _add_anomaly_event(
+    org_id: int, monitor_id: int, rule_id: int, detected_at: datetime
+) -> None:
+    """One anomaly hit at an exact instant, used to exercise the window.
+
+    Stands in for the only production writer of an ``AnomalyEvent`` — the
+    manual ``POST /api/v1/anomalies/evaluate/{monitor_id}`` — so its
+    ``detected_at`` is whenever an on-call operator happened to run the
+    evaluation, which is not constrained to be before an incident started.
+    """
+    async with AsyncSessionLocal() as db:
+        db.add(
+            AnomalyEvent(
+                org_id=org_id,
+                rule_id=rule_id,
+                monitor_id=monitor_id,
+                observed_value=420.0,
+                baseline_mean=100.0,
+                baseline_stddev=20.0,
+                z_score=16.0,
+                status="open",
+                detected_at=detected_at,
+            )
+        )
+        await db.commit()
+
+
+async def _incident_fingerprint(incident_id: int) -> str | None:
+    """The recurrence fingerprint stored on an incident row.
+
+    Read back so the recurrence tests can prove their precondition — that
+    the two incidents really do share a fingerprint — instead of passing
+    vacuously if it ever stops holding.
+    """
+    async with AsyncSessionLocal() as db:
+        incident = await db.get(Incident, incident_id)
+        assert incident is not None, incident_id
+        return incident.fingerprint
 
 
 async def _add_dependency(
@@ -506,6 +584,172 @@ async def test_post_incident_deployment_is_not_blamed_as_the_cause(auth_client):
     item = _proposal(body, "create_action_item")
     assert "v8.8.0" in item["title"]
     assert "v9.9.9" not in item["title"]
+
+
+# --- Issue #413: the anomaly and recurrence windows are closed at the start ----
+#
+# ``_tool_deployments`` already narrows to the closed interval
+# ``[started_at - window, started_at]`` because a release that landed after
+# the incident began did not cause it (#411). The two queries in
+# ``_tool_anomalies_and_recurrence`` feed *stronger* temporal claims —
+# "a latency or error-rate shift preceded the incident" and "matches N
+# earlier incident(s) ... a known recurring pattern rather than a new
+# failure mode" — and were open above, so evidence that post-dates the
+# incident drove both hypotheses and their confidence bonuses.
+
+
+async def test_post_incident_anomaly_is_not_counted_as_prior_evidence(auth_client):
+    """Upper anomaly bound: a rule evaluated AFTER the incident started.
+
+    Regression for #413. ``POST /api/v1/anomalies/evaluate/{monitor_id}`` is
+    the only production path that creates an ``AnomalyEvent`` — there is no
+    worker-side sweep — so evaluating a rule while an incident is live is
+    ordinary on-call behaviour. That event used to be counted into
+    ``anomaly_count`` and reported as a shift that *preceded* the incident.
+    """
+    monitor, incident = await _seed(auth_client)
+    org_id = await _org_id_for_incident(incident["id"])
+    rule_id = await _add_anomaly_rule(org_id, monitor["id"])
+    # The incident began 30 minutes ago; the evaluation ran 5 minutes ago,
+    # i.e. while the incident was already live — inside the 24h lower bound,
+    # which is exactly what made it count before.
+    await _backdate_incident(incident["id"], 30)
+    await _add_anomaly_event(org_id, monitor["id"], rule_id, datetime.now(UTC))
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][3]["evidence"]
+    assert evidence["anomaly_count"] == 0
+    assert evidence["anomalies"] == []
+    # The fabricated causal claim is gone from the narrative, not merely from
+    # the count: no hypothesis may assert a pre-incident shift it never saw.
+    assert "tripped anomaly rules" not in body["root_cause_hypothesis"]
+    assert "anomaly event(s) were detected" not in body["summary"]
+
+
+async def test_pre_incident_anomaly_is_still_correlated(auth_client):
+    """The lower anomaly bound still works: narrowing is not disabling.
+
+    The mirror of the regression above. The same event, one hour before the
+    incident started, is inside ``[started_at - 24h, started_at]`` and must
+    still be counted, still drive the hypothesis, and still earn the bonus.
+    """
+    monitor, incident = await _seed(auth_client)
+    org_id = await _org_id_for_incident(incident["id"])
+    rule_id = await _add_anomaly_rule(org_id, monitor["id"])
+    await _backdate_incident(incident["id"], 30)
+    await _add_anomaly_event(
+        org_id, monitor["id"], rule_id, datetime.now(UTC) - timedelta(minutes=60)
+    )
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][3]["evidence"]
+    assert evidence["anomaly_count"] == 1
+    assert len(evidence["anomalies"]) == 1
+    assert "tripped anomaly rules" in body["root_cause_hypothesis"]
+    # The window is now stated relative to the incident start rather than to
+    # "now", which the closed interval makes true.
+    window = f"{agent_triage.ANOMALY_WINDOW_HOURS}h before the incident"
+    assert window in body["root_cause_hypothesis"]
+    assert window in body["summary"]
+
+
+async def test_anomaly_at_the_incident_start_instant_is_still_counted(auth_client):
+    """Tie-break: the anomaly bound is CLOSED (``<= started_at``).
+
+    A measurement taken at the incident's start instant reflects a condition
+    already present then — it did not post-date the incident — so it stays
+    inside the window, exactly as ``_tool_deployments`` keeps a release that
+    landed at the start instant. Seeding both rows from one ``datetime``
+    makes the tie exact on either dialect.
+    """
+    monitor, incident = await _seed(auth_client)
+    org_id = await _org_id_for_incident(incident["id"])
+    rule_id = await _add_anomaly_rule(org_id, monitor["id"])
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    await _set_incident_started_at(incident["id"], started)
+    await _add_anomaly_event(org_id, monitor["id"], rule_id, started)
+
+    body = await _trigger(auth_client, incident["id"])
+
+    assert body["steps"][3]["evidence"]["anomaly_count"] == 1
+
+
+async def test_later_same_fingerprint_incident_is_not_prior_evidence(auth_client):
+    """Upper recurrence bound: a same-fingerprint incident that started LATER.
+
+    Regression for #413. Triaging an older incident whose fingerprint later
+    recurred used to call it "a known recurring pattern rather than a new
+    failure mode" on the strength of incidents that post-date it — which can
+    dismiss a genuinely novel failure.
+    """
+    monitor, incident = await _seed(auth_client)
+    # The incident under triage began 3 days ago, and this monitor raised the
+    # same fingerprint again since — well inside the 30-day lower bound.
+    await _backdate_incident(incident["id"], 3 * 24 * 60)
+    later = await _create_incident(auth_client, monitor["id"])
+    assert await _incident_fingerprint(later["id"]) == await _incident_fingerprint(
+        incident["id"]
+    )
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][3]["evidence"]
+    assert evidence["recurrence_count"] == 0
+    assert evidence["prior_incident_ids"] == []
+    assert "known recurring pattern" not in body["root_cause_hypothesis"]
+    assert "prior incident(s) share this" not in body["summary"]
+
+
+async def test_earlier_same_fingerprint_incident_is_still_prior_evidence(auth_client):
+    """The lower recurrence bound still works: a genuinely earlier match.
+
+    One earlier incident sharing the fingerprint is the signal the hypothesis
+    is about, so it must survive the narrowing — count, ids, narrative, and
+    the +5 bonus (45 base + 5 = 50).
+    """
+    monitor, incident = await _seed(auth_client)
+    earlier = await _create_incident(auth_client, monitor["id"])
+    await _backdate_incident(earlier["id"], 3 * 24 * 60)
+    assert await _incident_fingerprint(earlier["id"]) == await _incident_fingerprint(
+        incident["id"]
+    )
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][3]["evidence"]
+    assert evidence["recurrence_count"] == 1
+    assert evidence["prior_incident_ids"] == [earlier["id"]]
+    assert "known recurring pattern" in body["root_cause_hypothesis"]
+    assert body["confidence_score"] == 45 + 5
+
+
+async def test_simultaneous_same_fingerprint_incident_is_not_prior_evidence(
+    auth_client,
+):
+    """Tie-break: the recurrence bound is STRICT (``< started_at``).
+
+    A same-fingerprint incident sharing this one's exact start instant is
+    simultaneous, not earlier — and since the fingerprint hashes the source
+    plus the title tokens, that is most plausibly a second record of the same
+    event. "Prior" has to mean prior, so unlike the anomaly bound this one
+    excludes the tie.
+    """
+    monitor, incident = await _seed(auth_client)
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    await _set_incident_started_at(incident["id"], started)
+    twin = await _create_incident(auth_client, monitor["id"])
+    await _set_incident_started_at(twin["id"], started)
+    assert await _incident_fingerprint(twin["id"]) == await _incident_fingerprint(
+        incident["id"]
+    )
+
+    body = await _trigger(auth_client, incident["id"])
+
+    evidence = body["steps"][3]["evidence"]
+    assert evidence["recurrence_count"] == 0
+    assert evidence["prior_incident_ids"] == []
 
 
 async def test_failing_upstream_dependency_is_the_leading_hypothesis(auth_client):
