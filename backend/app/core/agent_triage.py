@@ -84,6 +84,11 @@ logger = logging.getLogger("pulsegrid.core.agent_triage")
 # human-triggered diagnostic, not a report generator.
 
 CHECK_HISTORY_LIMIT = 10  # check results read per run
+# How far back a check result can explain an incident. Deliberately the same
+# horizon as ``ANOMALY_WINDOW_HOURS`` below: both reads answer "what did this
+# monitor look like *before* the incident began?", so one triage run must not
+# describe two different causal periods (#415).
+CHECK_WINDOW_HOURS = 24
 RECENT_DETAIL_LIMIT = 5  # per-check rows echoed into the step evidence
 DEPLOYMENT_WINDOW_HOURS = 6  # how far back a deployment can explain an incident
 DEPLOYMENT_LIMIT = 5
@@ -334,7 +339,28 @@ async def _org_monitor(ctx: _ToolContext) -> Monitor | None:
 
 
 async def _tool_monitor_checks(ctx: _ToolContext) -> _ToolResult:
-    """Read the most recent check results for the incident's monitor."""
+    """Read the check results that could have caused this incident.
+
+    Narrowed to the closed interval ``[started_at - CHECK_WINDOW_HOURS,
+    started_at]`` exactly like :func:`_tool_deployments` (#411) and
+    :func:`_tool_anomalies_and_recurrence` (#413): telemetry that post-dates
+    an incident cannot explain it. The narrowing matters more here than
+    anywhere else in the trace, because ``window`` and ``status_counts`` are
+    the only inputs to the "full outage of this service" and "the cause is
+    likely local to this service" hypotheses and to the ``down`` confidence
+    bonus — reading the newest rows "as of now" made every check taken after
+    the incident into evidence *about* it (#415).
+
+    Present state is not lost by the narrowing, so the query is bounded
+    outright rather than split into a windowed aggregate plus a separate
+    current read: ``monitor_id`` / ``monitor_name`` / ``monitor_type`` /
+    ``monitor_last_status`` come from the org-scoped :class:`Monitor` row,
+    not from the check rows, so the step still reports how the monitor looks
+    now while the causal numbers describe the incident's own window. Every
+    other field in the evidence is derived from ``rows`` and feeds either
+    the deterministic synthesis or the model trace, so none of them is a
+    present-state read that would be wrong to bound.
+    """
     monitor = await _org_monitor(ctx)
     if monitor is None:
         return _ToolResult(
@@ -343,6 +369,29 @@ async def _tool_monitor_checks(ctx: _ToolContext) -> _ToolResult:
             "there is no check history to read.",
             {"monitor_id": None},
         )
+    if ctx.incident.started_at is None:
+        # Defensive: ``Incident.started_at`` is non-nullable with a
+        # ``server_default``, so a persisted incident always has one. Guarded
+        # anyway, and guarded the same way the sibling tools guard it, because
+        # without an anchor there is no window to bound the read by and no
+        # basis for a causal claim.
+        return _ToolResult(
+            "skipped",
+            "The incident has no start time, so there is no window to bound "
+            "the check history by.",
+            {
+                "monitor_id": monitor.id,
+                "monitor_name": monitor.name,
+                "monitor_last_status": monitor.last_status,
+            },
+        )
+    # Anchored exactly like ``_tool_deployments``: SQLite hands back naive
+    # datetimes, so the incident start is re-anchored to UTC before the
+    # arithmetic or the comparison, or the bound is dialect-dependent.
+    started = ctx.incident.started_at
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=UTC)
+    window_start = started - timedelta(hours=CHECK_WINDOW_HOURS)
     rows = (
         (
             await ctx.db.execute(
@@ -355,7 +404,28 @@ async def _tool_monitor_checks(ctx: _ToolContext) -> _ToolResult:
                     CheckResult.assertion_error,
                     CheckResult.checked_at,
                 )
-                .where(CheckResult.monitor_id == monitor.id)
+                .where(
+                    # ``monitor`` came from ``_org_monitor``, which filters on
+                    # the caller's ``org_id``, and ``check_results`` carries no
+                    # ``org_id`` of its own — so this predicate is the whole of
+                    # the tenant boundary for this table. Keep it; never widen
+                    # the read to a bare ``monitor_id`` lookup elsewhere.
+                    CheckResult.monitor_id == monitor.id,
+                    # Closed interval anchored on the incident start. Closed
+                    # at ``started`` rather than strict, because the worker
+                    # stamps ``Incident.started_at`` *from* a check result's
+                    # ``checked_at`` (``worker.py`` monitor-down and SSL
+                    # incident creation), so the row at the start instant is
+                    # the check that opened the incident — the single most
+                    # causally relevant one, and the one a strict ``<`` would
+                    # drop. The strict bound in the recurrence predicate does
+                    # not apply here: that count feeds an ordinal claim
+                    # ("matches N *earlier* incident(s)") which ``<=`` would
+                    # falsify, whereas nothing in this tool's narrative counts
+                    # checks that came strictly before the start.
+                    CheckResult.checked_at >= window_start,
+                    CheckResult.checked_at <= started,
+                )
                 .order_by(CheckResult.checked_at.desc(), CheckResult.id.desc())
                 .limit(CHECK_HISTORY_LIMIT)
             )
@@ -379,7 +449,11 @@ async def _tool_monitor_checks(ctx: _ToolContext) -> _ToolResult:
         "monitor_id": monitor.id,
         "monitor_name": monitor.name,
         "monitor_type": monitor.monitor_type,
+        # Present state, read off the monitor row — deliberately NOT derived
+        # from ``rows``, so it stays "as of now" while everything below
+        # describes the window before the incident.
         "monitor_last_status": monitor.last_status,
+        "check_window_hours": CHECK_WINDOW_HOURS,
         "window": len(rows),
         "status_counts": status_counts,
         "max_latency_ms": max(latencies) if latencies else None,
@@ -398,13 +472,14 @@ async def _tool_monitor_checks(ctx: _ToolContext) -> _ToolResult:
     if not rows:
         return _ToolResult(
             "completed",
-            f"No check results recorded for '{monitor.name}' yet.",
+            f"No check results for '{monitor.name}' in the "
+            f"{CHECK_WINDOW_HOURS}h before the incident.",
             evidence,
         )
     return _ToolResult(
         "completed",
-        f"Last {len(rows)} checks on '{monitor.name}': {down} down, "
-        f"{degraded} degraded, {up} up.",
+        f"Last {len(rows)} checks on '{monitor.name}' before the incident: "
+        f"{down} down, {degraded} degraded, {up} up.",
         evidence,
     )
 
@@ -857,9 +932,13 @@ def _deterministic_synthesis(
         f"{incident.severity} severity."
     ]
     if signals.check_window:
+        # "Before the incident", not "the last N checks": since #415 these
+        # counts are the windowed read anchored on ``started_at``, so the
+        # sentence has to say which checks it is counting.
         sentences.append(
-            f"Of the last {signals.check_window} checks on '{subject}', "
-            f"{signals.down} failed and {signals.degraded} were degraded."
+            f"Of the {signals.check_window} checks on '{subject}' before the "
+            f"incident, {signals.down} failed and "
+            f"{signals.degraded} were degraded."
         )
     elif signals.monitor_name:
         sentences.append(
