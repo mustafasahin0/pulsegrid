@@ -603,9 +603,13 @@ async def _tool_anomalies_and_recurrence(ctx: _ToolContext) -> _ToolResult:
     }
 
     if monitor is not None and ctx.incident.started_at is not None:
-        since = ctx.incident.started_at - timedelta(hours=ANOMALY_WINDOW_HOURS)
-        if since.tzinfo is None:
-            since = since.replace(tzinfo=UTC)
+        # Anchored exactly like ``_tool_deployments``: SQLite hands back naive
+        # datetimes, so the incident start is re-anchored to UTC before the
+        # arithmetic or the comparison, or the bound is dialect-dependent.
+        started = ctx.incident.started_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
+        since = started - timedelta(hours=ANOMALY_WINDOW_HOURS)
         anomalies = (
             (
                 await ctx.db.scalars(
@@ -613,7 +617,19 @@ async def _tool_anomalies_and_recurrence(ctx: _ToolContext) -> _ToolResult:
                     .where(
                         AnomalyEvent.org_id == ctx.org.id,
                         AnomalyEvent.monitor_id == monitor.id,
+                        # Closed interval anchored on the incident start — the
+                        # same window ``_tool_deployments`` enforces, for the
+                        # same reason: evidence that post-dates the incident
+                        # cannot explain it. An anomaly rule is only ever
+                        # evaluated on demand, so a hit recorded *while* this
+                        # incident was live is a symptom of the running
+                        # incident, not a latency/error-rate shift that
+                        # preceded it (#413). Counting it fed the
+                        # "preceded the incident" hypothesis and its
+                        # confidence bonus with an event that could not have
+                        # come first.
                         AnomalyEvent.detected_at >= since,
+                        AnomalyEvent.detected_at <= started,
                     )
                     .order_by(AnomalyEvent.detected_at.desc(), AnomalyEvent.id.desc())
                     .limit(ANOMALY_LIMIT)
@@ -636,16 +652,30 @@ async def _tool_anomalies_and_recurrence(ctx: _ToolContext) -> _ToolResult:
         ]
 
     if ctx.incident.fingerprint and ctx.incident.started_at is not None:
-        recurrence_since = ctx.incident.started_at - timedelta(
-            days=RECURRENCE_WINDOW_DAYS
-        )
-        if recurrence_since.tzinfo is None:
-            recurrence_since = recurrence_since.replace(tzinfo=UTC)
+        started = ctx.incident.started_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
+        recurrence_since = started - timedelta(days=RECURRENCE_WINDOW_DAYS)
         predicate = [
             Incident.org_id == ctx.org.id,
             Incident.fingerprint == ctx.incident.fingerprint,
             Incident.id != ctx.incident.id,
+            # Bounded above as well as below (#413). This count feeds the
+            # "matches N *earlier* incident(s) by fingerprint ... a known
+            # recurring pattern rather than a new failure mode" hypothesis and
+            # its confidence bonus, so a same-fingerprint incident that started
+            # AFTER this one must never be counted: it is not earlier, and
+            # triaging an old incident against recurrences that post-date it
+            # can dismiss a genuinely novel failure mode.
+            #
+            # Strictly ``<`` where ``_tool_deployments`` uses ``<=``: a release
+            # landing at the incident's start instant can still have caused it,
+            # whereas a same-fingerprint incident sharing that exact instant is
+            # simultaneous rather than earlier — and, the fingerprint hashing
+            # source plus title tokens, most plausibly a second record of this
+            # same event. "Prior" has to mean prior.
             Incident.started_at >= recurrence_since,
+            Incident.started_at < started,
         ]
         evidence["recurrence_count"] = (
             await ctx.db.scalar(
@@ -861,12 +891,14 @@ def _deterministic_synthesis(
         )
         sentences.append(
             f"{signals.anomaly_count} anomaly event(s) were detected for this "
-            f"monitor in the last {ANOMALY_WINDOW_HOURS}h{peak}."
+            f"monitor in the {ANOMALY_WINDOW_HOURS}h before the incident"
+            f"{peak}."
         )
     if signals.recurrence_count:
         sentences.append(
             f"{signals.recurrence_count} prior incident(s) share this "
-            f"fingerprint in the last {RECURRENCE_WINDOW_DAYS} days."
+            f"fingerprint in the {RECURRENCE_WINDOW_DAYS} days before this "
+            f"incident."
         )
 
     if signals.upstream_failing:
@@ -898,10 +930,10 @@ def _deterministic_synthesis(
     elif signals.anomaly_count:
         hypothesis = (
             f"'{subject}' tripped anomaly rules "
-            f"{signals.anomaly_count} time(s) in the last "
-            f"{ANOMALY_WINDOW_HOURS}h, so a latency or error-rate shift "
-            f"preceded the incident and is worth correlating with the "
-            f"change history."
+            f"{signals.anomaly_count} time(s) in the "
+            f"{ANOMALY_WINDOW_HOURS}h before the incident, so a latency or "
+            f"error-rate shift preceded the incident and is worth correlating "
+            f"with the change history."
         )
         confidence = 50
     elif signals.check_window and (signals.down or signals.degraded):
