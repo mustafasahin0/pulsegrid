@@ -41,6 +41,8 @@ import {
 } from "@/lib/push-subscribe";
 import type {
   ActiveHoursWindow,
+  BillingPlan,
+  BillingSubscription,
   AlertChannel,
   AlertChannelType,
   ApiKeyCreated,
@@ -67,7 +69,7 @@ const PLANS = [
   },
 ] as const;
 
-type Tab = "general" | "team" | "keys" | "alerts" | "audit" | "security";
+type Tab = "general" | "team" | "keys" | "alerts" | "audit" | "security" | "billing";
 
 const TABS: { id: Tab; label: string; writerOnly?: boolean }[] = [
   { id: "general", label: "General" },
@@ -76,6 +78,7 @@ const TABS: { id: Tab; label: string; writerOnly?: boolean }[] = [
   { id: "alerts", label: "Alert Channels" },
   { id: "audit", label: "Audit Log", writerOnly: true },
   { id: "security", label: "Security" },
+  { id: "billing", label: "Billing", writerOnly: true },
 ];
 
 // Mirrors AUDIT_ACTIONS in backend/app/api/v1/audit.py.
@@ -223,6 +226,190 @@ function notificationStatusLabel(status: string): string {
     default:
       return status || "failed";
   }
+}
+
+/** Billing tab (Stripe Checkout, Phase 1). Reads the config-defined
+ *  plan catalog and the org's current subscription; checkout starts a
+ *  hosted Stripe session and redirects the browser away. Plan changes
+ *  only ever take effect via signed webhooks, so a return from
+ *  checkout shows a transient notice and refetches the (possibly
+ *  still-previous) subscription state. */
+function BillingSettings() {
+  const [plans, setPlans] = useState<BillingPlan[]>([]);
+  const [subscription, setSubscription] = useState<BillingSubscription | null>(
+    null
+  );
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pendingPlan, setPendingPlan] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [planList, sub] = await Promise.all([
+        api.getBillingPlans(),
+        api.getBillingSubscription(),
+      ]);
+      setPlans(planList);
+      setSubscription(sub);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    // Surface the checkout return (?billing=success|cancelled) once,
+    // then drop the marker from the URL so refreshes don't repeat it.
+    const marker = new URLSearchParams(window.location.search).get("billing");
+    if (marker === "success") {
+      setNotice(
+        "Payment received — your plan updates shortly once Stripe confirms it."
+      );
+    } else if (marker === "cancelled") {
+      setNotice("Checkout cancelled — no changes were made.");
+    }
+    if (marker) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("billing");
+      window.history.replaceState(null, "", url.toString());
+    }
+  }, [load]);
+
+  const startCheckout = async (planId: string) => {
+    setPendingPlan(planId);
+    setError(null);
+    try {
+      const resp = await api.createCheckout(planId);
+      window.location.assign(resp.url);
+    } catch (err) {
+      setError(errorMessage(err));
+      setPendingPlan(null);
+    }
+  };
+
+  const currentPlan = subscription?.plan ?? null;
+
+  return (
+    <section className="space-y-6">
+      <div>
+        <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+          Billing
+        </h2>
+        <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+          Plans are managed through Stripe Checkout. Your plan and monitor
+          limit update automatically when Stripe confirms a payment — no
+          manual refresh needed.
+        </p>
+      </div>
+
+      {notice ? (
+        <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">
+          {notice}
+        </p>
+      ) : null}
+      {error ? (
+        <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+          {error}
+        </p>
+      ) : null}
+
+      {loading ? (
+        <p className="flex items-center gap-2 text-sm text-zinc-500">
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading billing…
+        </p>
+      ) : subscription ? (
+        <div className="rounded-lg border border-zinc-200 bg-white p-4 text-sm dark:border-zinc-800 dark:bg-zinc-900">
+          <p>
+            Current plan:{" "}
+            <span className="font-medium capitalize text-zinc-900 dark:text-zinc-100">
+              {subscription.plan}
+            </span>
+            {" · "}
+            {subscription.max_monitors} monitor limit
+            {subscription.status !== "none" ? (
+              <>
+                {" · "}
+                <span className="font-medium capitalize">
+                  {subscription.status.replace(/_/g, " ")}
+                </span>
+              </>
+            ) : null}
+          </p>
+          {subscription.current_period_end ? (
+            <p className="mt-1 text-zinc-500 dark:text-zinc-400">
+              Current period ends{" "}
+              {fmtDate(subscription.current_period_end)}
+              {subscription.cancel_at_period_end
+                ? " — cancellation scheduled at period end"
+                : ""}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="grid gap-4 md:grid-cols-3">
+        {plans.map((plan) => {
+          const isCurrent = plan.plan_id === currentPlan;
+          const purchasable =
+            plan.plan_id !== "free" && plan.available && !isCurrent;
+          return (
+            <div
+              key={plan.plan_id}
+              className={`rounded-lg border p-4 ${
+                isCurrent
+                  ? "border-emerald-400 bg-emerald-50/50 dark:border-emerald-800 dark:bg-emerald-950/40"
+                  : "border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
+              }`}
+            >
+              <h3 className="text-base font-semibold capitalize text-zinc-900 dark:text-zinc-100">
+                {plan.label}
+              </h3>
+              <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+                {plan.max_monitors} monitors
+                {plan.seat_limit != null ? ` · ${plan.seat_limit} seats` : ""}
+              </p>
+              {isCurrent ? (
+                <p className="mt-3 text-sm font-medium text-emerald-700 dark:text-emerald-300">
+                  Current plan
+                </p>
+              ) : plan.plan_id === "free" ? (
+                <p className="mt-3 text-sm text-zinc-400">
+                  Free forever — no card required.
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void startCheckout(plan.plan_id)}
+                  disabled={!purchasable || pendingPlan !== null}
+                  className={`${primaryBtnCls} mt-3 w-full`}
+                >
+                  {pendingPlan === plan.plan_id ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : null}
+                  {!plan.available
+                    ? "Unavailable"
+                    : plan.plan_id === "enterprise"
+                      ? "Contact sales"
+                      : "Upgrade"}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {!plans.some((p) => p.available && p.plan_id !== "free") && !loading ? (
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          Paid plans are not yet available for this workspace. The free plan
+          remains fully usable.
+        </p>
+      ) : null}
+    </section>
+  );
 }
 
 export default function SettingsPage() {
@@ -2034,6 +2221,8 @@ export default function SettingsPage() {
           </div>
         </>
       ) : null}
+
+      {tab === "billing" ? <BillingSettings /> : null}
 
       {/* Add webhook modal */}
       {showAddWebhook ? (

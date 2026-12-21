@@ -3971,6 +3971,61 @@ class OrgQuotaRead(BaseModel):
     updated_at: datetime
 
 
+class BillingPlanRead(BaseModel):
+    """One entry in the config-defined plan catalog (``GET /billing/plans``).
+
+    ``available`` is False when the plan's Stripe Price ID is not
+    configured — checkout for that plan answers 503. ``seat_limit`` is
+    always null in Phase 1 (per-seat pricing is Phase 2).
+    """
+
+    plan_id: str
+    label: str
+    max_monitors: int
+    seat_limit: int | None = None
+    available: bool
+
+
+class BillingSubscriptionRead(BaseModel):
+    """The org's billing state (``GET /billing/subscription``).
+
+    ``plan`` / ``max_monitors`` are the billing-owned Organization row
+    (the enforced values); ``status`` is the Stripe subscription status
+    verbatim, or ``"none"`` when the org has no billing row yet, in
+    which case ``plan_tier`` falls back to the org's current plan.
+    Stripe identifiers and secrets are never included.
+    """
+
+    org_id: int
+    plan: str
+    max_monitors: int
+    status: str
+    plan_tier: str | None = None
+    price_id: str | None = None
+    current_period_end: datetime | None = None
+    trial_end: datetime | None = None
+    cancel_at_period_end: bool = False
+    seat_limit: int | None = None
+    quantity: int | None = None
+    member_count: int
+
+
+class CheckoutRequest(BaseModel):
+    """Start a Stripe Checkout Session for a paid plan.
+
+    ``plan_id`` is validated in the handler (not by a Literal) so that
+    ``free`` and unknown plans answer 400, per the billing API contract.
+    """
+
+    plan_id: str = Field(min_length=1, max_length=32)
+
+
+class CheckoutResponse(BaseModel):
+    """Hosted Checkout redirect target — the only Stripe field exposed."""
+
+    url: str
+
+
 class OrgRetentionSettingsPatchRequest(BaseModel):
     """Partial update of the org's retention windows.
 

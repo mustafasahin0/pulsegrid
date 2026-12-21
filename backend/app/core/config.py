@@ -143,6 +143,22 @@ class Settings(BaseSettings):
     vapid_private_key: str = ""
     vapid_subject: str = ""
 
+    # Stripe billing (app/core/stripe_client.py, app/api/v1/billing.py).
+    # All optional, mirroring the VAPID block above: an empty
+    # stripe_secret_key disables billing (checkout answers 503, the
+    # webhook answers 503 without the signing secret) without any
+    # startup refusal — the operator can provision keys after deploy.
+    # Secrets live only here / in the environment, never in the DB or
+    # any API response. Price IDs are operator-managed in the Stripe
+    # Dashboard; an empty price ID makes that plan unavailable for
+    # checkout. stripe_api_version pins the Stripe-Version header sent
+    # on every request (2026-12-16.endive at introduction).
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_api_version: str = "2026-12-16.endive"
+    stripe_price_pro_monthly: str = ""
+    stripe_price_enterprise_monthly: str = ""
+
     # Rate limiting for the public token-authenticated ingestion surfaces
     # (issue #189 — /api/v1/ping/{token} and /api/v1/ingest/{ingest_token}):
     # two fixed-window buckets per request. The per-token bucket bounds what

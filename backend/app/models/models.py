@@ -3681,3 +3681,78 @@ class OidcPendingLink(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class OrgBilling(Base):
+    """Billing-owned Stripe linkage for one organization (Phase 1).
+
+    One row per org (``org_id`` UNIQUE). ``status`` mirrors Stripe's
+    subscription status verbatim; ``plan_tier`` is the catalog plan last
+    applied to the billing-owned ``Organization.plan`` /
+    ``Organization.max_monitors`` by ``app.core.billing`` — tenants never
+    write either. ``seat_limit`` / ``quantity`` are reserved for Phase 2
+    per-seat pricing and stay NULL in Phase 1. ``last_event_created``
+    is the monotonic guard against out-of-order subscription events.
+    No Stripe secrets are ever stored here.
+    """
+
+    __tablename__ = "org_billing"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+    )
+    stripe_customer_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
+    )
+    stripe_subscription_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
+    )
+    status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    price_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    plan_tier: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    current_period_end: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    trial_end: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cancel_at_period_end: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0"
+    )
+    seat_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_event_created: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class StripeWebhookEvent(Base):
+    """Idempotency ledger for verified Stripe webhook deliveries.
+
+    A row is inserted (keyed by the UNIQUE ``stripe_event_id``) before any
+    effect is applied; a re-delivery hits the constraint, rolls back, and
+    is acknowledged without re-applying. No payload is stored — raw
+    events can carry customer PII and Phase 1 needs no replay.
+    """
+
+    __tablename__ = "stripe_webhook_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    stripe_event_id: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(64))
+    org_id: Mapped[int | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    processed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

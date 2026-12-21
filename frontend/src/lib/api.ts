@@ -95,6 +95,9 @@ import type {
   OnCallOverride,
   OnCallParticipant,
   OnCallSchedule,
+  BillingPlan,
+  BillingSubscription,
+  CheckoutResponse,
   OrgInviteCreated,
   OrgMembersResponse,
   Organization,
@@ -1946,6 +1949,22 @@ export const api = {
     request<OrgQuota>("/usage/quotas", {
       method: "PATCH",
       body: JSON.stringify(payload),
+    }),
+
+  // Billing (Stripe Checkout, Phase 1)
+  /** Config-defined plan catalog; no Stripe call. Paid plans report
+   *  ``available: false`` when Stripe is unconfigured. */
+  getBillingPlans: () => request<BillingPlan[]>("/billing/plans"),
+  /** The org's current billing state (``status: "none"`` pre-checkout). */
+  getBillingSubscription: () =>
+    request<BillingSubscription>("/billing/subscription"),
+  /** Start a hosted Checkout session for a paid plan (owner/admin,
+   *  human JWT only); the returned URL is the only Stripe surface
+   *  exposed to the browser. */
+  createCheckout: (planId: string) =>
+    request<CheckoutResponse>("/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ plan_id: planId }),
     }),
 
   // Data retention

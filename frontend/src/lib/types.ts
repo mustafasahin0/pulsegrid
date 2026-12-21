@@ -1944,6 +1944,42 @@ export interface UsageSummary {
   resources: UsageResource[];
 }
 
+// --- Billing (Stripe Checkout, Phase 1) -------------------------------------
+
+/** GET /billing/plans — config-defined plan catalog entry. ``available``
+ *  is false for paid plans when no price is configured (Stripe disabled);
+ *  the free plan is always available. */
+export interface BillingPlan {
+  plan_id: string;
+  label: string;
+  max_monitors: number;
+  seat_limit: number | null;
+  available: boolean;
+}
+
+/** GET /billing/subscription — the org's billing state. ``status`` is
+ *  ``"none"`` until the first verified Stripe event arrives. Stripe
+ *  customer/subscription IDs are deliberately never exposed. */
+export interface BillingSubscription {
+  org_id: number;
+  plan: string;
+  max_monitors: number;
+  status: string;
+  plan_tier: string | null;
+  price_id: string | null;
+  current_period_end: string | null;
+  trial_end: string | null;
+  cancel_at_period_end: boolean;
+  seat_limit: number | null;
+  quantity: number | null;
+  member_count: number;
+}
+
+/** POST /billing/checkout — hosted Checkout page URL only. */
+export interface CheckoutResponse {
+  url: string;
+}
+
 // --- Data retention ------------------------------------------------------------
 
 /** A retention window in days. Stored ``*_days`` are null when the org

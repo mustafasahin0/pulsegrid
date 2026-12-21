@@ -1,0 +1,215 @@
+"""Thin Stripe REST client over ``httpx`` — no Stripe SDK (Phase 1).
+
+The Phase 1 surface is small (create customer, create Checkout Session,
+verify webhook signatures), so this module owns form-encoding and
+defensive response parsing directly instead of pulling in a dependency.
+Every request pins ``Stripe-Version`` and sends the secret only in the
+``Authorization`` header; logs carry method, path, HTTP status, and the
+Stripe ``request_id`` only — never headers, keys, or response bodies.
+
+Webhook verification follows the manual scheme documented at
+``docs.stripe.com/webhooks.md`` (re-probed 2026-12-21): the signed
+payload is ``f"{timestamp}.{raw_body}"`` (the timestamp string exactly
+as it appears in the header, followed by the unmodified request body),
+HMAC-SHA256 keyed by the endpoint signing secret, compared in constant
+time against *every* ``v1`` entry in the ``Stripe-Signature`` header;
+``v0``/``secret``/``destination``/``payload`` entries never
+authenticate. The official libraries' default tolerance is 5 minutes,
+pinned here as ``DEFAULT_TOLERANCE_SECONDS``.
+"""
+import hashlib
+import hmac
+import logging
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+#: The official Stripe libraries' default signature tolerance (5 minutes).
+DEFAULT_TOLERANCE_SECONDS = 300
+
+
+class StripeApiError(Exception):
+    """A non-2xx Stripe response, carrying only the HTTP status.
+
+    Deliberately excludes the response body and any request data so
+    callers can safely log or surface the error without leaking
+    upstream detail.
+    """
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"Stripe API request failed with status {status_code}")
+        self.status_code = status_code
+
+
+def verify_webhook_signature(
+    payload: bytes,
+    signature_header: str | None,
+    secret: str,
+    *,
+    now: int | None = None,
+    tolerance_seconds: int = DEFAULT_TOLERANCE_SECONDS,
+) -> bool:
+    """Return True only for a correctly signed, fresh webhook delivery.
+
+    ``now`` is injectable for tests; it defaults to the current epoch
+    second. Any malformed header, unparseable timestamp, stale/future
+    timestamp outside the tolerance, or missing ``v1`` match returns
+    False — callers must treat that as 400 and change no state.
+    """
+    if not secret or not signature_header:
+        return False
+    timestamp_token: str | None = None
+    signatures: list[str] = []
+    for part in signature_header.split(","):
+        key, sep, value = part.partition("=")
+        if not sep:
+            continue
+        if key == "t" and timestamp_token is None:
+            timestamp_token = value
+        elif key == "v1" and value:
+            signatures.append(value)
+    if timestamp_token is None or not signatures:
+        return False
+    # Strict ASCII digits only: Python's int() also accepts Unicode
+    # decimal digits, signs, underscores, and surrounding whitespace,
+    # none of which Stripe ever sends — and a non-ASCII token would
+    # raise UnicodeEncodeError on the encode below instead of 400ing.
+    if not timestamp_token.isascii() or not timestamp_token.isdigit():
+        return False
+    timestamp = int(timestamp_token)
+    if now is None:
+        import time
+
+        now = int(time.time())
+    if abs(now - timestamp) > tolerance_seconds:
+        return False
+    signed_payload = timestamp_token.encode("ascii") + b"." + payload
+    expected = hmac.new(
+        secret.encode("utf-8"), signed_payload, hashlib.sha256
+    ).hexdigest()
+    # compare_digest raises TypeError on non-ASCII str operands; only
+    # ASCII signatures can ever match a hex digest.
+    return any(
+        hmac.compare_digest(expected, sig)
+        for sig in signatures
+        if sig.isascii()
+    )
+
+
+class StripeClient:
+    """Async form-encoded client for the Phase 1 Stripe endpoints."""
+
+    def __init__(
+        self,
+        secret_key: str,
+        api_version: str = "2026-12-16.endive",
+        base_url: str = "https://api.stripe.com",
+        transport: httpx.AsyncBaseTransport | None = None,
+        timeout: float = 10.0,
+    ) -> None:
+        self._secret_key = secret_key
+        self._api_version = api_version
+        self._base_url = base_url.rstrip("/")
+        self._transport = transport
+        self._timeout = timeout
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        data: Mapping[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {
+            "Authorization": f"Bearer {self._secret_key}",
+            "Stripe-Version": self._api_version,
+        }
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
+        async with httpx.AsyncClient(
+            base_url=self._base_url,
+            transport=self._transport,
+            timeout=self._timeout,
+        ) as client:
+            response = await client.request(method, path, data=data, headers=headers)
+        request_id = response.headers.get("Request-Id") or response.headers.get(
+            "request-id"
+        )
+        logger.info(
+            "stripe %s %s -> %s%s",
+            method,
+            path,
+            response.status_code,
+            f" request_id={request_id}" if request_id else "",
+        )
+        if response.status_code < 200 or response.status_code >= 300:
+            raise StripeApiError(response.status_code)
+        try:
+            parsed = response.json()
+        except ValueError as exc:
+            raise StripeApiError(response.status_code) from exc
+        if not isinstance(parsed, dict):
+            raise StripeApiError(response.status_code)
+        return parsed
+
+    async def create_customer(
+        self,
+        *,
+        email: str | None,
+        name: str | None,
+        metadata: Mapping[str, str],
+    ) -> dict[str, Any]:
+        """Create a Stripe Customer keyed by ``metadata`` (org_id).
+
+        Email is passed for Stripe-side display only — identity is the
+        org id in metadata, never the (mutable) email address.
+        """
+        data: dict[str, Any] = {}
+        if email:
+            data["email"] = email
+        if name:
+            data["name"] = name
+        for key, value in metadata.items():
+            data[f"metadata[{key}]"] = value
+        return await self._request("POST", "/v1/customers", data=data)
+
+    async def create_checkout_session(
+        self,
+        *,
+        customer_id: str,
+        price_id: str,
+        success_url: str,
+        cancel_url: str,
+        org_id: int,
+        plan_id: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Create a hosted Checkout Session (``mode=subscription``).
+
+        Returns the raw session dict; callers surface only ``url``.
+        ``quantity`` is flat 1 per org in Phase 1 (per-seat pricing is
+        Phase 2). ``metadata`` and ``subscription_data[metadata]`` both
+        carry ``org_id`` so the webhook can resolve the org from either
+        the session or the subscription event.
+        """
+        data: dict[str, Any] = {
+            "mode": "subscription",
+            "customer": customer_id,
+            "line_items[0][price]": price_id,
+            "line_items[0][quantity]": "1",
+            "success_url": success_url,
+            "cancel_url": cancel_url,
+            "metadata[org_id]": str(org_id),
+            "subscription_data[metadata][org_id]": str(org_id),
+            "subscription_data[metadata][plan_id]": plan_id,
+        }
+        return await self._request(
+            "POST",
+            "/v1/checkout/sessions",
+            data=data,
+            idempotency_key=idempotency_key,
+        )
