@@ -34,8 +34,11 @@ same seam the issue's own three-direction mutation table used.
 
 Scope: the issue names exactly two categories ("Adjacent, explicitly NOT
 claimed" lists four more bearer secrets it does *not* claim, and two plaintext
-secrets that "must stay plaintext"). :func:`test_unsubscribe_token_stays_out_of_scope`
-pins that boundary so a later "widen the fix" change has to fail here first.
+secrets that "must stay plaintext"). ``unsubscribe_token`` was one of the
+adjacent secrets #403 deliberately left alone; issue #418 later hashed it
+with the same pattern (migration 0069), so
+:func:`test_unsubscribe_token_is_hashed_too` now pins the widened claim and
+the full unsubscribe round-trip lives in ``test_issue418_*``.
 """
 import re
 
@@ -262,16 +265,13 @@ async def test_rotated_confirmation_digest_kills_the_stale_link(
 
 
 # --- Scope guard ------------------------------------------------------------------
-async def test_unsubscribe_token_stays_out_of_scope(auth_client, emailed_confirm_token):
-    """#403 claims two categories; ``unsubscribe_token`` is one it does not.
+async def test_unsubscribe_token_is_hashed_too(auth_client, emailed_confirm_token):
+    """#418 widened the #403 claim to ``unsubscribe_token``.
 
-    The issue lists it under "Adjacent, explicitly NOT claimed" (as are
-    ``Heartbeat.token``, ``InboundIntegration.ingest_token`` and
-    ``CustomDashboard.share_token``), and the frontend contract carries no
-    field for any of them — hashing one would widen the blast radius into
-    ``frontend/src/lib/types.ts`` for no gain this issue asked for. This test
-    is the tripwire: a change that hashes the unsubscribe token fails here,
-    so widening becomes a decision that has to be made on purpose.
+    The confirm flow still works (the emailed plaintext activates the row),
+    and the unsubscribe column now holds a digest whose contents, presented
+    back as a token, redeem nothing. The plaintext round-trip is pinned in
+    ``test_issue418_unsubscribe_token_hash_at_rest.py``.
     """
     await _subscribe(auth_client, LEGACY_SUBSCRIBE_URL, {"email": "scope@test.io"})
     resp = await auth_client.get(
@@ -281,13 +281,13 @@ async def test_unsubscribe_token_stays_out_of_scope(auth_client, emailed_confirm
 
     row = await _subscriber("scope@test.io")
     assert row.is_active is True
-    assert not _DIGEST.match(row.unsubscribe_token), (
-        "unsubscribe_token was hashed — that is outside #403's claim"
+    assert _DIGEST.match(row.unsubscribe_token), (
+        "unsubscribe_token is not hashed at rest (#418)"
     )
 
     out = await auth_client.get(UNSUBSCRIBE_URL, params={"token": row.unsubscribe_token})
-    assert out.status_code == 200, out.text
-    assert out.json()["status"] == "unsubscribed"
+    assert out.status_code == 404, out.text
+    assert (await _subscriber("scope@test.io")).is_active is True
 
 
 async def test_digest_columns_are_sized_for_a_hexdigest():
@@ -298,6 +298,10 @@ async def test_digest_columns_are_sized_for_a_hexdigest():
     definitions are pinned here rather than left to the migration story: this
     is why #403 needs a data-only migration and no column change.
     """
-    for model, field in ((OrgInvite, "token"), (StatusSubscriber, "confirm_token")):
+    for model, field in (
+        (OrgInvite, "token"),
+        (StatusSubscriber, "confirm_token"),
+        (StatusSubscriber, "unsubscribe_token"),  # #418
+    ):
         column = model.__table__.c[field]
         assert column.type.length == 64, f"{model.__name__}.{field} cannot hold a digest"

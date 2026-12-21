@@ -1235,6 +1235,13 @@ class StatusSubscriber(Base):
         String(16), default="email", server_default="email"
     )
     endpoint: Mapped[str] = mapped_column(String(500), index=True)
+    #: Issue #418: what is carried is the SHA-256 *digest* of the token,
+    #: never the token itself (``hash_unsubscribe_token``), mirroring the
+    #: #403 treatment of ``confirm_token`` below. The plaintext lives only
+    #: in the unsubscribe link printed in incident emails; unsubscribe
+    #: handlers hash the presented token before the lookup, so a database
+    #: read yields an inert digest. ``String(64)`` holds the hexdigest
+    #: exactly, so #418 needed no column change.
     unsubscribe_token: Mapped[str] = mapped_column(
         String(64), unique=True, index=True
     )

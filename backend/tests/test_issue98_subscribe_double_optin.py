@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 from app import worker
 from app.core.database import AsyncSessionLocal
+from app.core.security import hash_unsubscribe_token
 from app.models import StatusSubscriber, SubscriberNotification
 
 LEGACY_SUBSCRIBE_URL = "/api/v1/status/test-org/subscribe"
@@ -32,6 +33,22 @@ async def _get_subscriber(endpoint: str):
         return await db.scalar(
             select(StatusSubscriber).where(StatusSubscriber.endpoint == endpoint)
         )
+
+
+async def _pin_unsubscribe_token(endpoint: str, plaintext: str) -> None:
+    """Store the digest of a *known* plaintext for an API-created row.
+
+    Since #418 ``unsubscribe_token`` holds only its SHA-256 digest, a test
+    that must present a working unsubscribe token pins one directly instead
+    of reading the column back (see ``test_issue418``).
+    """
+    async with AsyncSessionLocal() as db:
+        sub = await db.scalar(
+            select(StatusSubscriber).where(StatusSubscriber.endpoint == endpoint)
+        )
+        assert sub is not None
+        sub.unsubscribe_token = hash_unsubscribe_token(plaintext)
+        await db.commit()
 
 
 async def _confirm(client, endpoint: str, token_for):
@@ -136,11 +153,15 @@ async def test_unsubscribed_address_is_not_reactivated_by_subscribe(
     assert resp.status_code == 200
     sub = await _get_subscriber("victim@test.io")
     assert sub.is_active is True
-    unsub_token = sub.unsubscribe_token
+    # #418: the column holds a digest — pin a known plaintext to present.
+    plaintext = "victim-unsubscribe-plaintext"
+    await _pin_unsubscribe_token("victim@test.io", plaintext)
+    stored = (await _get_subscriber("victim@test.io")).unsubscribe_token
+    assert stored == hash_unsubscribe_token(plaintext)
 
     # The victim exercises their opt-out.
     resp = await auth_client.get(
-        LEGACY_UNSUBSCRIBE_URL, params={"token": unsub_token}
+        LEGACY_UNSUBSCRIBE_URL, params={"token": plaintext}
     )
     assert resp.status_code == 200
     assert (await _get_subscriber("victim@test.io")).is_active is False
@@ -153,7 +174,7 @@ async def test_unsubscribed_address_is_not_reactivated_by_subscribe(
     assert resp.json()["status"] == "confirmation_sent"
     sub = await _get_subscriber("victim@test.io")
     assert sub.is_active is False, "subscribe must not reactivate an opt-out"
-    assert sub.unsubscribe_token == unsub_token  # same row, token kept
+    assert sub.unsubscribe_token == stored  # same row, digest kept
     assert sub.confirm_token  # fresh confirmation required
 
     # Same guarantee on the public channel-aware endpoint.
@@ -208,12 +229,13 @@ async def test_unsubscribe_invalidates_pending_confirmation(
     await auth_client.post(
         LEGACY_SUBSCRIBE_URL, json={"email": "pending@test.io"}
     )
-    sub = await _get_subscriber("pending@test.io")
     token = emailed_confirm_token("pending@test.io")
     assert token
 
+    # #418: present a pinned plaintext, not the stored digest.
+    await _pin_unsubscribe_token("pending@test.io", "pending-unsubscribe-plaintext")
     resp = await auth_client.get(
-        LEGACY_UNSUBSCRIBE_URL, params={"token": sub.unsubscribe_token}
+        LEGACY_UNSUBSCRIBE_URL, params={"token": "pending-unsubscribe-plaintext"}
     )
     assert resp.status_code == 200
 
