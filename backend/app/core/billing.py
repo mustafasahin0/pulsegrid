@@ -1,0 +1,336 @@
+"""Billing plan catalog and subscription state machine (Phase 1).
+
+The catalog is config-defined: monitor limits live here (matching the
+frontend plan cards and the ``pro`` seed) and Stripe Price IDs live in
+``Settings`` — there is no ``plans`` table and no second source of
+truth. The only write path to the billing-owned
+``Organization.plan`` / ``Organization.max_monitors`` is
+:func:`apply_subscription_state`, driven by verified webhooks.
+
+Status mapping (Phase 1 — dunning/grace handling is Phase 3):
+
+* ``active`` / ``trialing`` — grant the catalog limits for the
+  subscription's price.
+* ``past_due`` / ``incomplete`` / ``unpaid`` — leave plan/limits
+  unchanged (billing row still records the new status).
+* ``canceled`` / ``incomplete_expired`` — downgrade to ``free`` / 3
+  immediately, no grace period.
+
+Subscription payload parsing is defensive by design: the current API
+version (``2026-12-16.endive``, re-probed 2026-12-21) puts
+``current_period_end`` on ``items.data[0]`` (with a top-level copy
+sometimes present) and ``items[].price.id`` on each item, but the
+parser accepts both shapes and never raises on a schema-drifted
+field — it skips the field instead.
+"""
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.models import Organization, OrgBilling
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PlanDef:
+    """One catalog entry. ``price_attr`` names the ``Settings``
+    attribute holding the Stripe Price ID (``None`` for the free plan);
+    ``seats`` is ``None`` in Phase 1 (displayed, never enforced)."""
+
+    max_monitors: int
+    price_attr: str | None = None
+    seats: int | None = None
+
+
+PLAN_CATALOG: dict[str, PlanDef] = {
+    "free": PlanDef(max_monitors=3),
+    "pro": PlanDef(max_monitors=25, price_attr="stripe_price_pro_monthly"),
+    "enterprise": PlanDef(
+        max_monitors=100, price_attr="stripe_price_enterprise_monthly"
+    ),
+}
+
+PLAN_LABELS: dict[str, str] = {
+    "free": "Free",
+    "pro": "Pro",
+    "enterprise": "Enterprise",
+}
+
+#: Statuses that grant the subscription's plan.
+GRANT_STATUSES = frozenset({"active", "trialing"})
+#: Statuses that downgrade immediately (no grace in Phase 1).
+DOWNGRADE_STATUSES = frozenset({"canceled", "incomplete_expired"})
+
+
+def is_stripe_configured(settings: Settings) -> bool:
+    return bool(settings.stripe_secret_key.strip())
+
+
+def is_webhook_configured(settings: Settings) -> bool:
+    return bool(settings.stripe_webhook_secret.strip())
+
+
+def plan_price(settings: Settings, plan_id: str) -> str | None:
+    """Configured Stripe Price ID for a plan, or None if unconfigured."""
+    plan = PLAN_CATALOG.get(plan_id)
+    if plan is None or plan.price_attr is None:
+        return None
+    value = getattr(settings, plan.price_attr, "") or ""
+    return value.strip() or None
+
+
+def plan_for_price_id(settings: Settings, price_id: str | None) -> str | None:
+    if not price_id:
+        return None
+    for plan_id in PLAN_CATALOG:
+        if plan_price(settings, plan_id) == price_id:
+            return plan_id
+    return None
+
+
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def epoch_to_datetime(value: Any) -> datetime | None:
+    epoch = _as_int(value)
+    if epoch is None:
+        return None
+    return datetime.fromtimestamp(epoch, tz=UTC)
+
+
+@dataclass
+class ParsedSubscription:
+    subscription_id: str | None = None
+    customer_id: str | None = None
+    status: str | None = None
+    price_id: str | None = None
+    quantity: int | None = None
+    current_period_end: datetime | None = None
+    trial_end: datetime | None = None
+    cancel_at_period_end: bool = False
+    metadata: dict[str, str] = field(default_factory=dict)
+
+
+def _first_item(subscription: dict[str, Any]) -> dict[str, Any]:
+    items = subscription.get("items")
+    if isinstance(items, list):
+        first = items[0] if items else None
+    elif isinstance(items, dict):
+        data = items.get("data")
+        first = data[0] if isinstance(data, list) and data else None
+    else:
+        first = None
+    return first if isinstance(first, dict) else {}
+
+
+def parse_subscription(payload: dict[str, Any]) -> ParsedSubscription:
+    """Parse a Stripe Subscription object defensively (never raises)."""
+    if not isinstance(payload, dict):
+        return ParsedSubscription()
+    item = _first_item(payload)
+    price = item.get("price")
+    price_id = price.get("id") if isinstance(price, dict) else None
+    # current_period_end: top-level first, then the item (current API
+    # versions carry it per item; older snapshots carried it top-level).
+    current_period_end = epoch_to_datetime(payload.get("current_period_end"))
+    if current_period_end is None:
+        current_period_end = epoch_to_datetime(item.get("current_period_end"))
+    metadata_raw = payload.get("metadata")
+    metadata = {
+        str(k): str(v)
+        for k, v in metadata_raw.items()
+        if isinstance(metadata_raw, dict)
+    }
+    subscription_id = payload.get("id")
+    customer_id = payload.get("customer")
+    status = payload.get("status")
+    return ParsedSubscription(
+        subscription_id=subscription_id if isinstance(subscription_id, str) else None,
+        customer_id=customer_id if isinstance(customer_id, str) else None,
+        status=status if isinstance(status, str) else None,
+        price_id=price_id if isinstance(price_id, str) else None,
+        quantity=_as_int(item.get("quantity")),
+        current_period_end=current_period_end,
+        trial_end=epoch_to_datetime(payload.get("trial_end")),
+        cancel_at_period_end=bool(payload.get("cancel_at_period_end", False)),
+        metadata=metadata,
+    )
+
+
+async def _lock_org(db: AsyncSession, org_id: int) -> Organization | None:
+    """Re-fetch the Organization row under a write lock.
+
+    Same race guard as monitor creation: a plan downgrade and a
+    monitor create must not interleave into an over-limit state.
+    """
+    return await db.scalar(
+        select(Organization).where(Organization.id == org_id).with_for_update()
+    )
+
+
+async def apply_subscription_state(
+    db: AsyncSession,
+    *,
+    org_id: int,
+    parsed: ParsedSubscription,
+    settings: Settings,
+    event_created: int | None = None,
+) -> bool:
+    """Apply a verified subscription state to the org's billing row.
+
+    Returns True when the billing row was written (caller may audit);
+    False when the event was skipped — either as out-of-order
+    (``event_created`` strictly older than the stored monotonic guard)
+    or because the subscription's price is unknown to the catalog
+    (operator misconfiguration: log, leave plan/limits unchanged).
+    The caller commits; this function only flushes.
+    """
+    org = await _lock_org(db, org_id)
+    if org is None:
+        return False
+    row = await db.scalar(select(OrgBilling).where(OrgBilling.org_id == org_id))
+    if row is not None and (
+        event_created is not None
+        and row.last_event_created is not None
+        and event_created < row.last_event_created
+    ):
+        logger.info(
+            "billing: ignoring out-of-order subscription event for org %s",
+            org_id,
+        )
+        return False
+
+    if row is None:
+        row = OrgBilling(org_id=org_id)
+        db.add(row)
+
+    # Resolve the plan action. Unknown prices never grant a plan.
+    action: str | None = None
+    granted_plan: str | None = None
+    if parsed.status in GRANT_STATUSES:
+        granted_plan = plan_for_price_id(settings, parsed.price_id)
+        if granted_plan is None:
+            logger.warning(
+                "billing: subscription for org %s has unknown price; "
+                "leaving plan unchanged",
+                org_id,
+            )
+            # Record last-seen identity/status but grant nothing and
+            # do not advance the plan mirror.
+            if parsed.customer_id:
+                row.stripe_customer_id = parsed.customer_id
+            if parsed.subscription_id:
+                row.stripe_subscription_id = parsed.subscription_id
+            if parsed.status:
+                row.status = parsed.status
+            if parsed.price_id:
+                row.price_id = parsed.price_id
+            if event_created is not None and (
+                row.last_event_created is None or event_created > row.last_event_created
+            ):
+                row.last_event_created = event_created
+            await db.flush()
+            return False
+        action = "grant"
+    elif parsed.status in DOWNGRADE_STATUSES:
+        action = "downgrade"
+        granted_plan = "free"
+
+    if parsed.customer_id:
+        row.stripe_customer_id = parsed.customer_id
+    if parsed.subscription_id:
+        row.stripe_subscription_id = parsed.subscription_id
+    if parsed.status:
+        row.status = parsed.status
+    if parsed.price_id:
+        row.price_id = parsed.price_id
+    if parsed.current_period_end is not None:
+        row.current_period_end = parsed.current_period_end
+    if parsed.trial_end is not None:
+        row.trial_end = parsed.trial_end
+    row.cancel_at_period_end = parsed.cancel_at_period_end
+    if parsed.quantity is not None:
+        row.quantity = parsed.quantity
+    if event_created is not None and (
+        row.last_event_created is None or event_created >= row.last_event_created
+    ):
+        row.last_event_created = event_created
+
+    if action is not None and granted_plan is not None:
+        plan_def = PLAN_CATALOG[granted_plan]
+        org.plan = granted_plan
+        org.max_monitors = plan_def.max_monitors
+        row.plan_tier = granted_plan
+    await db.flush()
+    return True
+
+
+async def get_or_create_billing_row(
+    db: AsyncSession, org_id: int
+) -> OrgBilling:
+    """Fetch the org's billing row, provisioning an empty one if needed.
+
+    The UNIQUE constraint on ``org_id`` keeps provisioning duplicate-free;
+    on a race the loser's ``rollback()`` expires ORM instances, so
+    callers must capture needed scalars before calling this.
+    """
+    row = await db.scalar(select(OrgBilling).where(OrgBilling.org_id == org_id))
+    if row is not None:
+        return row
+    row = OrgBilling(org_id=org_id)
+    db.add(row)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        row = await db.scalar(
+            select(OrgBilling).where(OrgBilling.org_id == org_id)
+        )
+        if row is None:  # pragma: no cover - constraint implies a winner
+            raise
+    return row
+
+
+async def resolve_org_id_from_subscription(
+    db: AsyncSession, parsed: ParsedSubscription
+) -> int | None:
+    """Resolve the org for a subscription event, verified payload only.
+
+    ``metadata.org_id`` (set at Checkout) wins; fall back to the
+    billing row keyed by customer or subscription id. Never returns
+    anything derived from an unauthenticated source.
+    """
+    metadata_org_id = _as_int(parsed.metadata.get("org_id"))
+    if metadata_org_id is not None:
+        if await db.get(Organization, metadata_org_id) is not None:
+            return metadata_org_id
+        return None
+    if parsed.customer_id:
+        org_id = await db.scalar(
+            select(OrgBilling.org_id).where(
+                OrgBilling.stripe_customer_id == parsed.customer_id
+            )
+        )
+        if org_id is not None:
+            return org_id
+    if parsed.subscription_id:
+        org_id = await db.scalar(
+            select(OrgBilling.org_id).where(
+                OrgBilling.stripe_subscription_id == parsed.subscription_id
+            )
+        )
+    return org_id

@@ -10,6 +10,7 @@ from app.api.v1 import (
     api_keys,
     audit,
     auth,
+    billing,
     certificates,
     chaos_drills,
     config_as_code,
@@ -85,6 +86,7 @@ api_router.include_router(dashboards.public_router)
 api_router.include_router(webhooks.router)
 api_router.include_router(api_keys.router)
 api_router.include_router(alert_channels.router)
+api_router.include_router(billing.router)
 api_router.include_router(push_subscriptions.router)
 api_router.include_router(analytics.router)
 api_router.include_router(escalation_policies.router)
