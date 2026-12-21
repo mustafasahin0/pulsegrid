@@ -86,7 +86,7 @@ async def test_owner_checkout_creates_session(auth_client, monkeypatch):
     ][0]
     assert session_req.headers["Authorization"] == "Bearer sk_test_fake"
     assert session_req.headers["Stripe-Version"] == "2026-12-16.endive"
-    assert session_req.headers["Idempotency-Key"] == f"checkout:{await _org_id()}:pro"
+    assert session_req.headers["Idempotency-Key"] == f"checkout:{await _org_id()}:pro:1"
     form = dict(httpx.QueryParams(session_req.content.decode()).multi_items())
     assert form["mode"] == "subscription"
     assert form["customer"] == "cus_test_1"

@@ -243,6 +243,7 @@ function BillingSettings() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingPlan, setPendingPlan] = useState<string | null>(null);
+  const [portalPending, setPortalPending] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -272,6 +273,10 @@ function BillingSettings() {
       );
     } else if (marker === "cancelled") {
       setNotice("Checkout cancelled — no changes were made.");
+    } else if (marker === "portal") {
+      setNotice(
+        "Billing portal — any changes apply via Stripe; plan updates shortly."
+      );
     }
     if (marker) {
       const url = new URL(window.location.href);
@@ -289,6 +294,18 @@ function BillingSettings() {
     } catch (err) {
       setError(errorMessage(err));
       setPendingPlan(null);
+    }
+  };
+
+  const openPortal = async () => {
+    setPortalPending(true);
+    setError(null);
+    try {
+      const resp = await api.createPortalSession();
+      window.location.assign(resp.url);
+    } catch (err) {
+      setError(errorMessage(err));
+      setPortalPending(false);
     }
   };
 
@@ -349,6 +366,36 @@ function BillingSettings() {
                 : ""}
             </p>
           ) : null}
+          {subscription.status === "trialing" && subscription.trial_end ? (
+            <p className="mt-1 text-zinc-500 dark:text-zinc-400">
+              Trial ends {fmtDate(subscription.trial_end)} — billing starts
+              then
+              {subscription.cancel_at_period_end
+                ? " — cancellation scheduled at trial end"
+                : ""}
+            </p>
+          ) : null}
+          {subscription.quantity != null ? (
+            <p className="mt-1 text-zinc-500 dark:text-zinc-400">
+              {subscription.member_count} member
+              {subscription.member_count === 1 ? "" : "s"} ·{" "}
+              {subscription.quantity} seat
+              {subscription.quantity === 1 ? "" : "s"} billed
+            </p>
+          ) : null}
+          {subscription.status !== "none" ? (
+            <button
+              type="button"
+              onClick={() => void openPortal()}
+              disabled={portalPending}
+              className={`${primaryBtnCls} mt-3`}
+            >
+              {portalPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : null}
+              Manage billing
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -372,6 +419,14 @@ function BillingSettings() {
               <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
                 {plan.max_monitors} monitors
                 {plan.seat_limit != null ? ` · ${plan.seat_limit} seats` : ""}
+                {!isCurrent &&
+                plan.plan_id !== "free" &&
+                plan.trial_days != null ? (
+                  <>
+                    {" · "}
+                    {plan.trial_days}-day trial
+                  </>
+                ) : null}
               </p>
               {isCurrent ? (
                 <p className="mt-3 text-sm font-medium text-emerald-700 dark:text-emerald-300">

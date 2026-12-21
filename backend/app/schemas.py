@@ -3984,6 +3984,7 @@ class BillingPlanRead(BaseModel):
     max_monitors: int
     seat_limit: int | None = None
     available: bool
+    trial_days: int | None = None
 
 
 class BillingSubscriptionRead(BaseModel):
@@ -4022,6 +4023,12 @@ class CheckoutRequest(BaseModel):
 
 class CheckoutResponse(BaseModel):
     """Hosted Checkout redirect target — the only Stripe field exposed."""
+
+    url: str
+
+
+class PortalSessionResponse(BaseModel):
+    """Hosted Billing Portal redirect target — the only Stripe field exposed."""
 
     url: str
 

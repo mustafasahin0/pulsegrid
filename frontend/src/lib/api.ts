@@ -98,6 +98,7 @@ import type {
   BillingPlan,
   BillingSubscription,
   CheckoutResponse,
+  PortalSessionResponse,
   OrgInviteCreated,
   OrgMembersResponse,
   Organization,
@@ -1966,6 +1967,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ plan_id: planId }),
     }),
+  /** Open the Stripe Billing Portal (owner/admin, human JWT only);
+   *  the returned URL is the only Stripe surface exposed. */
+  createPortalSession: () =>
+    request<PortalSessionResponse>("/billing/portal", { method: "POST" }),
 
   // Data retention
   /** Stored windows plus effective (global-default-resolved) values;

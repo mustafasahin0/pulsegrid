@@ -1,4 +1,5 @@
 """Authentication endpoints: register, login, refresh, me, accept-invite."""
+import logging
 import re
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -16,6 +17,7 @@ from app.api.deps import (
     require_human_principal,
 )
 from app.api.v1.audit import client_ip, record_audit
+from app.core.billing import sync_seat_quantity
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
@@ -49,6 +51,8 @@ from app.schemas import (
     UserRead,
     normalize_account_email,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -562,6 +566,10 @@ async def accept_invite(
             Membership.user_id == user.id, Membership.org_id == invite.org_id
         )
     )
+    # Phase 2 seat sync: only a freshly inserted Membership is a new
+    # seat. Capture scalars before commit expires ORM instances.
+    inserted_membership = already is None
+    invite_org_id = invite.org_id
     if already is None:
         # Race-safe membership insert (#149): a concurrent accept of the same
         # invite (the double-clicked submit, the pre-fetch, the retry) commits
@@ -606,6 +614,18 @@ async def accept_invite(
     # outlive the join that produced it.
     refresh_token = await _issue_refresh_token(db, user.id, str(uuid4()))
     await db.commit()
+
+    if inserted_membership:
+        # Post-commit best-effort seat sync: Stripe is external, so a
+        # sync failure must never roll back or mask the successful join.
+        try:
+            await sync_seat_quantity(db, invite_org_id, settings=settings)
+        except Exception:
+            logger.warning(
+                "seat sync after invite accept failed for org %s",
+                invite_org_id,
+                exc_info=True,
+            )
 
     return TokenPair(
         access_token=create_access_token(user.id),
