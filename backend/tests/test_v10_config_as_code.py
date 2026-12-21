@@ -198,6 +198,11 @@ async def test_export_serializes_config(auth_client):
         "monitor_type": "http",
         "dns_record_type": "A",
         "dns_expected_value": None,
+        # V17: grpc/udp fields ride along in the portable shape.
+        "grpc_method": None,
+        "grpc_use_tls": None,
+        "udp_payload": None,
+        "udp_expected_response": None,
         "ssl_expiry_warn_days": 30,
         "request_headers": {"X-Env": "prod"},
         "request_body": '{"ping": true}',

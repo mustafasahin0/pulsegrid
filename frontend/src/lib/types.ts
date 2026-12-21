@@ -202,7 +202,7 @@ export interface TokenPair {
   token_type: string;
 }
 
-export type MonitorType = "http" | "tcp" | "dns";
+export type MonitorType = "http" | "tcp" | "dns" | "grpc" | "udp";
 
 /** V15.1: DNS record types a "dns" monitor may query. */
 export type DnsRecordType = "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS";
@@ -231,6 +231,14 @@ export interface Monitor {
   dns_record_type: DnsRecordType;
   /** V15.1: expected substring in a DNS answer; null = any answer. */
   dns_expected_value: string | null;
+  /** V17: "Service/Method" for gRPC monitors; null otherwise. */
+  grpc_method: string | null;
+  /** V17: TLS channel for gRPC monitors; null = plaintext. */
+  grpc_use_tls: boolean | null;
+  /** V17: datagram payload for UDP monitors; "***" when masked. */
+  udp_payload: string | null;
+  /** V17: expected substring in the first UDP reply; null = any reply. */
+  udp_expected_response: string | null;
   ssl_expiry_warn_days: number | null;
   /** Custom request headers as a JSON object string (V3.1). */
   request_headers_json: string | null;

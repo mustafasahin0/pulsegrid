@@ -19,12 +19,12 @@
  * runs `node --test tests/` and this repo has no React renderer installed.
  * The `http` and `dns` output is byte-identical to the JSX these replace.
  *
- * Scope note: the degraded-latency suffix is rendered for `http` and `dns`
- * only, because those are the only two checkers that evaluate
- * `degraded_threshold_ms` (`_http_check` and `_dns_check`). `_tcp_check` does
- * not, so a TCP monitor must never advertise a degraded threshold here. That
- * worker-side gap is tracked separately and is intentionally NOT papered over
- * by this module.
+ * Scope note: the degraded-latency suffix is rendered for `http`, `dns`,
+ * `grpc` and `udp` — the four checkers that evaluate
+ * `degraded_threshold_ms` (`_http_check`, `_dns_check`, `_grpc_check` and
+ * `_udp_check`). `_tcp_check` does not, so a TCP monitor must never
+ * advertise a degraded threshold here. That worker-side gap is tracked
+ * separately and is intentionally NOT papered over by this module.
  */
 import type { DnsRecordType, MonitorType } from "./types";
 
@@ -47,11 +47,15 @@ export interface MonitorCheckLabels {
   dns_expected_value: string | null;
   keyword: string | null;
   json_path_assertion: string | null;
-  /** Only evaluated by the http and dns checkers — see the note above. */
+  /** V17: "Service/Method" for grpc monitors; null otherwise. */
+  grpc_method: string | null;
+  /** V17: expected substring in the first UDP reply; null = any reply. */
+  udp_expected_response: string | null;
+  /** Only evaluated by the http, dns, grpc and udp checkers — see the note above. */
   degraded_threshold_ms: number | null;
 }
 
-/** Suffix shared by the two checkers that actually apply a degraded threshold. */
+/** Suffix shared by the checkers that actually apply a degraded threshold. */
 function degradedSuffix(fields: MonitorCheckLabels): string {
   return fields.degraded_threshold_ms !== null
     ? ` · degraded > ${fields.degraded_threshold_ms}ms`
@@ -71,6 +75,12 @@ export function monitorTargetLabel(fields: MonitorCheckLabels): string {
   }
   if (fields.monitor_type === "tcp") {
     return `TCP ${fields.url}`;
+  }
+  if (fields.monitor_type === "grpc") {
+    return `GRPC ${fields.url}`;
+  }
+  if (fields.monitor_type === "udp") {
+    return `UDP ${fields.url}`;
   }
   return `${fields.method} ${fields.url}`;
 }
@@ -94,6 +104,22 @@ export function monitorExpectedLabel(fields: MonitorCheckLabels): string {
   }
   if (fields.monitor_type === "tcp") {
     return `TCP connect succeeds within ${fields.timeout_ms}ms`;
+  }
+  if (fields.monitor_type === "grpc") {
+    return (
+      `gRPC ${fields.grpc_method ?? "—"} call succeeds within ` +
+      `${fields.timeout_ms}ms` +
+      degradedSuffix(fields)
+    );
+  }
+  if (fields.monitor_type === "udp") {
+    return (
+      `UDP datagram reply within ${fields.timeout_ms}ms` +
+      (fields.udp_expected_response
+        ? ` containing "${fields.udp_expected_response}"`
+        : " (any reply)") +
+      degradedSuffix(fields)
+    );
   }
   return (
     `HTTP ${fields.expected_status}` +

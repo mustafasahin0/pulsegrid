@@ -76,10 +76,15 @@ const EMPTY_FORM = {
   timeout_ms: "10000",
   expected_status: "200",
   keyword: "",
-  monitor_type: "http" as "http" | "tcp" | "dns",
+  monitor_type: "http" as "http" | "tcp" | "dns" | "grpc" | "udp",
   // V15.1: DNS record query (shown only for DNS monitors).
   dns_record_type: "A" as DnsRecordType,
   dns_expected_value: "",
+  // V17: gRPC method + TLS, and UDP payload + expected reply substring.
+  grpc_method: "",
+  grpc_use_tls: false,
+  udp_payload: "",
+  udp_expected_response: "",
   ssl_warn_days: "14",
   // Advanced request & assertions (V3.1)
   request_headers_json: "",
@@ -315,6 +320,8 @@ export default function DashboardPage() {
     try {
       const isDns = form.monitor_type === "dns";
       const isHttp = form.monitor_type === "http";
+      const isGrpc = form.monitor_type === "grpc";
+      const isUdp = form.monitor_type === "udp";
       const headersRaw = form.request_headers_json.trim();
       if (headersRaw) {
         try {
@@ -355,6 +362,21 @@ export default function DashboardPage() {
               dns_expected_value: form.dns_expected_value.trim() || null,
             }
           : {}),
+        // V17: gRPC method + TLS — omitted for other types.
+        ...(isGrpc
+          ? {
+              grpc_method: form.grpc_method.trim(),
+              grpc_use_tls: form.grpc_use_tls,
+            }
+          : {}),
+        // V17: UDP payload + expected reply substring — omitted otherwise.
+        ...(isUdp
+          ? {
+              udp_payload: form.udp_payload || null,
+              udp_expected_response:
+                form.udp_expected_response.trim() || null,
+            }
+          : {}),
         // HTTP-only knobs — omitted for TCP/DNS targets.
         ...(isHttp
           ? {
@@ -376,9 +398,11 @@ export default function DashboardPage() {
           : {}),
         escalation_policy_id:
           form.escalation_policy === "" ? null : Number(form.escalation_policy),
-        // V16.2: DNS monitors always run on PulseGrid cloud.
+        // V16.2: DNS/gRPC/UDP monitors always run on PulseGrid cloud.
         probe_agent_id:
-          isDns || form.probe_agent === "" ? null : Number(form.probe_agent),
+          isDns || isGrpc || isUdp || form.probe_agent === ""
+            ? null
+            : Number(form.probe_agent),
         regions: form.regions,
         failure_threshold: threshold,
         group_id: form.group === "" ? null : Number(form.group),
@@ -945,7 +969,7 @@ export default function DashboardPage() {
               <div>
                 <span className={labelCls}>Monitor type</span>
                 <div className="flex gap-2">
-                  {(["http", "tcp", "dns"] as const).map((t) => (
+                  {(["http", "tcp", "dns", "grpc", "udp"] as const).map((t) => (
                     <button
                       key={t}
                       type="button"
@@ -964,7 +988,9 @@ export default function DashboardPage() {
             </div>
             <div>
               <label className={labelCls} htmlFor="m-url">
-                {form.monitor_type === "tcp"
+                {form.monitor_type === "tcp" ||
+                form.monitor_type === "grpc" ||
+                form.monitor_type === "udp"
                   ? "Target (host:port)"
                   : form.monitor_type === "dns"
                     ? "Hostname"
@@ -979,9 +1005,13 @@ export default function DashboardPage() {
                 placeholder={
                   form.monitor_type === "tcp"
                     ? "db.example.com:5432"
-                    : form.monitor_type === "dns"
-                      ? "example.com"
-                      : "https://example.com/health"
+                    : form.monitor_type === "grpc"
+                      ? "grpc.example.com:443"
+                      : form.monitor_type === "udp"
+                        ? "dns.example.com:53"
+                        : form.monitor_type === "dns"
+                          ? "example.com"
+                          : "https://example.com/health"
                 }
                 className={inputCls}
               />
@@ -1026,6 +1056,77 @@ export default function DashboardPage() {
                   />
                 </div>
               </div>
+            ) : null}
+            {form.monitor_type === "grpc" ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="m-grpc-method">
+                    gRPC method
+                  </label>
+                  <input
+                    id="m-grpc-method"
+                    required
+                    value={form.grpc_method}
+                    onChange={(e) =>
+                      setForm({ ...form, grpc_method: e.target.value })
+                    }
+                    placeholder="health.v1.Health/Check"
+                    title="Service/Method path, called with an empty unary request."
+                    className={inputCls}
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-sm text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={form.grpc_use_tls}
+                    onChange={(e) =>
+                      setForm({ ...form, grpc_use_tls: e.target.checked })
+                    }
+                    className="h-4 w-4"
+                  />
+                  Use TLS (encrypted channel)
+                </label>
+              </div>
+            ) : null}
+            {form.monitor_type === "udp" ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="m-udp-payload">
+                    Payload (optional)
+                  </label>
+                  <input
+                    id="m-udp-payload"
+                    value={form.udp_payload}
+                    onChange={(e) =>
+                      setForm({ ...form, udp_payload: e.target.value })
+                    }
+                    placeholder="ping"
+                    title="Datagram bytes sent verbatim (UTF-8). Empty sends an empty datagram."
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="m-udp-expected">
+                    Expected reply (optional)
+                  </label>
+                  <input
+                    id="m-udp-expected"
+                    value={form.udp_expected_response}
+                    onChange={(e) =>
+                      setForm({ ...form, udp_expected_response: e.target.value })
+                    }
+                    placeholder="Substring the reply must contain"
+                    title="Empty means any reply datagram counts as up."
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            ) : null}
+            {form.monitor_type === "udp" ? (
+              <p className="text-xs text-zinc-500">
+                The check sends one datagram and expects a reply within the
+                timeout; no reply = down.
+              </p>
             ) : null}
             <div className="grid gap-4 sm:grid-cols-3">
               <div>

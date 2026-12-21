@@ -218,6 +218,11 @@ def _monitor_export(
         monitor_type=monitor.monitor_type,
         dns_record_type=monitor.dns_record_type,
         dns_expected_value=monitor.dns_expected_value,
+        # V17: gRPC / UDP configuration.
+        grpc_method=monitor.grpc_method,
+        grpc_use_tls=monitor.grpc_use_tls,
+        udp_payload=monitor.udp_payload,
+        udp_expected_response=monitor.udp_expected_response,
         ssl_expiry_warn_days=monitor.ssl_expiry_warn_days,
         request_headers=headers if isinstance(headers, dict) else None,
         request_body=monitor.request_body,
@@ -248,6 +253,13 @@ def _monitor_values(spec: ConfigMonitorImport) -> dict[str, object]:
         "monitor_type": spec.monitor_type,
         "dns_record_type": spec.dns_record_type,
         "dns_expected_value": spec.dns_expected_value,
+        # V17: always applied (defaults None), so an import that
+        # changes the type also clears the other type's config —
+        # the same normalization the monitors API applies.
+        "grpc_method": spec.grpc_method,
+        "grpc_use_tls": spec.grpc_use_tls,
+        "udp_payload": spec.udp_payload,
+        "udp_expected_response": spec.udp_expected_response,
         "ssl_expiry_warn_days": spec.ssl_expiry_warn_days,
         "request_headers_json": (
             json.dumps(spec.request_headers) if spec.request_headers else None
@@ -661,14 +673,18 @@ async def import_config(
             # per-item error and skip it; the row stays unchanged and the
             # rest of the payload still applies. Same message as the PATCH
             # and create guards.
-            if spec.monitor_type == "dns" and monitor.probe_agent_id is not None:
+            if (
+                spec.monitor_type in ("dns", "grpc", "udp")
+                and monitor.probe_agent_id is not None
+            ):
                 items.append(
                     ConfigImportItem(
                         kind="monitor",
                         name=spec.name,
                         action="error",
                         detail=(
-                            "DNS monitors cannot be assigned to a probe agent "
+                            f"{spec.monitor_type.upper()} monitors cannot be "
+                            "assigned to a probe agent "
                             "(only http/tcp monitors can in V16)"
                         ),
                     )

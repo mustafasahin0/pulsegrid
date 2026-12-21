@@ -89,6 +89,11 @@ MONITOR_CONFIG_FIELDS: tuple[str, ...] = (
     "monitor_type",
     "dns_record_type",
     "dns_expected_value",
+    # V17: gRPC / UDP synthetic monitors (Phase 1).
+    "grpc_method",
+    "grpc_use_tls",
+    "udp_payload",
+    "udp_expected_response",
     "ssl_expiry_warn_days",
     "request_headers_json",
     "request_body",
@@ -148,6 +153,11 @@ def _mask_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     for field in _CREDENTIAL_SNAPSHOT_FIELDS:
         if field in masked:
             masked[field] = _mask_snapshot_value(masked[field])
+    # V17: a UDP payload may carry credentials just like custom
+    # headers — mask the whole value (it is free-form text, not a
+    # header map, so the header-preserving mask does not apply).
+    if masked.get("udp_payload") is not None:
+        masked["udp_payload"] = REDACTED_VALUE
     return masked
 
 

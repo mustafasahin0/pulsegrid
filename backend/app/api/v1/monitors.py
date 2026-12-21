@@ -64,6 +64,8 @@ from app.schemas import (
     MonitorStats,
     MonitorUpdateRequest,
     _valid_dns_hostname,
+    _valid_grpc_method,
+    _valid_host_port,
     _valid_tcp_target,
 )
 from app.worker import (
@@ -259,6 +261,11 @@ def _monitor_read(monitor: Monitor, *, reveal_secrets: bool) -> MonitorRead:
         read.request_headers_json = redact_headers_json(
             monitor.request_headers_json
         )
+        # V17: a UDP payload may carry credentials for the monitored
+        # target — mask it the same way for non-writer reads (the
+        # mask is response-only; the row keeps the real value).
+        if monitor.udp_payload is not None:
+            read.udp_payload = "***"
     return read
 
 
@@ -302,7 +309,9 @@ def _write_response_reveal(
         membership.role, is_api_key=is_api_key_principal(request)
     ):
         return False
-    return "request_headers_json" in submitted
+    # V17: udp_payload is a credential-capable field too — echo it back
+    # only when this request actually carried it, same as headers.
+    return "request_headers_json" in submitted or "udp_payload" in submitted
 
 
 # --- Issue #380: a masked header value means "no change supplied" -------------------
@@ -735,18 +744,59 @@ async def update_monitor(
                 "(e.g. db.example.com:5432)"
             ),
         )
+    # V17: gRPC / UDP effective-row validation, mirroring DNS/TCP
+    # above. Switching to grpc needs a valid host:port *and* a valid
+    # effective grpc_method (patch over stored); switching to udp
+    # needs a valid host:port. Switching away (or to the other type)
+    # clears the other type's fields to NULL.
+    if effective_type == "grpc":
+        if not _valid_host_port(effective_url):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "gRPC monitors require a host:port target "
+                    "(e.g. api.example.com:443)"
+                ),
+            )
+        effective_method = updates.get("grpc_method", monitor.grpc_method)
+        if not _valid_grpc_method(effective_method):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "gRPC monitors require a grpc_method in "
+                    '"Service/Method" form (e.g. health.v1.Health/Check)'
+                ),
+            )
+        updates["udp_payload"] = None
+        updates["udp_expected_response"] = None
+    elif effective_type == "udp":
+        if not _valid_host_port(effective_url):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "UDP monitors require a host:port target "
+                    "(e.g. dns.example.com:53)"
+                ),
+            )
+        updates["grpc_method"] = None
+        updates["grpc_use_tls"] = None
+    else:
+        updates["grpc_method"] = None
+        updates["grpc_use_tls"] = None
+        updates["udp_payload"] = None
+        updates["udp_expected_response"] = None
     # V16.2: validate the *effective* assignment (patch over stored
     # values) — DNS monitors cannot be agent-assigned (422), whether
     # the patch assigns an agent to a DNS monitor or switches an
     # assigned monitor to DNS; a non-null agent must exist in the org
     # (404). An explicit null probe_agent_id clears the assignment.
     effective_agent_id = updates.get("probe_agent_id", monitor.probe_agent_id)
-    if effective_type == "dns" and effective_agent_id is not None:
+    if effective_type in ("dns", "grpc", "udp") and effective_agent_id is not None:
         raise HTTPException(
             status_code=422,
             detail=(
-                "DNS monitors cannot be assigned to a probe agent "
-                "(only http/tcp monitors can in V16)"
+                f"{effective_type.upper()} monitors cannot be assigned "
+                "to a probe agent (only http/tcp monitors can in V16)"
             ),
         )
     if updates.get("probe_agent_id") is not None:
@@ -770,7 +820,8 @@ async def update_monitor(
         try:
             if effective_type == "http":
                 validate_http_url(effective_url)
-            elif effective_type == "tcp":
+            elif effective_type in ("tcp", "grpc", "udp"):
+                # V17: grpc/udp share the TCP host:port SSRF guard.
                 validate_tcp_target(effective_url)
             elif effective_type == "dns":
                 validate_dns_hostname(effective_url)
