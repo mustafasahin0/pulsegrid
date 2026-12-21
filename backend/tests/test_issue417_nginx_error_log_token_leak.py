@@ -9,7 +9,7 @@ single ``error_log /var/log/nginx/error.log warn;`` at the top of
 full request line for upstream failures::
 
     upstream sent no data while reading response header from upstream,
-    client: ..., server: ..., request: "GET /api/v1/heartbeats/ping/<TOKEN> HTTP/1.1", ...
+    client: ..., server: ..., request: "GET /api/v1/ping/<TOKEN> HTTP/1.1", ...
 
 So the same capability tokens the access-log suppression was written to keep
 out of aggregated container logs — heartbeat pings, inbound ingest, on-call
@@ -76,11 +76,16 @@ TOKEN_URIS = [
 ]
 
 #: Token URIs with the trailing-slash variants a client or scanner may
-#: produce; nginx still serves them from the same locations.
+#: produce; nginx still serves them from the same locations. The two
+#: anchored pretty-URL regexes (``/status/oncall/<token>.ics`` and
+#: ``/d/<token>``) need the explicit ``/?`` — without it a trailing slash
+#: falls through to the ``/`` catch-all with no log suppression at all.
 TOKEN_URI_VARIANTS = [
     "/api/v1/status/acme/subscribe/confirm/",
     "/api/v1/status/acme/unsubscribe/",
     f"/api/v1/public/status/acme/unsubscribe/{TOKEN}/",
+    f"/status/oncall/{TOKEN}.ics/",
+    f"/d/{TOKEN}/",
 ]
 
 #: URIs with no credential in the URL: upstream-failure diagnostics for

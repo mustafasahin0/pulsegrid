@@ -286,7 +286,9 @@ def _assert_access_log_off(block: str, location: str) -> None:
 def test_nginx_oncall_calendar_locations_disable_access_log():
     conf = NGINX_CONF.read_text()
     # Pretty URL /status/oncall/{token}.ics.
-    pretty = _location_block(conf, r'~ "^/status/oncall/(?<token>[^/]+)\.ics$"')
+    pretty = _location_block(
+        conf, r'~ "^/status/oncall/(?<token>[^/]+)\.ics/?$"'
+    )
     _assert_access_log_off(pretty, "status/oncall pretty URL")
     # Direct API path — dedicated prefix location; proxying stays
     # identical to /api/ (only logging is suppressed).
@@ -305,7 +307,7 @@ def test_nginx_public_dashboards_locations_disable_access_log():
     assert "proxy_pass http://pulsegrid_backend;" in api
     # Share page view /d/{token} — proxying stays identical to the /
     # catch-all (frontend upstream, original URI passed through).
-    page = _location_block(conf, r'~ "^/d/[^/]+$"')
+    page = _location_block(conf, r'~ "^/d/[^/]+/?$"')
     _assert_access_log_off(page, "/d/{token} page")
     assert "proxy_pass http://pulsegrid_frontend;" in page
 
