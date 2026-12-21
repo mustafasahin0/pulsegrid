@@ -1955,6 +1955,7 @@ export interface BillingPlan {
   max_monitors: number;
   seat_limit: number | null;
   available: boolean;
+  trial_days: number | null;
 }
 
 /** GET /billing/subscription — the org's billing state. ``status`` is
@@ -1977,6 +1978,11 @@ export interface BillingSubscription {
 
 /** POST /billing/checkout — hosted Checkout page URL only. */
 export interface CheckoutResponse {
+  url: string;
+}
+
+/** POST /billing/portal — hosted Billing Portal page URL only. */
+export interface PortalSessionResponse {
   url: string;
 }
 

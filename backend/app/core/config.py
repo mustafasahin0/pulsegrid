@@ -158,6 +158,14 @@ class Settings(BaseSettings):
     stripe_api_version: str = "2026-12-16.endive"
     stripe_price_pro_monthly: str = ""
     stripe_price_enterprise_monthly: str = ""
+    # Per-seat monthly recurring Price IDs (Phase 2). When set, Checkout
+    # bills per Membership (quantity = member count) and quantity syncs on
+    # invite-accept / member removal; when empty, the flat *_monthly price
+    # above is used (quantity 1). Trial length for first checkouts only;
+    # 0 disables trials.
+    stripe_price_pro_per_seat_monthly: str = ""
+    stripe_price_enterprise_per_seat_monthly: str = ""
+    stripe_trial_days: int = 0
 
     # Rate limiting for the public token-authenticated ingestion surfaces
     # (issue #189 — /api/v1/ping/{token} and /api/v1/ingest/{ingest_token}):

@@ -3,16 +3,24 @@
 Plan/quota (``plan``/``max_monitors``) are billing-owned and not writable
 via the tenant org-update endpoint (#61).
 """
+import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import WriterRole, get_current_org, require_human_principal
+from app.api.deps import (
+    WriterRole,
+    get_current_org,
+    get_current_user,
+    require_human_principal,
+)
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.core.billing import sync_seat_quantity
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import hash_invite_token
 from app.models import Membership, Organization, OrgInvite, User
@@ -24,6 +32,8 @@ from app.schemas import (
     OrgRead,
     OrgUpdateRequest,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/orgs", tags=["orgs"])
 
@@ -260,3 +270,58 @@ async def create_invite(
     # comes from ``raw_token`` — validating the row would serialize the hash.
     read = InviteRead.model_validate(invite)
     return read.model_copy(update={"token": raw_token})
+
+
+@router.delete("/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_member(
+    user_id: int,
+    org: Organization = Depends(get_current_org),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    _writer: None = Depends(WriterRole),
+    # Member removal is team administration: human-only (#64).
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+) -> Response:
+    """Remove a member from the caller's org (Phase 2 seat sync hook).
+
+    Scoped by both ``user_id`` and the caller's ``org_id`` — an id from
+    another org answers 404. Self-removal and owner removal are 400.
+    Seat-quantity sync runs post-commit and never fails the removal.
+    """
+    membership = await db.scalar(
+        select(Membership).where(
+            Membership.user_id == user_id, Membership.org_id == org.id
+        )
+    )
+    if membership is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
+    if user_id == user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot remove yourself",
+        )
+    if membership.role == "owner":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An owner cannot be removed",
+        )
+    membership_id = membership.id
+    await db.delete(membership)
+    await record_audit(
+        db,
+        org.id,
+        "member.remove",
+        resource_type="membership",
+        resource_id=membership_id,
+        actor_user_id=actor_id,
+        metadata={},
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    try:
+        await sync_seat_quantity(db, org.id, settings=settings)
+    except Exception:  # best-effort: never mask the committed removal
+        logger.warning("seat sync after member removal failed for org %s", org.id, exc_info=True)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -19,7 +19,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,7 +34,9 @@ from app.core.billing import (
     PLAN_CATALOG,
     PLAN_LABELS,
     apply_subscription_state,
+    count_members,
     get_or_create_billing_row,
+    is_seat_price,
     is_stripe_configured,
     is_webhook_configured,
     parse_subscription,
@@ -50,12 +52,13 @@ from app.core.stripe_client import (
     StripeClient,
     verify_webhook_signature,
 )
-from app.models import Membership, Organization, OrgBilling, StripeWebhookEvent, User
+from app.models import Organization, OrgBilling, StripeWebhookEvent, User
 from app.schemas import (
     BillingPlanRead,
     BillingSubscriptionRead,
     CheckoutRequest,
     CheckoutResponse,
+    PortalSessionResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,6 +100,7 @@ async def list_plans(org: Organization = Depends(get_current_org)) -> list[Billi
             max_monitors=plan_def.max_monitors,
             seat_limit=None,
             available=plan_id == "free" or plan_price(settings, plan_id) is not None,
+            trial_days=settings.stripe_trial_days or None,
         )
         for plan_id, plan_def in PLAN_CATALOG.items()
     ]
@@ -111,11 +115,7 @@ async def get_subscription(
     org_id = org.id
     plan = org.plan
     max_monitors = org.max_monitors
-    member_count = await db.scalar(
-        select(func.count())
-        .select_from(Membership)
-        .where(Membership.org_id == org_id)
-    )
+    member_count = await count_members(db, org_id)
     row = await db.scalar(select(OrgBilling).where(OrgBilling.org_id == org_id))
     if row is None:
         return BillingSubscriptionRead(
@@ -184,6 +184,20 @@ async def create_checkout(
     user_email = user.email
     billing_row = await get_or_create_billing_row(db, org_id)
     customer_id = billing_row.stripe_customer_id
+    # Phase 2: seat-priced plans bill per Membership; trials only on
+    # the first subscription (no subscription id yet). Capture scalars
+    # before any call that may roll back the session.
+    has_subscription = bool(billing_row.stripe_subscription_id)
+    quantity = (
+        max(1, await count_members(db, org_id))
+        if is_seat_price(settings, price_id)
+        else 1
+    )
+    trial_period_days = (
+        settings.stripe_trial_days
+        if not has_subscription and settings.stripe_trial_days > 0
+        else None
+    )
     try:
         if not customer_id:
             created = await client.create_customer(
@@ -206,7 +220,9 @@ async def create_checkout(
             cancel_url=f"{base_url}/dashboard/settings?billing=cancelled",
             org_id=org_id,
             plan_id=plan_id,
-            idempotency_key=f"checkout:{org_id}:{plan_id}",
+            idempotency_key=f"checkout:{org_id}:{plan_id}:{quantity}",
+            quantity=quantity,
+            trial_period_days=trial_period_days,
         )
     except StripeApiError:
         await db.rollback()
@@ -233,6 +249,75 @@ async def create_checkout(
     )
     await db.commit()
     return CheckoutResponse(url=url)
+
+
+@router.post("/portal", response_model=PortalSessionResponse)
+async def create_portal_session(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    org: Organization = Depends(get_current_org),
+    actor_user_id: int | None = Depends(get_actor_id),
+    ip_address: str | None = Depends(client_ip),
+    _writer: None = Depends(WriterRole),
+    _human: None = Depends(require_human_principal),
+) -> PortalSessionResponse:
+    """Open the Stripe-hosted Billing Portal for the caller's org.
+
+    Returns only the hosted-page ``url``. Unconfigured Stripe fails
+    closed (503); an org without a Stripe customer yet is 409 (not a
+    misconfiguration). The customer id is resolved from the caller's
+    own billing row — never a client-supplied value.
+    """
+    if not is_stripe_configured(settings):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Billing is not configured",
+        )
+    client = _build_stripe_client()
+    if client is None:  # pragma: no cover - guarded by is_stripe_configured
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Billing is not configured",
+        )
+    org_id = org.id
+    row = await db.scalar(select(OrgBilling).where(OrgBilling.org_id == org_id))
+    customer_id = row.stripe_customer_id if row is not None else None
+    if not customer_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="No billing customer yet — complete checkout first",
+        )
+    base_url = settings.public_base_url.strip().rstrip("/")
+    if not base_url:
+        base_url = str(request.base_url).rstrip("/")
+    try:
+        session = await client.create_billing_portal_session(
+            customer_id=customer_id,
+            return_url=f"{base_url}/dashboard/settings?billing=portal",
+        )
+    except StripeApiError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Billing service error",
+        ) from None
+    url = session.get("url")
+    if not isinstance(url, str) or not url:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Billing service error",
+        )
+    await record_audit(
+        db,
+        org_id,
+        "billing.portal_opened",
+        resource_type="org_billing",
+        resource_id=org_id,
+        actor_user_id=actor_user_id,
+        metadata={},
+        ip_address=ip_address,
+    )
+    await db.commit()
+    return PortalSessionResponse(url=url)
 
 
 def _metadata_org_id(obj: Any) -> int | None:

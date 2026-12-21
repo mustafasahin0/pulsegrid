@@ -1,4 +1,4 @@
-"""Billing plan catalog and subscription state machine (Phase 1).
+"""Billing plan catalog and subscription state machine (Phases 1-2).
 
 The catalog is config-defined: monitor limits live here (matching the
 frontend plan cards and the ``pro`` seed) and Stripe Price IDs live in
@@ -6,6 +6,11 @@ frontend plan cards and the ``pro`` seed) and Stripe Price IDs live in
 truth. The only write path to the billing-owned
 ``Organization.plan`` / ``Organization.max_monitors`` is
 :func:`apply_subscription_state`, driven by verified webhooks.
+
+Phase 2 adds per-seat pricing (seat Price ID preferred over the flat
+one, quantity = membership count), post-commit seat-quantity sync
+(:func:`sync_seat_quantity`), and first-checkout trials; plan grants
+and the webhook state machine are unchanged.
 
 Status mapping (Phase 1 — dunning/grace handling is Phase 3):
 
@@ -28,12 +33,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.models import Organization, OrgBilling
+from app.core.stripe_client import StripeApiError, StripeClient
+from app.models import Membership, Organization, OrgBilling
 
 logger = logging.getLogger(__name__)
 
@@ -41,19 +47,32 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class PlanDef:
     """One catalog entry. ``price_attr`` names the ``Settings``
-    attribute holding the Stripe Price ID (``None`` for the free plan);
-    ``seats`` is ``None`` in Phase 1 (displayed, never enforced)."""
+    attribute holding the flat Stripe Price ID (``None`` for the free
+    plan); ``seat_price_attr`` names the per-seat Price ID (Phase 2).
+    ``seats`` stays ``None`` — per-seat pricing bills per member, it
+    does not cap seats."""
 
     max_monitors: int
     price_attr: str | None = None
     seats: int | None = None
+    seat_price_attr: str | None = None
+
+    @property
+    def per_seat(self) -> bool:
+        return self.seat_price_attr is not None
 
 
 PLAN_CATALOG: dict[str, PlanDef] = {
     "free": PlanDef(max_monitors=3),
-    "pro": PlanDef(max_monitors=25, price_attr="stripe_price_pro_monthly"),
+    "pro": PlanDef(
+        max_monitors=25,
+        price_attr="stripe_price_pro_monthly",
+        seat_price_attr="stripe_price_pro_per_seat_monthly",
+    ),
     "enterprise": PlanDef(
-        max_monitors=100, price_attr="stripe_price_enterprise_monthly"
+        max_monitors=100,
+        price_attr="stripe_price_enterprise_monthly",
+        seat_price_attr="stripe_price_enterprise_per_seat_monthly",
     ),
 }
 
@@ -77,20 +96,47 @@ def is_webhook_configured(settings: Settings) -> bool:
     return bool(settings.stripe_webhook_secret.strip())
 
 
-def plan_price(settings: Settings, plan_id: str) -> str | None:
-    """Configured Stripe Price ID for a plan, or None if unconfigured."""
-    plan = PLAN_CATALOG.get(plan_id)
-    if plan is None or plan.price_attr is None:
+def _attr_value(settings: Settings, attr: str | None) -> str | None:
+    if attr is None:
         return None
-    value = getattr(settings, plan.price_attr, "") or ""
+    value = getattr(settings, attr, "") or ""
     return value.strip() or None
 
 
+def seat_price(settings: Settings, plan_id: str) -> str | None:
+    """Configured per-seat Stripe Price ID for a plan, or None."""
+    plan = PLAN_CATALOG.get(plan_id)
+    return _attr_value(settings, plan.seat_price_attr if plan else None)
+
+
+def plan_price(settings: Settings, plan_id: str) -> str | None:
+    """Configured Stripe Price ID Checkout should use for a plan.
+
+    Per-seat price first (seat-billed, quantity = member count), then
+    the flat price (quantity 1, Phase 1 behavior), else None.
+    """
+    plan = PLAN_CATALOG.get(plan_id)
+    if plan is None:
+        return None
+    return seat_price(settings, plan_id) or _attr_value(settings, plan.price_attr)
+
+
+def is_seat_price(settings: Settings, price_id: str | None) -> bool:
+    """True when ``price_id`` is a configured per-seat price for any plan."""
+    if not price_id:
+        return False
+    return any(seat_price(settings, plan_id) == price_id for plan_id in PLAN_CATALOG)
+
+
 def plan_for_price_id(settings: Settings, price_id: str | None) -> str | None:
+    """Map either the seat or the flat price of a plan back to its id."""
     if not price_id:
         return None
-    for plan_id in PLAN_CATALOG:
-        if plan_price(settings, plan_id) == price_id:
+    for plan_id, plan in PLAN_CATALOG.items():
+        if (
+            seat_price(settings, plan_id) == price_id
+            or _attr_value(settings, plan.price_attr) == price_id
+        ):
             return plan_id
     return None
 
@@ -334,3 +380,72 @@ async def resolve_org_id_from_subscription(
             )
         )
     return org_id
+
+
+async def count_members(db: AsyncSession, org_id: int) -> int:
+    """Active member count for an org: every ``Membership`` row (there
+    is no deactivated state; the owner counts). Single source of truth
+    for ``GET /billing/subscription`` and seat sync."""
+    return (
+        await db.scalar(
+            select(func.count()).select_from(Membership).where(Membership.org_id == org_id)
+        )
+        or 0
+    )
+
+
+async def sync_seat_quantity(
+    db: AsyncSession,
+    org_id: int,
+    *,
+    settings: Settings,
+    client: StripeClient | None = None,
+) -> bool:
+    """Best-effort post-commit quantity sync for seat-priced subscriptions.
+
+    Returns True only when Stripe accepted the new quantity and the
+    local row was updated. Every guard returns False without raising
+    on Stripe errors; callers wrap the call in ``try/except`` so a
+    Stripe outage never fails the user-facing operation. The webhook
+    remains authoritative — a later ``customer.subscription.updated``
+    overwrites ``row.quantity`` from Stripe's truth.
+    """
+    if not is_stripe_configured(settings):
+        return False
+    row = await db.scalar(select(OrgBilling).where(OrgBilling.org_id == org_id))
+    if row is None or not row.stripe_subscription_id or not row.price_id:
+        return False
+    if row.status not in GRANT_STATUSES:
+        return False
+    if not is_seat_price(settings, row.price_id):
+        return False
+    quantity = max(1, await count_members(db, org_id))
+    if row.quantity == quantity:
+        return False
+    subscription_id = row.stripe_subscription_id
+    if client is None:
+        client = StripeClient(
+            settings.stripe_secret_key, api_version=settings.stripe_api_version
+        )
+    try:
+        retrieved = await client.retrieve_subscription(subscription_id=subscription_id)
+        item_id = _first_item(retrieved).get("id")
+        if not isinstance(item_id, str) or not item_id:
+            logger.warning("billing: seat sync for org %s found no item id", org_id)
+            return False
+        await client.update_subscription_quantity(
+            subscription_id=subscription_id, item_id=item_id, quantity=quantity
+        )
+        row.quantity = quantity
+        await db.flush()
+        await db.commit()
+    except StripeApiError:
+        # No local writes happen before the Stripe call can fail, so no
+        # rollback is needed — and rolling back would expire every
+        # instance in the caller's session (including the user whose id
+        # the endpoint still needs after this post-commit sync).
+        logger.warning(
+            "billing: seat sync for org %s failed (Stripe error)", org_id
+        )
+        return False
+    return True

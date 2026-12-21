@@ -37,6 +37,7 @@ async def test_plans_unconfigured_marks_paid_unavailable(auth_client):
         "max_monitors": 3,
         "seat_limit": None,
         "available": True,
+        "trial_days": None,
     }
     assert plans["pro"]["max_monitors"] == 25
     assert plans["pro"]["available"] is False
