@@ -623,12 +623,15 @@ async def restore_revision(
     # for the identical end state. The test is on the effective pair,
     # so a snapshot that DOES carry ``probe_agent_id`` alongside dns is
     # rejected too and key presence cannot bypass the guard.
-    if effective_type == "dns" and effective_agent_id is not None:
+    # V17: gRPC / UDP monitors share the DNS restriction — create, PATCH,
+    # and config import all reject an agent-assigned grpc/udp row, and
+    # restore must enforce the same effective-pair invariant.
+    if effective_type in ("dns", "grpc", "udp") and effective_agent_id is not None:
         raise HTTPException(
             status_code=422,
             detail=(
-                "DNS monitors cannot be assigned to a probe agent "
-                "(only http/tcp monitors can in V16)"
+                f"{effective_type.upper()} monitors cannot be assigned to a "
+                "probe agent (only http/tcp monitors can in V16)"
             ),
         )
     # V16.4 fix (Issue #62 SSRF): a restored UNASSIGNED monitor must
@@ -640,7 +643,9 @@ async def restore_revision(
         try:
             if effective_type == "http":
                 validate_http_url(effective_url)
-            elif effective_type == "tcp":
+            elif effective_type in ("tcp", "grpc", "udp"):
+                # V17: grpc/udp targets are host:port, like tcp — the
+                # same save-time SSRF shape check applies.
                 validate_tcp_target(effective_url)
             elif effective_type == "dns":
                 # Issue #96 (SSRF): restore is a fifth save-time write
@@ -743,11 +748,13 @@ async def restore_revision(
     #
     # Function-level import: ``app.api.v1.monitors`` imports this module
     # at module level, so a top-level import here would be circular.
-    from app.api.v1.monitors import _monitor_read
+    from app.api.v1.monitors import _CREDENTIAL_FIELDS, _monitor_read
 
-    return _monitor_read(
-        monitor,
-        reveal_secrets=can_reveal_credentials(
+    reveal_fields = (
+        frozenset(_CREDENTIAL_FIELDS)
+        if can_reveal_credentials(
             membership.role, is_api_key=is_api_key_principal(request)
-        ),
+        )
+        else frozenset()
     )
+    return _monitor_read(monitor, reveal_fields=reveal_fields)

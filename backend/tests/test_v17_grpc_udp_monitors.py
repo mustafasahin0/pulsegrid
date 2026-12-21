@@ -897,3 +897,372 @@ async def test_config_import_invalid_grpc_method_errors_item(auth_client):
     # tcp target — so the whole import is rejected, nothing written.
     assert import_resp.status_code == 422, import_resp.text
     assert (await auth_client.get(MONITORS)).json() == []
+
+
+# --- Review follow-ups: IPv6 + TLS worker paths ---------------------------------
+
+
+@pytest_asyncio.fixture
+async def grpc_ipv6_server():
+    """In-process generic-handler server bound to the IPv6 loopback."""
+    handlers = grpc.method_handlers_generic_handler(
+        "health.v1.Health",
+        {
+            "Check": grpc.unary_unary_rpc_method_handler(
+                _ok_handler,
+                request_deserializer=lambda b: b,
+                response_serializer=lambda b: b,
+            ),
+        },
+    )
+    server = grpc_aio.server()
+    server.add_generic_rpc_handlers((handlers,))
+    port = server.add_insecure_port("[::1]:0")
+    assert port > 0, "IPv6 loopback unavailable in this environment"
+    await server.start()
+    yield port
+    await server.stop(grace=None)
+
+
+async def test_grpc_check_up_against_ipv6_target(grpc_ipv6_server):
+    """A bracketed IPv6 target must dial, not fail as a bad hostname.
+
+    ``validated_tcp_ip`` returns the bare address, so the channel
+    target must be rebuilt as ``[::1]:<port>`` — an unbracketed
+    ``::1:<port>`` is rejected by gRPC as a misformatted domain name.
+    """
+    result = await worker._grpc_check(
+        _grpc_monitor(url=f"[::1]:{grpc_ipv6_server}")
+    )
+    assert result.status == "up", result.error_message
+    assert result.status_code == 0
+
+
+def _self_signed_ip_cert_pem():
+    """A self-signed cert whose SAN is the IP 127.0.0.1 (for TLS tests)."""
+    import datetime as _dt
+    import ipaddress as _ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, "localhost")]
+    )
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(_dt.datetime.now(_dt.UTC) - _dt.timedelta(hours=1))
+        .not_valid_after(_dt.datetime.now(_dt.UTC) + _dt.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.IPAddress(_ipaddress.IPv4Address("127.0.0.1"))]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    return (
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        ),
+        cert.public_bytes(serialization.Encoding.PEM),
+    )
+
+
+@pytest_asyncio.fixture
+async def grpc_tls_server():
+    """In-process TLS server: Check returns OK over a verified channel."""
+    key_pem, cert_pem = _self_signed_ip_cert_pem()
+    handlers = grpc.method_handlers_generic_handler(
+        "health.v1.Health",
+        {
+            "Check": grpc.unary_unary_rpc_method_handler(
+                _ok_handler,
+                request_deserializer=lambda b: b,
+                response_serializer=lambda b: b,
+            ),
+        },
+    )
+    server = grpc_aio.server()
+    server.add_generic_rpc_handlers((handlers,))
+    port = server.add_secure_port(
+        "[::]:0", grpc.ssl_server_credentials(((key_pem, cert_pem),))
+    )
+    assert port > 0
+    await server.start()
+    yield port, cert_pem
+    await server.stop(grace=None)
+
+
+async def test_grpc_check_tls_up_with_verified_cert(grpc_tls_server, monkeypatch):
+    """``grpc_use_tls=True`` handshakes against a cert the worker trusts.
+
+    The production code calls ``grpc.ssl_channel_credentials()`` with
+    no explicit roots (system trust store + ``grpc.default_authority``
+    for SNI/verification); the test trusts the throwaway cert via a
+    monkeypatched credentials factory, which exercises the real TLS
+    handshake, IP-SAN verification, and RPC — only the trust anchor
+    is substituted.
+    """
+    port, cert_pem = grpc_tls_server
+    real_ssl_credentials = grpc.ssl_channel_credentials
+    monkeypatch.setattr(
+        worker.grpc,
+        "ssl_channel_credentials",
+        lambda *args, **kwargs: real_ssl_credentials(
+            root_certificates=cert_pem
+        ),
+    )
+    result = await worker._grpc_check(
+        _grpc_monitor(url=f"127.0.0.1:{port}", grpc_use_tls=True)
+    )
+    assert result.status == "up", result.error_message
+    assert result.status_code == 0
+
+
+async def test_grpc_check_tls_against_insecure_server_is_down(grpc_server):
+    """A TLS monitor dialing a plaintext server must report down."""
+    result = await worker._grpc_check(
+        _grpc_monitor(url=f"127.0.0.1:{grpc_server}", grpc_use_tls=True)
+    )
+    assert result.status == "down"
+
+
+# --- Review follow-ups: per-field reveal + masked udp_payload round-trips -------
+
+
+async def test_write_response_reveals_credential_fields_independently(auth_client):
+    """Submitting one credential field must not reveal the other."""
+    import json as _json
+
+    created = await _create(
+        auth_client,
+        _udp_payload(
+            udp_payload="secret-ping",
+            request_headers_json=_json.dumps({"X-Api-Key": "key-one"}),
+        ),
+    )
+    # Create submitted both → both revealed.
+    assert created["udp_payload"] == "secret-ping"
+    assert _json.loads(created["request_headers_json"]) == {"X-Api-Key": "key-one"}
+
+    # PATCH carrying only udp_payload: payload revealed, headers masked.
+    patched = await auth_client.patch(
+        f"{MONITORS}/{created['id']}", json={"udp_payload": "new-ping"}
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["udp_payload"] == "new-ping"
+    assert _json.loads(patched.json()["request_headers_json"]) == {
+        "X-Api-Key": "********"
+    }
+
+    # PATCH carrying only headers: headers revealed, payload masked.
+    patched = await auth_client.patch(
+        f"{MONITORS}/{created['id']}",
+        json={"request_headers_json": _json.dumps({"X-Api-Key": "key-two"})},
+    )
+    assert patched.status_code == 200, patched.text
+    assert _json.loads(patched.json()["request_headers_json"]) == {
+        "X-Api-Key": "key-two"
+    }
+    assert patched.json()["udp_payload"] == "***"
+
+
+async def test_create_with_masked_udp_payload_placeholder_422(auth_client):
+    resp = await auth_client.post(
+        MONITORS, json=_udp_payload(udp_payload="***")
+    )
+    assert resp.status_code == 422, resp.text
+    assert "udp_payload" in resp.json()["detail"]
+
+
+async def test_patch_with_masked_udp_payload_preserves_stored_value(auth_client):
+    created = await _create(
+        auth_client, _udp_payload(udp_payload="secret-ping")
+    )
+    patched = await auth_client.patch(
+        f"{MONITORS}/{created['id']}", json={"udp_payload": "***"}
+    )
+    assert patched.status_code == 200, patched.text
+    # The sentinel means "no change supplied": the row keeps the real
+    # payload, and the write response (which carried the field) echoes it.
+    assert patched.json()["udp_payload"] == "secret-ping"
+    fetched = await auth_client.get(f"{MONITORS}/{created['id']}")
+    assert fetched.json()["udp_payload"] == "secret-ping"
+
+
+# --- Review follow-ups: config export masks udp_payload --------------------------
+
+
+async def test_member_export_masks_udp_payload_and_writer_sees_it(auth_client):
+    await _create(
+        auth_client,
+        _udp_payload(udp_payload="secret-ping", udp_expected_response="pong"),
+    )
+    owner_export = (await auth_client.get(f"{CONFIG}/export")).json()
+    assert owner_export["monitors"][0]["udp_payload"] == "secret-ping"
+
+    member = await _member_client(auth_client)
+    member_export = await member.get(f"{CONFIG}/export")
+    assert member_export.status_code == 200, member_export.text
+    assert member_export.json()["monitors"][0]["udp_payload"] == "********"
+
+
+async def test_masked_export_import_preserves_stored_udp_payload(auth_client):
+    """Importing a member (masked) export must not clobber the payload."""
+    created = await _create(
+        auth_client,
+        _udp_payload(udp_payload="secret-ping", udp_expected_response="pong"),
+    )
+    member = await _member_client(auth_client)
+    masked_doc = (await member.get(f"{CONFIG}/export")).json()
+    assert masked_doc["monitors"][0]["udp_payload"] == "********"
+
+    resp = await auth_client.post(
+        f"{CONFIG}/import",
+        json={
+            "name": "masked-export",
+            "dry_run": False,
+            "monitors": masked_doc["monitors"],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    # The guarded import drops the masked key, so nothing differs.
+    assert resp.json()["monitors_created"] == 0, resp.text
+    assert resp.json()["monitors_updated"] == 0, resp.text
+    fetched = await auth_client.get(f"{MONITORS}/{created['id']}")
+    assert fetched.json()["udp_payload"] == "secret-ping"
+
+
+# --- Review follow-ups: revision restore enforces grpc/udp invariants ------------
+
+
+async def _revisions_for(auth_client, monitor_id):
+    resp = await auth_client.get(f"{MONITORS}/{monitor_id}/revisions")
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+async def _stage_snapshot(monitor_id, revision_id, **fields):
+    import json as _json
+
+    from app.core.database import AsyncSessionLocal
+    from app.models import MonitorRevision
+
+    async with AsyncSessionLocal() as db:
+        row = await db.get(MonitorRevision, revision_id)
+        assert row is not None
+        snapshot = dict(row.snapshot)
+        snapshot.update(fields)
+        snapshot.pop("probe_agent_id", None)  # legacy shape: no key at all
+        row.snapshot_json = _json.dumps(snapshot)
+        await db.commit()
+
+
+async def _agent_assigned_http(auth_client, name, agent_name):
+    agent = await auth_client.post(
+        "/api/v1/probe-agents", json={"name": agent_name}
+    )
+    assert agent.status_code == 201, agent.text
+    monitor = await auth_client.post(
+        MONITORS,
+        json={
+            "name": name,
+            "url": f"https://{name.lower().replace(' ', '-')}.test.io/health",
+            "probe_agent_id": agent.json()["id"],
+        },
+    )
+    assert monitor.status_code == 201, monitor.text
+    return monitor.json(), agent.json()
+
+
+async def test_restore_legacy_grpc_snapshot_onto_agent_monitor_rejected(auth_client):
+    monitor, agent = await _agent_assigned_http(
+        auth_client, "Assigned API grpc", "Runner grpc"
+    )
+    rev_id = next(
+        r["id"] for r in await _revisions_for(auth_client, monitor["id"])
+        if r["version"] == 1
+    )
+    await _stage_snapshot(
+        monitor["id"],
+        rev_id,
+        monitor_type="grpc",
+        url="grpc.example.com:50051",
+        grpc_method="health.v1.Health/Check",
+        grpc_use_tls=None,
+    )
+    resp = await auth_client.post(
+        f"{MONITORS}/{monitor['id']}/revisions/{rev_id}/restore"
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == (
+        "GRPC monitors cannot be assigned to a probe agent "
+        "(only http/tcp monitors can in V16)"
+    )
+    after = (await auth_client.get(f"{MONITORS}/{monitor['id']}")).json()
+    assert after["monitor_type"] == "http"
+    assert after["probe_agent_id"] == agent["id"]
+
+
+async def test_restore_legacy_udp_snapshot_onto_agent_monitor_rejected(auth_client):
+    monitor, agent = await _agent_assigned_http(
+        auth_client, "Assigned API udp", "Runner udp"
+    )
+    rev_id = next(
+        r["id"] for r in await _revisions_for(auth_client, monitor["id"])
+        if r["version"] == 1
+    )
+    await _stage_snapshot(
+        monitor["id"],
+        rev_id,
+        monitor_type="udp",
+        url="dns.example.com:53",
+        udp_payload="ping",
+        udp_expected_response="pong",
+    )
+    resp = await auth_client.post(
+        f"{MONITORS}/{monitor['id']}/revisions/{rev_id}/restore"
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == (
+        "UDP monitors cannot be assigned to a probe agent "
+        "(only http/tcp monitors can in V16)"
+    )
+    after = (await auth_client.get(f"{MONITORS}/{monitor['id']}")).json()
+    assert after["monitor_type"] == "http"
+    assert after["probe_agent_id"] == agent["id"]
+
+
+async def test_restore_grpc_snapshot_with_private_target_rejected_when_ssrf_strict(
+    auth_client, monkeypatch
+):
+    """A restored grpc target goes through the save-time SSRF guard."""
+    monkeypatch.setattr(settings, "ssrf_allow_private_targets", False)
+    monkeypatch.setattr(settings, "ssrf_allowed_hosts", "")
+    monitor = await _create(
+        auth_client,
+        _grpc_payload(url="grpc.example.com:50051"),
+    )
+    rev_id = next(
+        r["id"] for r in await _revisions_for(auth_client, monitor["id"])
+        if r["version"] == 1
+    )
+    await _stage_snapshot(
+        monitor["id"], rev_id, url="127.0.0.1:50051"
+    )
+    resp = await auth_client.post(
+        f"{MONITORS}/{monitor['id']}/revisions/{rev_id}/restore"
+    )
+    assert resp.status_code == 422, resp.text
+    after = (await auth_client.get(f"{MONITORS}/{monitor['id']}")).json()
+    assert after["url"] == "grpc.example.com:50051"

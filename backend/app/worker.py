@@ -797,17 +797,22 @@ async def _grpc_check(monitor: Monitor) -> CheckResult:
         )
     channel = None
     try:
-        options = [("grpc.default_authority", host)]
+        # gRPC channel targets need bracketed IPv6 literals
+        # ("[::1]:50051"); ``validated_tcp_ip`` returns the bare address,
+        # so an unbracketed f"{pinned}:{port}" is rejected as a
+        # misformatted hostname. The authority gets the same treatment
+        # (SNI / ``:authority`` for IPv6).
+        target = f"[{pinned}]:{port}" if ":" in pinned else f"{pinned}:{port}"
+        authority = f"[{host}]" if ":" in host else host
+        options = [("grpc.default_authority", authority)]
         if monitor.grpc_use_tls:
             channel = grpc.aio.secure_channel(
-                f"{pinned}:{port}",
+                target,
                 grpc.ssl_channel_credentials(),
                 options=options,
             )
         else:
-            channel = grpc.aio.insecure_channel(
-                f"{pinned}:{port}", options=options
-            )
+            channel = grpc.aio.insecure_channel(target, options=options)
         call = channel.unary_unary(
             f"/{method}",
             request_serializer=lambda _: b"",
