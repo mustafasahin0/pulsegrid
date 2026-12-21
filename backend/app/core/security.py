@@ -74,6 +74,20 @@ def create_refresh_token(user_id: int, jti: str) -> tuple[str, datetime]:
     )
 
 
+def create_mfa_challenge_token(user_id: int, jti: str) -> tuple[str, datetime]:
+    """Short-lived challenge token for the two-step MFA login.
+
+    Carries only ``jti``/``sub``/``type``/``exp``; the server-side
+    ``MfaLoginChallenge`` row enforces single-use and the attempt cap.
+    """
+    return _create_token(
+        user_id,
+        "mfa_challenge",
+        timedelta(minutes=settings.mfa_challenge_expire_minutes),
+        jti=jti,
+    )
+
+
 def decode_token(token: str) -> dict[str, Any]:
     """Decode and validate a JWT. Raises jwt.PyJWTError on failure."""
     return jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])

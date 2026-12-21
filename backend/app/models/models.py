@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -147,6 +148,98 @@ class RefreshToken(Base):
     #: Set when the family is revoked after a replay, or the user is gone.
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class UserTotpSecret(Base):
+    """One TOTP enrollment per user: pending until confirmed, then active.
+
+    ``secret_encrypted`` is Fernet ciphertext (see ``app/core/totp.py``) —
+    a TOTP secret must be *usable* to verify codes, so it cannot be hashed
+    like a password; encryption at rest plus strict access (never returned
+    after enrollment, never logged) is the control. ``mfa_enabled`` is
+    derived from ``confirmed_at IS NOT NULL``; it is never stored.
+    """
+
+    __tablename__ = "user_totp_secrets"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_user_totp_secrets_user"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    secret_encrypted: Mapped[str] = mapped_column(Text)
+    confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )  # NULL = pending enrollment
+    last_verified_step: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )  # replay guard: reject steps <= this
+    failed_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )  # confirm attempts while pending
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class UserMfaBackupCode(Base):
+    """One recovery code per row; only the SHA-256 digest is stored."""
+
+    __tablename__ = "user_mfa_backup_codes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "code_hash", name="uq_mfa_backup_codes_user_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64))
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class MfaLoginChallenge(Base):
+    """Server-side state for one short-lived MFA login challenge.
+
+    Mirrors RefreshToken's jti-keyed, spend-atomically pattern: the
+    challenge JWT carries only ``jti``/``sub``/``type``/``exp``; the row
+    enforces single-use and the attempt cap.
+    """
+
+    __tablename__ = "mfa_login_challenges"
+    __table_args__ = (
+        UniqueConstraint("jti", name="uq_mfa_login_challenges_jti"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    jti: Mapped[str] = mapped_column(String(36))
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    failed_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

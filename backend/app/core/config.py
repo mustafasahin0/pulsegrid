@@ -88,6 +88,48 @@ class Settings(BaseSettings):
     rate_limit_auth_per_minute: int = 20
     rate_limit_window_seconds: int = 60
 
+    # TOTP MFA (app/core/totp.py). MFA_ENCRYPTION_KEY is a Fernet key
+    # (base64, 32 bytes) encrypting TOTP secrets at rest; required outside
+    # development, where a key derived from SECRET_KEY is used instead so
+    # local/CI runs need no extra env. MFA_CHALLENGE_EXPIRE_MINUTES bounds
+    # the short-lived login challenge JWT and its server-side row.
+    mfa_encryption_key: str = ""
+    mfa_challenge_expire_minutes: int = 5
+
+    @property
+    def mfa_fernet_key(self) -> bytes:
+        """Fernet key bytes for TOTP-secret encryption at rest.
+
+        An explicitly configured ``MFA_ENCRYPTION_KEY`` is validated as a
+        Fernet key (raising ``ValueError`` if malformed). Outside a
+        configured key, development/test derives a deterministic key from
+        ``SECRET_KEY`` so no extra env is needed; production startup
+        refuses an empty key before this property is ever used.
+        """
+        import base64
+        import hashlib
+
+        configured = self.mfa_encryption_key.strip()
+        if configured:
+            # Import here (not at module top) so a missing/invalid
+            # ``cryptography`` install surfaces at use, not import time.
+            from cryptography.fernet import Fernet
+
+            try:
+                Fernet(configured.encode("ascii"))
+            except (ValueError, UnicodeEncodeError) as exc:
+                raise ValueError(
+                    "MFA_ENCRYPTION_KEY is not a valid Fernet key (base64, "
+                    "32 bytes); generate one with "
+                    "`python -c \"from cryptography.fernet import Fernet; "
+                    "print(Fernet.generate_key().decode())\"`"
+                ) from exc
+            return configured.encode("ascii")
+        digest = hashlib.sha256(
+            b"pulsegrid-mfa-v1:" + self.secret_key.encode("utf-8")
+        ).digest()
+        return base64.urlsafe_b64encode(digest)
+
     # Rate limiting for the public token-authenticated ingestion surfaces
     # (issue #189 — /api/v1/ping/{token} and /api/v1/ingest/{ingest_token}):
     # two fixed-window buckets per request. The per-token bucket bounds what
@@ -233,6 +275,19 @@ class Settings(BaseSettings):
                         "every peer lets any client spoof X-Forwarded-For "
                         "and bypass per-IP rate limiting"
                     )
+
+        if not is_development and not self.mfa_encryption_key.strip():
+            raise ValueError(
+                "MFA_ENCRYPTION_KEY is unset; set a Fernet key outside "
+                "development (generate with `python -c \"from "
+                "cryptography.fernet import Fernet; "
+                "print(Fernet.generate_key().decode())\"`) — development "
+                "and tests derive one from SECRET_KEY instead"
+            )
+        # Validate a configured key eagerly so a malformed value fails at
+        # startup, not on the first MFA enrollment.
+        if self.mfa_encryption_key.strip():
+            _ = self.mfa_fernet_key
 
         if not is_development:
             if self.secret_key.strip() in KNOWN_INSECURE_SECRET_KEYS:

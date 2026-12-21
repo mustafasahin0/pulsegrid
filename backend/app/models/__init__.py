@@ -32,6 +32,7 @@ from app.models.models import (
     MaintenanceNotice,
     MaintenanceWindow,
     Membership,
+    MfaLoginChallenge,
     Monitor,
     MonitorDependency,
     MonitorGroup,
@@ -64,6 +65,8 @@ from app.models.models import (
     SyntheticWorkflow,
     TrackedCertificate,
     User,
+    UserMfaBackupCode,
+    UserTotpSecret,
     WebhookDelivery,
     WebhookEndpoint,
 )
@@ -97,6 +100,7 @@ __all__ = [
     "IncidentTemplate",
     "IncidentUpdate",
     "InboundEvent",
+    "MfaLoginChallenge",
     "InboundIntegration",
     "MaintenanceNotice",
     "MaintenanceWindow",
@@ -133,6 +137,8 @@ __all__ = [
     "SyntheticWorkflow",
     "TrackedCertificate",
     "User",
+    "UserMfaBackupCode",
+    "UserTotpSecret",
     "WebhookDelivery",
     "WebhookEndpoint",
 ]

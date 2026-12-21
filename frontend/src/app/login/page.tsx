@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Activity, Loader2 } from "lucide-react";
@@ -10,6 +10,7 @@ import {
   errorMessage,
   setTokens,
 } from "@/lib/api";
+import { isMfaChallenge } from "@/lib/types";
 import {
   inputCls,
   labelCls,
@@ -20,15 +21,51 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [step, setStep] = useState<"password" | "mfa">("password");
+  // Held in React state only — never persisted, never rendered.
+  const [challengeToken, setChallengeToken] = useState<string | null>(null);
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => setChallengeToken(null);
+  }, []);
+
+  function backToPassword() {
+    setChallengeToken(null);
+    setCode("");
+    setError(null);
+    setStep("password");
+  }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const tokens = await api.login(email, password);
+      const response = await api.login(email, password);
+      if (isMfaChallenge(response)) {
+        setChallengeToken(response.challenge_token);
+        setStep("mfa");
+      } else {
+        setTokens(response);
+        router.push("/dashboard");
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  }
+
+  async function onMfaSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!challengeToken) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const tokens = await api.mfaVerify(challengeToken, code);
+      setChallengeToken(null);
       setTokens(tokens);
       router.push("/dashboard");
     } catch (err) {
@@ -50,51 +87,100 @@ export default function LoginPage() {
           PulseGrid
         </Link>
         <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-6">
-          <h1 className="text-lg font-semibold tracking-tight">Welcome back</h1>
-          <p className="mt-1 text-sm text-zinc-500">
-            Sign in to your monitoring workspace.
-          </p>
-          <form onSubmit={onSubmit} className="mt-6 space-y-4">
-            <div>
-              <label htmlFor="email" className={labelCls}>
-                Email
-              </label>
-              <input
-                id="email"
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@company.com"
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label htmlFor="password" className={labelCls}>
-                Password
-              </label>
-              <input
-                id="password"
-                type="password"
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className={inputCls}
-              />
-            </div>
-            {error ? (
-              <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
-                {error}
+          {step === "password" ? (
+            <>
+              <h1 className="text-lg font-semibold tracking-tight">Welcome back</h1>
+              <p className="mt-1 text-sm text-zinc-500">
+                Sign in to your monitoring workspace.
               </p>
-            ) : null}
-            <button type="submit" disabled={busy} className={`${primaryBtnCls} w-full`}>
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Sign in
-            </button>
-          </form>
+              <form onSubmit={onSubmit} className="mt-6 space-y-4">
+                <div>
+                  <label htmlFor="email" className={labelCls}>
+                    Email
+                  </label>
+                  <input
+                    id="email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@company.com"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="password" className={labelCls}>
+                    Password
+                  </label>
+                  <input
+                    id="password"
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className={inputCls}
+                  />
+                </div>
+                {error ? (
+                  <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
+                    {error}
+                  </p>
+                ) : null}
+                <button type="submit" disabled={busy} className={`${primaryBtnCls} w-full`}>
+                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  Sign in
+                </button>
+              </form>
+            </>
+          ) : (
+            <>
+              <h1 className="text-lg font-semibold tracking-tight">
+                Two-factor authentication
+              </h1>
+              <p className="mt-1 text-sm text-zinc-500">
+                Enter the 6-digit code from your authenticator app, or one of
+                your backup codes.
+              </p>
+              <form onSubmit={onMfaSubmit} className="mt-6 space-y-4">
+                <div>
+                  <label htmlFor="mfa-code" className={labelCls}>
+                    Code
+                  </label>
+                  <input
+                    id="mfa-code"
+                    required
+                    autoComplete="one-time-code"
+                    inputMode="numeric"
+                    maxLength={32}
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    placeholder="123456"
+                    className={inputCls}
+                  />
+                </div>
+                {error ? (
+                  <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
+                    {error}
+                  </p>
+                ) : null}
+                <button type="submit" disabled={busy || !challengeToken} className={`${primaryBtnCls} w-full`}>
+                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  Verify
+                </button>
+              </form>
+              <button
+                type="button"
+                onClick={backToPassword}
+                disabled={busy}
+                className="mt-4 w-full text-center text-sm text-zinc-500 hover:text-zinc-300"
+              >
+                Back to sign in
+              </button>
+            </>
+          )}
           <p className="mt-5 text-center text-sm text-zinc-500">
             No account?{" "}
             <Link href="/register" className="text-emerald-400 hover:text-emerald-300">

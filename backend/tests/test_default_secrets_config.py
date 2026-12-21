@@ -6,6 +6,7 @@ public defaults (copied from .env.example), and demo seeding must default
 off — and must never run in production.
 """
 import pytest
+from cryptography.fernet import Fernet
 from pydantic import ValidationError
 
 from app.core.config import KNOWN_INSECURE_SECRET_KEYS, Settings
@@ -28,6 +29,9 @@ def _settings(monkeypatch, **kwargs):
     for var in ("SECRET_KEY", "SEED_DEMO_DATA", "DATABASE_URL", "ENVIRONMENT"):
         monkeypatch.delenv(var, raising=False)
     kwargs.setdefault("_env_file", None)
+    # Non-development Settings now also require an MFA Fernet key; supply a
+    # throwaway one so these secret-guard tests exercise only their own rule.
+    kwargs.setdefault("mfa_encryption_key", Fernet.generate_key().decode())
     return Settings(**kwargs)
 
 

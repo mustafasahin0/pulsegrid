@@ -134,6 +134,11 @@ import type {
   SubscribeResponse,
   SyntheticRun,
   SyntheticWorkflow,
+  LoginResponse,
+  MfaBackupCodesResponse,
+  MfaConfirmResponse,
+  MfaEnrollment,
+  MfaStatus,
   TokenPair,
   TrackedCertificate,
   UserOrgRead,
@@ -165,6 +170,9 @@ const NO_REFRESH_PATHS = new Set([
   "/auth/register",
   "/auth/accept-invite",
   "/auth/refresh",
+  // A 401 here means the code/challenge is wrong, never a stale access
+  // token — refreshing first would only mask it.
+  "/auth/mfa/verify",
 ]);
 
 export class ApiError extends Error {
@@ -483,9 +491,38 @@ export function errorMessage(err: unknown): string {
 export const api = {
   // Auth
   login: (email: string, password: string) =>
-    request<TokenPair>("/auth/login", {
+    request<LoginResponse>("/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
+    }),
+
+  mfaStatus: () => request<MfaStatus>("/auth/mfa/status"),
+
+  mfaEnroll: () =>
+    request<MfaEnrollment>("/auth/mfa/enroll", { method: "POST" }),
+
+  mfaConfirm: (code: string) =>
+    request<MfaConfirmResponse>("/auth/mfa/confirm", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+
+  mfaVerify: (challengeToken: string, code: string) =>
+    request<TokenPair>("/auth/mfa/verify", {
+      method: "POST",
+      body: JSON.stringify({ challenge_token: challengeToken, code }),
+    }),
+
+  mfaDisable: (password: string, code: string) =>
+    request<{ mfa_enabled: boolean }>("/auth/mfa/disable", {
+      method: "POST",
+      body: JSON.stringify({ password, code }),
+    }),
+
+  mfaRegenerateBackupCodes: (password: string, code: string) =>
+    request<MfaBackupCodesResponse>("/auth/mfa/backup-codes/regenerate", {
+      method: "POST",
+      body: JSON.stringify({ password, code }),
     }),
   register: (payload: {
     email: string;

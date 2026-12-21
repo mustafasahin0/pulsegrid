@@ -23,6 +23,44 @@ export interface MeResponse {
   user: User;
   organization: Organization;
   role: "owner" | "admin" | "member";
+  mfa_enabled: boolean;
+}
+
+export interface LoginChallengeResponse {
+  mfa_required: true;
+  challenge_token: string;
+  expires_in: number;
+}
+
+export type LoginResponse = TokenPair | LoginChallengeResponse;
+
+export function isMfaChallenge(r: LoginResponse): r is LoginChallengeResponse {
+  return "mfa_required" in r && r.mfa_required === true;
+}
+
+export interface MfaStatus {
+  mfa_enabled: boolean;
+  confirmed_at: string | null;
+  backup_codes_remaining: number;
+}
+
+export interface MfaEnrollment {
+  secret: string;
+  otpauth_uri: string;
+}
+
+export interface MfaConfirmResponse {
+  mfa_enabled: true;
+  backup_codes: string[];
+}
+
+export interface MfaBackupCodesResponse {
+  backup_codes: string[];
+}
+
+export interface MfaStepUpRequest {
+  password: string;
+  code: string;
 }
 
 /** One of the caller's org memberships (issue #80 org switcher);
