@@ -17,6 +17,13 @@ from app.api.deps import (
     is_api_key_principal,
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.core.channel_secrets import (
+    SECRET_KEYS_BY_TYPE,
+    decrypt_stored_secrets,
+    encrypt_secrets,
+    merge_patch_secrets,
+    split_channel_config,
+)
 from app.core.database import get_db
 from app.core.redact import REDACTED_VALUE, can_reveal_credentials, redacted_value_keys
 from app.models import (
@@ -29,10 +36,11 @@ from app.schemas import (
     AlertChannelCreateRequest,
     AlertChannelPatchRequest,
     AlertChannelRead,
+    AlertChannelTestResult,
     NotificationDeliveryRead,
     validate_alert_channel_config,
 )
-from app.worker import deliver_alert_notification
+from app.worker import build_slack_payload, deliver_alert_notification
 
 router = APIRouter(prefix="/alert-channels", tags=["alert-channels"])
 
@@ -78,7 +86,9 @@ def _channel_read(
     )
 
 
-def _reject_masked_config(config: dict[str, Any] | None) -> None:
+def _reject_masked_config(
+    config: dict[str, Any] | None, channel_type: str | None = None
+) -> None:
     """Refuse a channel config whose credential is the read-side mask.
 
     Issue #371. ``_channel_read`` replaces every ``_SECRET_CONFIG_KEYS``
@@ -108,7 +118,11 @@ def _reject_masked_config(config: dict[str, Any] | None) -> None:
     legitimate client breaks — a human writer reads real values back, so
     only the principal that would destroy a credential can reach the error.
     """
-    masked = redacted_value_keys(config, only=_SECRET_CONFIG_KEYS)
+    # Native-channel secrets (routing_key / api_key) never live in
+    # config_json, but a masked value round-tripped into them must be
+    # refused exactly like the legacy credential keys.
+    keys = _SECRET_CONFIG_KEYS + SECRET_KEYS_BY_TYPE.get(channel_type or "", ())
+    masked = redacted_value_keys(config, only=keys)
     if masked:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -169,11 +183,15 @@ async def create_alert_channel(
     # (a client that round-trips a masked GET, or copies a channel it can
     # only read) — refuse before the row exists, so there is nothing to
     # preserve and no silently dead notifier.
-    _reject_masked_config(body.config)
+    _reject_masked_config(body.config, body.type)
+    # PagerDuty/Opsgenie credentials are Fernet-encrypted into
+    # secrets_json; config_json keeps only the non-secret fields.
+    public_config, secret_config = split_channel_config(body.type, body.config)
     channel = AlertChannel(
         org_id=org.id,
         type=body.type,
-        config_json=json.dumps(body.config),
+        config_json=json.dumps(public_config),
+        secrets_json=encrypt_secrets(secret_config),
     )
     # V15.3: validated/normalized by the create schema; None = always.
     channel.active_hours = body.active_hours
@@ -192,7 +210,9 @@ async def create_alert_channel(
     )
     await db.commit()
     # WriterRole-gated: the caller may rotate these credentials, so the
-    # create response echoes the full config back to them.
+    # create response echoes the stored config back to them — for
+    # pagerduty/opsgenie that is the public part only; their secrets
+    # are never returned, not even on creation.
     return _channel_read(channel, reveal_secrets=True)
 
 
@@ -325,6 +345,61 @@ async def retry_notification_delivery(
     return result
 
 
+@router.post("/{channel_id}/test", response_model=AlertChannelTestResult)
+async def test_alert_channel(
+    channel_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    actor_id: int = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> AlertChannelTestResult:
+    """Fire one real test trigger at a channel (PagerDuty / Opsgenie).
+
+    Single attempt, no retry scheduling and no active-hours gating —
+    the synchronous result is the truth of the attempt (webhook-test
+    precedent). ``incident_id=None`` forces a unique dedup key per call,
+    so every test fires a fresh real incident in the vendor system.
+    """
+    channel = await _get_org_channel(db, org, channel_id)
+    payload = {
+        "incident": {
+            "title": "PulseGrid test alert",
+            "severity": "critical",
+            "monitor": {},
+        }
+    }
+    delivery = await deliver_alert_notification(
+        db,
+        channel,
+        "alert_channel.test",
+        build_slack_payload("incident.opened", payload),
+        incident_id=None,
+        schedule_retry=False,
+        respect_active_hours=False,
+    )
+    await record_audit(
+        db,
+        org.id,
+        "alert_channel.test",
+        resource_type="alert_channel",
+        resource_id=channel.id,
+        actor_user_id=actor_id,
+        metadata={"type": channel.type},
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    if delivery is None:
+        return AlertChannelTestResult(
+            delivered=False, status_code=None, error="channel configuration invalid"
+        )
+    return AlertChannelTestResult(
+        delivered=delivery.status == "delivered",
+        status_code=delivery.response_status,
+        error=None if delivery.status == "delivered" else delivery.error_message,
+    )
+
+
 @router.patch("/{channel_id}", response_model=AlertChannelRead)
 async def update_alert_channel(
     channel_id: int,
@@ -354,12 +429,31 @@ async def update_alert_channel(
         # be named as such rather than surfacing as whatever generic
         # "requires config.<key>" complaint the type validator happens to
         # produce for a value that is present but unusable.
-        _reject_masked_config(config)
+        _reject_masked_config(config, channel.type)
+        # Native channels preserve a stored secret when the PATCH omits
+        # it (public fields still replace wholesale), so validate the
+        # merged view — incoming plus any preserved secret — rather
+        # than the incoming map alone.
+        validation_config = config
+        if SECRET_KEYS_BY_TYPE.get(channel.type) and isinstance(config, dict):
+            preserved = decrypt_stored_secrets(channel.type, channel.secrets_json)
+            if preserved:
+                validation_config = {
+                    **{k: v for k, v in preserved.items() if k not in config},
+                    **config,
+                }
         try:
-            validate_alert_channel_config(channel.type, config)
+            validate_alert_channel_config(channel.type, validation_config)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        channel.config_json = json.dumps(config)
+        if SECRET_KEYS_BY_TYPE.get(channel.type) and isinstance(config, dict):
+            public_config, secrets_json = merge_patch_secrets(
+                channel.type, channel.secrets_json, config
+            )
+            channel.config_json = json.dumps(public_config)
+            channel.secrets_json = secrets_json
+        else:
+            channel.config_json = json.dumps(config)
     # Remaining fields apply directly: is_active is a plain column and
     # active_hours goes through the model's property setter (V15.3 —
     # already validated/normalized by the patch schema; an explicit

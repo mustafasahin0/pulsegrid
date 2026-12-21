@@ -994,6 +994,11 @@ class AlertChannel(Base):
     ``config_json`` holds the type-specific config as a JSON object:
     slack/discord/teams -> {"webhook_url": ...}; telegram ->
     {"bot_token": ..., "chat_id": ...}; email -> {"emails": [...]}.
+    PagerDuty -> {"source": ..., "service_id": ...} and Opsgenie ->
+    {"region": ..., "priority": ..., "team_id": ...} keep only
+    non-secret config here; their bearer credentials live, Fernet
+    encrypted, in ``secrets_json`` (see ``app/core/channel_secrets.py``)
+    and are never returned by any read.
 
     V15.3: ``active_hours_json`` holds an optional receiving schedule
     — a JSON list of ``{"days": [0..6], "start": "HH:MM",
@@ -1010,9 +1015,13 @@ class AlertChannel(Base):
     org_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
-    # slack | email | telegram | discord | teams (String(10) fits all)
+    # slack | email | telegram | discord | teams | pagerduty | opsgenie
+    # (String(10) fits all: "pagerduty" is the longest, 9 chars)
     type: Mapped[str] = mapped_column(String(10))
     config_json: Mapped[str] = mapped_column(Text)
+    # JSON object mapping secret config keys (routing_key / api_key) to
+    # Fernet ciphertexts; NULL for legacy types and pre-0073 rows.
+    secrets_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     active_hours_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"

@@ -804,7 +804,9 @@ export type AlertChannelType =
   | "email"
   | "telegram"
   | "discord"
-  | "teams";
+  | "teams"
+  | "pagerduty"
+  | "opsgenie";
 
 /** V15.3: one receiving window — days 0 (Mon)..6 (Sun), HH:MM bounds
  *  in an IANA timezone; end <= start crosses midnight. */
@@ -820,7 +822,10 @@ export interface AlertChannel {
   org_id: number;
   type: AlertChannelType;
   /** Slack/Discord/Teams: { webhook_url }; Telegram: { bot_token,
-   *  chat_id }; Email: { emails: string[] }. */
+   *  chat_id }; Email: { emails: string[] }; PagerDuty: { source?,
+   *  service_id? }; Opsgenie: { region?, priority?, team_id? }.
+   *  PagerDuty/Opsgenie credentials (routing_key / api_key) are stored
+   *  encrypted server-side and are never present in config. */
   config: Record<string, unknown>;
   /** V15.3: receiving schedule; null = always active. */
   active_hours: ActiveHoursWindow[] | null;
@@ -923,6 +928,14 @@ export interface WebhookDelivery {
 }
 
 export interface WebhookTestResult {
+  delivered: boolean;
+  status_code: number | null;
+  error: string | null;
+}
+
+/** Result of POST /alert-channels/{id}/test (PagerDuty / Opsgenie).
+ *  A test fires one real trigger; mirrors WebhookTestResult. */
+export interface AlertChannelTestResult {
   delivered: boolean;
   status_code: number | null;
   error: string | null;

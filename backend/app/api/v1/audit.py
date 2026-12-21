@@ -40,6 +40,7 @@ AUDIT_ACTIONS = (
     "alert_channel.create",
     "alert_channel.update",
     "alert_channel.delete",
+    "alert_channel.test",
     "maintenance_window.create",
     "maintenance_window.delete",
     "org.update",

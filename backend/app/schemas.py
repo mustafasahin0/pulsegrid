@@ -651,7 +651,9 @@ class ProbeAgentHeartbeatResponse(BaseModel):
 
 
 # --- Alert channels -----------------------------------------------------------------
-AlertChannelType = Literal["slack", "email", "telegram", "discord", "teams"]
+AlertChannelType = Literal[
+    "slack", "email", "telegram", "discord", "teams", "pagerduty", "opsgenie"
+]
 
 #: Issue #187: characters that must never appear in an alert-channel email
 #: recipient — C0 controls (CR/LF included), DEL, any whitespace, and comma.
@@ -679,13 +681,43 @@ def _check_webhook_url(channel_type: str, config: dict[str, Any]) -> None:
         )
 
 
+def _check_bearer_secret(
+    label: str, value: Any, key: str, *, min_length: int = 8, max_length: int = 256
+) -> None:
+    """A PagerDuty/Opsgenie credential: non-empty, whitespace-free, bounded."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or any(char.isspace() for char in value)
+        or not (min_length <= len(value) <= max_length)
+    ):
+        raise ValueError(
+            f"{label} channels require config.{key} "
+            f"(a {min_length}–{max_length} character string without whitespace)"
+        )
+
+
+def _check_optional_text(
+    label: str, value: Any, key: str, *, max_length: int
+) -> None:
+    if value is not None and (
+        not isinstance(value, str) or not value or len(value) > max_length
+    ):
+        raise ValueError(
+            f"{label} channel config.{key} must be a non-empty string "
+            f"of at most {max_length} characters"
+        )
+
+
 def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, Any]:
     """Validate a channel ``config`` object for *channel_type* (V15.2).
 
     Shared by the create schema and the alert-channels PATCH endpoint
     (which raises 422 from the ``ValueError``). Required keys:
     slack/discord/teams → ``webhook_url`` (https); telegram →
-    ``bot_token`` + ``chat_id`` (str or int); email → ``emails``.
+    ``bot_token`` + ``chat_id`` (str or int); email → ``emails``;
+    pagerduty → ``routing_key`` (+ optional ``source``/``service_id``);
+    opsgenie → ``api_key`` (+ optional ``region``/``priority``/``team_id``).
     Returns the config dict unchanged when valid.
     """
     if not isinstance(config, dict):
@@ -731,6 +763,25 @@ def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, A
                     "Email channel recipients must not contain "
                     "whitespace, commas, or control characters"
                 )
+    elif channel_type == "pagerduty":
+        _check_bearer_secret(
+            "PagerDuty", config.get("routing_key"), "routing_key", min_length=8
+        )
+        _check_optional_text("PagerDuty", config.get("source"), "source", max_length=100)
+        _check_optional_text(
+            "PagerDuty", config.get("service_id"), "service_id", max_length=128
+        )
+    elif channel_type == "opsgenie":
+        _check_bearer_secret("Opsgenie", config.get("api_key"), "api_key", min_length=8)
+        region = config.get("region")
+        if region is not None and region not in ("us", "eu"):
+            raise ValueError('Opsgenie channel config.region must be "us" or "eu"')
+        priority = config.get("priority")
+        if priority is not None and priority not in ("P1", "P2", "P3", "P4", "P5"):
+            raise ValueError("Opsgenie channel config.priority must be one of P1–P5")
+        _check_optional_text(
+            "Opsgenie", config.get("team_id"), "team_id", max_length=128
+        )
     else:
         raise ValueError(f"Unknown alert channel type {channel_type!r}")
     return config
@@ -1758,6 +1809,20 @@ class WebhookDeliveryRead(BaseModel):
 
 
 class WebhookTestResult(BaseModel):
+    delivered: bool
+    status_code: int | None = None
+    error: str | None = None
+
+
+class AlertChannelTestResult(BaseModel):
+    """Result of POST /alert-channels/{id}/test — mirrors WebhookTestResult.
+
+    A test fires one *real* trigger against PagerDuty/Opsgenie (single
+    attempt, no retry scheduling); ``delivered``/``status_code`` report
+    that attempt, and ``error`` is a generic reason when nothing was
+    attempted (invalid channel configuration).
+    """
+
     delivered: bool
     status_code: int | None = None
     error: str | None = None

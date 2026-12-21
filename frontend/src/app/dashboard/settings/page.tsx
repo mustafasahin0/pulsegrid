@@ -283,6 +283,14 @@ export default function SettingsPage() {
   const [channelEmails, setChannelEmails] = useState("");
   const [channelBotToken, setChannelBotToken] = useState("");
   const [channelChatId, setChannelChatId] = useState("");
+  const [channelRoutingKey, setChannelRoutingKey] = useState("");
+  const [channelSource, setChannelSource] = useState("");
+  const [channelServiceId, setChannelServiceId] = useState("");
+  const [channelApiKey, setChannelApiKey] = useState("");
+  const [channelRegion, setChannelRegion] = useState<"us" | "eu">("us");
+  const [channelPriority, setChannelPriority] = useState("P3");
+  const [channelTeamId, setChannelTeamId] = useState("");
+  const [testingChannelId, setTestingChannelId] = useState<number | null>(null);
   // V15.3: active-hours windows in the create modal ([] = always).
   const [channelWindows, setChannelWindows] = useState<ActiveHoursWindow[]>([]);
   const [creatingChannel, setCreatingChannel] = useState(false);
@@ -621,12 +629,31 @@ export default function SettingsPage() {
                 bot_token: channelBotToken.trim(),
                 chat_id: channelChatId.trim(),
               }
-            : {
-                emails: channelEmails
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean),
-              };
+            : channelType === "pagerduty"
+              ? {
+                  routing_key: channelRoutingKey.trim(),
+                  ...(channelSource.trim()
+                    ? { source: channelSource.trim() }
+                    : {}),
+                  ...(channelServiceId.trim()
+                    ? { service_id: channelServiceId.trim() }
+                    : {}),
+                }
+              : channelType === "opsgenie"
+                ? {
+                    api_key: channelApiKey.trim(),
+                    region: channelRegion,
+                    priority: channelPriority,
+                    ...(channelTeamId.trim()
+                      ? { team_id: channelTeamId.trim() }
+                      : {}),
+                  }
+                : {
+                    emails: channelEmails
+                      .split(",")
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                  };
       await api.createAlertChannel(
         channelType,
         config,
@@ -637,6 +664,13 @@ export default function SettingsPage() {
       setChannelEmails("");
       setChannelBotToken("");
       setChannelChatId("");
+      setChannelRoutingKey("");
+      setChannelSource("");
+      setChannelServiceId("");
+      setChannelApiKey("");
+      setChannelRegion("us");
+      setChannelPriority("P3");
+      setChannelTeamId("");
       setChannelWindows([]);
       setChannels(await api.listAlertChannels());
       setNotice("Alert channel created.");
@@ -667,6 +701,30 @@ export default function SettingsPage() {
     }
   }
 
+  async function testChannel(channel: AlertChannel) {
+    setTestingChannelId(channel.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api.testAlertChannel(channel.id);
+      if (result.delivered) {
+        setNotice(
+          `Test alert delivered to ${channel.type} (HTTP ${result.status_code ?? "?"}) — check your incident system.`
+        );
+      } else {
+        setError(
+          `Test alert to ${channel.type} was not delivered${
+            result.status_code ? ` (HTTP ${result.status_code})` : ""
+          }${result.error ? `: ${result.error}` : ""}.`
+        );
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setTestingChannelId(null);
+    }
+  }
+
   function channelSummary(channel: AlertChannel): string {
     if (channel.type === "telegram") {
       const chatId = channel.config.chat_id;
@@ -677,6 +735,15 @@ export default function SettingsPage() {
     if (channel.type === "email") {
       const emails = channel.config.emails;
       return Array.isArray(emails) ? emails.join(", ") : "";
+    }
+    if (channel.type === "pagerduty") {
+      return channel.config.service_id
+        ? `service ${String(channel.config.service_id)}`
+        : "";
+    }
+    if (channel.type === "opsgenie") {
+      const region = channel.config.region;
+      return region ? `region ${String(region)}` : "";
     }
     // slack | discord | teams — the webhook URL identifies the channel.
     return String(channel.config.webhook_url ?? "");
@@ -693,6 +760,9 @@ export default function SettingsPage() {
         return <Users className={cls} />;
       case "email":
         return <Mail className={cls} />;
+      case "pagerduty":
+      case "opsgenie":
+        return <Bell className={cls} />;
       default:
         return <MessageSquare className={cls} />;
     }
@@ -1497,7 +1567,7 @@ export default function SettingsPage() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-zinc-200">
                       {channelSummary(ch) ||
-                        ({ slack: "Slack", telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", email: "Email" }[ch.type] ?? ch.type)}
+                        ({ slack: "Slack", telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", email: "Email", pagerduty: "PagerDuty", opsgenie: "Opsgenie" }[ch.type] ?? ch.type)}
                     </p>
                     <p className="mt-0.5 text-[11px] uppercase text-zinc-600">
                       {ch.type}
@@ -1517,6 +1587,20 @@ export default function SettingsPage() {
                   >
                     Deliveries
                   </button>
+                  {isWriter &&
+                  (ch.type === "pagerduty" || ch.type === "opsgenie") ? (
+                    <button
+                      onClick={() => void testChannel(ch)}
+                      disabled={testingChannelId === ch.id}
+                      className={secondaryBtnCls}
+                      title="Fire a real test alert in PagerDuty / Opsgenie"
+                    >
+                      {testingChannelId === ch.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : null}
+                      Test
+                    </button>
+                  ) : null}
                   {isWriter ? (
                     <>
                       <button
@@ -1875,6 +1959,8 @@ export default function SettingsPage() {
                     { id: "telegram", label: "Telegram", Icon: Send },
                     { id: "discord", label: "Discord", Icon: Hash },
                     { id: "teams", label: "Teams", Icon: Users },
+                    { id: "pagerduty", label: "PagerDuty", Icon: Bell },
+                    { id: "opsgenie", label: "Opsgenie", Icon: Bell },
                   ] as const
                 ).map(({ id, label, Icon }) => (
                   <button
@@ -1947,6 +2033,125 @@ export default function SettingsPage() {
                     className={inputCls}
                   />
                 </div>
+              </div>
+            ) : channelType === "pagerduty" ? (
+              <div className="space-y-4">
+                <div>
+                  <label className={labelCls} htmlFor="ch-routing-key">
+                    Routing key (Events API v2)
+                  </label>
+                  <input
+                    id="ch-routing-key"
+                    required
+                    type="password"
+                    autoComplete="off"
+                    value={channelRoutingKey}
+                    onChange={(e) => setChannelRoutingKey(e.target.value)}
+                    placeholder="PagerDuty Events API routing key"
+                    className={inputCls}
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-600">
+                    Stored encrypted, never shown again.
+                  </p>
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="ch-source">
+                    Source (optional)
+                  </label>
+                  <input
+                    id="ch-source"
+                    value={channelSource}
+                    onChange={(e) => setChannelSource(e.target.value)}
+                    placeholder="PulseGrid"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="ch-service-id">
+                    Service ID (optional)
+                  </label>
+                  <input
+                    id="ch-service-id"
+                    value={channelServiceId}
+                    onChange={(e) => setChannelServiceId(e.target.value)}
+                    placeholder="PagerDuty service UUID"
+                    className={inputCls}
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-600">
+                  Testing this channel fires a real PagerDuty incident.
+                </p>
+              </div>
+            ) : channelType === "opsgenie" ? (
+              <div className="space-y-4">
+                <div>
+                  <label className={labelCls} htmlFor="ch-api-key">
+                    API key
+                  </label>
+                  <input
+                    id="ch-api-key"
+                    required
+                    type="password"
+                    autoComplete="off"
+                    value={channelApiKey}
+                    onChange={(e) => setChannelApiKey(e.target.value)}
+                    placeholder="Opsgenie API key"
+                    className={inputCls}
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-600">
+                    Stored encrypted, never shown again.
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className={labelCls} htmlFor="ch-region">
+                      Region
+                    </label>
+                    <select
+                      id="ch-region"
+                      value={channelRegion}
+                      onChange={(e) =>
+                        setChannelRegion(e.target.value as "us" | "eu")
+                      }
+                      className={inputCls}
+                    >
+                      <option value="us">US (api.opsgenie.com)</option>
+                      <option value="eu">EU (api.eu.opsgenie.com)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls} htmlFor="ch-priority">
+                      Priority
+                    </label>
+                    <select
+                      id="ch-priority"
+                      value={channelPriority}
+                      onChange={(e) => setChannelPriority(e.target.value)}
+                      className={inputCls}
+                    >
+                      {["P1", "P2", "P3", "P4", "P5"].map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="ch-team-id">
+                    Team ID (optional)
+                  </label>
+                  <input
+                    id="ch-team-id"
+                    value={channelTeamId}
+                    onChange={(e) => setChannelTeamId(e.target.value)}
+                    placeholder="Opsgenie team ID"
+                    className={inputCls}
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-600">
+                  Testing this channel fires a real Opsgenie alert.
+                </p>
               </div>
             ) : (
               <div>
