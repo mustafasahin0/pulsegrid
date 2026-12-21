@@ -806,7 +806,8 @@ export type AlertChannelType =
   | "discord"
   | "teams"
   | "pagerduty"
-  | "opsgenie";
+  | "opsgenie"
+  | "sms";
 
 /** V15.3: one receiving window — days 0 (Mon)..6 (Sun), HH:MM bounds
  *  in an IANA timezone; end <= start crosses midnight. */
@@ -823,9 +824,11 @@ export interface AlertChannel {
   type: AlertChannelType;
   /** Slack/Discord/Teams: { webhook_url }; Telegram: { bot_token,
    *  chat_id }; Email: { emails: string[] }; PagerDuty: { source?,
-   *  service_id? }; Opsgenie: { region?, priority?, team_id? }.
-   *  PagerDuty/Opsgenie credentials (routing_key / api_key) are stored
-   *  encrypted server-side and are never present in config. */
+   *  service_id? }; Opsgenie: { region?, priority?, team_id? }; SMS
+   *  (Twilio-compatible): { from_number, recipients: string[],
+   *  consent_confirmed, body_template? }. PagerDuty/Opsgenie/SMS
+   *  credentials (routing_key / api_key / account_sid / auth_token)
+   *  are stored encrypted server-side and are never present in config. */
   config: Record<string, unknown>;
   /** V15.3: receiving schedule; null = always active. */
   active_hours: ActiveHoursWindow[] | null;

@@ -290,6 +290,12 @@ export default function SettingsPage() {
   const [channelRegion, setChannelRegion] = useState<"us" | "eu">("us");
   const [channelPriority, setChannelPriority] = useState("P3");
   const [channelTeamId, setChannelTeamId] = useState("");
+  const [channelAccountSid, setChannelAccountSid] = useState("");
+  const [channelAuthToken, setChannelAuthToken] = useState("");
+  const [channelFromNumber, setChannelFromNumber] = useState("");
+  const [channelRecipients, setChannelRecipients] = useState("");
+  const [channelBodyTemplate, setChannelBodyTemplate] = useState("");
+  const [channelSmsConsent, setChannelSmsConsent] = useState(false);
   const [testingChannelId, setTestingChannelId] = useState<number | null>(null);
   // V15.3: active-hours windows in the create modal ([] = always).
   const [channelWindows, setChannelWindows] = useState<ActiveHoursWindow[]>([]);
@@ -648,7 +654,21 @@ export default function SettingsPage() {
                       ? { team_id: channelTeamId.trim() }
                       : {}),
                   }
-                : {
+                : channelType === "sms"
+                  ? {
+                      account_sid: channelAccountSid.trim(),
+                      auth_token: channelAuthToken.trim(),
+                      from_number: channelFromNumber.trim(),
+                      recipients: channelRecipients
+                        .split("\n")
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                      ...(channelBodyTemplate.trim()
+                        ? { body_template: channelBodyTemplate.trim() }
+                        : {}),
+                      consent_confirmed: channelSmsConsent,
+                    }
+                  : {
                     emails: channelEmails
                       .split(",")
                       .map((s) => s.trim())
@@ -671,6 +691,12 @@ export default function SettingsPage() {
       setChannelRegion("us");
       setChannelPriority("P3");
       setChannelTeamId("");
+      setChannelAccountSid("");
+      setChannelAuthToken("");
+      setChannelFromNumber("");
+      setChannelRecipients("");
+      setChannelBodyTemplate("");
+      setChannelSmsConsent(false);
       setChannelWindows([]);
       setChannels(await api.listAlertChannels());
       setNotice("Alert channel created.");
@@ -709,7 +735,9 @@ export default function SettingsPage() {
       const result = await api.testAlertChannel(channel.id);
       if (result.delivered) {
         setNotice(
-          `Test alert delivered to ${channel.type} (HTTP ${result.status_code ?? "?"}) — check your incident system.`
+          channel.type === "sms"
+            ? `Test SMS delivered (HTTP ${result.status_code ?? "?"}) — check every recipient's phone.`
+            : `Test alert delivered to ${channel.type} (HTTP ${result.status_code ?? "?"}) — check your incident system.`
         );
       } else {
         setError(
@@ -745,6 +773,14 @@ export default function SettingsPage() {
       const region = channel.config.region;
       return region ? `region ${String(region)}` : "";
     }
+    if (channel.type === "sms") {
+      const recipients = channel.config.recipients;
+      const count = Array.isArray(recipients) ? recipients.length : 0;
+      const fromNumber = channel.config.from_number;
+      return fromNumber
+        ? `from ${String(fromNumber)} · ${count} recipient${count === 1 ? "" : "s"}`
+        : "";
+    }
     // slack | discord | teams — the webhook URL identifies the channel.
     return String(channel.config.webhook_url ?? "");
   }
@@ -763,6 +799,8 @@ export default function SettingsPage() {
       case "pagerduty":
       case "opsgenie":
         return <Bell className={cls} />;
+      case "sms":
+        return <MessageSquare className={cls} />;
       default:
         return <MessageSquare className={cls} />;
     }
@@ -1567,7 +1605,7 @@ export default function SettingsPage() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-zinc-200">
                       {channelSummary(ch) ||
-                        ({ slack: "Slack", telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", email: "Email", pagerduty: "PagerDuty", opsgenie: "Opsgenie" }[ch.type] ?? ch.type)}
+                        ({ slack: "Slack", telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", email: "Email", pagerduty: "PagerDuty", opsgenie: "Opsgenie", sms: "SMS" }[ch.type] ?? ch.type)}
                     </p>
                     <p className="mt-0.5 text-[11px] uppercase text-zinc-600">
                       {ch.type}
@@ -1588,12 +1626,18 @@ export default function SettingsPage() {
                     Deliveries
                   </button>
                   {isWriter &&
-                  (ch.type === "pagerduty" || ch.type === "opsgenie") ? (
+                  (ch.type === "pagerduty" ||
+                    ch.type === "opsgenie" ||
+                    ch.type === "sms") ? (
                     <button
                       onClick={() => void testChannel(ch)}
                       disabled={testingChannelId === ch.id}
                       className={secondaryBtnCls}
-                      title="Fire a real test alert in PagerDuty / Opsgenie"
+                      title={
+                        ch.type === "sms"
+                          ? "Sends a real SMS to every recipient."
+                          : "Fire a real test alert in PagerDuty / Opsgenie"
+                      }
                     >
                       {testingChannelId === ch.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1961,6 +2005,7 @@ export default function SettingsPage() {
                     { id: "teams", label: "Teams", Icon: Users },
                     { id: "pagerduty", label: "PagerDuty", Icon: Bell },
                     { id: "opsgenie", label: "Opsgenie", Icon: Bell },
+                    { id: "sms", label: "SMS", Icon: MessageSquare },
                   ] as const
                 ).map(({ id, label, Icon }) => (
                   <button
@@ -2151,6 +2196,100 @@ export default function SettingsPage() {
                 </div>
                 <p className="text-[11px] text-zinc-600">
                   Testing this channel fires a real Opsgenie alert.
+                </p>
+              </div>
+            ) : channelType === "sms" ? (
+              <div className="space-y-4">
+                <div>
+                  <label className={labelCls} htmlFor="ch-account-sid">
+                    Account SID (Twilio-compatible)
+                  </label>
+                  <input
+                    id="ch-account-sid"
+                    required
+                    value={channelAccountSid}
+                    onChange={(e) => setChannelAccountSid(e.target.value)}
+                    placeholder="AC…"
+                    className={inputCls}
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-600">
+                    Stored encrypted, never shown again.
+                  </p>
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="ch-auth-token">
+                    Auth token
+                  </label>
+                  <input
+                    id="ch-auth-token"
+                    required
+                    type="password"
+                    autoComplete="off"
+                    value={channelAuthToken}
+                    onChange={(e) => setChannelAuthToken(e.target.value)}
+                    placeholder="Twilio auth token"
+                    className={inputCls}
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-600">
+                    Stored encrypted, never shown again.
+                  </p>
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="ch-from-number">
+                    From number (E.164)
+                  </label>
+                  <input
+                    id="ch-from-number"
+                    required
+                    type="tel"
+                    value={channelFromNumber}
+                    onChange={(e) => setChannelFromNumber(e.target.value)}
+                    placeholder="+15551234567"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="ch-recipients">
+                    Recipients (one E.164 number per line)
+                  </label>
+                  <textarea
+                    id="ch-recipients"
+                    required
+                    rows={3}
+                    value={channelRecipients}
+                    onChange={(e) => setChannelRecipients(e.target.value)}
+                    placeholder="+15551234567&#10;+442071234567"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="ch-body-template">
+                    Message template (optional)
+                  </label>
+                  <input
+                    id="ch-body-template"
+                    value={channelBodyTemplate}
+                    onChange={(e) => setChannelBodyTemplate(e.target.value)}
+                    placeholder="{monitor_name} is {severity}: {text}"
+                    className={inputCls}
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-600">
+                    Placeholders: {"{text}"}, {"{severity}"}, {"{monitor_name}"}.
+                    Default: {"{monitor_name} is {severity}: {text}"}.
+                  </p>
+                </div>
+                <label className="flex items-start gap-2 text-sm text-zinc-300">
+                  <input
+                    required
+                    type="checkbox"
+                    checked={channelSmsConsent}
+                    onChange={(e) => setChannelSmsConsent(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  Every recipient has consented to incident SMS alerts.
+                </label>
+                <p className="text-[11px] text-zinc-600">
+                  Testing this channel sends a real SMS to every recipient.
                 </p>
               </div>
             ) : (

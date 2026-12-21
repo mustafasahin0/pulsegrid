@@ -30,6 +30,7 @@ from app.core.config import settings
 SECRET_KEYS_BY_TYPE: dict[str, tuple[str, ...]] = {
     "pagerduty": ("routing_key",),
     "opsgenie": ("api_key",),
+    "sms": ("account_sid", "auth_token"),
 }
 
 
