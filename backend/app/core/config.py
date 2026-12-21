@@ -166,6 +166,11 @@ class Settings(BaseSettings):
     stripe_price_pro_per_seat_monthly: str = ""
     stripe_price_enterprise_per_seat_monthly: str = ""
     stripe_trial_days: int = 0
+    # Phase 3 dunning: PulseGrid-side grace window (days) after a first
+    # payment failure / dunning status, and the worker sweep interval.
+    # These do not change Stripe's retry schedule.
+    stripe_grace_days: int = 7
+    billing_dunning_interval_seconds: int = 3600
 
     # Rate limiting for the public token-authenticated ingestion surfaces
     # (issue #189 — /api/v1/ping/{token} and /api/v1/ingest/{ingest_token}):
@@ -368,6 +373,12 @@ class Settings(BaseSettings):
         # (schemas.OrgRetentionSettingsPatchRequest) and
         # app.core.retention.WINDOWS — a misconfigured default must fail
         # at startup, not silently purge on wrong windows.
+        if not 1 <= self.stripe_grace_days <= 30:
+            raise ValueError("STRIPE_GRACE_DAYS must be between 1 and 30")
+        if not 300 <= self.billing_dunning_interval_seconds <= 86400:
+            raise ValueError(
+                "BILLING_DUNNING_INTERVAL_SECONDS must be between 300 and 86400"
+            )
         if not 300 <= self.retention_interval_seconds <= 86400:
             raise ValueError(
                 "RETENTION_INTERVAL_SECONDS must be between 300 and 86400"

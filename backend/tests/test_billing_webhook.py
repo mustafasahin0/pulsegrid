@@ -262,7 +262,7 @@ async def test_duplicate_event_id_is_noop(auth_client, monkeypatch):
 
 async def test_unknown_event_type_is_200_noop(auth_client, monkeypatch):
     _configure(monkeypatch)
-    body = _event("invoice.payment_failed", {"id": "in_1"}, event_id="evt_inv_1")
+    body = _event("invoice.sent", {"id": "in_1"}, event_id="evt_inv_1")
     assert (await _post(auth_client, body, _sign(body))).status_code == 200
     async with AsyncSessionLocal() as db:
         row = await db.scalar(
@@ -271,7 +271,7 @@ async def test_unknown_event_type_is_200_noop(auth_client, monkeypatch):
             )
         )
         assert row is not None
-        assert row.event_type == "invoice.payment_failed"
+        assert row.event_type == "invoice.sent"
 
 
 async def test_out_of_order_event_is_ignored(auth_client, monkeypatch):

@@ -4005,6 +4005,7 @@ class BillingSubscriptionRead(BaseModel):
     price_id: str | None = None
     current_period_end: datetime | None = None
     trial_end: datetime | None = None
+    grace_until: datetime | None = None
     cancel_at_period_end: bool = False
     seat_limit: int | None = None
     quantity: int | None = None

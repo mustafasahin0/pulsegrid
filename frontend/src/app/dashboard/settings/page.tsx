@@ -357,6 +357,18 @@ function BillingSettings() {
               </>
             ) : null}
           </p>
+          {["past_due", "incomplete", "unpaid"].includes(subscription.status) &&
+          subscription.plan_tier &&
+          subscription.plan_tier !== "free" ? (
+            <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+              Payment problem — your {subscription.plan} plan stays active{" "}
+              {subscription.grace_until
+                ? `until ${fmtDate(subscription.grace_until)}`
+                : "until the problem is resolved"}
+              , then it downgrades to Free. Update your payment method with
+              Manage billing.
+            </p>
+          ) : null}
           {subscription.current_period_end ? (
             <p className="mt-1 text-zinc-500 dark:text-zinc-400">
               Current period ends{" "}

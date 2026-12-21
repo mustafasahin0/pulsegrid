@@ -35,6 +35,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import and_, exists, false, func, or_, select, update
 from sqlalchemy.orm import aliased
 
+from app.core.billing import DUNNING_STATUSES, PLAN_CATALOG, PLAN_LABELS
 from app.core.channel_secrets import decrypt_channel_secret, decrypt_stored_secrets
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
@@ -62,6 +63,7 @@ from app.core.webpush import (
 from app.models import (
     AlertChannel,
     AlertSilence,
+    AuditLog,
     CheckResult,
     EscalationPolicy,
     EscalationStep,
@@ -70,10 +72,12 @@ from app.models import (
     IncidentUpdate,
     MaintenanceNotice,
     MaintenanceWindow,
+    Membership,
     Monitor,
     MonitorDependency,
     NotificationDelivery,
     Organization,
+    OrgBilling,
     PushSubscription,
     ReportRun,
     RoutingRule,
@@ -82,6 +86,7 @@ from app.models import (
     SubscriberNotification,
     SyntheticRun,
     SyntheticWorkflow,
+    User,
     WebhookDelivery,
     WebhookEndpoint,
 )
@@ -5400,6 +5405,202 @@ def cloud_monitor_is_due(monitor: Monitor, now: datetime) -> bool:
     )
 
 
+async def _billing_recipient_emails(db, org_id: int) -> list[str]:
+    """Owner/admin emails for an org (members do not manage billing)."""
+    rows = (
+        await db.scalars(
+            select(User.email)
+            .join(Membership, Membership.user_id == User.id)
+            .where(Membership.org_id == org_id, Membership.role.in_(("owner", "admin")))
+        )
+    ).all()
+    return sorted({email for email in rows if email})
+
+
+def _billing_link(path: str) -> str:
+    """Settings link for billing emails, or "" when no base URL is set."""
+    base = settings.public_base_url.strip().rstrip("/")
+    return f"{base}{path}" if base else ""
+
+
+def _stage_billing_audit(db, org_id: int, action: str, metadata: dict) -> None:
+    db.add(
+        AuditLog(
+            org_id=org_id,
+            actor_user_id=None,
+            action=action,
+            resource_type="org_billing",
+            resource_id=str(org_id),
+            metadata_json=json.dumps(metadata) if metadata else None,
+            ip_address=None,
+        )
+    )
+
+
+async def downgrade_expired_grace(db, now: datetime | None = None) -> int:
+    """Downgrade dunning orgs past ``grace_until`` to free/3.
+
+    Also backfills a deadline for pre-Phase-3 dunning rows with
+    ``grace_until IS NULL`` (no downgrade on first sweep). Never raises
+    out of the sweep; returns the number of downgrades.
+    """
+    now = _as_utc(now if now is not None else datetime.now(UTC))
+    rows = (
+        await db.scalars(
+            select(OrgBilling).where(
+                OrgBilling.status.in_(DUNNING_STATUSES),
+                OrgBilling.plan_tier.is_not(None),
+                OrgBilling.plan_tier != "free",
+            )
+        )
+    ).all()
+    downgraded = 0
+    backfilled = 0
+    for row in rows:
+        try:
+            if row.grace_until is None:
+                row.grace_until = now + timedelta(days=settings.stripe_grace_days)
+                backfilled += 1
+                await db.commit()
+                continue
+            if _as_utc(row.grace_until) > now:
+                continue
+            org = await db.scalar(
+                select(Organization)
+                .where(Organization.id == row.org_id)
+                .with_for_update()
+            )
+            if org is None:
+                continue
+            previous_plan = row.plan_tier
+            org.plan = "free"
+            org.max_monitors = PLAN_CATALOG["free"].max_monitors
+            row.plan_tier = "free"
+            # Terminal status: the sweep is authoritative once grace
+            # expires. Leaving ``past_due``/``unpaid`` would keep the
+            # API and the settings banner reporting a still-active
+            # dunning episode for a Free plan indefinitely (Stripe may
+            # never send a terminal event for an ``unpaid`` sub).
+            row.status = "canceled"
+            row.grace_until = None
+            row.grace_reminder_sent_at = None
+            row.trial_reminder_sent_at = None
+            _stage_billing_audit(
+                db, row.org_id, "billing.grace_expired", {"plan_tier": previous_plan}
+            )
+            await db.commit()
+            downgraded += 1
+        except Exception:  # noqa: BLE001 — one bad org never blocks others
+            logger.exception("billing grace downgrade failed for org %s", row.org_id)
+            await db.rollback()
+    if backfilled:
+        logger.info("billing dunning: backfilled grace deadline for %d org(s)", backfilled)
+    return downgraded
+
+
+async def _send_billing_reminder(db, org_id: int, subject: str, body: str) -> bool:
+    """Send one reminder per owner/admin.
+
+    True only when every recipient succeeded. No recipients, or any
+    failed send, returns False so the caller does not stamp and the
+    sweep retries next interval.
+    """
+    recipients = await _billing_recipient_emails(db, org_id)
+    if not recipients:
+        return False
+    all_sent = True
+    for recipient in recipients:
+        if not await send_email_alert([recipient], subject, body):
+            all_sent = False
+    return all_sent
+
+
+async def send_grace_reminders(db, now: datetime | None = None) -> int:
+    """One grace reminder per dunning org still inside grace (Phase 3)."""
+    now = _as_utc(now if now is not None else datetime.now(UTC))
+    rows = (
+        await db.scalars(
+            select(OrgBilling).where(
+                OrgBilling.status.in_(DUNNING_STATUSES),
+                OrgBilling.grace_until.is_not(None),
+                OrgBilling.grace_reminder_sent_at.is_(None),
+                OrgBilling.plan_tier.is_not(None),
+                OrgBilling.plan_tier != "free",
+            )
+        )
+    ).all()
+    rows = [r for r in rows if _as_utc(r.grace_until) > now]
+    reminded = 0
+    for row in rows:
+        try:
+            plan_label = PLAN_LABELS.get(row.plan_tier or "free", row.plan_tier or "free")
+            deadline = _as_utc(row.grace_until).date().isoformat()
+            link = _billing_link("/dashboard/settings?billing=portal")
+            body = (
+                f"Your PulseGrid {plan_label} payment failed. Your plan stays "
+                f"active until {deadline}, then it downgrades to Free. "
+                "Update your payment method in Settings > Billing > Manage billing."
+                + (f"\n\n{link}" if link else "")
+            )
+            subject = f"PulseGrid: payment failed — {plan_label} access ends {deadline}"
+            if await _send_billing_reminder(db, row.org_id, subject, body):
+                row.grace_reminder_sent_at = now
+                await db.commit()
+                reminded += 1
+        except Exception:  # noqa: BLE001 — retry next sweep
+            logger.exception("grace reminder failed for org %s", row.org_id)
+            await db.rollback()
+    return reminded
+
+
+async def send_trial_end_reminders(db, now: datetime | None = None) -> int:
+    """One trial-end reminder for trials ending within 72 hours."""
+    now = _as_utc(now if now is not None else datetime.now(UTC))
+    horizon = now + timedelta(hours=72)
+    rows = (
+        await db.scalars(
+            select(OrgBilling).where(
+                OrgBilling.status == "trialing",
+                OrgBilling.trial_reminder_sent_at.is_(None),
+                OrgBilling.trial_end.is_not(None),
+            )
+        )
+    ).all()
+    rows = [r for r in rows if now < _as_utc(r.trial_end) <= horizon]
+    reminded = 0
+    for row in rows:
+        try:
+            plan_label = PLAN_LABELS.get(row.plan_tier or "free", row.plan_tier or "free")
+            end_date = _as_utc(row.trial_end).date().isoformat()
+            link = _billing_link("/dashboard/settings?billing=portal")
+            body = (
+                f"Your PulseGrid {plan_label} trial ends on {end_date}. "
+                "Billing starts then unless you cancel in Settings > Billing."
+                + (f"\n\n{link}" if link else "")
+            )
+            subject = f"PulseGrid: your {plan_label} trial ends {end_date}"
+            if await _send_billing_reminder(db, row.org_id, subject, body):
+                row.trial_reminder_sent_at = now
+                await db.commit()
+                reminded += 1
+        except Exception:  # noqa: BLE001 — retry next sweep
+            logger.exception("trial reminder failed for org %s", row.org_id)
+            await db.rollback()
+    return reminded
+
+
+_last_billing_dunning_attempt: datetime | None = None
+
+
+def _billing_dunning_due(now: datetime) -> bool:
+    """True on the first cycle, then once per dunning interval."""
+    if _last_billing_dunning_attempt is None:
+        return True
+    return now - _last_billing_dunning_attempt >= timedelta(
+        seconds=settings.billing_dunning_interval_seconds
+    )
+
+
 #: Last retention-purge attempt (process-local throttle). Compose runs
 #: exactly one worker service, so an in-process guard is sufficient;
 #: re-add a distributed lock only if replicas are ever introduced.
@@ -5545,6 +5746,24 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
                             total,
                             per_table,
                         )
+    if _billing_dunning_due(now):
+        async with AsyncSessionLocal() as db:
+            try:
+                downgraded = await downgrade_expired_grace(db, now=now)
+                reminded = await send_grace_reminders(db, now=now)
+                trial_reminded = await send_trial_end_reminders(db, now=now)
+            except Exception:  # noqa: BLE001 — never fail the cycle
+                logger.exception("billing dunning sweep failed")
+            else:
+                _last_billing_dunning_attempt = now
+                if downgraded:
+                    logger.info("billing dunning: downgraded %d org(s)", downgraded)
+                if reminded:
+                    logger.info("billing dunning: sent %d grace reminder(s)", reminded)
+                if trial_reminded:
+                    logger.info(
+                        "billing dunning: sent %d trial reminder(s)", trial_reminded
+                    )
     return len(due_ids)
 
 
