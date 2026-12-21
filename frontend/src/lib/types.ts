@@ -58,6 +58,132 @@ export interface MfaBackupCodesResponse {
   backup_codes: string[];
 }
 
+/** OIDC SSO: admin-managed, per-org identity provider. Reads never carry
+ *  the client secret — only ``has_client_secret``. */
+export interface OidcProvider {
+  id: number;
+  org_id: number;
+  slug: string;
+  display_name: string;
+  issuer_url: string;
+  client_id: string;
+  enabled: boolean;
+  scopes: string;
+  has_client_secret: boolean;
+  discovery_verified_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Create response only: the client secret is returned exactly once. */
+export interface OidcProviderCreated extends OidcProvider {
+  client_secret: string;
+}
+
+export interface OidcProviderListResponse {
+  items: OidcProvider[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface OidcProviderCreatePayload {
+  slug: string;
+  display_name: string;
+  issuer_url: string;
+  client_id: string;
+  client_secret: string;
+  scopes?: string;
+}
+
+export interface OidcProviderUpdatePayload {
+  display_name?: string;
+  issuer_url?: string;
+  client_id?: string;
+  scopes?: string;
+  enabled?: boolean;
+  /** Omit to keep the stored secret; a new value rotates it. */
+  client_secret?: string;
+}
+
+export interface OidcProviderTestResult {
+  ok: boolean;
+  issuer?: string | null;
+  authorization_endpoint_present: boolean;
+  token_endpoint_present: boolean;
+  jwks_uri_present: boolean;
+  discovery_verified_at?: string | null;
+  error?: string | null;
+}
+
+/** Unauthenticated login-page listing: enabled providers only. */
+export interface OidcPublicProvider {
+  org_slug: string;
+  provider_slug: string;
+  display_name: string;
+}
+
+export interface OidcAuthenticatedResponse {
+  status: "authenticated";
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+}
+
+export interface OidcLinkRequiredResponse {
+  status: "link_required";
+  link_token: string;
+  expires_in: number;
+}
+
+export interface OidcLoginChallengeResponse {
+  status: "login_challenge";
+  challenge_token: string;
+  expires_in: number;
+}
+
+export interface OidcNoAccountResponse {
+  status: "no_account";
+}
+
+export interface OidcUnverifiedEmailResponse {
+  status: "unverified_email";
+}
+
+export type OidcCallbackResponse =
+  | OidcAuthenticatedResponse
+  | OidcLinkRequiredResponse
+  | OidcLoginChallengeResponse
+  | OidcNoAccountResponse
+  | OidcUnverifiedEmailResponse;
+
+export function isOidcAuthenticated(
+  r: OidcCallbackResponse,
+): r is OidcAuthenticatedResponse {
+  return r.status === "authenticated";
+}
+
+export function isOidcLinkRequired(
+  r: OidcCallbackResponse,
+): r is OidcLinkRequiredResponse {
+  return r.status === "link_required";
+}
+
+export function isOidcLoginChallenge(
+  r: OidcCallbackResponse,
+): r is OidcLoginChallengeResponse {
+  return r.status === "login_challenge";
+}
+
+/** One of the caller's linked OIDC identities (GET /auth/oidc/links). */
+export interface OidcLinkRead {
+  provider_id: number;
+  provider_slug: string;
+  display_name: string;
+  issuer: string;
+  linked_at: string;
+}
+
 export interface MfaStepUpRequest {
   password: string;
   code: string;

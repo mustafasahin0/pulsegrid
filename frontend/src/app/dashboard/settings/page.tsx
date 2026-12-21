@@ -30,6 +30,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import MfaSettings from "@/components/mfa-settings";
+import OidcProvidersSettings from "@/components/oidc-providers-settings";
 import { API_BASE, api, errorMessage } from "@/lib/api";
 import { buildInviteAcceptUrl } from "@/lib/invite";
 import type {
@@ -1553,7 +1554,14 @@ export default function SettingsPage() {
         </section>
       ) : null}
 
-      {tab === "security" ? <MfaSettings /> : null}
+      {tab === "security" ? (
+        <>
+          <MfaSettings />
+          <div className="mt-8">
+            <OidcProvidersSettings isWriter={isWriter} />
+          </div>
+        </>
+      ) : null}
 
       {/* Add webhook modal */}
       {showAddWebhook ? (

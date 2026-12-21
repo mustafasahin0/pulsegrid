@@ -139,6 +139,15 @@ import type {
   MfaConfirmResponse,
   MfaEnrollment,
   MfaStatus,
+  OidcCallbackResponse,
+  OidcLinkRead,
+  OidcProvider,
+  OidcProviderCreatePayload,
+  OidcProviderCreated,
+  OidcProviderListResponse,
+  OidcProviderTestResult,
+  OidcProviderUpdatePayload,
+  OidcPublicProvider,
   TokenPair,
   TrackedCertificate,
   UserOrgRead,
@@ -173,6 +182,11 @@ const NO_REFRESH_PATHS = new Set([
   // A 401 here means the code/challenge is wrong, never a stale access
   // token — refreshing first would only mask it.
   "/auth/mfa/verify",
+  // OIDC callback/link carry one-time codes, states, and link tokens;
+  // a 401/410 means the IdP response or token is wrong, not a stale
+  // session — refreshing would only mask it.
+  "/auth/oidc/callback",
+  "/auth/oidc/link",
 ]);
 
 export class ApiError extends Error {
@@ -487,6 +501,17 @@ export function errorMessage(err: unknown): string {
   return "Unexpected error";
 }
 
+/** Full URL for starting an OIDC login: the backend mints the PKCE/state
+ *  server-side and 302s to the IdP. Navigation is a plain link — no
+ *  client-side code or verifier is ever generated. */
+export function oidcAuthorizeUrl(orgSlug: string, providerSlug: string): string {
+  const base = API_BASE.replace(/\/$/, "");
+  return (
+    `${base}/auth/oidc/${encodeURIComponent(orgSlug)}/` +
+    `${encodeURIComponent(providerSlug)}/authorize`
+  );
+}
+
 // --- Endpoints ----------------------------------------------------------------------
 export const api = {
   // Auth
@@ -523,6 +548,63 @@ export const api = {
     request<MfaBackupCodesResponse>("/auth/mfa/backup-codes/regenerate", {
       method: "POST",
       body: JSON.stringify({ password, code }),
+    }),
+
+  // OIDC SSO: unauthenticated provider discovery + callback/link flows.
+  listPublicOidcProviders: (orgSlug: string) =>
+    request<OidcPublicProvider[]>(
+      `/auth/oidc/providers?org_slug=${encodeURIComponent(orgSlug)}`,
+    ),
+
+  oidcCallback: (code: string, state: string) =>
+    request<OidcCallbackResponse>("/auth/oidc/callback", {
+      method: "POST",
+      body: JSON.stringify({ code, state }),
+    }),
+
+  /** Completes an explicit link with an authenticated password session.
+   *  The link token is held in React state only — never persisted. */
+  oidcLink: (linkToken: string) =>
+    request<{ status: "linked" }>("/auth/oidc/link", {
+      method: "POST",
+      body: JSON.stringify({ link_token: linkToken }),
+    }),
+
+  listMyOidcLinks: () => request<OidcLinkRead[]>("/auth/oidc/links"),
+
+  oidcUnlink: (providerId: number) =>
+    request<void>(`/auth/oidc/link/${providerId}`, { method: "DELETE" }),
+
+  // OIDC provider administration (owner/admin, human JWT).
+  listOidcProviders: (params?: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<OidcProviderListResponse>(`/oidc-providers${suffix}`);
+  },
+
+  createOidcProvider: (payload: OidcProviderCreatePayload) =>
+    request<OidcProviderCreated>("/oidc-providers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getOidcProvider: (providerId: number) =>
+    request<OidcProvider>(`/oidc-providers/${providerId}`),
+
+  updateOidcProvider: (providerId: number, payload: OidcProviderUpdatePayload) =>
+    request<OidcProvider>(`/oidc-providers/${providerId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteOidcProvider: (providerId: number) =>
+    request<void>(`/oidc-providers/${providerId}`, { method: "DELETE" }),
+
+  testOidcProvider: (providerId: number) =>
+    request<OidcProviderTestResult>(`/oidc-providers/${providerId}/test`, {
+      method: "POST",
     }),
   register: (payload: {
     email: string;
