@@ -16,7 +16,7 @@ from sqlalchemy import text
 from app.api.v1 import api_router
 from app.api.ws import router as ws_router
 from app.core.accesslog import install_credential_log_filters
-from app.core.config import settings
+from app.core.config import PRODUCTION_ENVIRONMENTS, settings
 from app.core.database import engine
 from app.core.ratelimit import RateLimitMiddleware
 from app.core.security import metrics_token_configured, verify_metrics_token
@@ -46,11 +46,24 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
+def _docs_config(environment: str) -> dict[str, str | None]:
+    """FastAPI docs kwargs for ``environment`` (issue #419).
+
+    Interactive docs and the OpenAPI schema publish the full API surface
+    unauthenticated, so they are disabled (404) in production/prod and
+    served in development/test. Passing ``None`` removes the routes.
+    """
+    if environment.strip().lower() in PRODUCTION_ENVIRONMENTS:
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {}
+
+
 app = FastAPI(
     title="PulseGrid API",
     version="0.2.0",
     description="Multi-tenant uptime, synthetic monitoring & incident management",
     lifespan=lifespan,
+    **_docs_config(settings.environment),
 )
 
 # Rate limiting for /api/v1/auth/* (V2.4). Registered BEFORE CORS so CORS
