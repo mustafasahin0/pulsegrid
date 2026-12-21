@@ -660,6 +660,7 @@ AlertChannelType = Literal[
     "pagerduty",
     "opsgenie",
     "sms",
+    "webpush",
 ]
 
 #: Issue #187: characters that must never appear in an alert-channel email
@@ -800,8 +801,10 @@ def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, A
     pagerduty → ``routing_key`` (+ optional ``source``/``service_id``);
     opsgenie → ``api_key`` (+ optional ``region``/``priority``/``team_id``);
     sms → ``account_sid`` + ``auth_token`` (secrets), ``from_number``,
-    ``recipients`` (E.164) and ``consent_confirmed``. Returns the config
-    dict, normalized for sms (deduplicated ``recipients``).
+    ``recipients`` (E.164) and ``consent_confirmed``; webpush → no config
+    (empty/absent dict only; dispatch fans out by org to the org's push
+    subscriptions). Returns the config dict, normalized for sms
+    (deduplicated ``recipients``).
     """
     if not isinstance(config, dict):
         raise ValueError("config must be a JSON object")
@@ -867,6 +870,13 @@ def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, A
         )
     elif channel_type == "sms":
         return _validate_sms_config(config)
+    elif channel_type == "webpush":
+        if config:
+            raise ValueError(
+                "Web Push channels take no config — dispatch fans out to "
+                "the organization's push subscriptions"
+            )
+        return {}
     else:
         raise ValueError(f"Unknown alert channel type {channel_type!r}")
     return config
@@ -996,6 +1006,71 @@ class AlertChannelRead(BaseModel):
     active_hours: list[dict[str, Any]] | None = None
     is_active: bool
     created_at: datetime
+
+
+class PushSubscriptionCreate(BaseModel):
+    """Browser Web Push subscription keys, as returned by PushManager.
+
+    ``endpoint`` must be an https:// URL (validated against SSRF rules);
+    ``p256dh`` must decode to a 65-byte uncompressed P-256 point and
+    ``auth`` to at least 16 bytes. ``auth`` is encrypted at rest and
+    never returned by any read.
+    """
+
+    endpoint: str = Field(min_length=1, max_length=2048)
+    p256dh: str = Field(min_length=1, max_length=256)
+    auth: str = Field(min_length=1, max_length=256)
+
+    @field_validator("endpoint")
+    @classmethod
+    def _check_endpoint(cls, value: str) -> str:
+        if not value.startswith("https://"):
+            raise ValueError("push subscription endpoint must be an https:// URL")
+        validate_http_url(value)
+        return value
+
+    @field_validator("p256dh")
+    @classmethod
+    def _check_p256dh(cls, value: str) -> str:
+        from app.core.webpush import b64url_decode
+
+        try:
+            point = b64url_decode(value)
+        except ValueError as exc:
+            raise ValueError("p256dh must be base64url-encoded") from exc
+        if len(point) != 65 or not point.startswith(b"\x04"):
+            raise ValueError(
+                "p256dh must be a 65-byte uncompressed P-256 public key"
+            )
+        return value
+
+    @field_validator("auth")
+    @classmethod
+    def _check_auth(cls, value: str) -> str:
+        from app.core.webpush import b64url_decode
+
+        try:
+            secret = b64url_decode(value)
+        except ValueError as exc:
+            raise ValueError("auth must be base64url-encoded") from exc
+        if len(secret) < 16:
+            raise ValueError("auth must decode to at least 16 bytes")
+        return value
+
+
+class PushSubscriptionRead(BaseModel):
+    """One of the caller's push subscriptions (key material withheld)."""
+
+    id: int
+    endpoint_host: str
+    created_at: datetime
+    last_used_at: datetime | None = None
+
+
+class VapidPublicKey(BaseModel):
+    """The deployment's VAPID public key, for PushManager.subscribe."""
+
+    public_key: str
 
 
 class NotificationDeliveryRead(BaseModel):

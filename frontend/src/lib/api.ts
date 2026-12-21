@@ -105,6 +105,8 @@ import type {
   ProbeAgent,
   ProbeAgentCreated,
   PublicDashboard,
+  PushSubscription,
+  VapidPublicKey,
   RemediationAction,
   RemediationRun,
   RemediationTestResult,
@@ -1326,11 +1328,28 @@ export const api = {
       `/alert-channels/deliveries/${deliveryId}/retry`,
       { method: "POST" }
     ),
-  /** Fire one real test trigger at a PagerDuty/Opsgenie channel. */
+  /** Fire one real test trigger at a PagerDuty/Opsgenie/SMS/Web Push channel. */
   testAlertChannel: (id: number) =>
     request<AlertChannelTestResult>(`/alert-channels/${id}/test`, {
       method: "POST",
     }),
+
+  // Browser push subscriptions (Web Push / VAPID)
+  getVapidPublicKey: () =>
+    request<VapidPublicKey>("/push-subscriptions/vapid-public-key"),
+  listPushSubscriptions: () =>
+    request<PushSubscription[]>("/push-subscriptions"),
+  createPushSubscription: (payload: {
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+  }) =>
+    request<PushSubscription>("/push-subscriptions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deletePushSubscription: (id: number) =>
+    request<void>(`/push-subscriptions/${id}`, { method: "DELETE" }),
 
   // Escalation policies (V4.2)
   listEscalationPolicies: () =>

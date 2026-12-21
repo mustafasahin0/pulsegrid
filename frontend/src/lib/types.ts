@@ -807,7 +807,8 @@ export type AlertChannelType =
   | "teams"
   | "pagerduty"
   | "opsgenie"
-  | "sms";
+  | "sms"
+  | "webpush";
 
 /** V15.3: one receiving window — days 0 (Mon)..6 (Sun), HH:MM bounds
  *  in an IANA timezone; end <= start crosses midnight. */
@@ -826,14 +827,31 @@ export interface AlertChannel {
    *  chat_id }; Email: { emails: string[] }; PagerDuty: { source?,
    *  service_id? }; Opsgenie: { region?, priority?, team_id? }; SMS
    *  (Twilio-compatible): { from_number, recipients: string[],
-   *  consent_confirmed, body_template? }. PagerDuty/Opsgenie/SMS
-   *  credentials (routing_key / api_key / account_sid / auth_token)
-   *  are stored encrypted server-side and are never present in config. */
+   *  consent_confirmed, body_template? }; Web Push: {} (dispatch
+   *  fans out to the organization's browser subscriptions).
+   *  PagerDuty/Opsgenie/SMS credentials (routing_key / api_key /
+   *  account_sid / auth_token) are stored encrypted server-side and
+   *  are never present in config. */
   config: Record<string, unknown>;
   /** V15.3: receiving schedule; null = always active. */
   active_hours: ActiveHoursWindow[] | null;
   is_active: boolean;
   created_at: string;
+}
+
+/** The server's VAPID public key, used to subscribe this browser. */
+export interface VapidPublicKey {
+  public_key: string;
+}
+
+/** One browser push subscription owned by the current user.
+ *  Only the endpoint host is ever exposed — never the full URL,
+ *  p256dh, or auth secret. */
+export interface PushSubscription {
+  id: number;
+  endpoint_host: string;
+  created_at: string;
+  last_used_at: string | null;
 }
 
 /** One alert-channel notification attempt from the V14.2 ledger. */

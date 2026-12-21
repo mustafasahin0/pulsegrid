@@ -53,9 +53,11 @@ test("settings page submits sms secrets only on create and shows an SMS summary"
 
 test("sms channels keep the test button writer-gated with real-SMS copy", async () => {
   const page = await read("src/app/dashboard/settings/page.tsx");
+  // Web Push joined the testable channel set in the push feature; the
+  // button stays writer-gated for every testable type.
   assert.match(
     page,
-    /isWriter\s*&&\s*\(\s*ch\.type === "pagerduty"\s*\|\|\s*ch\.type === "opsgenie"\s*\|\|\s*ch\.type === "sms"\s*\)/
+    /isWriter\s*&&\s*\(\s*ch\.type === "pagerduty"\s*\|\|\s*ch\.type === "opsgenie"\s*\|\|\s*ch\.type === "sms"\s*\|\|\s*ch\.type === "webpush"\s*\)/
   );
   assert.match(
     page,

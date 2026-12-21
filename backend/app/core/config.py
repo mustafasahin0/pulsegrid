@@ -130,6 +130,19 @@ class Settings(BaseSettings):
         ).digest()
         return base64.urlsafe_b64encode(digest)
 
+    # Web Push / VAPID (app/core/webpush.py). The deployment generates one
+    # P-256 signing key pair (public key base64url uncompressed point,
+    # private key base64url 32-byte scalar or PEM); the public key is
+    # served to browsers, the private key never leaves the server. All
+    # three are optional: push is opt-in, and a webpush send with an
+    # unconfigured/invalid key fails closed (skip + no ledger row) rather
+    # than crashing dispatch. There is deliberately no startup refusal
+    # (unlike MFA_ENCRYPTION_KEY) — the key may be provisioned after
+    # deploy. Rotating the private key invalidates all subscriptions.
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = ""
+
     # Rate limiting for the public token-authenticated ingestion surfaces
     # (issue #189 — /api/v1/ping/{token} and /api/v1/ingest/{ingest_token}):
     # two fixed-window buckets per request. The per-token bucket bounds what

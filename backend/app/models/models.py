@@ -1053,6 +1053,41 @@ class AlertChannel(Base):
         self.active_hours_json = json.dumps(value) if value else None
 
 
+class PushSubscription(Base):
+    """One browser's Web Push subscription for one user in one org.
+
+    Invariants: ``endpoint`` is globally unique (a push-service
+    endpoint belongs to exactly one browser registration); the shared
+    ``auth`` secret is Fernet-encrypted at rest in
+    ``auth_encrypted`` (``settings.mfa_fernet_key``) and, like
+    ``p256dh``, is never returned by any read endpoint; rows are
+    scoped by ``user_id`` AND ``org_id`` on every query (own rows
+    only) and pruned when the push service answers 410/404.
+    ``last_used_at`` is set on subscribe/refresh and on every
+    successful send. A ``webpush`` AlertChannel itself carries no
+    per-subscription config — dispatch fans out by org.
+    """
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(Text)
+    auth_encrypted: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class NotificationDelivery(Base):
     """One alert-channel notification attempt (V14.2 delivery ledger).
 

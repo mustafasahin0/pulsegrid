@@ -31,6 +31,7 @@ from app.models import (
     Membership,
     NotificationDelivery,
     Organization,
+    PushSubscription,
 )
 from app.schemas import (
     AlertChannelCreateRequest,
@@ -354,7 +355,7 @@ async def test_alert_channel(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> AlertChannelTestResult:
-    """Fire one real test trigger at a channel (PagerDuty / Opsgenie / SMS).
+    """Fire one real test trigger at a channel (PagerDuty / Opsgenie / SMS / Web Push).
 
     Single attempt, no retry scheduling and no active-hours gating —
     the synchronous result is the truth of the attempt (webhook-test
@@ -363,17 +364,19 @@ async def test_alert_channel(
     Native channels only: other types get a 422, matching the
     dashboard, which only surfaces the Test button for them. An SMS
     test fires one real SMS to *every* configured recipient (the
-    payload carries no recipient index, so the sender fans out).
-    ``is_active`` is deliberately not gated here — testing a paused
-    channel is exactly when a writer wants the truth of an attempt.
+    payload carries no recipient index, so the sender fans out); a
+    Web Push test fires one real push to *every* subscription in the
+    organization. ``is_active`` is deliberately not gated here —
+    testing a paused channel is exactly when a writer wants the truth
+    of an attempt.
     """
     channel = await _get_org_channel(db, org, channel_id)
-    if channel.type not in ("pagerduty", "opsgenie", "sms"):
+    if channel.type not in ("pagerduty", "opsgenie", "sms", "webpush"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=(
-                "Test alerts are available for PagerDuty, Opsgenie and "
-                "SMS channels only"
+                "Test alerts are available for PagerDuty, Opsgenie, SMS "
+                "and Web Push channels only"
             ),
         )
     payload = {
@@ -404,6 +407,20 @@ async def test_alert_channel(
     )
     await db.commit()
     if delivery is None:
+        if channel.type == "webpush":
+            count = (
+                await db.execute(
+                    select(func.count())
+                    .select_from(PushSubscription)
+                    .where(PushSubscription.org_id == org.id)
+                )
+            ).scalar_one()
+            if count == 0:
+                return AlertChannelTestResult(
+                    delivered=False,
+                    status_code=None,
+                    error="no push subscriptions",
+                )
         return AlertChannelTestResult(
             delivered=False, status_code=None, error="channel configuration invalid"
         )
