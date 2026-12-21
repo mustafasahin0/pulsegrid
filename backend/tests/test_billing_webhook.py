@@ -355,6 +355,37 @@ async def test_resolve_by_customer_id_without_metadata(auth_client, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_underscore_timestamp_is_400(auth_client, monkeypatch):
+    # int() accepts "1_700_000_000"; only strict ASCII digits may verify.
+    _configure(monkeypatch)
+    org_id = await _org_id()
+    body = _event(
+        "customer.subscription.created", _subscription_payload(org_id)
+    )
+    resp = await _post(auth_client, body, f"t=1_700_000_000,v1={'0' * 64}")
+    assert resp.status_code == 400
+    (plan, _), row = await _org_state(org_id)
+    assert plan == "free" and row is None
+
+
+def test_verify_signature_rejects_non_ascii_tokens():
+    # Regression: int() accepts Unicode decimal digits (e.g. Arabic-Indic),
+    # so a non-ASCII timestamp used to raise UnicodeEncodeError (500) on
+    # the unauthenticated webhook instead of returning False (400).
+    # Tested directly: httpx refuses non-ASCII header values client-side.
+    from app.core.stripe_client import verify_webhook_signature
+
+    body = b'{"id": "evt_1"}'
+    ts = int(time.time())
+    unicode_ts = str(ts).translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
+    assert not verify_webhook_signature(
+        body, f"t={unicode_ts},v1={'0' * 64}", SECRET
+    )
+    assert not verify_webhook_signature(
+        body, f"t={ts},v1={'é' * 64}", SECRET
+    )
+
+
 async def test_verify_signature_rejects_v0_and_secret_entries():
     from app.core.stripe_client import verify_webhook_signature
 

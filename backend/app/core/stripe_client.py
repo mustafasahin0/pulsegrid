@@ -73,10 +73,13 @@ def verify_webhook_signature(
             signatures.append(value)
     if timestamp_token is None or not signatures:
         return False
-    try:
-        timestamp = int(timestamp_token)
-    except ValueError:
+    # Strict ASCII digits only: Python's int() also accepts Unicode
+    # decimal digits, signs, underscores, and surrounding whitespace,
+    # none of which Stripe ever sends — and a non-ASCII token would
+    # raise UnicodeEncodeError on the encode below instead of 400ing.
+    if not timestamp_token.isascii() or not timestamp_token.isdigit():
         return False
+    timestamp = int(timestamp_token)
     if now is None:
         import time
 
@@ -87,7 +90,13 @@ def verify_webhook_signature(
     expected = hmac.new(
         secret.encode("utf-8"), signed_payload, hashlib.sha256
     ).hexdigest()
-    return any(hmac.compare_digest(expected, sig) for sig in signatures)
+    # compare_digest raises TypeError on non-ASCII str operands; only
+    # ASCII signatures can ever match a hex digest.
+    return any(
+        hmac.compare_digest(expected, sig)
+        for sig in signatures
+        if sig.isascii()
+    )
 
 
 class StripeClient:
