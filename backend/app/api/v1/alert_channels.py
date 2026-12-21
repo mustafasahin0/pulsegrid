@@ -360,8 +360,17 @@ async def test_alert_channel(
     the synchronous result is the truth of the attempt (webhook-test
     precedent). ``incident_id=None`` forces a unique dedup key per call,
     so every test fires a fresh real incident in the vendor system.
+    Native incident channels only: other types get a 422, matching
+    the dashboard, which only surfaces the Test button for them.
+    ``is_active`` is deliberately not gated here — testing a paused
+    channel is exactly when a writer wants the truth of an attempt.
     """
     channel = await _get_org_channel(db, org, channel_id)
+    if channel.type not in ("pagerduty", "opsgenie"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Test alerts are available for PagerDuty and Opsgenie channels only",
+        )
     payload = {
         "incident": {
             "title": "PulseGrid test alert",

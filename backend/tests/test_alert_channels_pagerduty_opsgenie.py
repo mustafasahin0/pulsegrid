@@ -697,8 +697,51 @@ async def test_escalation_refires_pagerduty_trigger_with_incident_key(
     assert body["event_action"] == "trigger"
     assert body["dedup_key"] == _dedup_key(row)
     assert body["payload"]["summary"] == "Escalating API is down to the next responder."
-    # No "(severity: ...)" in the escalation text: neutral fallback.
+    # No "severity:" in the escalation text: neutral fallback.
     assert body["payload"]["severity"] == "warning"
     rows = await _rows(channel["id"])
     assert [r.event_type for r in rows] == ["incident.escalated"]
     _assert_no_secret_in_ledger(rows)
+
+
+async def test_escalation_keeps_real_severity_from_escalation_body(
+    auth_client, monkeypatch
+):
+    # Regression: the escalation sweep builds its body as
+    # "... (monitor: {name}, severity: {severity})." — no parenthesis
+    # before "severity:". The critical severity must reach the vendor
+    # payload, not fall back to warning / P3.
+    body_text = (
+        '[PulseGrid] Escalation step 1/2 (On-call): incident "API is down" '
+        'is still open and unacknowledged (monitor: API Prod, severity: '
+        "critical)."
+    )
+    pd = await _create_channel(
+        auth_client, "pagerduty", {"routing_key": PD_KEY}
+    )
+    pd_row = await _channel_row(pd["id"])
+    og = await _create_channel(auth_client, "opsgenie", {"api_key": OG_KEY})
+    og_row = await _channel_row(og["id"])
+
+    calls: list = []
+    monkeypatch.setattr(
+        httpx.AsyncClient, "post", _httpx_capture(calls, [202, 202])
+    )
+    async with AsyncSessionLocal() as db:
+        await _send_channel_message(db, pd_row, "Escalation", body_text, incident_id=7)
+        await _send_channel_message(db, og_row, "Escalation", body_text, incident_id=7)
+
+    assert len(calls) == 2
+    assert calls[0]["json"]["payload"]["severity"] == "critical"
+    assert calls[0]["json"]["dedup_key"] == _dedup_key(pd_row)
+    assert calls[1]["json"]["priority"] == "P1"
+    assert calls[1]["json"]["alias"] == _dedup_key(og_row)
+
+
+async def test_alert_channel_test_rejects_legacy_types(auth_client):
+    slack = await _create_channel(
+        auth_client,
+        "slack",
+        {"webhook_url": "https://hooks.slack.com/services/T00000000/B00000000/secret"},
+    )
+    assert (await auth_client.post(f"{CHANNELS}/{slack['id']}/test")).status_code == 422

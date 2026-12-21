@@ -2880,10 +2880,12 @@ async def deliver_alert_notification(
         event_action = (
             "resolve" if event_type == "incident.resolved" else "trigger"
         )
-        # Severity rides inside the shared Slack-format text
-        # ("(severity: critical, ...)"); fall back to a neutral level
-        # for hand-built payloads rather than guessing worse.
-        severity_match = re.search(r"\(severity:\s*(\w+)", text)
+        # Severity rides inside the shared text — "(severity: critical,
+        # ...)" from build_slack_payload, or "(monitor: ..., severity:
+        # critical)" in the escalation body — so match the bare
+        # "severity:" marker; fall back to a neutral level for
+        # hand-built payloads rather than guessing worse.
+        severity_match = re.search(r"severity:\s*(\w+)", text)
         severity = severity_match.group(1) if severity_match else "warning"
         summary = str(payload.get("summary") or text)
         if channel.type == "pagerduty":
