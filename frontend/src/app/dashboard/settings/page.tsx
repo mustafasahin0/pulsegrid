@@ -33,6 +33,12 @@ import MfaSettings from "@/components/mfa-settings";
 import OidcProvidersSettings from "@/components/oidc-providers-settings";
 import { API_BASE, api, errorMessage } from "@/lib/api";
 import { buildInviteAcceptUrl } from "@/lib/invite";
+import {
+  disablePush,
+  enablePush,
+  pushSupport,
+  type PushSupport,
+} from "@/lib/push-subscribe";
 import type {
   ActiveHoursWindow,
   AlertChannel,
@@ -45,6 +51,7 @@ import type {
   OrgMembersResponse,
   OrgRetentionSettingsPatch,
   OrgRetentionSettingsRead,
+  PushSubscription,
   WebhookEndpoint,
   WebhookTestResult,
 } from "@/lib/types";
@@ -301,6 +308,14 @@ export default function SettingsPage() {
   const [channelWindows, setChannelWindows] = useState<ActiveHoursWindow[]>([]);
   const [creatingChannel, setCreatingChannel] = useState(false);
 
+  // Browser push notifications (Web Push / VAPID): this browser's own
+  // subscriptions and the browser's notification permission state.
+  const [pushSubscriptions, setPushSubscriptions] = useState<PushSubscription[]>([]);
+  const [pushSupportState, setPushSupportState] =
+    useState<PushSupport>("supported");
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
+
   // Data retention (general tab; writes are owner/admin only)
   const [retention, setRetention] = useState<OrgRetentionSettingsRead | null>(null);
   const [retentionDraft, setRetentionDraft] = useState<Record<string, string>>({});
@@ -420,6 +435,44 @@ export default function SettingsPage() {
   useEffect(() => {
     void loadRetention();
   }, [loadRetention]);
+
+  // Push subscriptions load lazily with the alerts tab; permission
+  // state is local browser state, refreshed on every visit.
+  const loadPushSubscriptions = useCallback(async () => {
+    setPushSupportState(pushSupport());
+    try {
+      setPushSubscriptions(await api.listPushSubscriptions());
+    } catch {
+      // Keep the card usable even if the list fetch fails; the
+      // enable/disable actions surface their own errors.
+      setPushSubscriptions([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "alerts") {
+      void loadPushSubscriptions();
+    }
+  }, [tab, loadPushSubscriptions]);
+
+  async function togglePush() {
+    setPushBusy(true);
+    setPushError(null);
+    try {
+      if (pushSubscriptions.length > 0) {
+        await disablePush();
+        setNotice("Browser push notifications disabled.");
+      } else {
+        await enablePush();
+        setNotice("Browser push notifications enabled for this browser.");
+      }
+      await loadPushSubscriptions();
+    } catch (err) {
+      setPushError(errorMessage(err));
+    } finally {
+      setPushBusy(false);
+    }
+  }
 
   async function saveRetention(e: React.FormEvent) {
     e.preventDefault();
@@ -668,7 +721,9 @@ export default function SettingsPage() {
                         : {}),
                       consent_confirmed: channelSmsConsent,
                     }
-                  : {
+                  : channelType === "webpush"
+                    ? {}
+                    : {
                     emails: channelEmails
                       .split(",")
                       .map((s) => s.trim())
@@ -737,7 +792,9 @@ export default function SettingsPage() {
         setNotice(
           channel.type === "sms"
             ? `Test SMS delivered (HTTP ${result.status_code ?? "?"}) — check every recipient's phone.`
-            : `Test alert delivered to ${channel.type} (HTTP ${result.status_code ?? "?"}) — check your incident system.`
+            : channel.type === "webpush"
+              ? `Test push delivered (HTTP ${result.status_code ?? "?"}) — check every subscribed browser.`
+              : `Test alert delivered to ${channel.type} (HTTP ${result.status_code ?? "?"}) — check your incident system.`
         );
       } else {
         setError(
@@ -781,6 +838,9 @@ export default function SettingsPage() {
         ? `from ${String(fromNumber)} · ${count} recipient${count === 1 ? "" : "s"}`
         : "";
     }
+    if (channel.type === "webpush") {
+      return "Browser push subscriptions";
+    }
     // slack | discord | teams — the webhook URL identifies the channel.
     return String(channel.config.webhook_url ?? "");
   }
@@ -798,6 +858,7 @@ export default function SettingsPage() {
         return <Mail className={cls} />;
       case "pagerduty":
       case "opsgenie":
+      case "webpush":
         return <Bell className={cls} />;
       case "sms":
         return <MessageSquare className={cls} />;
@@ -1568,6 +1629,7 @@ export default function SettingsPage() {
       ) : null}
 
       {tab === "alerts" ? (
+        <>
         <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
           <div className="flex items-center justify-between">
             <div>
@@ -1605,7 +1667,7 @@ export default function SettingsPage() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-zinc-200">
                       {channelSummary(ch) ||
-                        ({ slack: "Slack", telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", email: "Email", pagerduty: "PagerDuty", opsgenie: "Opsgenie", sms: "SMS" }[ch.type] ?? ch.type)}
+                        ({ slack: "Slack", telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", email: "Email", pagerduty: "PagerDuty", opsgenie: "Opsgenie", sms: "SMS", webpush: "Web Push" }[ch.type] ?? ch.type)}
                     </p>
                     <p className="mt-0.5 text-[11px] uppercase text-zinc-600">
                       {ch.type}
@@ -1628,7 +1690,8 @@ export default function SettingsPage() {
                   {isWriter &&
                   (ch.type === "pagerduty" ||
                     ch.type === "opsgenie" ||
-                    ch.type === "sms") ? (
+                    ch.type === "sms" ||
+                    ch.type === "webpush") ? (
                     <button
                       onClick={() => void testChannel(ch)}
                       disabled={testingChannelId === ch.id}
@@ -1636,7 +1699,9 @@ export default function SettingsPage() {
                       title={
                         ch.type === "sms"
                           ? "Sends a real SMS to every recipient."
-                          : "Fire a real test alert in PagerDuty / Opsgenie"
+                          : ch.type === "webpush"
+                            ? "Sends a real push to every subscription in this organization."
+                            : "Fire a real test alert in PagerDuty / Opsgenie"
                       }
                     >
                       {testingChannelId === ch.id ? (
@@ -1769,6 +1834,68 @@ export default function SettingsPage() {
             )}
           </div>
         </section>
+
+        <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                <Bell className="h-4 w-4 text-zinc-500" />
+                Browser push notifications
+              </h2>
+              <p className="mt-1 text-xs text-zinc-500">
+                Receive incident alerts as browser push notifications on this
+                device. Only browsers you enable here receive pushes.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void togglePush()}
+              disabled={pushBusy || pushSupportState !== "supported"}
+              className={pushSubscriptions.length > 0 ? secondaryBtnCls : primaryBtnCls}
+            >
+              {pushBusy
+                ? "Working…"
+                : pushSubscriptions.length > 0
+                  ? "Disable push"
+                  : "Enable push"}
+            </button>
+          </div>
+          {pushError ? (
+            <p className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {pushError}
+            </p>
+          ) : null}
+          {pushSupportState === "unsupported-browser" ? (
+            <p className="mt-3 text-xs text-zinc-500">
+              This browser does not support Web Push notifications. Try a
+              current Chrome, Edge, Firefox, or Safari (macOS 16+ / iOS 16.4+)
+              browser.
+            </p>
+          ) : null}
+          {pushSupportState === "permission-denied" ? (
+            <p className="mt-3 text-xs text-zinc-500">
+              Notifications are blocked for this site in your browser settings.
+              Re-enable notifications for PulseGrid there, then return here and
+              enable push again — the browser will not ask again until you do.
+            </p>
+          ) : null}
+          {pushSupportState === "supported" && pushSubscriptions.length > 0 ? (
+            <ul className="mt-3 space-y-1 text-xs text-zinc-400">
+              {pushSubscriptions.map((sub) => (
+                <li key={sub.id}>
+                  Subscribed via <span className="text-zinc-300">{sub.endpoint_host}</span>
+                  {sub.last_used_at ? (
+                    <>
+                      {" "}· last used{" "}
+                      {new Date(sub.last_used_at).toLocaleString()}
+                    </>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+        </>
       ) : null}
 
       {tab === "audit" ? (
@@ -2006,6 +2133,7 @@ export default function SettingsPage() {
                     { id: "pagerduty", label: "PagerDuty", Icon: Bell },
                     { id: "opsgenie", label: "Opsgenie", Icon: Bell },
                     { id: "sms", label: "SMS", Icon: MessageSquare },
+                    { id: "webpush", label: "Web Push", Icon: Bell },
                   ] as const
                 ).map(({ id, label, Icon }) => (
                   <button
@@ -2290,6 +2418,14 @@ export default function SettingsPage() {
                 </label>
                 <p className="text-[11px] text-zinc-600">
                   Testing this channel sends a real SMS to every recipient.
+                </p>
+              </div>
+            ) : channelType === "webpush" ? (
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
+                <p className="text-sm text-zinc-300">
+                  Sends to members who have enabled browser push. No credentials
+                  to configure — enable push from the Browser push notifications
+                  card below, then use Test to send a real push.
                 </p>
               </div>
             ) : (

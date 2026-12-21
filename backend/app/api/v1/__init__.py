@@ -35,6 +35,7 @@ from app.api.v1 import (
     oncall,
     orgs,
     probe_agents,
+    push_subscriptions,
     remediation,
     reports,
     retention,
@@ -84,6 +85,7 @@ api_router.include_router(dashboards.public_router)
 api_router.include_router(webhooks.router)
 api_router.include_router(api_keys.router)
 api_router.include_router(alert_channels.router)
+api_router.include_router(push_subscriptions.router)
 api_router.include_router(analytics.router)
 api_router.include_router(escalation_policies.router)
 api_router.include_router(workflows.router)

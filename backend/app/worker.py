@@ -31,10 +31,11 @@ from zoneinfo import ZoneInfo
 import dns.exception
 import dns.resolver
 import httpx
+from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import and_, exists, false, func, or_, select, update
 from sqlalchemy.orm import aliased
 
-from app.core.channel_secrets import decrypt_stored_secrets
+from app.core.channel_secrets import decrypt_channel_secret, decrypt_stored_secrets
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.delivery import compute_backoff_seconds, is_retryable
@@ -52,6 +53,12 @@ from app.core.ssrf import (
     pin_http_url,
     validated_tcp_ip,
 )
+from app.core.webpush import (
+    audience_for_endpoint,
+    build_vapid_authorization,
+    encrypt_push_payload,
+    load_ec_private_key,
+)
 from app.models import (
     AlertChannel,
     AlertSilence,
@@ -67,6 +74,7 @@ from app.models import (
     MonitorDependency,
     NotificationDelivery,
     Organization,
+    PushSubscription,
     ReportRun,
     RoutingRule,
     ScheduledReport,
@@ -2515,6 +2523,80 @@ async def _post_form_alert_with_auth(
         return None
 
 
+async def _post_binary_alert_with_headers(
+    url: str, *, body: bytes, headers: dict[str, str], label: str
+) -> int | None:
+    """POST raw bytes (an encrypted Web Push payload) with caller headers.
+
+    Same contract as :func:`_post_json_alert_with_headers`: the URL,
+    header values and body are never logged (a VAPID ``Authorization``
+    header is a bearer credential and an httpx error string can embed
+    the request); only the channel label and the exception *type*
+    reach the logs. The URL is still SSRF-pinned at connect time.
+    """
+    try:
+        pinned_url, host_header, sni = await pin_http_url(url)
+        alert_headers = dict(headers)
+        if host_header is not None:
+            alert_headers["Host"] = host_header
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                pinned_url,
+                content=body,
+                headers=alert_headers,
+                extensions={"sni_hostname": sni} if sni else None,
+            )
+        return resp.status_code
+    except SSRFBlocked:
+        logger.warning("%s alert blocked by SSRF guard", label)
+        return None
+    except httpx.HTTPError as exc:
+        logger.warning("%s alert failed (%s)", label, type(exc).__name__)
+        return None
+
+
+async def send_webpush_message(
+    *,
+    endpoint: str,
+    p256dh: str,
+    auth: str,
+    vapid_private_key: ec.EllipticCurvePrivateKey,
+    vapid_subject: str | None,
+    payload: dict[str, Any],
+) -> int | None:
+    """Encrypt ``payload`` (RFC 8291) and POST it to one push endpoint.
+
+    The payload is JSON-encoded, encrypted with the subscription's
+    ``p256dh``/``auth`` keys, and sent with the VAPID ``Authorization``
+    header (RFC 8292) plus ``Content-Encoding: aes128gcm``,
+    ``TTL: 3600`` and ``Urgency: high``. Success is any 2xx. Key
+    material and the ``auth`` secret are never logged. Raises
+    :class:`ValueError` when the subscription's key material (or the
+    endpoint) is unusable — the caller treats that as a dead
+    subscription and skips it without a ledger row.
+    """
+    ciphertext = encrypt_push_payload(
+        plaintext=json.dumps(payload, separators=(",", ":"), default=str).encode(),
+        p256dh=p256dh,
+        auth=auth,
+    )
+    return await _post_binary_alert_with_headers(
+        endpoint,
+        body=ciphertext,
+        headers={
+            "Content-Encoding": "aes128gcm",
+            "TTL": "3600",
+            "Urgency": "high",
+            "Authorization": build_vapid_authorization(
+                private_key=vapid_private_key,
+                audience=audience_for_endpoint(endpoint),
+                subject=vapid_subject or None,
+            ),
+        },
+        label="webpush",
+    )
+
+
 _SMS_DEFAULT_BODY_TEMPLATE = "{monitor_name} is {severity}: {text}"
 #: Twilio Message ``Body`` maximum; rendered bodies are truncated at send
 #: time (validation caps the template itself at 500 characters).
@@ -2861,6 +2943,16 @@ async def deliver_alert_notification(
       from the channel's current recipients config on every attempt
       and the Twilio credentials are decrypted from ``secrets_json``
       — neither reaches payload_json or error_message.
+    * webpush — ``{"text": ...}`` (plus a stored ``subscription_id``
+      on retry). Fans out to every live push subscription in the
+      channel's org (capped at 500, logged when capped); one ledger
+      row per subscription attempt with ``{"text", "subscription_id"}``
+      — the endpoint and keys are re-read by id on retry, and the
+      decrypted ``auth`` secret never reaches payload_json or
+      error_message. A 410/404 from the push service prunes the
+      subscription row (terminal ``failed``; ``is_retryable`` is False
+      for both, so no retry). An unconfigured/invalid VAPID key or an
+      undecryptable ``auth`` skips with no ledger row.
 
     Outcomes use the V14.1 status vocabulary: 2xx (or a True return
     from a legacy test double) → ``delivered``; a retryable failure
@@ -3199,6 +3291,152 @@ async def deliver_alert_notification(
                 error_message=recipient_error,
                 stored_payload={"text": text, "recipient_index": index},
             )
+            if first_delivery is None:
+                first_delivery = row
+        return first_delivery
+    elif channel.type == "webpush":
+        # Web Push: fan out to every live push subscription in the
+        # channel's org, one ledger row per subscription attempt. The
+        # VAPID private key is server configuration (not channel
+        # config): unconfigured or invalid fails closed — skip with no
+        # ledger row — rather than crashing dispatch, since push is
+        # optional and the key may be provisioned after deploy. The
+        # stored payload carries only the text and the subscription
+        # id; endpoint/p256dh/auth are re-read on retry, and the
+        # decrypted auth secret never reaches payload_json or logs.
+        if not settings.vapid_private_key:
+            logger.warning(
+                "alert channel %s: VAPID private key not configured — skipped",
+                channel.id,
+            )
+            return None
+        try:
+            vapid_private_key = load_ec_private_key(settings.vapid_private_key)
+        except ValueError:
+            logger.warning(
+                "alert channel %s: invalid VAPID private key — skipped",
+                channel.id,
+            )
+            return None
+        text = str(payload.get("text") or "")
+        stored_subscription_id = payload.get("subscription_id")
+        if stored_subscription_id is None:
+            result = await db.execute(
+                select(PushSubscription)
+                .where(PushSubscription.org_id == channel.org_id)
+                .order_by(PushSubscription.id)
+                .limit(500)
+            )
+            targets = list(result.scalars().all())
+            if len(targets) == 500:
+                logger.warning(
+                    "alert channel %s: push fan-out capped at 500 subscriptions",
+                    channel.id,
+                )
+            if not targets:
+                logger.info(
+                    "alert channel %s: no push subscriptions in org — skipped",
+                    channel.id,
+                )
+                return None
+        else:
+            if (
+                isinstance(stored_subscription_id, bool)
+                or not isinstance(stored_subscription_id, int)
+            ):
+                return None
+            row = await db.get(PushSubscription, stored_subscription_id)
+            if row is None or row.org_id != channel.org_id:
+                # Pruned (410/404) or foreign id: invalid for this
+                # attempt — no row, so the sweep dead-letters it.
+                return None
+            targets = [row]
+        first_delivery: NotificationDelivery | None = None
+        for subscription in targets:
+            subscription_id = subscription.id
+            endpoint = subscription.endpoint
+            p256dh = subscription.p256dh
+            try:
+                auth = decrypt_channel_secret(subscription.auth_encrypted)
+            except Exception:  # noqa: BLE001 — bad key/ciphertext: fail closed
+                logger.warning(
+                    "alert channel %s: push subscription %s has no "
+                    "decryptable auth secret — skipped",
+                    channel.id,
+                    subscription_id,
+                )
+                continue
+            try:
+                outcome = await send_webpush_message(
+                    endpoint=endpoint,
+                    p256dh=p256dh,
+                    auth=auth,
+                    vapid_private_key=vapid_private_key,
+                    vapid_subject=settings.vapid_subject or None,
+                    payload={
+                        "title": "PulseGrid",
+                        "body": text,
+                        "url": "/dashboard",
+                    },
+                )
+            except ValueError:
+                # Malformed stored key material / unusable endpoint:
+                # skip this subscription without a ledger row.
+                logger.warning(
+                    "alert channel %s: push subscription %s key material "
+                    "unusable — skipped",
+                    channel.id,
+                    subscription_id,
+                )
+                continue
+            if isinstance(outcome, bool):
+                # Legacy test doubles return a bare bool (see slack branch).
+                sub_success = outcome
+                sub_retryable = not outcome
+                sub_status: int | None = None
+                sub_error: str | None = (
+                    None if outcome else "webpush alert delivery failed"
+                )
+            else:
+                sub_status = outcome  # int, or None on transport error
+                sub_success = outcome is not None and 200 <= outcome < 300
+                sub_retryable = is_retryable(outcome)
+                sub_error = (
+                    None
+                    if sub_success
+                    else (
+                        f"HTTP {outcome}"
+                        if outcome is not None
+                        else "transport error"
+                    )
+                )
+            if sub_status in (404, 410):
+                # The push service says the subscription is dead:
+                # prune it. is_retryable() is False for both, so the
+                # ledger row below is a terminal "failed".
+                await db.delete(subscription)
+                logger.info(
+                    "push subscription %s pruned after HTTP %s",
+                    subscription_id,
+                    sub_status,
+                )
+            row = await _write_delivery_row(
+                db,
+                channel,
+                event_type,
+                incident_id=incident_id,
+                attempt=attempt,
+                group_id=group_id if len(targets) == 1 else None,
+                schedule_retry=schedule_retry,
+                response_status=sub_status,
+                success=sub_success,
+                retryable=sub_retryable,
+                error_message=sub_error,
+                stored_payload={"text": text, "subscription_id": subscription_id},
+            )
+            if sub_success:
+                subscription.last_used_at = datetime.now(UTC)
+                await db.commit()
             if first_delivery is None:
                 first_delivery = row
         return first_delivery
@@ -4064,11 +4302,12 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
                             build_slack_payload(event_name, payload),
                             incident_id=event_incident_id,
                         )
-                    elif channel.type in ("pagerduty", "opsgenie", "sms"):
-                        # Native incident systems (+ SMS): same shared text
-                        # shape; the ledger helper derives the stable dedup
-                        # key / alias (or the recipient fan-out) and shapes
-                        # the vendor payload at send time.
+                    elif channel.type in ("pagerduty", "opsgenie", "sms", "webpush"):
+                        # Native incident systems (+ SMS / Web Push): same
+                        # shared text shape; the ledger helper derives the
+                        # stable dedup key / alias (or the recipient /
+                        # subscription fan-out) and shapes the vendor
+                        # payload at send time.
                         await deliver_alert_notification(
                             db,
                             channel,
@@ -4579,11 +4818,12 @@ async def _send_channel_message(
                 {"text": body},
                 incident_id=incident_id,
             )
-        elif channel.type in ("pagerduty", "opsgenie", "sms"):
+        elif channel.type in ("pagerduty", "opsgenie", "sms", "webpush"):
             # Escalation re-fires a trigger with the incident's stable
             # dedup key / alias, so PagerDuty dedupes and Opsgenie
             # matches instead of creating a duplicate incident; SMS
-            # fans out to every recipient with the rendered body.
+            # fans out to every recipient with the rendered body and
+            # Web Push fans out to every org subscription.
             await deliver_alert_notification(
                 db,
                 channel,
