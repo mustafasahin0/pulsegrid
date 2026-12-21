@@ -29,6 +29,7 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import MfaSettings from "@/components/mfa-settings";
 import { API_BASE, api, errorMessage } from "@/lib/api";
 import { buildInviteAcceptUrl } from "@/lib/invite";
 import type {
@@ -56,7 +57,7 @@ const PLANS = [
   },
 ] as const;
 
-type Tab = "general" | "team" | "keys" | "alerts" | "audit";
+type Tab = "general" | "team" | "keys" | "alerts" | "audit" | "security";
 
 const TABS: { id: Tab; label: string; writerOnly?: boolean }[] = [
   { id: "general", label: "General" },
@@ -64,6 +65,7 @@ const TABS: { id: Tab; label: string; writerOnly?: boolean }[] = [
   { id: "keys", label: "API Keys" },
   { id: "alerts", label: "Alert Channels" },
   { id: "audit", label: "Audit Log", writerOnly: true },
+  { id: "security", label: "Security" },
 ];
 
 // Mirrors AUDIT_ACTIONS in backend/app/api/v1/audit.py.
@@ -1550,6 +1552,8 @@ export default function SettingsPage() {
           </div>
         </section>
       ) : null}
+
+      {tab === "security" ? <MfaSettings /> : null}
 
       {/* Add webhook modal */}
       {showAddWebhook ? (

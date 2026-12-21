@@ -26,6 +26,7 @@ from app.api.v1 import (
     incident_templates,
     incidents,
     maintenance,
+    mfa,
     monitor_dependencies,
     monitor_groups,
     monitor_revisions,
@@ -53,6 +54,7 @@ from app.api.v1 import (
 
 api_router = APIRouter()
 api_router.include_router(auth.router)
+api_router.include_router(mfa.router)
 api_router.include_router(orgs.router)
 api_router.include_router(monitors.router)
 api_router.include_router(monitor_dependencies.router)

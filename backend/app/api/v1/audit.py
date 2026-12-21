@@ -104,6 +104,14 @@ AUDIT_ACTIONS = (
     "agent_investigation.triggered",
     "agent_action.approved",
     "agent_action.rejected",
+    # TOTP MFA (self-service, personal to the user; codes/secrets never
+    # appear in metadata — only the verification method).
+    "mfa.enrollment_started",
+    "mfa.enrolled",
+    "mfa.disabled",
+    "mfa.backup_codes_regenerated",
+    "mfa.login_verified",
+    "mfa.login_failed",
 )
 
 

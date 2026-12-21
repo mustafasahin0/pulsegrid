@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { api, errorMessage, setTokens } from "@/lib/api";
+import { isMfaChallenge } from "@/lib/types";
 
 const DEMO_EMAIL = "demo@pulsegrid.io";
 const DEMO_PASSWORD = "demo1234";
@@ -64,6 +65,13 @@ export default function LandingPage() {
     setError(null);
     try {
       const tokens = await api.login(DEMO_EMAIL, DEMO_PASSWORD);
+      if (isMfaChallenge(tokens)) {
+        // The demo account has no MFA; a challenge here means something is
+        // misconfigured, not a state this one-click demo can continue from.
+        setError("Demo sign-in is unavailable right now.");
+        setDemoBusy(false);
+        return;
+      }
       setTokens(tokens);
       router.push("/dashboard");
     } catch (err) {

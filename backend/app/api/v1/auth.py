@@ -1,6 +1,6 @@
 """Authentication endpoints: register, login, refresh, me, accept-invite."""
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import jwt
@@ -16,18 +16,29 @@ from app.api.deps import (
     require_human_principal,
 )
 from app.api.v1.audit import client_ip, record_audit
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
     create_access_token,
+    create_mfa_challenge_token,
     create_refresh_token,
     decode_token,
     hash_invite_token,
     hash_password,
     verify_password,
 )
-from app.models import Membership, Organization, OrgInvite, RefreshToken, User
+from app.models import (
+    Membership,
+    MfaLoginChallenge,
+    Organization,
+    OrgInvite,
+    RefreshToken,
+    User,
+    UserTotpSecret,
+)
 from app.schemas import (
     AcceptInviteRequest,
+    LoginChallengeResponse,
     LoginRequest,
     MeResponse,
     OrgRead,
@@ -242,8 +253,10 @@ async def register(
         )
 
 
-@router.post("/login", response_model=TokenPair)
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)) -> TokenPair:
+@router.post("/login", response_model=TokenPair | LoginChallengeResponse)
+async def login(
+    body: LoginRequest, db: AsyncSession = Depends(get_db)
+) -> TokenPair | LoginChallengeResponse:
     # Case-insensitive lookup (#88). ``body.email`` is already canonical
     # lowercase and every account created since then is stored that way, but
     # pre-fix rows kept the address as typed — an exact match would lock those
@@ -263,6 +276,28 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)) -> Token
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password"
+        )
+    # Confirmed TOTP gates the login on a second factor (only after the
+    # password check, so a wrong password never reveals MFA state). A
+    # pending, unconfirmed enrollment does not gate anything.
+    secret_row = await db.scalar(
+        select(UserTotpSecret).where(UserTotpSecret.user_id == user.id)
+    )
+    if secret_row is not None and secret_row.confirmed_at is not None:
+        jti = str(uuid4())
+        db.add(
+            MfaLoginChallenge(
+                user_id=user.id,
+                jti=jti,
+                expires_at=datetime.now(UTC)
+                + timedelta(minutes=settings.mfa_challenge_expire_minutes),
+            )
+        )
+        await db.commit()
+        challenge_token, _ = create_mfa_challenge_token(user.id, jti)
+        return LoginChallengeResponse(
+            challenge_token=challenge_token,
+            expires_in=settings.mfa_challenge_expire_minutes * 60,
         )
     # Every login opens a new rotation family (#116), so revoking one stolen
     # chain never signs out the user's other sessions.
@@ -372,10 +407,14 @@ async def me(
     db: AsyncSession = Depends(get_db),
 ) -> MeResponse:
     org = await db.get(Organization, membership.org_id)
+    secret_row = await db.scalar(
+        select(UserTotpSecret).where(UserTotpSecret.user_id == user.id)
+    )
     return MeResponse(
         user=UserRead.model_validate(user),
         organization=OrgRead.model_validate(org),
         role=membership.role,
+        mfa_enabled=secret_row is not None and secret_row.confirmed_at is not None,
     )
 
 

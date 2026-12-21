@@ -246,6 +246,55 @@ class TokenPair(BaseModel):
     token_type: str = "bearer"
 
 
+# --- TOTP MFA ---------------------------------------------------------------
+
+
+class LoginChallengeResponse(BaseModel):
+    """Password verified, second factor still required (no tokens issued)."""
+
+    mfa_required: Literal[True] = True
+    challenge_token: str
+    expires_in: int  # seconds
+
+
+class MfaVerifyRequest(BaseModel):
+    challenge_token: str
+    code: str = Field(min_length=4, max_length=32)  # 6-digit TOTP or backup code
+
+
+class MfaEnrollResponse(BaseModel):
+    """Show once — only from POST /mfa/enroll."""
+
+    secret: str
+    otpauth_uri: str
+
+
+class MfaConfirmRequest(BaseModel):
+    code: str = Field(pattern=r"^\d{6}$")
+
+
+class MfaConfirmResponse(BaseModel):
+    mfa_enabled: Literal[True] = True
+    backup_codes: list[str]  # SHOW ONCE — only from confirm
+
+
+class MfaStatusResponse(BaseModel):
+    mfa_enabled: bool
+    confirmed_at: datetime | None = None
+    backup_codes_remaining: int = 0
+
+
+class MfaStepUpRequest(BaseModel):
+    """Disable + backup-code regeneration: current password and factor."""
+
+    password: str
+    code: str = Field(min_length=4, max_length=32)
+
+
+class MfaBackupCodesResponse(BaseModel):
+    backup_codes: list[str]  # SHOW ONCE
+
+
 class UserRead(BaseModel):
     model_config = ORM
     id: int
@@ -271,6 +320,9 @@ class MeResponse(BaseModel):
     user: UserRead
     organization: OrgRead
     role: Role
+    # Handler-computed (derived from a confirmed UserTotpSecret row);
+    # deliberately not on UserRead, which is validated from the ORM row.
+    mfa_enabled: bool = False
 
 
 class UserOrgRead(BaseModel):

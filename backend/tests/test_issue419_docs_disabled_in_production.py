@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import Fernet
 
 from app.main import _docs_config
 
@@ -44,6 +45,8 @@ def _probe(environment: str) -> dict[str, int]:
         "SEED_DEMO_DATA": "false",
         "REDIS_URL": "redis://127.0.0.1:1/0",
         "ENVIRONMENT": environment,
+        # Non-development Settings now require an MFA Fernet key.
+        "MFA_ENCRYPTION_KEY": Fernet.generate_key().decode(),
     }
     result = subprocess.run(
         [sys.executable, "-c", _PROBE],
