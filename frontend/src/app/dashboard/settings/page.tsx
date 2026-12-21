@@ -43,6 +43,8 @@ import type {
   NotificationDelivery,
   OrgInviteCreated,
   OrgMembersResponse,
+  OrgRetentionSettingsPatch,
+  OrgRetentionSettingsRead,
   WebhookEndpoint,
   WebhookTestResult,
 } from "@/lib/types";
@@ -121,7 +123,61 @@ const AUDIT_ACTIONS = [
   "agent_investigation.triggered",
   "agent_action.approved",
   "agent_action.rejected",
+  "retention.update",
 ] as const;
+
+// Data retention windows: field, label, bounds (mirrors backend
+// OrgRetentionSettingsPatchRequest / WINDOWS in app/core/retention.py).
+const RETENTION_FIELDS: {
+  field: string;
+  label: string;
+  min: number;
+  max: number;
+}[] = [
+  { field: "check_results_days", label: "Check results", min: 30, max: 365 },
+  { field: "synthetic_runs_days", label: "Synthetic runs", min: 30, max: 365 },
+  {
+    field: "webhook_deliveries_days",
+    label: "Webhook deliveries",
+    min: 30,
+    max: 365,
+  },
+  {
+    field: "notification_deliveries_days",
+    label: "Notification deliveries",
+    min: 30,
+    max: 365,
+  },
+  {
+    field: "subscriber_notifications_days",
+    label: "Subscriber notifications",
+    min: 30,
+    max: 365,
+  },
+  { field: "anomaly_events_days", label: "Anomaly events", min: 30, max: 365 },
+  { field: "audit_logs_days", label: "Audit logs", min: 90, max: 1825 },
+  { field: "report_runs_days", label: "Report runs", min: 30, max: 730 },
+  { field: "inbound_events_days", label: "Inbound events", min: 30, max: 365 },
+  {
+    field: "external_dependency_events_days",
+    label: "Dependency events",
+    min: 30,
+    max: 365,
+  },
+  { field: "remediation_runs_days", label: "Remediation runs", min: 30, max: 730 },
+  {
+    field: "agent_investigations_days",
+    label: "Agent investigations",
+    min: 30,
+    max: 365,
+  },
+  {
+    field: "monitor_revisions_days",
+    label: "Monitor revisions",
+    min: 7,
+    max: 365,
+  },
+];
 
 const AUDIT_PAGE_SIZE = 25;
 
@@ -231,6 +287,13 @@ export default function SettingsPage() {
   const [channelWindows, setChannelWindows] = useState<ActiveHoursWindow[]>([]);
   const [creatingChannel, setCreatingChannel] = useState(false);
 
+  // Data retention (general tab; writes are owner/admin only)
+  const [retention, setRetention] = useState<OrgRetentionSettingsRead | null>(null);
+  const [retentionDraft, setRetentionDraft] = useState<Record<string, string>>({});
+  const [retentionLoading, setRetentionLoading] = useState(false);
+  const [savingRetention, setSavingRetention] = useState(false);
+  const [retentionError, setRetentionError] = useState<string | null>(null);
+
   // Audit log (V3.4 — owner/admin only)
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [auditTotal, setAuditTotal] = useState(0);
@@ -314,6 +377,72 @@ export default function SettingsPage() {
       void loadAuditLogs(0, auditAction);
     }
   }, [tab, isWriter, auditAction, loadAuditLogs]);
+
+  // Data retention is loaded lazily with the general tab. Failures are
+  // isolated to the retention section so the rest of Settings still loads.
+  const loadRetention = useCallback(async () => {
+    setRetentionLoading(true);
+    setRetentionError(null);
+    try {
+      const resp = await api.getRetentionSettings();
+      setRetention(resp);
+      setRetentionDraft(
+        Object.fromEntries(
+          RETENTION_FIELDS.map((f) => [
+            f.field,
+            resp[f.field as keyof OrgRetentionSettingsRead] == null
+              ? ""
+              : String(resp[f.field as keyof OrgRetentionSettingsRead]),
+          ])
+        )
+      );
+    } catch (err) {
+      setRetentionError(errorMessage(err));
+    } finally {
+      setRetentionLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRetention();
+  }, [loadRetention]);
+
+  async function saveRetention(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingRetention(true);
+    setRetentionError(null);
+    try {
+      const payload: OrgRetentionSettingsPatch = {};
+      for (const f of RETENTION_FIELDS) {
+        const raw = retentionDraft[f.field] ?? "";
+        const value = raw.trim() === "" ? null : Number.parseInt(raw, 10);
+        if (value !== null && (!Number.isInteger(value) || value < f.min || value > f.max)) {
+          setRetentionError(
+            `${f.label} must be between ${f.min} and ${f.max} days.`
+          );
+          return;
+        }
+        (payload as Record<string, number | null>)[f.field] = value;
+      }
+      const updated = await api.updateRetentionSettings(payload);
+      setRetention(updated);
+      setRetentionDraft(
+        Object.fromEntries(
+          RETENTION_FIELDS.map((f) => [
+            f.field,
+            updated[f.field as keyof OrgRetentionSettingsRead] == null
+              ? ""
+              : String(updated[f.field as keyof OrgRetentionSettingsRead]),
+          ])
+        )
+      );
+      setNotice("Retention settings updated.");
+    } catch (err) {
+      setRetentionError(errorMessage(err));
+    } finally {
+      setSavingRetention(false);
+    }
+  }
 
   // Map user id -> email so audit rows can show who acted.
   const actorEmails = new Map<number, string>(
@@ -763,6 +892,94 @@ export default function SettingsPage() {
                 );
               })}
             </div>
+          </section>
+
+          {/* Data retention */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+            <h2 className="text-sm font-semibold">Data retention</h2>
+            <p className="mt-1 text-xs text-zinc-500">
+              How long PulseGrid keeps monitoring and audit data before the
+              purge worker deletes it. Leave a field blank to use the global
+              default. Safety rules always apply: in-flight deliveries, open
+              incidents, running investigations, pending remediation, and
+              your SLO windows are never purged early.
+            </p>
+            {retentionLoading ? (
+              <p className="mt-4 text-sm text-zinc-400">Loading retention settings…</p>
+            ) : retentionError ? (
+              <div className="mt-4">
+                <p className="rounded-lg border border-red-800 bg-red-950 px-3 py-2 text-sm text-red-300">
+                  {retentionError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void loadRetention()}
+                  className={`${secondaryBtnCls} mt-3`}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : retention ? (
+              <form onSubmit={saveRetention} className="mt-4">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {RETENTION_FIELDS.map((f) => {
+                    const effective =
+                      retention[`effective_${f.field}` as keyof OrgRetentionSettingsRead];
+                    return (
+                      <div key={f.field}>
+                        <label
+                          htmlFor={`retention-${f.field}`}
+                          className="block text-xs font-medium text-zinc-400"
+                        >
+                          {f.label} (days)
+                        </label>
+                        <input
+                          id={`retention-${f.field}`}
+                          type="number"
+                          min={f.min}
+                          max={f.max}
+                          value={retentionDraft[f.field] ?? ""}
+                          disabled={!isWriter}
+                          onChange={(e) =>
+                            setRetentionDraft((prev) => ({
+                              ...prev,
+                              [f.field]: e.target.value,
+                            }))
+                          }
+                          className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
+                        />
+                        <p className="mt-1 text-xs text-zinc-500">
+                          Effective: {effective} days
+                          {retentionDraft[f.field] === "" ||
+                          retentionDraft[f.field] === undefined
+                            ? " (global default)"
+                            : ""}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+                {retention.last_purged_at ? (
+                  <p className="mt-4 text-xs text-zinc-500">
+                    Last purged: {fmtDate(retention.last_purged_at)}
+                  </p>
+                ) : null}
+                {isWriter ? (
+                  <button
+                    type="submit"
+                    disabled={savingRetention}
+                    className={`${primaryBtnCls} mt-4`}
+                  >
+                    {savingRetention ? "Saving…" : "Save retention settings"}
+                  </button>
+                ) : (
+                  <p className="mt-4 text-xs text-zinc-500">
+                    Members can view retention settings but only owners and admins
+                    can change them.
+                  </p>
+                )}
+              </form>
+            ) : null}
           </section>
 
           {/* Branding & badge embed (V3.3) */}

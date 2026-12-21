@@ -774,6 +774,13 @@ class WebhookDelivery(Base):
     __tablename__ = "webhook_deliveries"
     __table_args__ = (
         Index("ix_webhook_deliveries_status_retry", "status", "next_attempt_at"),
+        # Retention purge candidate scan (migration 0072).
+        Index(
+            "ix_webhook_deliveries_status_delivered_at",
+            "status",
+            "delivered_at",
+            "id",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -1075,6 +1082,16 @@ class NotificationDelivery(Base):
     """
 
     __tablename__ = "notification_deliveries"
+    __table_args__ = (
+        # Retention purge candidate scan (migration 0072).
+        Index(
+            "ix_notification_deliveries_org_status_created",
+            "org_id",
+            "status",
+            "created_at",
+            "id",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
@@ -1391,6 +1408,15 @@ class SubscriberNotification(Base):
     """
 
     __tablename__ = "subscriber_notifications"
+    __table_args__ = (
+        # Retention purge candidate scan (migration 0072).
+        Index(
+            "ix_subscriber_notifications_status_created",
+            "status",
+            "created_at",
+            "id",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     subscriber_id: Mapped[int] = mapped_column(
@@ -1430,6 +1456,10 @@ class AuditLog(Base):
     """
 
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        # Retention purge candidate scan (migration 0072).
+        Index("ix_audit_logs_org_created", "org_id", "created_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
@@ -1517,6 +1547,10 @@ class SyntheticRun(Base):
     """
 
     __tablename__ = "synthetic_runs"
+    __table_args__ = (
+        # Retention purge candidate scan (migration 0072).
+        Index("ix_synthetic_runs_workflow_ran", "workflow_id", "ran_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     workflow_id: Mapped[int] = mapped_column(
@@ -2160,6 +2194,10 @@ class ReportRun(Base):
     """
 
     __tablename__ = "report_runs"
+    __table_args__ = (
+        # Retention purge candidate scan (migration 0072).
+        Index("ix_report_runs_report_created", "report_id", "created_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     report_id: Mapped[int] = mapped_column(
@@ -2232,6 +2270,16 @@ class AnomalyEvent(Base):
     """
 
     __tablename__ = "anomaly_events"
+    __table_args__ = (
+        # Retention purge candidate scan (migration 0072).
+        Index(
+            "ix_anomaly_events_org_status_detected",
+            "org_id",
+            "status",
+            "detected_at",
+            "id",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(
@@ -2304,6 +2352,15 @@ class ExternalDependencyEvent(Base):
     """
 
     __tablename__ = "external_dependency_events"
+    __table_args__ = (
+        # Retention purge candidate scan (migration 0072).
+        Index(
+            "ix_external_dependency_events_dep_recorded",
+            "dependency_id",
+            "recorded_at",
+            "id",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     dependency_id: Mapped[int] = mapped_column(
@@ -2371,6 +2428,10 @@ class InboundEvent(Base):
     """
 
     __tablename__ = "inbound_events"
+    __table_args__ = (
+        # Retention purge candidate scan (migration 0072).
+        Index("ix_inbound_events_org_received", "org_id", "received_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     integration_id: Mapped[int] = mapped_column(
@@ -2624,6 +2685,62 @@ class OrgQuota(Base):
     )
 
 
+class OrgRetentionSettings(Base):
+    """Per-org data-retention windows (feature/data-retention).
+
+    One row per org (``org_id`` is UNIQUE) — auto-provisioned all-NULL
+    the first time ``GET``/``PATCH /retention/settings`` reads it,
+    mirroring ``OrgQuota`` provisioning. A NULL window inherits the
+    global ``RETENTION_*_DAYS`` default, so changing a global default
+    later affects every org that never customized. Retention is tenant
+    policy, not metering, so it lives here and not on ``OrgQuota`` or
+    the billing-owned ``Organization`` row (plan/``max_monitors``).
+    ``last_purged_at`` is stamped by the worker purge job.
+    """
+
+    __tablename__ = "org_retention_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # unique=True already creates a unique index — that doubles as the
+    # lookup index, so no separate index=True here.
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), unique=True
+    )
+    check_results_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    synthetic_runs_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    webhook_deliveries_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    notification_deliveries_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    subscriber_notifications_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    anomaly_events_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    audit_logs_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    report_runs_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    inbound_events_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    external_dependency_events_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    remediation_runs_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    agent_investigations_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    monitor_revisions_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_purged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=func.now(),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
 class ChaosDrill(Base):
     """A chaos / GameDay drill — fault injection exercise (V10.1).
 
@@ -2847,6 +2964,8 @@ class MonitorRevision(Base):
         UniqueConstraint(
             "monitor_id", "version", name="uq_monitor_revisions_monitor_version"
         ),
+        # Retention purge candidate scan (migration 0072).
+        Index("ix_monitor_revisions_monitor_created", "monitor_id", "created_at", "id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -3044,6 +3163,14 @@ class RemediationRun(Base):
             sqlite_where=text("status = 'pending'"),
             postgresql_where=text("status = 'pending'"),
         ),
+        # Retention purge candidate scan (migration 0072).
+        Index(
+            "ix_remediation_runs_action_status_created",
+            "action_id",
+            "status",
+            "created_at",
+            "id",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -3145,6 +3272,14 @@ class AgentInvestigation(Base):
         # the org + incident filter and the created_at ordering together so
         # the list endpoint never sorts a scanned set.
         Index("ix_agent_investigations_org_incident", "org_id", "incident_id", "created_at"),
+        # Retention purge candidate scan (migration 0072).
+        Index(
+            "ix_agent_investigations_org_status_started",
+            "org_id",
+            "status",
+            "started_at",
+            "id",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

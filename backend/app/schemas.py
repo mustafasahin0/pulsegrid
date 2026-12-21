@@ -3745,6 +3745,77 @@ class OrgQuotaRead(BaseModel):
     updated_at: datetime
 
 
+class OrgRetentionSettingsPatchRequest(BaseModel):
+    """Partial update of the org's retention windows.
+
+    Every field is optional; an omitted field is left untouched. An
+    *explicit* ``null`` resets the field to inherit the global default
+    (the columns are nullable by design — the deliberate contrast with
+    ``OrgQuotaPatchRequest``, whose NOT NULL columns reject nulls).
+    Bounds mirror ``app.core.retention.WINDOWS`` and the
+    ``RETENTION_*_DAYS`` config validation. ``extra="forbid"`` rejects
+    unknown fields with 422.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    check_results_days: int | None = Field(default=None, ge=30, le=365)
+    synthetic_runs_days: int | None = Field(default=None, ge=30, le=365)
+    webhook_deliveries_days: int | None = Field(default=None, ge=30, le=365)
+    notification_deliveries_days: int | None = Field(default=None, ge=30, le=365)
+    subscriber_notifications_days: int | None = Field(default=None, ge=30, le=365)
+    anomaly_events_days: int | None = Field(default=None, ge=30, le=365)
+    audit_logs_days: int | None = Field(default=None, ge=90, le=1825)
+    report_runs_days: int | None = Field(default=None, ge=30, le=730)
+    inbound_events_days: int | None = Field(default=None, ge=30, le=365)
+    external_dependency_events_days: int | None = Field(default=None, ge=30, le=365)
+    remediation_runs_days: int | None = Field(default=None, ge=30, le=730)
+    agent_investigations_days: int | None = Field(default=None, ge=30, le=365)
+    monitor_revisions_days: int | None = Field(default=None, ge=7, le=365)
+
+
+class OrgRetentionSettingsRead(BaseModel):
+    """Stored retention windows plus resolved effective values.
+
+    Stored ``*_days`` are NULL when inheriting; ``effective_*_days``
+    is the stored value or the global default, computed by the handler
+    via ``app.core.retention.resolve_effective_days`` (never ORM-mapped).
+    """
+
+    model_config = ORM
+
+    id: int
+    org_id: int
+    check_results_days: int | None
+    synthetic_runs_days: int | None
+    webhook_deliveries_days: int | None
+    notification_deliveries_days: int | None
+    subscriber_notifications_days: int | None
+    anomaly_events_days: int | None
+    audit_logs_days: int | None
+    report_runs_days: int | None
+    inbound_events_days: int | None
+    external_dependency_events_days: int | None
+    remediation_runs_days: int | None
+    agent_investigations_days: int | None
+    monitor_revisions_days: int | None
+    last_purged_at: datetime | None
+    updated_at: datetime
+    effective_check_results_days: int
+    effective_synthetic_runs_days: int
+    effective_webhook_deliveries_days: int
+    effective_notification_deliveries_days: int
+    effective_subscriber_notifications_days: int
+    effective_anomaly_events_days: int
+    effective_audit_logs_days: int
+    effective_report_runs_days: int
+    effective_inbound_events_days: int
+    effective_external_dependency_events_days: int
+    effective_remediation_runs_days: int
+    effective_agent_investigations_days: int
+    effective_monitor_revisions_days: int
+
+
 class UsageResource(BaseModel):
     """One metered resource: live count against the org's limit."""
 

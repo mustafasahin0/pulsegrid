@@ -98,6 +98,8 @@ import type {
   OrgMembersResponse,
   Organization,
   OrgQuota,
+  OrgRetentionSettingsPatch,
+  OrgRetentionSettingsRead,
   Postmortem,
   ProbeAgent,
   ProbeAgentCreated,
@@ -1917,6 +1919,19 @@ export const api = {
     max_status_subscribers?: number;
   }) =>
     request<OrgQuota>("/usage/quotas", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  // Data retention
+  /** Stored windows plus effective (global-default-resolved) values;
+   *  auto-provisions an all-null settings row on first read. */
+  getRetentionSettings: () =>
+    request<OrgRetentionSettingsRead>("/retention/settings"),
+  /** Partial update — owner/admin only, audit-logged. An explicit null
+   *  resets a window to inherit the global default. */
+  updateRetentionSettings: (payload: OrgRetentionSettingsPatch) =>
+    request<OrgRetentionSettingsRead>("/retention/settings", {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),

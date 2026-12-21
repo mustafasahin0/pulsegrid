@@ -212,6 +212,31 @@ class Settings(BaseSettings):
     worker_concurrency: int = 10
     check_interval_seconds: int = 30
 
+    # Data retention (feature/data-retention): global defaults for the
+    # per-org retention windows (NULL on OrgRetentionSettings inherits
+    # these). The worker purge job honours retention_enabled /
+    # retention_dry_run as its two operator kill switches. Window bounds
+    # below are enforced here, in the PATCH schema, and defensively in
+    # app/core/retention.py when resolving effective values.
+    retention_enabled: bool = True
+    retention_dry_run: bool = False
+    retention_interval_seconds: int = 3600
+    retention_batch_size: int = 500
+    retention_max_rows_per_org_per_run: int = 2000
+    retention_check_results_days: int = 90
+    retention_synthetic_runs_days: int = 90
+    retention_webhook_deliveries_days: int = 90
+    retention_notification_deliveries_days: int = 90
+    retention_subscriber_notifications_days: int = 90
+    retention_anomaly_events_days: int = 90
+    retention_audit_logs_days: int = 365
+    retention_report_runs_days: int = 180
+    retention_inbound_events_days: int = 90
+    retention_external_dependency_events_days: int = 90
+    retention_remediation_runs_days: int = 180
+    retention_agent_investigations_days: int = 90
+    retention_monitor_revisions_days: int = 90
+
     # Alerting (SMTP). When smtp_host is unset (the default), email alerts
     # fall back to log-only delivery for local development.
     smtp_host: str | None = None
@@ -300,6 +325,46 @@ class Settings(BaseSettings):
         # startup, not on the first MFA enrollment.
         if self.mfa_encryption_key.strip():
             _ = self.mfa_fernet_key
+
+        # Retention purge tuning bounds (data-retention): interval/batch
+        # throttles and per-window day bounds mirror the PATCH schema
+        # (schemas.OrgRetentionSettingsPatchRequest) and
+        # app.core.retention.WINDOWS — a misconfigured default must fail
+        # at startup, not silently purge on wrong windows.
+        if not 300 <= self.retention_interval_seconds <= 86400:
+            raise ValueError(
+                "RETENTION_INTERVAL_SECONDS must be between 300 and 86400"
+            )
+        if not 1 <= self.retention_batch_size <= 5000:
+            raise ValueError("RETENTION_BATCH_SIZE must be between 1 and 5000")
+        if not (
+            self.retention_batch_size
+            <= self.retention_max_rows_per_org_per_run
+            <= 100000
+        ):
+            raise ValueError(
+                "RETENTION_MAX_ROWS_PER_ORG_PER_RUN must be at least "
+                "RETENTION_BATCH_SIZE and at most 100000"
+            )
+        for _attr, _min, _max in (
+            ("retention_check_results_days", 30, 365),
+            ("retention_synthetic_runs_days", 30, 365),
+            ("retention_webhook_deliveries_days", 30, 365),
+            ("retention_notification_deliveries_days", 30, 365),
+            ("retention_subscriber_notifications_days", 30, 365),
+            ("retention_anomaly_events_days", 30, 365),
+            ("retention_audit_logs_days", 90, 1825),
+            ("retention_report_runs_days", 30, 730),
+            ("retention_inbound_events_days", 30, 365),
+            ("retention_external_dependency_events_days", 30, 365),
+            ("retention_remediation_runs_days", 30, 730),
+            ("retention_agent_investigations_days", 30, 365),
+            ("retention_monitor_revisions_days", 7, 365),
+        ):
+            if not _min <= getattr(self, _attr) <= _max:
+                raise ValueError(
+                    f"{_attr.upper()} must be between {_min} and {_max}"
+                )
 
         if not is_development and self.public_base_url.strip():
             if not self.public_base_url.strip().lower().startswith("https://"):

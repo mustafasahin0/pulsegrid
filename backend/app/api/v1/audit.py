@@ -123,6 +123,10 @@ AUDIT_ACTIONS = (
     "oidc.login_failed",
     "oidc.link",
     "oidc.unlink",
+    # Data retention: settings edits (field names only) and the worker's
+    # per-org purge summary (per-table counts only).
+    "retention.update",
+    "retention.purge",
 )
 
 
