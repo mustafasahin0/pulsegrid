@@ -245,7 +245,10 @@ def _apply_grace_transition(
     First failure wins: a dunning status sets ``grace_until`` only when
     unset, anchored on the event's ``created``. Recovery / downgrade
     clears the grace fields; leaving (or freshly entering) a trial
-    clears the trial reminder stamp.
+    clears the trial reminder stamp. Unknown statuses (e.g. ``paused``)
+    are not authoritative evidence of recovery or downgrade, so an
+    existing grace deadline is preserved; only the trial stamp is
+    cleared, since the org is no longer in a trial.
     """
     status = parsed.status
     if status in DUNNING_STATUSES:
@@ -255,8 +258,7 @@ def _apply_grace_transition(
                 anchor = datetime.now(UTC)
             row.grace_until = anchor + timedelta(days=settings.stripe_grace_days)
             row.grace_reminder_sent_at = None
-        if status != "trialing":
-            row.trial_reminder_sent_at = None
+        row.trial_reminder_sent_at = None
     elif status in GRANT_STATUSES or status in DOWNGRADE_STATUSES:
         row.grace_until = None
         row.grace_reminder_sent_at = None
@@ -265,7 +267,8 @@ def _apply_grace_transition(
                 row.trial_reminder_sent_at = None
         elif status is not None:
             row.trial_reminder_sent_at = None
-    elif status is not None and status != "trialing":
+    elif status is not None:
+        # Unknown, non-trialing status: preserve grace, clear trial stamp.
         row.trial_reminder_sent_at = None
 
 

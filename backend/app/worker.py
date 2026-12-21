@@ -5476,8 +5476,15 @@ async def downgrade_expired_grace(db, now: datetime | None = None) -> int:
             org.plan = "free"
             org.max_monitors = PLAN_CATALOG["free"].max_monitors
             row.plan_tier = "free"
+            # Terminal status: the sweep is authoritative once grace
+            # expires. Leaving ``past_due``/``unpaid`` would keep the
+            # API and the settings banner reporting a still-active
+            # dunning episode for a Free plan indefinitely (Stripe may
+            # never send a terminal event for an ``unpaid`` sub).
+            row.status = "canceled"
             row.grace_until = None
             row.grace_reminder_sent_at = None
+            row.trial_reminder_sent_at = None
             _stage_billing_audit(
                 db, row.org_id, "billing.grace_expired", {"plan_tier": previous_plan}
             )
@@ -5492,15 +5499,20 @@ async def downgrade_expired_grace(db, now: datetime | None = None) -> int:
 
 
 async def _send_billing_reminder(db, org_id: int, subject: str, body: str) -> bool:
-    """Send one reminder per owner/admin; True if any send succeeded."""
+    """Send one reminder per owner/admin.
+
+    True only when every recipient succeeded. No recipients, or any
+    failed send, returns False so the caller does not stamp and the
+    sweep retries next interval.
+    """
     recipients = await _billing_recipient_emails(db, org_id)
     if not recipients:
-        return True
-    sent_any = False
+        return False
+    all_sent = True
     for recipient in recipients:
-        if await send_email_alert([recipient], subject, body):
-            sent_any = True
-    return sent_any
+        if not await send_email_alert([recipient], subject, body):
+            all_sent = False
+    return all_sent
 
 
 async def send_grace_reminders(db, now: datetime | None = None) -> int:

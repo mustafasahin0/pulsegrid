@@ -42,7 +42,7 @@ async def _state(org_id):
         return (org.plan, org.max_monitors), row
 
 
-async def test_expired_grace_downgrades(client,):
+async def test_expired_grace_downgrades(client):
     org_id = await _make_org()
     now = datetime.now(UTC)
     await _make_billing(
@@ -54,6 +54,9 @@ async def test_expired_grace_downgrades(client,):
     (plan, max_monitors), row = await _state(org_id)
     assert (plan, max_monitors) == ("free", 3)
     assert row.plan_tier == "free" and row.grace_until is None
+    # Terminal status so the API/banner stop reporting a dunning episode.
+    assert row.status == "canceled"
+    assert row.grace_reminder_sent_at is None
     async with AsyncSessionLocal() as db:
         audit = await db.scalar(
             select(AuditLog).where(AuditLog.action == "billing.grace_expired")
@@ -62,7 +65,7 @@ async def test_expired_grace_downgrades(client,):
         assert json.loads(audit.metadata_json)["plan_tier"] == "pro"
 
 
-async def test_future_grace_no_downgrade(client,):
+async def test_future_grace_no_downgrade(client):
     org_id = await _make_org()
     now = datetime.now(UTC)
     await _make_billing(
@@ -75,7 +78,7 @@ async def test_future_grace_no_downgrade(client,):
     assert plan == "pro"
 
 
-async def test_null_grace_backfill(client,):
+async def test_null_grace_backfill(client):
     org_id = await _make_org()
     now = datetime.now(UTC)
     await _make_billing(org_id, status="unpaid", plan_tier="pro", grace_until=None)
@@ -85,7 +88,7 @@ async def test_null_grace_backfill(client,):
     assert row.grace_until is not None
 
 
-async def test_grace_reminder_once_and_failure_retry(client,monkeypatch):
+async def test_grace_reminder_once_and_failure_retry(client, monkeypatch):
     org_id = await _make_org()
     await _add_member(org_id, "owner@test.io", "owner")
     await _add_member(org_id, "member@test.io", "member")
@@ -130,7 +133,7 @@ async def test_grace_reminder_once_and_failure_retry(client,monkeypatch):
         assert await worker.send_grace_reminders(db, now=now) == 1
 
 
-async def test_trial_reminder_window(client,monkeypatch):
+async def test_trial_reminder_window(client, monkeypatch):
     org_id = await _make_org()
     await _add_member(org_id, "owner@test.io", "owner")
     now = datetime.now(UTC)
@@ -149,6 +152,55 @@ async def test_trial_reminder_window(client,monkeypatch):
     assert sent == [["owner@test.io"]]
     async with AsyncSessionLocal() as db:
         assert await worker.send_trial_end_reminders(db, now=now) == 0
+
+
+async def test_reminder_no_recipients_not_stamped(client, monkeypatch):
+    """No owner/admin -> no stamp, so the sweep retries once membership
+    changes; the reminder is not silently considered delivered."""
+    org_id = await _make_org()
+    now = datetime.now(UTC)
+    await _make_billing(
+        org_id, status="past_due", plan_tier="pro",
+        grace_until=now + timedelta(days=2),
+    )
+    sent = []
+
+    async def ok_send(to_addrs, subject, body):
+        sent.append(to_addrs)
+        return True
+
+    monkeypatch.setattr(worker, "send_email_alert", ok_send)
+    async with AsyncSessionLocal() as db:
+        assert await worker.send_grace_reminders(db, now=now) == 0
+    assert sent == []
+    (_, _), row = await _state(org_id)
+    assert row.grace_reminder_sent_at is None
+
+
+async def test_reminder_partial_failure_not_stamped(client, monkeypatch):
+    """Stamp only when every recipient succeeded; a partial failure
+    keeps the stamp NULL so the missing recipients get a retry."""
+    org_id = await _make_org()
+    await _add_member(org_id, "owner@test.io", "owner")
+    await _add_member(org_id, "admin@test.io", "admin")
+    now = datetime.now(UTC)
+    await _make_billing(
+        org_id, status="past_due", plan_tier="pro",
+        grace_until=now + timedelta(days=2),
+    )
+    attempted = []
+
+    async def partial_send(to_addrs, subject, body):
+        attempted.append(to_addrs[0])
+        return to_addrs[0] == "admin@test.io"
+
+    monkeypatch.setattr(worker, "send_email_alert", partial_send)
+    async with AsyncSessionLocal() as db:
+        assert await worker.send_grace_reminders(db, now=now) == 0
+    # All recipients are attempted even after a failure.
+    assert sorted(attempted) == ["admin@test.io", "owner@test.io"]
+    (_, _), row = await _state(org_id)
+    assert row.grace_reminder_sent_at is None
 
 
 async def test_throttle(monkeypatch):

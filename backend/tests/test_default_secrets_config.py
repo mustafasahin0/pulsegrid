@@ -147,8 +147,20 @@ def test_billing_grace_days_bounds(monkeypatch):
     for bad in (0, 31):
         with pytest.raises(ValidationError):
             _settings(monkeypatch, stripe_grace_days=bad)
+    # Upper and lower bounds are accepted.
+    assert _settings(monkeypatch, stripe_grace_days=1).stripe_grace_days == 1
+    assert _settings(monkeypatch, stripe_grace_days=30).stripe_grace_days == 30
 
 
 def test_billing_dunning_interval_bounds(monkeypatch):
-    with pytest.raises(ValidationError):
-        _settings(monkeypatch, billing_dunning_interval_seconds=299)
+    for bad in (299, 86401):
+        with pytest.raises(ValidationError):
+            _settings(monkeypatch, billing_dunning_interval_seconds=bad)
+    assert (
+        _settings(monkeypatch, billing_dunning_interval_seconds=300).billing_dunning_interval_seconds
+        == 300
+    )
+    assert (
+        _settings(monkeypatch, billing_dunning_interval_seconds=86400).billing_dunning_interval_seconds
+        == 86400
+    )

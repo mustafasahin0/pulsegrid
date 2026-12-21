@@ -215,3 +215,98 @@ async def test_get_subscription_exposes_grace_until(auth_client, monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["grace_until"] is not None
     assert resp.json()["status"] == "past_due"
+
+
+async def test_stale_payment_failed_after_recovery_ignored(auth_client, monkeypatch):
+    """A payment_failed older than the last subscription event must not
+    re-set a grace deadline (out-of-order delivery regression)."""
+    _configure(monkeypatch)
+    org_id = await _org_id()
+    now = int(time.time())
+    await _grant_pro(auth_client, org_id, created=now - 7200)
+    body = _event(
+        "customer.subscription.updated",
+        _subscription_payload(org_id, status="past_due"),
+        event_id="evt_pd_stale",
+        created=now - 3600,
+    )
+    assert (await _post(auth_client, body, _sign(body))).status_code == 200
+    (_, _), row = await _org_state(org_id)
+    assert row.grace_until is not None
+    # Recovery (active) clears grace and advances the monotonic guard.
+    body = _event(
+        "customer.subscription.updated",
+        _subscription_payload(org_id, status="active"),
+        event_id="evt_active_stale",
+        created=now,
+    )
+    assert (await _post(auth_client, body, _sign(body))).status_code == 200
+    (_, _), row = await _org_state(org_id)
+    assert row.grace_until is None
+    assert row.last_event_created == now
+    # Stale payment_failed (created between past_due and recovery) ignored:
+    # no grace, no audit, guard untouched.
+    body = _event(
+        "invoice.payment_failed",
+        {"id": "in_stale", "customer": "cus_test_1"},
+        event_id="evt_pf_stale",
+        created=now - 1800,
+    )
+    assert (await _post(auth_client, body, _sign(body))).status_code == 200
+    (_, _), row = await _org_state(org_id)
+    assert row.grace_until is None
+    assert row.last_event_created == now
+    assert await _audit_action(org_id, "billing.payment_failed") is None
+    # A fresh payment_failed still opens a grace episode.
+    body = _event(
+        "invoice.payment_failed",
+        {"id": "in_fresh", "customer": "cus_test_1"},
+        event_id="evt_pf_fresh",
+        created=now + 10,
+    )
+    assert (await _post(auth_client, body, _sign(body))).status_code == 200
+    (_, _), row = await _org_state(org_id)
+    assert row.grace_until is not None
+    assert await _audit_action(org_id, "billing.payment_failed") is not None
+
+
+async def test_canceled_clears_grace(auth_client, monkeypatch):
+    _configure(monkeypatch)
+    org_id = await _org_id()
+    await _grant_pro(auth_client, org_id, created=int(time.time()) - 7200)
+    body = _event(
+        "customer.subscription.updated",
+        _subscription_payload(org_id, status="past_due"),
+        event_id="evt_pd_cancel",
+        created=int(time.time()) - 3600,
+    )
+    assert (await _post(auth_client, body, _sign(body))).status_code == 200
+    (_, _), row = await _org_state(org_id)
+    assert row.grace_until is not None
+    body = _event(
+        "customer.subscription.deleted",
+        _subscription_payload(org_id, status="canceled"),
+        event_id="evt_cancel",
+        created=int(time.time()),
+    )
+    assert (await _post(auth_client, body, _sign(body))).status_code == 200
+    (plan, _), row = await _org_state(org_id)
+    assert plan == "free"
+    assert row.status == "canceled"
+    assert row.grace_until is None
+    assert row.grace_reminder_sent_at is None
+
+
+async def test_incomplete_sets_grace(auth_client, monkeypatch):
+    _configure(monkeypatch)
+    org_id = await _org_id()
+    await _grant_pro(auth_client, org_id, created=int(time.time()) - 7200)
+    body = _event(
+        "customer.subscription.updated",
+        _subscription_payload(org_id, status="incomplete"),
+        event_id="evt_incomplete",
+        created=int(time.time()),
+    )
+    assert (await _post(auth_client, body, _sign(body))).status_code == 200
+    (plan, _), row = await _org_state(org_id)
+    assert plan == "pro" and row.grace_until is not None

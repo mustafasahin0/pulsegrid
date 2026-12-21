@@ -473,13 +473,29 @@ async def _handle_invoice_payment_failed(
     """Phase 3: start a grace episode on first failure (first wins).
 
     Status is left to the subscription object; no email is sent from
-    the API process (reminders are the worker sweep's job).
+    the API process (reminders are the worker sweep's job). Out-of-order
+    guard: a stale ``payment_failed`` older than the last applied
+    subscription event is ignored — a recovery event may already have
+    cleared the grace. The monotonic guard is not advanced from invoice
+    events, so a legitimately older ``past_due`` subscription event can
+    still apply.
     """
     org_id = await _resolve_org_id_from_invoice(db, invoice_obj)
     if org_id is None:
         return
     row = await db.scalar(select(OrgBilling).where(OrgBilling.org_id == org_id))
     if row is None:
+        return
+    event_created = _event_created_int(event)
+    if (
+        event_created is not None
+        and row.last_event_created is not None
+        and event_created < row.last_event_created
+    ):
+        logger.info(
+            "billing: ignoring out-of-order invoice.payment_failed for org %s",
+            org_id,
+        )
         return
     if row.plan_tier not in (None, "free") and row.grace_until is None:
         anchor = epoch_to_datetime(_event_created_int(event))
