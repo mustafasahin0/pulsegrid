@@ -354,22 +354,27 @@ async def test_alert_channel(
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ) -> AlertChannelTestResult:
-    """Fire one real test trigger at a channel (PagerDuty / Opsgenie).
+    """Fire one real test trigger at a channel (PagerDuty / Opsgenie / SMS).
 
     Single attempt, no retry scheduling and no active-hours gating —
     the synchronous result is the truth of the attempt (webhook-test
     precedent). ``incident_id=None`` forces a unique dedup key per call,
     so every test fires a fresh real incident in the vendor system.
-    Native incident channels only: other types get a 422, matching
-    the dashboard, which only surfaces the Test button for them.
+    Native channels only: other types get a 422, matching the
+    dashboard, which only surfaces the Test button for them. An SMS
+    test fires one real SMS to *every* configured recipient (the
+    payload carries no recipient index, so the sender fans out).
     ``is_active`` is deliberately not gated here — testing a paused
     channel is exactly when a writer wants the truth of an attempt.
     """
     channel = await _get_org_channel(db, org, channel_id)
-    if channel.type not in ("pagerduty", "opsgenie"):
+    if channel.type not in ("pagerduty", "opsgenie", "sms"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Test alerts are available for PagerDuty and Opsgenie channels only",
+            detail=(
+                "Test alerts are available for PagerDuty, Opsgenie and "
+                "SMS channels only"
+            ),
         )
     payload = {
         "incident": {
@@ -452,9 +457,13 @@ async def update_alert_channel(
                     **config,
                 }
         try:
-            validate_alert_channel_config(channel.type, validation_config)
+            validated = validate_alert_channel_config(channel.type, validation_config)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if channel.type == "sms" and isinstance(validated, dict):
+            # Normalized form (deduplicated recipients); preserved secrets
+            # ride through merge_patch_secrets below unchanged.
+            config = validated
         if SECRET_KEYS_BY_TYPE.get(channel.type) and isinstance(config, dict):
             public_config, secrets_json = merge_patch_secrets(
                 channel.type, channel.secrets_json, config

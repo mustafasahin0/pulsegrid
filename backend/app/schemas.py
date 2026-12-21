@@ -652,7 +652,14 @@ class ProbeAgentHeartbeatResponse(BaseModel):
 
 # --- Alert channels -----------------------------------------------------------------
 AlertChannelType = Literal[
-    "slack", "email", "telegram", "discord", "teams", "pagerduty", "opsgenie"
+    "slack",
+    "email",
+    "telegram",
+    "discord",
+    "teams",
+    "pagerduty",
+    "opsgenie",
+    "sms",
 ]
 
 #: Issue #187: characters that must never appear in an alert-channel email
@@ -709,6 +716,80 @@ def _check_optional_text(
         )
 
 
+#: SMS (Twilio-compatible) numbers: E.164 shape only — leading ``+``, first
+#: digit 1–9, 8–15 digits total. No country-code lookup (no ``phonenumbers``
+#: dependency); no normalization, spaces/dashes/parentheses are rejected.
+_SMS_E164_RE = re.compile(r"^\+[1-9]\d{7,14}$")
+_SMS_BODY_TEMPLATE_FIELDS = frozenset({"text", "severity", "monitor_name"})
+_SMS_BODY_TEMPLATE_TOKEN_RE = re.compile(r"\{([^{}]*)\}")
+
+
+def _validate_sms_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Validate an SMS (Twilio-compatible) channel config.
+
+    Secrets (``account_sid``/``auth_token``) are bearer credentials and are
+    split into ``secrets_json`` downstream; ``from_number``/``recipients``
+    are public E.164 numbers, ``consent_confirmed`` is the TCPA consent
+    attestation, and ``body_template`` may only use ``{text}``,
+    ``{severity}`` and ``{monitor_name}``. Returns a normalized copy with
+    ``recipients`` deduplicated (first occurrence wins).
+    """
+    _check_bearer_secret(
+        "SMS", config.get("account_sid"), "account_sid", min_length=8
+    )
+    _check_bearer_secret(
+        "SMS", config.get("auth_token"), "auth_token", min_length=8
+    )
+    from_number = config.get("from_number")
+    if not isinstance(from_number, str) or not _SMS_E164_RE.match(from_number):
+        raise ValueError(
+            "SMS channels require config.from_number (an E.164 number, "
+            "e.g. +15551234567)"
+        )
+    recipients = config.get("recipients")
+    if (
+        not isinstance(recipients, list)
+        or not recipients
+        or len(recipients) > 20
+        or not all(
+            isinstance(r, str) and _SMS_E164_RE.match(r) for r in recipients
+        )
+    ):
+        raise ValueError(
+            "SMS channels require config.recipients (a non-empty list of "
+            "at most 20 E.164 numbers, e.g. +15551234567)"
+        )
+    if config.get("consent_confirmed") is not True:
+        raise ValueError(
+            "SMS channels require config.consent_confirmed to be true "
+            "(every recipient has consented to incident SMS alerts)"
+        )
+    template = config.get("body_template")
+    if template is not None:
+        if not isinstance(template, str) or not template or len(template) > 500:
+            raise ValueError(
+                "SMS channel config.body_template must be a non-empty string "
+                "of at most 500 characters"
+            )
+        for token in _SMS_BODY_TEMPLATE_TOKEN_RE.findall(template):
+            if token not in _SMS_BODY_TEMPLATE_FIELDS:
+                raise ValueError(
+                    "SMS channel config.body_template may only use "
+                    "{text}, {severity} and {monitor_name} placeholders"
+                )
+        # Reject stray/unbalanced braces left after removing valid tokens.
+        if "{" in _SMS_BODY_TEMPLATE_TOKEN_RE.sub("", template) or "}" in (
+            _SMS_BODY_TEMPLATE_TOKEN_RE.sub("", template)
+        ):
+            raise ValueError(
+                "SMS channel config.body_template contains an invalid "
+                "placeholder"
+            )
+    normalized = dict(config)
+    normalized["recipients"] = list(dict.fromkeys(recipients))
+    return normalized
+
+
 def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, Any]:
     """Validate a channel ``config`` object for *channel_type* (V15.2).
 
@@ -717,8 +798,10 @@ def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, A
     slack/discord/teams → ``webhook_url`` (https); telegram →
     ``bot_token`` + ``chat_id`` (str or int); email → ``emails``;
     pagerduty → ``routing_key`` (+ optional ``source``/``service_id``);
-    opsgenie → ``api_key`` (+ optional ``region``/``priority``/``team_id``).
-    Returns the config dict unchanged when valid.
+    opsgenie → ``api_key`` (+ optional ``region``/``priority``/``team_id``);
+    sms → ``account_sid`` + ``auth_token`` (secrets), ``from_number``,
+    ``recipients`` (E.164) and ``consent_confirmed``. Returns the config
+    dict, normalized for sms (deduplicated ``recipients``).
     """
     if not isinstance(config, dict):
         raise ValueError("config must be a JSON object")
@@ -782,6 +865,8 @@ def validate_alert_channel_config(channel_type: str, config: Any) -> dict[str, A
         _check_optional_text(
             "Opsgenie", config.get("team_id"), "team_id", max_length=128
         )
+    elif channel_type == "sms":
+        return _validate_sms_config(config)
     else:
         raise ValueError(f"Unknown alert channel type {channel_type!r}")
     return config
@@ -862,7 +947,8 @@ class AlertChannelCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _check_config(self) -> "AlertChannelCreateRequest":
-        validate_alert_channel_config(self.type, self.config)
+        # Keep the (sms-normalized) return value: deduplicated recipients.
+        self.config = validate_alert_channel_config(self.type, self.config)
         self.active_hours = validate_active_hours(self.active_hours)
         return self
 

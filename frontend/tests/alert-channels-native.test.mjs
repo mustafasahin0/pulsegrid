@@ -57,7 +57,7 @@ test("settings page wires a writer-gated Test button for native channels", () =>
   assert.match(settingsSrc, /testChannel\(/);
   assert.match(
     settingsSrc,
-    /ch\.type === "pagerduty" \|\| ch\.type === "opsgenie"/
+    /ch\.type === "pagerduty"\s*\|\|\s*ch\.type === "opsgenie"\s*\|\|\s*ch\.type === "sms"/
   );
   assert.match(settingsSrc, /isWriter/);
 });

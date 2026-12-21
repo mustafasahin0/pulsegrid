@@ -2481,6 +2481,90 @@ async def send_opsgenie_alert(
     )
 
 
+async def _post_form_alert_with_auth(
+    url: str,
+    *,
+    data: dict[str, str],
+    auth: tuple[str, str],
+    label: str,
+) -> int | None:
+    """POST a form-encoded alert body with HTTP Basic auth.
+
+    Same contract as :func:`_post_json_alert_with_headers`: the URL,
+    form values and credentials are never logged (an httpx error string
+    can embed the request); only the channel label and the exception
+    *type* reach the logs. The URL is still SSRF-pinned at connect time.
+    """
+    try:
+        pinned_url, host_header, sni = await pin_http_url(url)
+        alert_headers = {"Host": host_header} if host_header is not None else None
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                pinned_url,
+                data=data,
+                auth=httpx.BasicAuth(*auth),
+                headers=alert_headers,
+                extensions={"sni_hostname": sni} if sni else None,
+            )
+        return resp.status_code
+    except SSRFBlocked:
+        logger.warning("%s alert blocked by SSRF guard", label)
+        return None
+    except httpx.HTTPError as exc:
+        logger.warning("%s alert failed (%s)", label, type(exc).__name__)
+        return None
+
+
+_SMS_DEFAULT_BODY_TEMPLATE = "{monitor_name} is {severity}: {text}"
+#: Twilio Message ``Body`` maximum; rendered bodies are truncated at send
+#: time (validation caps the template itself at 500 characters).
+_SMS_BODY_MAX_LENGTH = 1600
+
+
+async def send_sms_alert(
+    *,
+    account_sid: str,
+    auth_token: str,
+    from_number: str,
+    to: str,
+    body: str,
+) -> int | None:
+    """Send one SMS via the Twilio-compatible Messages API (REST, no SDK).
+
+    ``POST https://api.twilio.com/2010-04-01/Accounts/{account_sid}/
+    Messages.json`` with a form-encoded ``From``/``To``/``Body`` and HTTP
+    Basic auth ``(account_sid, auth_token)``. Success is a 201. The
+    credentials and recipient number are never logged.
+    """
+    return await _post_form_alert_with_auth(
+        "https://api.twilio.com/2010-04-01/Accounts/"
+        f"{quote(account_sid, safe='')}/Messages.json",
+        data={"From": from_number, "To": to, "Body": body},
+        auth=(account_sid, auth_token),
+        label="sms",
+    )
+
+
+def _render_sms_body(
+    template: str | None, *, text: str, severity: str, monitor_name: str
+) -> str:
+    """Render an SMS body from *template* by explicit replacement.
+
+    Only ``{text}``, ``{severity}`` and ``{monitor_name}`` exist
+    (enforced at save time); no ``str.format`` on untrusted input.
+    The result is capped at Twilio's 1600-character ``Body`` maximum.
+    """
+    rendered = template or _SMS_DEFAULT_BODY_TEMPLATE
+    rendered = (
+        rendered.replace("{text}", text)
+        .replace("{severity}", severity)
+        .replace("{monitor_name}", monitor_name)
+    )
+    if len(rendered) > _SMS_BODY_MAX_LENGTH:
+        rendered = rendered[: _SMS_BODY_MAX_LENGTH - 1] + "…"
+    return rendered
+
+
 #: Issue #187: the characters the default email policy refuses in a header
 #: value. The check is ``len(value.splitlines()) > 1`` (email/policy.py) —
 #: NOT "contains CR or LF" as the ValueError text suggests (CPython issue
@@ -2681,6 +2765,65 @@ def channel_active_now(channel: AlertChannel, now: datetime | None = None) -> bo
     return valid_windows == 0
 
 
+async def _write_delivery_row(
+    db,
+    channel: AlertChannel,
+    event_type: str,
+    *,
+    incident_id: int | None,
+    attempt: int,
+    group_id: str | None,
+    schedule_retry: bool,
+    response_status: int | None,
+    success: bool,
+    retryable: bool,
+    error_message: str | None,
+    stored_payload: dict[str, Any],
+) -> NotificationDelivery:
+    """Ledger one alert attempt (V14.1 status vocabulary) and commit it.
+
+    Shared by :func:`deliver_alert_notification` for every channel type;
+    the SMS branch calls it once per recipient attempt.
+    """
+    if success:
+        status_value = "delivered"
+    elif retryable and attempt < NOTIFICATION_MAX_ATTEMPTS and schedule_retry:
+        status_value = "retry_scheduled"
+    elif retryable and attempt >= NOTIFICATION_MAX_ATTEMPTS:
+        status_value = "dead"
+    else:
+        status_value = "failed"
+    delivery = NotificationDelivery(
+        org_id=channel.org_id,
+        channel_id=channel.id,
+        incident_id=incident_id,
+        channel_type=channel.type,
+        event_type=event_type,
+        status=status_value,
+        attempt=attempt,
+        group_id=group_id or str(uuid.uuid4()),
+        next_attempt_at=(
+            datetime.now(UTC) + timedelta(seconds=compute_backoff_seconds(attempt))
+            if status_value == "retry_scheduled"
+            else None
+        ),
+        error_message=error_message if not success else None,
+        response_status=response_status,
+        payload_json=json.dumps(stored_payload, separators=(",", ":"), default=str),
+    )
+    db.add(delivery)
+    await db.commit()
+    log = logger.info if success else logger.warning
+    log(
+        "alert notification channel %s (%s) %s -> %s",
+        channel.id,
+        channel.type,
+        event_type,
+        status_value,
+    )
+    return delivery
+
+
 async def deliver_alert_notification(
     db,
     channel: AlertChannel,
@@ -2712,6 +2855,12 @@ async def deliver_alert_notification(
       are **never** stored — they are re-read from the channel config
       on every attempt and shaped into each service's body
       (``{"chat_id", "text"}`` / ``{"content"}`` / ``{"text"}``).
+    * sms — ``{"text": ...}`` (plus a stored ``recipient_index`` on
+      retry). One ledger row per recipient attempt with
+      ``{"text", "recipient_index"}``; the phone number is re-read
+      from the channel's current recipients config on every attempt
+      and the Twilio credentials are decrypted from ``secrets_json``
+      — neither reaches payload_json or error_message.
 
     Outcomes use the V14.1 status vocabulary: 2xx (or a True return
     from a legacy test double) → ``delivered``; a retryable failure
@@ -2935,6 +3084,124 @@ async def deliver_alert_notification(
                 error_message = (
                     f"HTTP {outcome}" if outcome is not None else "transport error"
                 )
+    elif channel.type == "sms":
+        # Twilio-compatible SMS: credentials are Fernet-decrypted from
+        # secrets_json on every attempt (initial, sweep retry, manual
+        # replay) and never stored in the ledger. One ledger row per
+        # recipient attempt; the stored payload carries only the text
+        # and the recipient *index* — the phone number is re-read from
+        # the channel's current recipients config at send time, so a
+        # removed recipient dead-letters on retry instead of being
+        # re-sent, and payload_json (returned verbatim by the deliveries
+        # API) never exposes a number. A stored recipient_index makes a
+        # retry re-send only that recipient; without one the sender
+        # fans out to every configured recipient and returns the first
+        # row (the helper's single-return contract).
+        secrets = decrypt_stored_secrets(
+            channel.type, getattr(channel, "secrets_json", None)
+        )
+        if secrets is None:
+            logger.warning(
+                "alert channel %s has no decryptable sms secret — skipped",
+                channel.id,
+            )
+            return None
+        from_number = config.get("from_number")
+        recipients = config.get("recipients")
+        if (
+            not isinstance(from_number, str)
+            or not from_number
+            or not isinstance(recipients, list)
+            or not recipients
+            or not all(isinstance(r, str) and r for r in recipients)
+        ):
+            logger.warning(
+                "alert channel %s has no sms from_number/recipients — skipped",
+                channel.id,
+            )
+            return None
+        text = str(payload.get("text") or "")
+        stored_index = payload.get("recipient_index")
+        if stored_index is None:
+            targets: list[tuple[int, str]] = list(enumerate(recipients))
+        elif (
+            isinstance(stored_index, bool)
+            or not isinstance(stored_index, int)
+            or not 0 <= stored_index < len(recipients)
+        ):
+            # The recipient was removed (or the stored index is unusable):
+            # invalid config for this attempt — no row, so the sweep
+            # dead-letters the logical notification.
+            logger.warning(
+                "alert channel %s has no sms recipient at stored index %r "
+                "— skipped",
+                channel.id,
+                stored_index,
+            )
+            return None
+        else:
+            targets = [(stored_index, recipients[stored_index])]
+        severity_match = re.search(r"severity:\s*(\w+)", text)
+        severity = severity_match.group(1) if severity_match else "warning"
+        monitor_match = re.search(r"(?:monitor|heartbeat): ([^,\)]+)", text)
+        monitor_name = monitor_match.group(1).strip() if monitor_match else ""
+        template = config.get("body_template")
+        first_delivery: NotificationDelivery | None = None
+        for index, recipient in targets:
+            outcome = await send_sms_alert(
+                account_sid=secrets["account_sid"],
+                auth_token=secrets["auth_token"],
+                from_number=from_number,
+                to=recipient,
+                body=_render_sms_body(
+                    template if isinstance(template, str) else None,
+                    text=text,
+                    severity=severity,
+                    monitor_name=monitor_name,
+                ),
+            )
+            if isinstance(outcome, bool):
+                # Legacy test doubles return a bare bool (see slack branch).
+                recipient_success = outcome
+                recipient_retryable = not outcome
+                recipient_status: int | None = None
+                recipient_error: str | None = (
+                    None
+                    if outcome
+                    else "sms alert delivery failed"
+                )
+            else:
+                recipient_status = outcome  # int, or None on transport error
+                recipient_success = outcome is not None and 200 <= outcome < 300
+                recipient_retryable = is_retryable(outcome)
+                recipient_error = (
+                    None
+                    if recipient_success
+                    else (
+                        f"HTTP {outcome}"
+                        if outcome is not None
+                        else "transport error"
+                    )
+                )
+            row = await _write_delivery_row(
+                db,
+                channel,
+                event_type,
+                incident_id=incident_id,
+                attempt=attempt,
+                # A retry carries the group of the row it completes;
+                # a fan-out dispatch gives each recipient its own group.
+                group_id=group_id if len(targets) == 1 else None,
+                schedule_retry=schedule_retry,
+                response_status=recipient_status,
+                success=recipient_success,
+                retryable=recipient_retryable,
+                error_message=recipient_error,
+                stored_payload={"text": text, "recipient_index": index},
+            )
+            if first_delivery is None:
+                first_delivery = row
+        return first_delivery
     else:
         logger.warning(
             "alert channel %s has unknown type %r — skipped",
@@ -2942,43 +3209,20 @@ async def deliver_alert_notification(
             channel.type,
         )
         return None
-    if success:
-        status_value = "delivered"
-    elif retryable and attempt < NOTIFICATION_MAX_ATTEMPTS and schedule_retry:
-        status_value = "retry_scheduled"
-    elif retryable and attempt >= NOTIFICATION_MAX_ATTEMPTS:
-        status_value = "dead"
-    else:
-        status_value = "failed"
-    delivery = NotificationDelivery(
-        org_id=channel.org_id,
-        channel_id=channel.id,
-        incident_id=incident_id,
-        channel_type=channel.type,
-        event_type=event_type,
-        status=status_value,
-        attempt=attempt,
-        group_id=group_id or str(uuid.uuid4()),
-        next_attempt_at=(
-            datetime.now(UTC) + timedelta(seconds=compute_backoff_seconds(attempt))
-            if status_value == "retry_scheduled"
-            else None
-        ),
-        error_message=error_message if not success else None,
-        response_status=response_status,
-        payload_json=json.dumps(stored_payload, separators=(",", ":"), default=str),
-    )
-    db.add(delivery)
-    await db.commit()
-    log = logger.info if success else logger.warning
-    log(
-        "alert notification channel %s (%s) %s -> %s",
-        channel.id,
-        channel.type,
+    return await _write_delivery_row(
+        db,
+        channel,
         event_type,
-        status_value,
+        incident_id=incident_id,
+        attempt=attempt,
+        group_id=group_id,
+        schedule_retry=schedule_retry,
+        response_status=response_status,
+        success=success,
+        retryable=retryable,
+        error_message=error_message,
+        stored_payload=stored_payload,
     )
-    return delivery
 
 
 async def _dead_notification_attempt(
@@ -3820,10 +4064,11 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
                             build_slack_payload(event_name, payload),
                             incident_id=event_incident_id,
                         )
-                    elif channel.type in ("pagerduty", "opsgenie"):
-                        # Native incident systems: same shared text shape;
-                        # the ledger helper derives the stable dedup key /
-                        # alias and shapes the vendor payload at send time.
+                    elif channel.type in ("pagerduty", "opsgenie", "sms"):
+                        # Native incident systems (+ SMS): same shared text
+                        # shape; the ledger helper derives the stable dedup
+                        # key / alias (or the recipient fan-out) and shapes
+                        # the vendor payload at send time.
                         await deliver_alert_notification(
                             db,
                             channel,
@@ -4334,10 +4579,11 @@ async def _send_channel_message(
                 {"text": body},
                 incident_id=incident_id,
             )
-        elif channel.type in ("pagerduty", "opsgenie"):
+        elif channel.type in ("pagerduty", "opsgenie", "sms"):
             # Escalation re-fires a trigger with the incident's stable
             # dedup key / alias, so PagerDuty dedupes and Opsgenie
-            # matches instead of creating a duplicate incident.
+            # matches instead of creating a duplicate incident; SMS
+            # fans out to every recipient with the rendered body.
             await deliver_alert_notification(
                 db,
                 channel,
