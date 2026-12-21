@@ -43,6 +43,7 @@ from app.core.recurrence import record_incident_recurrence
 from app.core.redact import strip_urls
 from app.core.remediation import run_remediation_from_events
 from app.core.reports import compute_report_digest, render_report_email, report_period
+from app.core.retention import purge_all
 from app.core.routing import org_rules, rules_firing
 from app.core.ssrf import (
     SSRFBlocked,
@@ -4689,6 +4690,21 @@ def cloud_monitor_is_due(monitor: Monitor, now: datetime) -> bool:
     )
 
 
+#: Last retention-purge attempt (process-local throttle). Compose runs
+#: exactly one worker service, so an in-process guard is sufficient;
+#: re-add a distributed lock only if replicas are ever introduced.
+_last_retention_attempt: datetime | None = None
+
+
+def _retention_due(now: datetime) -> bool:
+    """True on the first cycle, then once per retention interval."""
+    if _last_retention_attempt is None:
+        return True
+    return now - _last_retention_attempt >= timedelta(
+        seconds=settings.retention_interval_seconds
+    )
+
+
 async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> int:
     """One polling cycle: check due monitors, scan heartbeats, escalate,
     run due synthetic workflows."""
@@ -4798,6 +4814,27 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
         sent_reports = await run_due_reports(db)
     if sent_reports:
         logger.info("sent %d scheduled report(s)", sent_reports)
+    # Data retention: purge expired append-only rows, throttled per
+    # retention_interval_seconds. After report generation so digests see
+    # fresh rows. Never raises — a purge failure must not kill the cycle
+    # (same contract as the retry sweeps above).
+    if _retention_due(now):
+        async with AsyncSessionLocal() as db:
+            try:
+                retention_results = await purge_all(db, now=now)
+            except Exception:  # noqa: BLE001 — never fail the cycle
+                logger.exception("retention purge failed")
+            else:
+                _last_retention_attempt = now
+                for org_id, per_table in retention_results.items():
+                    total = sum(per_table.values())
+                    if total:
+                        logger.info(
+                            "retention purge: org %s deleted %d row(s) %s",
+                            org_id,
+                            total,
+                            per_table,
+                        )
     return len(due_ids)
 
 

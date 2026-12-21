@@ -1910,6 +1910,61 @@ export interface UsageSummary {
   resources: UsageResource[];
 }
 
+// --- Data retention ------------------------------------------------------------
+
+/** A retention window in days. Stored ``*_days`` are null when the org
+ *  inherits the global default; ``effective_*_days`` is always resolved. */
+export interface OrgRetentionSettingsRead {
+  id: number;
+  org_id: number;
+  check_results_days: number | null;
+  synthetic_runs_days: number | null;
+  webhook_deliveries_days: number | null;
+  notification_deliveries_days: number | null;
+  subscriber_notifications_days: number | null;
+  anomaly_events_days: number | null;
+  audit_logs_days: number | null;
+  report_runs_days: number | null;
+  inbound_events_days: number | null;
+  external_dependency_events_days: number | null;
+  remediation_runs_days: number | null;
+  agent_investigations_days: number | null;
+  monitor_revisions_days: number | null;
+  last_purged_at: string | null;
+  updated_at: string;
+  effective_check_results_days: number;
+  effective_synthetic_runs_days: number;
+  effective_webhook_deliveries_days: number;
+  effective_notification_deliveries_days: number;
+  effective_subscriber_notifications_days: number;
+  effective_anomaly_events_days: number;
+  effective_audit_logs_days: number;
+  effective_report_runs_days: number;
+  effective_inbound_events_days: number;
+  effective_external_dependency_events_days: number;
+  effective_remediation_runs_days: number;
+  effective_agent_investigations_days: number;
+  effective_monitor_revisions_days: number;
+}
+
+/** Partial retention update. Omitted fields are untouched; an explicit
+ *  null resets a window to inherit the global default. */
+export interface OrgRetentionSettingsPatch {
+  check_results_days?: number | null;
+  synthetic_runs_days?: number | null;
+  webhook_deliveries_days?: number | null;
+  notification_deliveries_days?: number | null;
+  subscriber_notifications_days?: number | null;
+  anomaly_events_days?: number | null;
+  audit_logs_days?: number | null;
+  report_runs_days?: number | null;
+  inbound_events_days?: number | null;
+  external_dependency_events_days?: number | null;
+  remediation_runs_days?: number | null;
+  agent_investigations_days?: number | null;
+  monitor_revisions_days?: number | null;
+}
+
 // --- Chaos / GameDay drills & fault injection exercises (V10.1) ------------------
 
 export type DrillType =

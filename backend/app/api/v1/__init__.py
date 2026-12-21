@@ -37,6 +37,7 @@ from app.api.v1 import (
     probe_agents,
     remediation,
     reports,
+    retention,
     routing_rules,
     runbooks,
     scheduled_reports,
@@ -108,6 +109,7 @@ api_router.include_router(deployments.router)
 api_router.include_router(certificates.router)
 api_router.include_router(routing_rules.router)
 api_router.include_router(usage.router)
+api_router.include_router(retention.router)
 api_router.include_router(chaos_drills.router)
 api_router.include_router(config_as_code.router)
 api_router.include_router(cost_profiles.router)
