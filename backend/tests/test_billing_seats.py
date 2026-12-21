@@ -255,6 +255,24 @@ async def test_sync_stripe_error_returns_false(auth_client, monkeypatch):
     assert await _sync_with_client(org_id, recorder) is False
 
 
+async def test_sync_transport_error_returns_false(auth_client, monkeypatch):
+    _configure(monkeypatch, seat=True, flat=True)
+    org_id = await _org_id()
+    await _seed_memberships(org_id, 1)
+    await _seed_billing(org_id, price_id="price_pro_seat", status="trialing", quantity=1)
+
+    def raising_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("simulated outage", request=request)
+
+    from app.core.stripe_client import StripeClient
+
+    client = StripeClient(
+        "sk_test_fake", transport=httpx.MockTransport(raising_handler)
+    )
+    async with AsyncSessionLocal() as db:
+        assert await sync_seat_quantity(db, org_id, settings=settings, client=client) is False
+
+
 async def test_accept_invite_triggers_sync_after_commit(auth_client, monkeypatch):
 
     _configure(monkeypatch, seat=True, flat=True)

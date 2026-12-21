@@ -33,15 +33,19 @@ DEFAULT_TOLERANCE_SECONDS = 300
 
 
 class StripeApiError(Exception):
-    """A non-2xx Stripe response, carrying only the HTTP status.
+    """A Stripe API failure, carrying only the HTTP status.
 
-    Deliberately excludes the response body and any request data so
-    callers can safely log or surface the error without leaking
-    upstream detail.
+    ``status_code`` is ``None`` for transport-level failures (connect
+    errors, timeouts) where no HTTP response exists. Deliberately
+    excludes the response body and any request data so callers can
+    safely log or surface the error without leaking upstream detail.
     """
 
-    def __init__(self, status_code: int) -> None:
-        super().__init__(f"Stripe API request failed with status {status_code}")
+    def __init__(self, status_code: int | None) -> None:
+        if status_code is None:
+            super().__init__("Stripe API request failed (transport error)")
+        else:
+            super().__init__(f"Stripe API request failed with status {status_code}")
         self.status_code = status_code
 
 
@@ -136,7 +140,16 @@ class StripeClient:
             transport=self._transport,
             timeout=self._timeout,
         ) as client:
-            response = await client.request(method, path, data=data, headers=headers)
+            try:
+                response = await client.request(
+                    method, path, data=data, headers=headers
+                )
+            except httpx.TransportError as exc:
+                # Connect errors / timeouts must surface as StripeApiError
+                # so every caller maps them to its documented fallback
+                # (generic 502 / return False) instead of an unhandled 500.
+                logger.warning("stripe %s %s transport error", method, path)
+                raise StripeApiError(None) from exc
         request_id = response.headers.get("Request-Id") or response.headers.get(
             "request-id"
         )

@@ -27,13 +27,18 @@ def _configure(monkeypatch):
 
 
 class _Recorder:
-    def __init__(self, *, status=200, url="https://billing.stripe.test/portal_1"):
+    def __init__(
+        self, *, status=200, url="https://billing.stripe.test/portal_1", raise_transport=False
+    ):
         self.requests = []
         self.status = status
         self.url = url
+        self.raise_transport = raise_transport
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.raise_transport:
+            raise httpx.ConnectError("simulated outage", request=request)
         if self.status != 200:
             return httpx.Response(
                 self.status, json={"error": {"message": "internal secret detail"}}
@@ -128,6 +133,15 @@ async def test_portal_stripe_error_is_generic_502(auth_client, monkeypatch):
     resp = await auth_client.post("/api/v1/billing/portal")
     assert resp.status_code == 502, resp.text
     assert "secret detail" not in resp.text
+
+
+async def test_portal_transport_error_is_generic_502(auth_client, monkeypatch):
+    _configure(monkeypatch)
+    _patch_client(monkeypatch, _Recorder(raise_transport=True))
+    await _seed_customer(await _org_id())
+    resp = await auth_client.post("/api/v1/billing/portal")
+    assert resp.status_code == 502, resp.text
+    assert "simulated outage" not in resp.text
 
 
 async def test_portal_requires_authentication(client):
