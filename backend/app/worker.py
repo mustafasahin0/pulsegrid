@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import dns.exception
@@ -34,6 +34,7 @@ import httpx
 from sqlalchemy import and_, exists, false, func, or_, select, update
 from sqlalchemy.orm import aliased
 
+from app.core.channel_secrets import decrypt_stored_secrets
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.delivery import compute_backoff_seconds, is_retryable
@@ -2364,6 +2365,122 @@ async def send_teams_alert(webhook_url: str, text: str) -> int | None:
     return await _post_json_alert(webhook_url, {"text": text}, "teams")
 
 
+async def _post_json_alert_with_headers(
+    url: str, payload: dict[str, Any], headers: dict[str, str], label: str
+) -> int | None:
+    """Like :func:`_post_json_alert`, plus caller-supplied auth headers.
+
+    The URL and header *values* are never logged — an Opsgenie ``ApiKey``
+    header is a bearer credential and an httpx error string can embed
+    the request. Only the channel label and the exception *type* reach
+    the logs. The URL is still SSRF-pinned at connect time.
+    """
+    try:
+        pinned_url, host_header, sni = await pin_http_url(url)
+        alert_headers = dict(headers)
+        if host_header is not None:
+            alert_headers["Host"] = host_header
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                pinned_url,
+                json=payload,
+                headers=alert_headers,
+                extensions={"sni_hostname": sni} if sni else None,
+            )
+        return resp.status_code
+    except SSRFBlocked:
+        logger.warning("%s alert blocked by SSRF guard", label)
+        return None
+    except httpx.HTTPError as exc:
+        logger.warning("%s alert failed (%s)", label, type(exc).__name__)
+        return None
+
+
+_PAGERDUTY_SEVERITY = {
+    "critical": "critical",
+    "major": "error",
+    "minor": "warning",
+}
+_OPSGENIE_PRIORITY = {"critical": "P1", "major": "P2", "minor": "P3"}
+
+
+async def send_pagerduty_alert(
+    *,
+    routing_key: str,
+    dedup_key: str,
+    event_action: str,
+    source: str,
+    severity: str,
+    summary: str,
+    details: dict[str, Any],
+    service_id: str | None = None,
+) -> int | None:
+    """Send one Events API v2 event to PagerDuty.
+
+    ``trigger`` on incident open/escalation, ``resolve`` on incident
+    resolve; the stable *dedup_key* (``pulsegrid:{org_id}:{incident_id}``)
+    makes retries and escalations update the same PagerDuty incident.
+    Success is a 202. The routing key is sent in the body only, never
+    logged.
+    """
+    body: dict[str, Any] = {
+        "routing_key": routing_key,
+        "event_action": event_action,
+        "dedup_key": dedup_key,
+        "payload": {
+            "summary": summary,
+            "severity": _PAGERDUTY_SEVERITY.get(severity, "warning"),
+            "source": source,
+            "details": details,
+        },
+    }
+    if service_id:
+        body["service"] = {"id": service_id}
+    return await _post_json_alert_with_headers(
+        "https://events.pagerduty.com/v2/enqueue", body, {}, "pagerduty"
+    )
+
+
+async def send_opsgenie_alert(
+    *,
+    api_key: str,
+    region: str | None,
+    alias: str,
+    event_action: str,
+    message: str,
+    priority: str,
+    team_id: str | None = None,
+) -> int | None:
+    """Create or close one Opsgenie alert (API v2).
+
+    Create posts to ``/v2/alerts`` with the stable *alias*; resolve
+    closes ``/v2/alerts/{alias}`` by alias (``identifierType=alias``).
+    Both authenticate with the ``ApiKey`` header only, never logged.
+    Success is a 202.
+    """
+    host = (
+        "api.eu.opsgenie.com" if region == "eu" else "api.opsgenie.com"
+    )
+    if event_action == "resolve":
+        url = (
+            f"https://{host}/v2/alerts/"
+            f"{quote(alias, safe='')}/close?identifierType=alias"
+        )
+        return await _post_json_alert_with_headers(
+            url, {}, {"ApiKey": api_key}, "opsgenie"
+        )
+    body: dict[str, Any] = {
+        "message": message[:130],  # Opsgenie message length limit
+        "alias": alias,
+        "priority": priority,
+    }
+    if team_id:
+        body["responders"] = [{"type": "team", "id": team_id}]
+    return await _post_json_alert_with_headers(
+        f"https://{host}/v2/alerts", body, {"ApiKey": api_key}, "opsgenie"
+    )
+
+
 #: Issue #187: the characters the default email policy refuses in a header
 #: value. The check is ``len(value.splitlines()) > 1`` (email/policy.py) —
 #: NOT "contains CR or LF" as the ValueError text suggests (CPython issue
@@ -2719,6 +2836,91 @@ async def deliver_alert_notification(
                 )
                 return None
             outcome = await send_teams_alert(webhook_url, text)
+        if isinstance(outcome, bool):
+            # Legacy test doubles return a bare bool (see slack branch).
+            success = outcome
+            retryable = not outcome
+            if not outcome:
+                error_message = f"{channel.type} alert delivery failed"
+        else:
+            response_status = outcome  # int, or None on transport error
+            success = outcome is not None and 200 <= outcome < 300
+            retryable = is_retryable(outcome)
+            if not success:
+                error_message = (
+                    f"HTTP {outcome}" if outcome is not None else "transport error"
+                )
+    elif channel.type in ("pagerduty", "opsgenie"):
+        # Native incident systems: the bearer credential is Fernet
+        # decrypted from secrets_json on *every* attempt (initial, sweep
+        # retry, manual replay) and never stored in the ledger. The
+        # stored payload carries only the text and the stable dedup
+        # key/alias, so a retry re-sends the same key instead of paging
+        # a duplicate. A bad decrypt / missing key is invalid config:
+        # skip with no ledger row, exactly like unparseable config_json.
+        secrets = decrypt_stored_secrets(
+            channel.type, getattr(channel, "secrets_json", None)
+        )
+        if secrets is None:
+            logger.warning(
+                "alert channel %s has no decryptable %s secret — skipped",
+                channel.id,
+                channel.type,
+            )
+            return None
+        text = str(payload.get("text") or "")
+        stored_dedup_key = payload.get("dedup_key")
+        if isinstance(stored_dedup_key, str) and stored_dedup_key:
+            dedup_key = stored_dedup_key
+        elif incident_id is not None:
+            dedup_key = f"pulsegrid:{channel.org_id}:{incident_id}"
+        else:
+            dedup_key = f"pulsegrid:{channel.id}:{uuid.uuid4().hex}"
+        stored_payload = {"text": text, "dedup_key": dedup_key}
+        event_action = (
+            "resolve" if event_type == "incident.resolved" else "trigger"
+        )
+        # Severity rides inside the shared text — "(severity: critical,
+        # ...)" from build_slack_payload, or "(monitor: ..., severity:
+        # critical)" in the escalation body — so match the bare
+        # "severity:" marker; fall back to a neutral level for
+        # hand-built payloads rather than guessing worse.
+        severity_match = re.search(r"severity:\s*(\w+)", text)
+        severity = severity_match.group(1) if severity_match else "warning"
+        summary = str(payload.get("summary") or text)
+        if channel.type == "pagerduty":
+            source = config.get("source")
+            service_id = config.get("service_id")
+            outcome = await send_pagerduty_alert(
+                routing_key=secrets["routing_key"],
+                dedup_key=dedup_key,
+                event_action=event_action,
+                source=source if isinstance(source, str) and source else "PulseGrid",
+                severity=severity,
+                summary=summary,
+                details={"text": text},
+                service_id=service_id if isinstance(service_id, str) and service_id else None,
+            )
+        else:  # opsgenie
+            region = config.get("region")
+            configured_priority = config.get("priority")
+            outcome = await send_opsgenie_alert(
+                api_key=secrets["api_key"],
+                region=region if region in ("us", "eu") else "us",
+                alias=dedup_key,
+                event_action=event_action,
+                message=text,
+                priority=(
+                    configured_priority
+                    if configured_priority in ("P1", "P2", "P3", "P4", "P5")
+                    else _OPSGENIE_PRIORITY.get(severity, "P3")
+                ),
+                team_id=(
+                    config.get("team_id")
+                    if isinstance(config.get("team_id"), str) and config["team_id"]
+                    else None
+                ),
+            )
         if isinstance(outcome, bool):
             # Legacy test doubles return a bare bool (see slack branch).
             success = outcome
@@ -3618,6 +3820,17 @@ async def dispatch_alerts(db, org_id: int, events: CheckEvents) -> None:
                             build_slack_payload(event_name, payload),
                             incident_id=event_incident_id,
                         )
+                    elif channel.type in ("pagerduty", "opsgenie"):
+                        # Native incident systems: same shared text shape;
+                        # the ledger helper derives the stable dedup key /
+                        # alias and shapes the vendor payload at send time.
+                        await deliver_alert_notification(
+                            db,
+                            channel,
+                            event_name,
+                            build_slack_payload(event_name, payload),
+                            incident_id=event_incident_id,
+                        )
                 except Exception as exc:  # noqa: BLE001 — one bad channel
                     logger.warning(
                         "alert dispatch failed (channel %s, %s): %s",
@@ -4114,6 +4327,17 @@ async def _send_channel_message(
         elif channel.type in ("telegram", "discord", "teams"):
             # V15.2: escalation text rides the same {"text": ...}
             # payload shape as Slack through the ledger helper.
+            await deliver_alert_notification(
+                db,
+                channel,
+                "incident.escalated",
+                {"text": body},
+                incident_id=incident_id,
+            )
+        elif channel.type in ("pagerduty", "opsgenie"):
+            # Escalation re-fires a trigger with the incident's stable
+            # dedup key / alias, so PagerDuty dedupes and Opsgenie
+            # matches instead of creating a duplicate incident.
             await deliver_alert_notification(
                 db,
                 channel,

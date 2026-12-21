@@ -15,6 +15,7 @@ import type {
   AgentInvestigationListResponse,
   AgentProposedAction,
   AlertChannel,
+  AlertChannelTestResult,
   AlertChannelType,
   AlertFatigueReport,
   AlertSilence,
@@ -1325,6 +1326,11 @@ export const api = {
       `/alert-channels/deliveries/${deliveryId}/retry`,
       { method: "POST" }
     ),
+  /** Fire one real test trigger at a PagerDuty/Opsgenie channel. */
+  testAlertChannel: (id: number) =>
+    request<AlertChannelTestResult>(`/alert-channels/${id}/test`, {
+      method: "POST",
+    }),
 
   // Escalation policies (V4.2)
   listEscalationPolicies: () =>
