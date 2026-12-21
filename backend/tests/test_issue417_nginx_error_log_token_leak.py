@@ -60,7 +60,8 @@ TOKEN = "S3cretTokenNotARealSecret"
 #: ``access_log off`` locations in nginx.conf: the WS handshake, the
 #: ping/ingest token prefixes, the on-call calendar and dashboard-share
 #: prefixes, the two #408 status-subscriber regexes, the pretty
-#: ``/status/oncall/<token>.ics`` feed, and the ``/d/<token>`` share page.
+#: ``/status/oncall/<token>.ics`` feed, the ``/d/<token>`` share page, and
+#: the OIDC SSO prefix (callback codes, states, and link tokens).
 TOKEN_URIS = [
     "/api/ws",
     "/api/ws/socket",
@@ -73,6 +74,9 @@ TOKEN_URIS = [
     f"/api/v1/public/status/acme/unsubscribe/{TOKEN}",
     f"/status/oncall/{TOKEN}.ics",
     f"/d/{TOKEN}",
+    "/api/v1/auth/oidc/callback",
+    "/api/v1/auth/oidc/link",
+    "/api/v1/auth/oidc/acme/sso/authorize",
 ]
 
 #: Token URIs with the trailing-slash variants a client or scanner may
@@ -157,7 +161,7 @@ def test_non_token_uris_inherit_the_real_error_log(uri):
 @requires_nginx_conf
 def test_exactly_the_token_locations_suppress_error_log():
     """No silent drift: the set of locations with an error_log override is
-    exactly the access_log-off set (10 blocks). A new token-bearing
+    exactly the access_log-off set (11 blocks). A new token-bearing
     location added without error_log suppression — or a token location
     losing it — fails here even before its URI is probed."""
     suppressed = [
@@ -165,8 +169,8 @@ def test_exactly_the_token_locations_suppress_error_log():
         for params, body in _nginx_locations()
         if _error_log_directives(body)
     ]
-    assert len(suppressed) == 10, (
-        f"expected exactly 10 locations with an error_log override "
+    assert len(suppressed) == 11, (
+        f"expected exactly 11 locations with an error_log override "
         f"(the access_log-off token set), got {len(suppressed)}: {suppressed}"
     )
     for params, body in _nginx_locations():

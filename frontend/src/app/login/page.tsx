@@ -8,9 +8,10 @@ import { Activity, Loader2 } from "lucide-react";
 import {
   api,
   errorMessage,
+  oidcAuthorizeUrl,
   setTokens,
 } from "@/lib/api";
-import { isMfaChallenge } from "@/lib/types";
+import { isMfaChallenge, type OidcPublicProvider } from "@/lib/types";
 import {
   inputCls,
   labelCls,
@@ -27,10 +28,37 @@ export default function LoginPage() {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // SSO: org slug prefilled from ?org= (set by the callback page when it
+  // needs a password sign-in to complete a link). Read client-side so
+  // the page stays statically renderable.
+  const [orgSlug, setOrgSlug] = useState("");
+  const [providers, setProviders] = useState<OidcPublicProvider[]>([]);
 
   useEffect(() => {
     return () => setChallengeToken(null);
   }, []);
+
+  useEffect(() => {
+    const slug = new URLSearchParams(window.location.search).get("org") ?? "";
+    setOrgSlug(slug);
+  }, []);
+
+  useEffect(() => {
+    if (!orgSlug) return;
+    let cancelled = false;
+    api
+      .listPublicOidcProviders(orgSlug)
+      .then((rows) => {
+        if (!cancelled) setProviders(rows);
+      })
+      .catch(() => {
+        // Unknown org or no providers: the password form remains the path.
+        if (!cancelled) setProviders([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orgSlug]);
 
   function backToPassword() {
     setChallengeToken(null);
@@ -134,6 +162,36 @@ export default function LoginPage() {
                   Sign in
                 </button>
               </form>
+              <div className="mt-6">
+                <label htmlFor="oidc-org" className={labelCls}>
+                  Organization slug
+                </label>
+                <input
+                  id="oidc-org"
+                  type="text"
+                  autoComplete="organization"
+                  value={orgSlug}
+                  onChange={(e) => setOrgSlug(e.target.value.trim().toLowerCase())}
+                  placeholder="acme"
+                  className={inputCls}
+                />
+                {providers.length > 0 ? (
+                  <div className="mt-3 space-y-2">
+                    <p className="text-xs text-zinc-500">
+                      Continue with your identity provider:
+                    </p>
+                    {providers.map((provider) => (
+                      <a
+                        key={provider.provider_slug}
+                        href={oidcAuthorizeUrl(provider.org_slug, provider.provider_slug)}
+                        className="block rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-center text-sm font-medium text-zinc-200 hover:border-zinc-600 hover:text-white"
+                      >
+                        Sign in with {provider.display_name}
+                      </a>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </>
           ) : (
             <>

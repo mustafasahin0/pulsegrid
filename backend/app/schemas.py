@@ -2,7 +2,7 @@
 import json
 import re
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import (
@@ -5022,3 +5022,147 @@ class AgentInvestigationListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+# --- OIDC SSO ---------------------------------------------------------------
+
+_OIDC_SLUG_RE = re.compile(r"^[a-z0-9-]{1,64}$")
+
+
+class OidcProviderCreate(BaseModel):
+    slug: str = Field(min_length=1, max_length=64, pattern=_OIDC_SLUG_RE.pattern)
+    display_name: str = Field(min_length=1, max_length=120)
+    issuer_url: str = Field(min_length=1, max_length=2048)
+    client_id: str = Field(min_length=1, max_length=255)
+    client_secret: str = Field(min_length=1)
+    scopes: str = Field(default="openid email profile", max_length=255)
+
+
+class OidcProviderUpdate(BaseModel):
+    """Partial update. ``slug`` is immutable (authorize URLs embed it).
+
+    ``client_secret`` omitted keeps the stored value; a new value rotates
+    it. Submitting the masked sentinel (``********``) is rejected 422.
+    """
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=120)
+    issuer_url: str | None = Field(default=None, min_length=1, max_length=2048)
+    client_id: str | None = Field(default=None, min_length=1, max_length=255)
+    scopes: str | None = Field(default=None, max_length=255)
+    enabled: bool | None = None
+    client_secret: str | None = Field(default=None, min_length=1)
+
+
+class OidcProviderRead(BaseModel):
+    """Admin read form — never carries the client secret."""
+
+    model_config = ORM
+
+    id: int
+    org_id: int
+    slug: str
+    display_name: str
+    issuer_url: str
+    client_id: str
+    enabled: bool
+    scopes: str
+    has_client_secret: bool = True
+    discovery_verified_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class OidcProviderCreateResponse(OidcProviderRead):
+    """Create (and rotation) response — the ONLY form carrying the secret.
+
+    ``client_secret`` is returned exactly once, here. Subsequent reads
+    omit it entirely; only ``has_client_secret`` is exposed.
+    """
+
+    client_secret: str
+
+
+class OidcProviderListResponse(BaseModel):
+    items: list[OidcProviderRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class OidcProviderTestResult(BaseModel):
+    """Discovery-test result. A failed test is a result (HTTP 200), not
+    an error; ``error`` is a sanitized reason enum, never a URL/body."""
+
+    ok: bool
+    issuer: str | None = None
+    authorization_endpoint_present: bool = False
+    token_endpoint_present: bool = False
+    jwks_uri_present: bool = False
+    discovery_verified_at: datetime | None = None
+    error: str | None = None
+
+
+class OidcPublicProvider(BaseModel):
+    """Unauthenticated login-page listing: enabled providers only."""
+
+    org_slug: str
+    provider_slug: str
+    display_name: str
+
+
+class OidcCallbackRequest(BaseModel):
+    code: str = Field(min_length=1)
+    state: str = Field(min_length=1)
+
+
+class OidcAuthenticatedResponse(BaseModel):
+    status: Literal["authenticated"] = "authenticated"
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+
+
+class OidcLinkRequiredResponse(BaseModel):
+    status: Literal["link_required"] = "link_required"
+    link_token: str
+    expires_in: int
+
+
+class OidcLoginChallengeResponse(BaseModel):
+    status: Literal["login_challenge"] = "login_challenge"
+    challenge_token: str
+    expires_in: int
+
+
+class OidcNoAccountResponse(BaseModel):
+    status: Literal["no_account"] = "no_account"
+
+
+class OidcUnverifiedEmailResponse(BaseModel):
+    status: Literal["unverified_email"] = "unverified_email"
+
+
+OidcCallbackResponse = Annotated[
+    OidcAuthenticatedResponse
+    | OidcLinkRequiredResponse
+    | OidcLoginChallengeResponse
+    | OidcNoAccountResponse
+    | OidcUnverifiedEmailResponse,
+    Field(discriminator="status"),
+]
+
+
+class OidcLinkRequest(BaseModel):
+    link_token: str = Field(min_length=1)
+
+
+class OidcLinkResponse(BaseModel):
+    status: Literal["linked"] = "linked"
+
+
+class OidcLinkRead(BaseModel):
+    provider_id: int
+    provider_slug: str
+    display_name: str
+    issuer: str
+    linked_at: datetime

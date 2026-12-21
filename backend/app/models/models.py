@@ -3353,3 +3353,152 @@ class AgentProposedAction(Base):
         except ValueError:
             return {}
         return parsed if isinstance(parsed, dict) else {}
+
+
+class OidcProvider(Base):
+    """One per-org OIDC identity provider (authorization-code + PKCE).
+
+    ``client_secret_encrypted`` is Fernet ciphertext (see
+    ``app/core/oidc.py``) — the secret must be usable for the token
+    exchange, so it cannot be hashed; it is returned exactly once, on
+    create/rotation, and never on reads. ``slug`` is immutable after
+    creation because authorize/callback URLs embed it.
+    """
+
+    __tablename__ = "oidc_providers"
+    __table_args__ = (
+        UniqueConstraint("org_id", "slug", name="uq_oidc_providers_org_slug"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    slug: Mapped[str] = mapped_column(String(64))
+    display_name: Mapped[str] = mapped_column(String(120))
+    issuer_url: Mapped[str] = mapped_column(String(2048))
+    client_id: Mapped[str] = mapped_column(String(255))
+    client_secret_encrypted: Mapped[str] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
+    scopes: Mapped[str] = mapped_column(
+        String(255), default="openid email profile", server_default="openid email profile"
+    )
+    discovery_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class UserOidcIdentity(Base):
+    """A linked (user, provider) -> IdP subject binding.
+
+    Created only via the explicit authenticated link step, never by the
+    callback. ``email_at_link`` is audit/debug context only and is never
+    used as a lookup key after linking.
+    """
+
+    __tablename__ = "user_oidc_identities"
+    __table_args__ = (
+        UniqueConstraint(
+            "provider_id", "subject", name="uq_oidc_identities_provider_subject"
+        ),
+        UniqueConstraint(
+            "user_id", "provider_id", name="uq_oidc_identities_user_provider"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    provider_id: Mapped[int] = mapped_column(
+        ForeignKey("oidc_providers.id", ondelete="CASCADE"), index=True
+    )
+    issuer: Mapped[str] = mapped_column(String(2048))
+    subject: Mapped[str] = mapped_column(String(255))
+    email_at_link: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class OidcLoginFlow(Base):
+    """Server-side state for one in-flight authorization-code flow.
+
+    Only the SHA-256 digest of the ``state`` and ``nonce`` is stored; the
+    PKCE verifier is Fernet-encrypted because it is usable. The row is
+    spent atomically on first callback presentation.
+    """
+
+    __tablename__ = "oidc_login_flows"
+    __table_args__ = (
+        UniqueConstraint("state_hash", name="uq_oidc_login_flows_state_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider_id: Mapped[int] = mapped_column(
+        ForeignKey("oidc_providers.id", ondelete="CASCADE"), index=True
+    )
+    purpose: Mapped[str] = mapped_column(
+        String(16), default="login", server_default="login"
+    )
+    state_hash: Mapped[str] = mapped_column(String(64))
+    code_verifier_encrypted: Mapped[str] = mapped_column(Text)
+    nonce_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    failed_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class OidcPendingLink(Base):
+    """Single-use challenge for linking a verified IdP identity to an
+    existing password account. Kept separate from login flows so link
+    tokens cannot be confused with authorization states. Only the
+    SHA-256 digest of the token is stored."""
+
+    __tablename__ = "oidc_pending_links"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_oidc_pending_links_token_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider_id: Mapped[int] = mapped_column(
+        ForeignKey("oidc_providers.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64))
+    subject: Mapped[str] = mapped_column(String(255))
+    issuer: Mapped[str] = mapped_column(String(2048))
+    email: Mapped[str] = mapped_column(String(255))
+    full_name: Mapped[str] = mapped_column(String(120), default="")
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

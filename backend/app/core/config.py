@@ -194,6 +194,18 @@ class Settings(BaseSettings):
             self.agent_llm_api_url.strip() and self.agent_llm_api_key.strip()
         )
 
+    # OIDC SSO (app/core/oidc.py). Opt-in and per-org: no startup check may
+    # require these, so an unset public_base_url must not break password
+    # login. public_base_url is the public origin used to build the OIDC
+    # redirect_uri; when set outside development it must be https://, and
+    # when unset in production the authorize endpoint returns 503 rather
+    # than guessing a public origin (development/test falls back to the
+    # request base URL). The other knobs bound IdP fetches and flow state.
+    public_base_url: str = ""
+    oidc_http_timeout_seconds: float = 15.0
+    oidc_flow_expire_minutes: int = 10
+    oidc_discovery_cache_ttl_seconds: int = 300
+
     # Worker. There is no global check-timeout knob: every check is bounded
     # by its monitor's own timeout_ms (issue #127 removed the dead
     # check_timeout_seconds setting, which no application code ever read).
@@ -288,6 +300,15 @@ class Settings(BaseSettings):
         # startup, not on the first MFA enrollment.
         if self.mfa_encryption_key.strip():
             _ = self.mfa_fernet_key
+
+        if not is_development and self.public_base_url.strip():
+            if not self.public_base_url.strip().lower().startswith("https://"):
+                raise ValueError(
+                    "PUBLIC_BASE_URL must start with https:// outside "
+                    "development: it is used to build the OIDC redirect_uri "
+                    "and a plain-http origin would leak the authorization "
+                    "code in transit"
+                )
 
         if not is_development:
             if self.secret_key.strip() in KNOWN_INSECURE_SECRET_KEYS:

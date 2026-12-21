@@ -112,6 +112,17 @@ AUDIT_ACTIONS = (
     "mfa.backup_codes_regenerated",
     "mfa.login_verified",
     "mfa.login_failed",
+    # OIDC SSO: provider administration, login outcomes, and explicit
+    # account linking. Metadata carries only provider_slug and closed
+    # reason enums — never codes, states, nonces, secrets, or claims.
+    "oidc.provider.create",
+    "oidc.provider.update",
+    "oidc.provider.delete",
+    "oidc.provider.test",
+    "oidc.login_success",
+    "oidc.login_failed",
+    "oidc.link",
+    "oidc.unlink",
 )
 
 

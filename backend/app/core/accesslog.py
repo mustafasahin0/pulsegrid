@@ -35,6 +35,14 @@ nginx mirrors this with ``access_log off`` on the same locations
 (nginx/nginx.conf); this filter is the backend-side equivalent and also
 covers direct :8000 access that bypasses nginx.
 
+The OIDC SSO routes (``/api/v1/auth/oidc/``) are a seventh family: the
+callback and link flows carry one-time authorization codes, states, and
+link tokens, which a client could put in the query string as readily as
+in the body, and the authorize redirect embeds the state in the URL.
+Suppressing the whole prefix is the safe direction — these are
+short-lived one-time secrets, and dropping a handful of access lines
+costs less than a leaked code or state in aggregated logs.
+
 uvicorn logs the request target from ``scope["raw_path"]`` — the RAW,
 still-percent-encoded bytes (``get_path_with_query_string`` in
 ``uvicorn.protocols.utils``, used for both the HTTP access line and the
@@ -101,6 +109,7 @@ _CREDENTIAL_PATH = re.compile(
     r"|/api/v1/oncall/calendar/|/api/v1/public/dashboards/"
     r"|/api/v1/status/[^/]+/(subscribe/confirm|unsubscribe)\b"
     r"|/api/v1/public/status/[^/]+/unsubscribe/"
+    r"|/api/v1/auth/oidc/"
 )
 
 # uvicorn.access logs every HTTP request line (path + query);

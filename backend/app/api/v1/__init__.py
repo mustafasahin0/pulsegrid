@@ -31,6 +31,7 @@ from app.api.v1 import (
     monitor_groups,
     monitor_revisions,
     monitors,
+    oidc,
     oncall,
     orgs,
     probe_agents,
@@ -55,6 +56,8 @@ from app.api.v1 import (
 api_router = APIRouter()
 api_router.include_router(auth.router)
 api_router.include_router(mfa.router)
+api_router.include_router(oidc.router)
+api_router.include_router(oidc.auth_router)
 api_router.include_router(orgs.router)
 api_router.include_router(monitors.router)
 api_router.include_router(monitor_dependencies.router)
