@@ -53,7 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1 import status_subscribers
 from app.core.database import AsyncSessionLocal
-from app.core.security import hash_confirmation_token
+from app.core.security import hash_confirmation_token, hash_unsubscribe_token
 from app.models import Organization, StatusSubscriber, SubscriberNotification
 
 LEGACY_SUBSCRIBE_URL = "/api/v1/status/test-org/subscribe"
@@ -202,10 +202,11 @@ def _rival(
 ) -> StatusSubscriber:
     """A competitor row, exactly as a concurrent request would have inserted it.
 
-    Callers pass a *plaintext* ``confirm_token`` and it is hashed here, because
-    that is what the handler does since #403: the row a concurrent writer leaves
-    behind holds a digest, never the token its link carries. ``unsubscribe_token``
-    is deliberately out of #403's scope and stays as passed.
+    Callers pass *plaintext* tokens and they are hashed here, because that is
+    what the handler does since #403 (``confirm_token``) and #418
+    (``unsubscribe_token``): the row a concurrent writer leaves behind holds
+    digests, never the tokens its links carry. ``token`` is the plaintext
+    ``WINNER_TOKEN``; the stored value is its digest.
     """
     if extra.get("confirm_token"):
         extra["confirm_token"] = hash_confirmation_token(extra["confirm_token"])
@@ -213,7 +214,7 @@ def _rival(
         org_id=org_id,
         channel=channel,
         endpoint=endpoint,
-        unsubscribe_token=token,
+        unsubscribe_token=hash_unsubscribe_token(token),
         **extra,
     )
 
@@ -268,7 +269,7 @@ async def test_concurrent_webhook_subscribe_keeps_one_row(auth_client, monkeypat
     assert rows[0].is_active is True
     # One row means one opt-out token — the issue's "different
     # unsubscribe_tokens" pair cannot exist.
-    assert rows[0].unsubscribe_token == WINNER_TOKEN
+    assert rows[0].unsubscribe_token == hash_unsubscribe_token(WINNER_TOKEN)
 
 
 async def test_race_loser_reports_already_subscribed_for_active_winner(
@@ -302,7 +303,7 @@ async def test_race_loser_reactivates_an_inactive_webhook_row(
     rows = await _rows(WEBHOOK_ENDPOINT)
     assert len(rows) == 1, [r.unsubscribe_token for r in rows]
     assert rows[0].is_active is True
-    assert rows[0].unsubscribe_token == WINNER_TOKEN
+    assert rows[0].unsubscribe_token == hash_unsubscribe_token(WINNER_TOKEN)
 
 
 async def test_concurrent_email_subscribe_keeps_one_pending_row(
@@ -399,7 +400,8 @@ async def test_one_unsubscribe_ends_delivery_after_the_race(
 
     rows = await _rows(WEBHOOK_ENDPOINT)
     assert len(rows) == 1
-    token = rows[0].unsubscribe_token
+    # #418: the row holds the digest; present the plaintext it was issued as.
+    token = WINNER_TOKEN
 
     resp = await auth_client.post(f"{PUBLIC_UNSUBSCRIBE_BASE}/{token}")
     assert resp.status_code == 200, resp.text
@@ -454,9 +456,10 @@ async def test_one_confirm_link_ends_delivery_after_the_race(
     assert rows[0].is_active is True
     assert rows[0].confirm_token is None
 
-    # Opting out through the same row's token settles it for good.
+    # Opting out through the same row's token settles it for good (#418:
+    # present the plaintext; the row holds only its digest).
     resp = await auth_client.get(
-        LEGACY_UNSUBSCRIBE_URL, params={"token": rows[0].unsubscribe_token}
+        LEGACY_UNSUBSCRIBE_URL, params={"token": WINNER_TOKEN}
     )
     assert resp.status_code == 200, resp.text
     assert (await _rows(endpoint))[0].is_active is False
@@ -488,7 +491,7 @@ async def test_reread_failure_after_the_race_still_answers_accepted(
     assert resp.json()["status"] == "subscribed"
     rows = await _rows(WEBHOOK_ENDPOINT)
     assert len(rows) == 1
-    assert rows[0].unsubscribe_token == WINNER_TOKEN
+    assert rows[0].unsubscribe_token == hash_unsubscribe_token(WINNER_TOKEN)
 
 
 async def test_a_conflict_that_is_not_the_subscriber_race_is_not_swallowed(

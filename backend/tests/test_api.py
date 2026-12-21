@@ -1565,6 +1565,27 @@ async def _get_subscriber(email: str):
         )
 
 
+async def _pin_unsubscribe_token(email: str, plaintext: str):
+    """#418: the row holds only the digest, so pin a known plaintext's digest.
+
+    Tests present the plaintext through the unsubscribe endpoints, the way a
+    recipient would from the link printed in an incident email.
+    """
+    from sqlalchemy import select
+
+    from app.core.database import AsyncSessionLocal
+    from app.core.security import hash_unsubscribe_token
+    from app.models import StatusSubscriber
+
+    async with AsyncSessionLocal() as db:
+        row = await db.scalar(
+            select(StatusSubscriber).where(StatusSubscriber.endpoint == email)
+        )
+        assert row is not None
+        row.unsubscribe_token = hash_unsubscribe_token(plaintext)
+        await db.commit()
+
+
 async def test_status_subscribe_unsubscribe_flow(auth_client, emailed_confirm_token):
     # Unknown slug -> 404.
     resp = await auth_client.post(
@@ -1586,14 +1607,15 @@ async def test_status_subscribe_unsubscribe_flow(auth_client, emailed_confirm_to
     assert resp.status_code == 201
     assert resp.json()["status"] == "confirmation_sent"
 
-    # The unsubscribe token lives in the DB and is grabbed directly. The
-    # confirmation token does not (#403): the row holds only its digest, so the
-    # presentable value comes out of the mail the way the recipient's does.
+    # Neither token lives in the DB in usable form (#403, #418): both rows
+    # hold digests, so pin a known unsubscribe plaintext and present it the
+    # way a recipient would from the link printed in an incident email. The
+    # confirmation token's presentable value comes out of the mail instead.
     sub = await _get_subscriber("sub@test.io")
     assert sub is not None
     assert sub.is_active is False
-    token = sub.unsubscribe_token
-    assert token
+    token = "sub-unsubscribe-plaintext"
+    await _pin_unsubscribe_token("sub@test.io", token)
     assert sub.confirm_token
 
     # Confirming activates the subscription.
@@ -1641,7 +1663,9 @@ async def test_status_subscribe_unsubscribe_flow(auth_client, emailed_confirm_to
     assert resp.json()["status"] == "confirmation_sent"
     sub = await _get_subscriber("sub@test.io")
     assert sub.is_active is False
-    assert sub.unsubscribe_token == token
+    from app.core.security import hash_unsubscribe_token
+
+    assert sub.unsubscribe_token == hash_unsubscribe_token(token)
     assert sub.confirm_token
 
 

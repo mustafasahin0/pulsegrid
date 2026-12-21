@@ -77,7 +77,7 @@ from app.api.deps import (
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.core.database import get_db
 from app.core.redact import REDACTED_VALUE, can_reveal_credentials
-from app.core.security import hash_confirmation_token
+from app.core.security import hash_confirmation_token, hash_unsubscribe_token
 from app.models import (
     Incident,
     Membership,
@@ -353,7 +353,9 @@ async def public_subscribe(
         org_id=org.id,
         channel=body.channel,
         endpoint=body.endpoint,
-        unsubscribe_token=secrets.token_urlsafe(32),
+        # #418: only the digest is stored; the plaintext exists solely in
+        # the unsubscribe link printed in incident emails.
+        unsubscribe_token=hash_unsubscribe_token(secrets.token_urlsafe(32)),
         confirm_token=(
             hash_confirmation_token(raw_confirm_token) if is_email else None
         ),
@@ -403,10 +405,12 @@ async def public_unsubscribe(
     org_slug: str, token: str, db: AsyncSession = Depends(get_db)
 ) -> UnsubscribeResponse:
     org = await _get_public_org(db, org_slug)
+    # #418: ``unsubscribe_token`` holds a digest, so the token from the link
+    # is hashed before the lookup — presenting the column's contents 404s.
     sub = await db.scalar(
         select(StatusSubscriber).where(
             StatusSubscriber.org_id == org.id,
-            StatusSubscriber.unsubscribe_token == token,
+            StatusSubscriber.unsubscribe_token == hash_unsubscribe_token(token),
         )
     )
     if sub is None:

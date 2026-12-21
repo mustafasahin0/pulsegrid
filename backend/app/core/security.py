@@ -105,7 +105,7 @@ def hash_probe_agent_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-# --- Invite & status-confirmation tokens (issue #403) ----------------------------
+# --- Invite, status-confirmation & unsubscribe tokens (#403, #418) ---------------
 #: Both are *equality-lookup* bearer secrets in the same class as the API key
 #: and probe-agent token above: the database only ever has to answer "does
 #: this presented token belong to that row?", never "what is that row's
@@ -131,6 +131,17 @@ def hash_invite_token(token: str) -> str:
 
 
 def hash_confirmation_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def hash_unsubscribe_token(token: str) -> str:
+    """Digest of a status-subscriber unsubscribe token (issue #418).
+
+    Same equality-lookup rationale as the invite/confirmation helpers
+    above: the plaintext travels only in the unsubscribe link printed in
+    an incident email, and the row stores this digest. #418 extends the
+    #403 rule to the one token family #403 left behind.
+    """
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 

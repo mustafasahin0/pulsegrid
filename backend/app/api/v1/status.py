@@ -57,7 +57,7 @@ from app.api.v1.status_subscribers import (
 )
 from app.core.database import get_db
 from app.core.maintenance import IcsEvent, as_utc, to_ics
-from app.core.security import hash_confirmation_token
+from app.core.security import hash_confirmation_token, hash_unsubscribe_token
 from app.models import (
     CheckResult,
     Heartbeat,
@@ -539,7 +539,8 @@ async def subscribe(
         org_id=org.id,
         channel="email",
         endpoint=email,
-        unsubscribe_token=secrets.token_urlsafe(32),
+        # #418: only the digest is stored (see ``hash_unsubscribe_token``).
+        unsubscribe_token=hash_unsubscribe_token(secrets.token_urlsafe(32)),
         confirm_token=hash_confirmation_token(raw_confirm_token),
         is_active=False,
     )
@@ -619,10 +620,12 @@ async def unsubscribe(
     slug: str, token: str, db: AsyncSession = Depends(get_db)
 ) -> UnsubscribeResponse:
     org = await _get_org(db, slug)
+    # #418: ``unsubscribe_token`` holds a digest, so hash the presented
+    # token before the lookup — the column's contents never redeem.
     sub = await db.scalar(
         select(StatusSubscriber).where(
             StatusSubscriber.org_id == org.id,
-            StatusSubscriber.unsubscribe_token == token,
+            StatusSubscriber.unsubscribe_token == hash_unsubscribe_token(token),
         )
     )
     if sub is None:

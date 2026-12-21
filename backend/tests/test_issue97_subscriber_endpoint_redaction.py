@@ -37,6 +37,7 @@ from sqlalchemy import select
 from app import worker
 from app.core.database import AsyncSessionLocal
 from app.core.redact import REDACTED_VALUE
+from app.core.security import hash_unsubscribe_token
 from app.main import app
 from app.models import StatusSubscriber
 from tests.conftest import captured_confirmation_mails, confirm_token_in
@@ -284,14 +285,27 @@ async def test_member_reads_never_persist_the_mask(auth_client, monkeypatch):
     Both must keep working with the real endpoint/token after any member
     read."""
     await _seed_with_incident(auth_client, monkeypatch)
-    sub = await _get_subscriber(THIRD_PARTY_EMAIL)
-    real_token = sub.unsubscribe_token
+    # #418: the column holds a digest of the unsubscribe token; pin a known
+    # plaintext so the "still works" check below presents a real token
+    # rather than the column's contents (which must 404).
+    plaintext = "third-party-unsubscribe-plaintext"
+    async with AsyncSessionLocal() as db:
+        row = await db.scalar(
+            select(StatusSubscriber).where(
+                StatusSubscriber.endpoint == THIRD_PARTY_EMAIL
+            )
+        )
+        assert row is not None
+        row.unsubscribe_token = hash_unsubscribe_token(plaintext)
+        await db.commit()
+    real_token = (await _get_subscriber(THIRD_PARTY_EMAIL)).unsubscribe_token
+    assert real_token == hash_unsubscribe_token(plaintext)
 
     member = await _make_teammate(auth_client, "reader97@test.io", role="member")
     assert (await member.get(SUBSCRIBERS)).status_code == 200
     assert (await member.get(NOTIFICATIONS)).status_code == 200
 
-    # The stored row still carries the real endpoint and token.
+    # The stored row still carries the real endpoint and token digest.
     stored = await _get_subscriber(THIRD_PARTY_EMAIL)
     assert stored is not None
     assert stored.endpoint == THIRD_PARTY_EMAIL
@@ -300,7 +314,7 @@ async def test_member_reads_never_persist_the_mask(auth_client, monkeypatch):
     # Public unsubscribe with the real token still works, unauthenticated.
     anon = _anon_client()
     try:
-        resp = await anon.post(f"{UNSUBSCRIBE_URL}/{real_token}")
+        resp = await anon.post(f"{UNSUBSCRIBE_URL}/{plaintext}")
         assert resp.status_code == 200, resp.text
     finally:
         await anon.aclose()
