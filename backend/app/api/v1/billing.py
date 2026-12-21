@@ -16,6 +16,7 @@ payload ever appears in a response, audit row, or log line.
 """
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -35,6 +36,7 @@ from app.core.billing import (
     PLAN_LABELS,
     apply_subscription_state,
     count_members,
+    epoch_to_datetime,
     get_or_create_billing_row,
     is_seat_price,
     is_stripe_configured,
@@ -135,6 +137,7 @@ async def get_subscription(
         price_id=row.price_id,
         current_period_end=row.current_period_end,
         trial_end=row.trial_end,
+        grace_until=row.grace_until,
         cancel_at_period_end=row.cancel_at_period_end,
         seat_limit=row.seat_limit,
         quantity=row.quantity,
@@ -427,6 +430,108 @@ async def _handle_subscription_event(
     )
 
 
+def _event_created_int(event: dict[str, Any]) -> int | None:
+    created = event.get("created")
+    if isinstance(created, int) and not isinstance(created, bool):
+        return created
+    return None
+
+
+async def _resolve_org_id_from_invoice(
+    db: AsyncSession, invoice_obj: dict[str, Any]
+) -> int | None:
+    """Resolve the org for an invoice event, customer first.
+
+    Re-probed 2026-12-21: the invoice object under
+    ``2026-12-16.endive`` shows no reliable top-level ``subscription``
+    field (only ``parent`` as the generating parent), so ``customer``
+    is the primary key and a top-level ``subscription`` string, when
+    present, is only a defensive fallback.
+    """
+    customer_id = invoice_obj.get("customer")
+    if isinstance(customer_id, str) and customer_id:
+        org_id = await db.scalar(
+            select(OrgBilling.org_id).where(
+                OrgBilling.stripe_customer_id == customer_id
+            )
+        )
+        if org_id is not None:
+            return org_id
+    subscription_id = invoice_obj.get("subscription")
+    if isinstance(subscription_id, str) and subscription_id:
+        return await db.scalar(
+            select(OrgBilling.org_id).where(
+                OrgBilling.stripe_subscription_id == subscription_id
+            )
+        )
+    return None
+
+
+async def _handle_invoice_payment_failed(
+    db: AsyncSession, invoice_obj: dict[str, Any], event: dict[str, Any]
+) -> None:
+    """Phase 3: start a grace episode on first failure (first wins).
+
+    Status is left to the subscription object; no email is sent from
+    the API process (reminders are the worker sweep's job).
+    """
+    org_id = await _resolve_org_id_from_invoice(db, invoice_obj)
+    if org_id is None:
+        return
+    row = await db.scalar(select(OrgBilling).where(OrgBilling.org_id == org_id))
+    if row is None:
+        return
+    if row.plan_tier not in (None, "free") and row.grace_until is None:
+        anchor = epoch_to_datetime(_event_created_int(event))
+        if anchor is None:
+            anchor = datetime.now(UTC)
+        row.grace_until = anchor + timedelta(days=settings.stripe_grace_days)
+        row.grace_reminder_sent_at = None
+    await db.flush()
+    metadata: dict[str, str] = {}
+    if row.status:
+        metadata["status"] = row.status
+    await record_audit(
+        db,
+        org_id,
+        "billing.payment_failed",
+        resource_type="org_billing",
+        resource_id=org_id,
+        metadata=metadata,
+    )
+
+
+async def _handle_trial_will_end(
+    db: AsyncSession, subscription_obj: dict[str, Any], event: dict[str, Any]
+) -> None:
+    """Phase 3: audit only, when the org is still trialing.
+
+    The reminder email is sent by the worker sweep gated on the same
+    live conditions; the webhook never sends mail and changes no
+    plan state.
+    """
+    del event
+    parsed = parse_subscription(subscription_obj)
+    if parsed.status != "trialing" or parsed.trial_end is None:
+        return
+    if parsed.trial_end <= datetime.now(UTC):
+        return
+    org_id = await resolve_org_id_from_subscription(db, parsed)
+    if org_id is None:
+        return
+    row = await db.scalar(select(OrgBilling).where(OrgBilling.org_id == org_id))
+    if row is None or row.status != "trialing":
+        return
+    await record_audit(
+        db,
+        org_id,
+        "billing.trial_will_end",
+        resource_type="org_billing",
+        resource_id=org_id,
+        metadata={"trial_end": parsed.trial_end.isoformat()},
+    )
+
+
 @router.post("/webhook", status_code=status.HTTP_200_OK)
 async def stripe_webhook(
     request: Request, db: AsyncSession = Depends(get_db)
@@ -488,6 +593,14 @@ async def stripe_webhook(
         ledger_org_id = await resolve_org_id_from_subscription(
             db, parse_subscription(obj)
         )
+    elif event_type == "invoice.payment_failed" and isinstance(obj, dict):
+        ledger_org_id = await _resolve_org_id_from_invoice(db, obj)
+    elif event_type == "customer.subscription.trial_will_end" and isinstance(
+        obj, dict
+    ):
+        ledger_org_id = await resolve_org_id_from_subscription(
+            db, parse_subscription(obj)
+        )
 
     db.add(
         StripeWebhookEvent(
@@ -506,6 +619,12 @@ async def stripe_webhook(
         await _handle_checkout_completed(db, obj)
     elif event_type in SUBSCRIPTION_EVENT_TYPES and isinstance(obj, dict):
         await _handle_subscription_event(db, event_type, obj, event)
+    elif event_type == "invoice.payment_failed" and isinstance(obj, dict):
+        await _handle_invoice_payment_failed(db, obj, event)
+    elif event_type == "customer.subscription.trial_will_end" and isinstance(
+        obj, dict
+    ):
+        await _handle_trial_will_end(db, obj, event)
     # Unknown event types: recorded in the ledger, otherwise a no-op.
     await db.commit()
     return {"received": "true"}

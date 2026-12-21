@@ -1970,6 +1970,9 @@ export interface BillingSubscription {
   price_id: string | null;
   current_period_end: string | null;
   trial_end: string | null;
+  // Grace deadline while `status` is `past_due`/`incomplete`/`unpaid`;
+  // null when not in grace.
+  grace_until: string | null;
   cancel_at_period_end: boolean;
   seat_limit: number | null;
   quantity: number | null;

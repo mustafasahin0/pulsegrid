@@ -12,14 +12,16 @@ one, quantity = membership count), post-commit seat-quantity sync
 (:func:`sync_seat_quantity`), and first-checkout trials; plan grants
 and the webhook state machine are unchanged.
 
-Status mapping (Phase 1 — dunning/grace handling is Phase 3):
+Status mapping (Phase 3 adds dunning/grace bookkeeping):
 
 * ``active`` / ``trialing`` — grant the catalog limits for the
-  subscription's price.
-* ``past_due`` / ``incomplete`` / ``unpaid`` — leave plan/limits
-  unchanged (billing row still records the new status).
+  subscription's price and clear any grace deadline / reminder stamp.
+* ``past_due`` / ``incomplete`` / ``unpaid`` (``DUNNING_STATUSES``) —
+  leave plan/limits unchanged (billing row still records the new
+  status) and set ``grace_until`` on first entry, anchored on the
+  event's ``created``; the worker downgrades past the deadline.
 * ``canceled`` / ``incomplete_expired`` — downgrade to ``free`` / 3
-  immediately, no grace period.
+  immediately, no grace period, and clear the grace fields.
 
 Subscription payload parsing is defensive by design: the current API
 version (``2026-12-16.endive``, re-probed 2026-12-21) puts
@@ -30,7 +32,7 @@ field — it skips the field instead.
 """
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -84,8 +86,10 @@ PLAN_LABELS: dict[str, str] = {
 
 #: Statuses that grant the subscription's plan.
 GRANT_STATUSES = frozenset({"active", "trialing"})
-#: Statuses that downgrade immediately (no grace in Phase 1).
+#: Statuses that downgrade immediately (no grace period).
 DOWNGRADE_STATUSES = frozenset({"canceled", "incomplete_expired"})
+#: Statuses holding paid access through a grace deadline (Phase 3).
+DUNNING_STATUSES = frozenset({"past_due", "incomplete", "unpaid"})
 
 
 def is_stripe_configured(settings: Settings) -> bool:
@@ -228,6 +232,43 @@ async def _lock_org(db: AsyncSession, org_id: int) -> Organization | None:
     )
 
 
+def _apply_grace_transition(
+    row: OrgBilling,
+    parsed: ParsedSubscription,
+    *,
+    event_created: int | None,
+    settings: Settings,
+    prev_status: str | None = None,
+) -> None:
+    """Phase 3 grace bookkeeping, shared by both apply paths.
+
+    First failure wins: a dunning status sets ``grace_until`` only when
+    unset, anchored on the event's ``created``. Recovery / downgrade
+    clears the grace fields; leaving (or freshly entering) a trial
+    clears the trial reminder stamp.
+    """
+    status = parsed.status
+    if status in DUNNING_STATUSES:
+        if row.grace_until is None:
+            anchor = epoch_to_datetime(event_created)
+            if anchor is None:
+                anchor = datetime.now(UTC)
+            row.grace_until = anchor + timedelta(days=settings.stripe_grace_days)
+            row.grace_reminder_sent_at = None
+        if status != "trialing":
+            row.trial_reminder_sent_at = None
+    elif status in GRANT_STATUSES or status in DOWNGRADE_STATUSES:
+        row.grace_until = None
+        row.grace_reminder_sent_at = None
+        if status == "trialing":
+            if prev_status != "trialing":
+                row.trial_reminder_sent_at = None
+        elif status is not None:
+            row.trial_reminder_sent_at = None
+    elif status is not None and status != "trialing":
+        row.trial_reminder_sent_at = None
+
+
 async def apply_subscription_state(
     db: AsyncSession,
     *,
@@ -263,6 +304,7 @@ async def apply_subscription_state(
     if row is None:
         row = OrgBilling(org_id=org_id)
         db.add(row)
+    prev_status = row.status
 
     # Resolve the plan action. Unknown prices never grant a plan.
     action: str | None = None
@@ -289,6 +331,13 @@ async def apply_subscription_state(
                 row.last_event_created is None or event_created > row.last_event_created
             ):
                 row.last_event_created = event_created
+            _apply_grace_transition(
+                row,
+                parsed,
+                event_created=event_created,
+                settings=settings,
+                prev_status=prev_status,
+            )
             await db.flush()
             return False
         action = "grant"
@@ -321,6 +370,13 @@ async def apply_subscription_state(
         org.plan = granted_plan
         org.max_monitors = plan_def.max_monitors
         row.plan_tier = granted_plan
+    _apply_grace_transition(
+        row,
+        parsed,
+        event_created=event_created,
+        settings=settings,
+        prev_status=prev_status,
+    )
     await db.flush()
     return True
 
