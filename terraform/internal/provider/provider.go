@@ -73,7 +73,7 @@ func (p *pulsegridProvider) Configure(ctx context.Context, req provider.Configur
 	}
 
 	apiKey := data.APIKey.ValueString()
-	if data.APIKey.IsNull() || data.APIKey.IsUnknown() {
+	if data.APIKey.IsNull() || data.APIKey.IsUnknown() || apiKey == "" {
 		apiKey = os.Getenv("PULSEGRID_API_KEY")
 	}
 	if apiKey == "" {

@@ -227,9 +227,12 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 		addClientError(&resp.Diagnostics, "update webhook", err)
 		return
 	}
-	// Preserve the prior (real) URL and WriteOnly secret state; the
-	// plan carries unknown computed values for these.
-	resp.Diagnostics.Append(resp.State.Set(ctx, webhookFromWire(updated, &state))...)
+	// Preserve the plan's URL (the real configured value, which the
+	// API-key read masks); passing &state here would re-store the
+	// mask when state came from an import, causing a perpetual diff.
+	// Only URL and the WriteOnly secret are taken from the prior, so
+	// the plan's unknown computed values are not carried into state.
+	resp.Diagnostics.Append(resp.State.Set(ctx, webhookFromWire(updated, &plan))...)
 }
 
 func (r *webhookResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
