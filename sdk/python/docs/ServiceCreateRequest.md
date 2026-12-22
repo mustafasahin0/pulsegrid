@@ -1,0 +1,34 @@
+# ServiceCreateRequest
+
+
+## Properties
+
+Name | Type | Description | Notes
+------------ | ------------- | ------------- | -------------
+**description** | **str** |  | [optional] 
+**name** | **str** |  | 
+**owner_email** | **str** |  | [optional] 
+**repo_url** | **str** |  | [optional] 
+**slug** | **str** |  | [optional] 
+**tier** | **str** |  | [optional] [default to 'tier2']
+
+## Example
+
+```python
+from pulsegrid_sdk.models.service_create_request import ServiceCreateRequest
+
+# TODO update the JSON string below
+json = "{}"
+# create an instance of ServiceCreateRequest from a JSON string
+service_create_request_instance = ServiceCreateRequest.from_json(json)
+# print the JSON string representation of the object
+print(ServiceCreateRequest.to_json())
+
+# convert the object into a dict
+service_create_request_dict = service_create_request_instance.to_dict()
+# create an instance of ServiceCreateRequest from a dict
+service_create_request_from_dict = ServiceCreateRequest.from_dict(service_create_request_dict)
+```
+[[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
+
+

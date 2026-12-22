@@ -47,3 +47,9 @@ Thumbs.db
 logs/
 pgdata/
 redisdata/
+
+# --- Local tooling (JDK, Terraform CLI, SDK venvs) ---------------------------
+.local/
+
+# --- Terraform provider build artifact ---------------------------------------
+terraform/terraform-provider-pulsegrid

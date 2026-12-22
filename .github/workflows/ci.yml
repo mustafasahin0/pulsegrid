@@ -42,6 +42,30 @@ jobs:
         # must fail open), so no service containers are needed.
         run: pytest --cov=app --cov-report=term-missing --cov-fail-under=70
 
+      # Terraform provider gate (kept inside this required job — no new job,
+      # no rename; the job name is a required status-check context).
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: terraform/go.mod
+          cache-dependency-path: terraform/go.sum
+
+      - name: Terraform provider (vet + test)
+        run: |
+          cd ../terraform
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: SDK drift check (OpenAPI + generated SDKs)
+        # Regenerates docs/openapi.json and sdk/{typescript,python} from the
+        # backend and fails if the checked-in trees have drifted.
+        run: bash ../scripts/generate-sdks.sh --check
+
   frontend:
     name: Frontend (build)
     runs-on: ubuntu-latest
@@ -77,6 +101,24 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      # Generated TypeScript SDK smoke test (inside this required job).
+      - name: TypeScript SDK tests
+        run: |
+          cd ../sdk/typescript
+          npm ci
+          npm test
+
+      # Generated Python SDK smoke test (inside this required job).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python SDK tests
+        run: |
+          cd ../sdk/python
+          pip install -e . pytest
+          python -m pytest tests/ -q
 
   docker:
     name: Docker compose (config + build)
