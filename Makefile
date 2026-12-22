@@ -1,6 +1,6 @@
 COMPOSE ?= docker compose
 
-.PHONY: help up deploy down build logs test test-cov migrate ps shell-backend shell-db shell-redis clean
+.PHONY: help up deploy down build logs test test-cov migrate ps shell-backend shell-db shell-redis clean backup restore restore-drill
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -52,3 +52,13 @@ shell-redis: ## Open redis-cli in the redis container
 
 clean: ## Stop the stack and remove containers + volumes (DESTROYS DATA)
 	$(COMPOSE) down -v --remove-orphans
+
+backup: ## Back up Postgres (pg_dump custom format, verified + checksummed)
+	bash scripts/postgres-backup.sh
+
+restore: ## Restore Postgres from DUMP=<file> (requires CONFIRM_RESTORE=1)
+	@test -n "$(DUMP)" || { echo "error: DUMP is required: make restore DUMP=./backups/<file>.dump CONFIRM_RESTORE=1" >&2; exit 2; }
+	bash scripts/postgres-restore.sh --dump "$(DUMP)"
+
+restore-drill: ## Isolated backup->restore drill (never touches the pulsegrid stack)
+	bash scripts/postgres-restore-drill.sh drill

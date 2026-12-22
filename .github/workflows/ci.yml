@@ -133,6 +133,9 @@ jobs:
       - name: Validate compose file
         run: docker compose config --quiet
 
+      - name: Backup/restore script syntax check
+        run: bash -n scripts/postgres-backup.sh scripts/postgres-restore.sh scripts/postgres-restore-drill.sh
+
       - name: Build images
         run: docker compose build
 
@@ -183,3 +186,9 @@ jobs:
         # SQLite-clean (tracked separately), so a SQLite gate would be red for
         # reasons unrelated to this check.
         run: bash scripts/e2e-smoke.sh ci
+
+      - name: Postgres backup/restore drill (isolated)
+        # db-only isolated project with unique container names; seeds a
+        # sentinel, runs the real backup script, restores into a scratch
+        # database, asserts the round-trip, and tears down with -v.
+        run: bash scripts/postgres-restore-drill.sh ci

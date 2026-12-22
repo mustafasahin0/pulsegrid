@@ -19,3 +19,9 @@ byte-identical. The TypeScript and Python SDKs under `sdk/` are generated
 from this file by `scripts/generate-sdks.sh`; CI runs
 `bash scripts/generate-sdks.sh --check` to fail if `docs/openapi.json` or
 either SDK has drifted from the backend.
+
+## Operations runbooks
+
+- [Postgres backup and restore](ops/postgres-backup-restore.md) — `pg_dump`
+  backups, checksum-verified restores, the isolated restore drill, and
+  PITR follow-up notes.
