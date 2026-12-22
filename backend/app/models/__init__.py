@@ -81,6 +81,7 @@ from app.models.models import (
     UserTotpSecret,
     WebhookDelivery,
     WebhookEndpoint,
+    WorkerLease,
 )
 
 __all__ = [
@@ -158,6 +159,7 @@ __all__ = [
     "BrowserRun",
     "SyntheticRun",
     "SyntheticWorkflow",
+    "WorkerLease",
     "TrackedCertificate",
     "User",
     "UserMfaBackupCode",
