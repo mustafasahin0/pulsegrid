@@ -18,6 +18,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -280,7 +281,7 @@ class Monitor(Base):
     degraded_threshold_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     monitor_type: Mapped[str] = mapped_column(
         String(8), default="http", server_default="http"
-    )  # http | tcp | dns | grpc | udp
+    )  # http | tcp | dns | grpc | udp | browser
     # V15.1: DNS record monitors. Non-DNS monitors always store the
     # defaults (cleared by the API schemas — see schemas.py).
     dns_record_type: Mapped[str] = mapped_column(
@@ -303,6 +304,12 @@ class Monitor(Base):
     udp_expected_response: Mapped[str | None] = mapped_column(
         String(255), nullable=True
     )
+    # V18 / Synthetics Phase 2a: ordered browser-check steps as a JSON
+    # array of validated step objects. Only meaningful on ``browser``
+    # monitors; NULL on all others (cleared by the API schemas). The
+    # ``browser_steps`` property parses/serializes it; fill values are
+    # masked on member-facing reads (see monitors._monitor_read).
+    browser_steps_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     ssl_expiry_warn_days: Mapped[int | None] = mapped_column(
         Integer, nullable=True, default=14, server_default="14"
     )
@@ -409,6 +416,30 @@ class Monitor(Base):
     @tags.setter
     def tags(self, value: list[str]) -> None:
         self.tags_json = json.dumps(list(value))
+
+    @property
+    def browser_steps(self) -> list[dict[str, Any]] | None:
+        """Ordered browser-check steps parsed from ``browser_steps_json``.
+
+        Returns ``None`` when unset (non-browser monitor) and ``[]`` for a
+        corrupt/empty value so callers can treat both as "no steps"
+        defensively without breaking a response or a worker cycle.
+        """
+        if not self.browser_steps_json:
+            return None
+        try:
+            parsed = json.loads(self.browser_steps_json)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [step for step in parsed if isinstance(step, dict)]
+
+    @browser_steps.setter
+    def browser_steps(self, value: list[dict[str, Any]] | None) -> None:
+        self.browser_steps_json = (
+            json.dumps(list(value)) if value is not None else None
+        )
 
 
 class MonitorDependency(Base):
@@ -1625,6 +1656,59 @@ class SyntheticRun(Base):
     )
 
     workflow: Mapped["SyntheticWorkflow"] = relationship(back_populates="runs")
+
+    @property
+    def step_results(self) -> list[dict[str, Any]]:
+        """Per-step results parsed from ``step_results_json`` (defensive)."""
+        if not self.step_results_json:
+            return []
+        try:
+            parsed = json.loads(self.step_results_json)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [step for step in parsed if isinstance(step, dict)]
+
+
+class BrowserRun(Base):
+    """One execution of a browser (multi-step) monitor (V18, Phase 2a).
+
+    Mirrors ``SyntheticRun`` plus a denormalized ``org_id`` (direct
+    retention scope) and a failure-only ``screenshot_png`` blob. The
+    browser service persists this row before responding; the worker
+    persists the corresponding ``CheckResult`` through the unchanged
+    ``apply_check_results`` path. ``step_results_json`` holds
+    ``[{name, action, status, duration_ms, error}]`` only — never a
+    selector, fill value, or expected text.
+    """
+
+    __tablename__ = "browser_runs"
+    __table_args__ = (
+        Index("ix_browser_runs_monitor_ran", "monitor_id", "ran_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    monitor_id: Mapped[int] = mapped_column(
+        ForeignKey("monitors.id", ondelete="CASCADE"), index=True
+    )
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(10))  # up | down | degraded
+    total_duration_ms: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    step_results_json: Mapped[str] = mapped_column(
+        Text, default="[]", server_default="[]"
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    screenshot_png: Mapped[bytes | None] = mapped_column(
+        LargeBinary, nullable=True
+    )
+    ran_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
 
     @property
     def step_results(self) -> list[dict[str, Any]]:

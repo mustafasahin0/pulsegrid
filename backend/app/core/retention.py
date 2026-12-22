@@ -33,6 +33,7 @@ from app.models import (
     AgentProposedAction,
     AnomalyEvent,
     AuditLog,
+    BrowserRun,
     CheckResult,
     ExternalDependency,
     ExternalDependencyEvent,
@@ -324,6 +325,16 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         window_field="monitor_revisions_days",
         scope=_direct_scope(MonitorRevision),
     ),
+    # V18: browser runs purge on the global retention_browser_runs_days
+    # window only — there is no per-org OrgRetentionSettings column, so
+    # ``purge_org`` falls back to the global setting (see below).
+    TableSpec(
+        key="browser_runs",
+        model=BrowserRun,
+        ts_attr="ran_at",
+        window_field="browser_runs_days",
+        scope=_direct_scope(BrowserRun),
+    ),
 )
 
 
@@ -490,10 +501,14 @@ async def purge_org(
             days_by_field[window[0]] = _effective_days_for_field(row, settings, window)
         except ValueError:
             days_by_field[window[0]] = None
+    # V18: browser_runs has no per-org window; use the global default.
+    days_by_field.setdefault(
+        "browser_runs_days", getattr(settings, "retention_browser_runs_days", 30)
+    )
     results: dict[str, int] = {}
     for spec in TABLE_SPECS:
         try:
-            days = days_by_field[spec.window_field]
+            days = days_by_field.get(spec.window_field)
             if days is None:
                 logger.warning(
                     "retention: skipping %s for org %s: invalid window",

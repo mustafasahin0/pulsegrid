@@ -1,0 +1,15 @@
+# Internal browser service (Synthetics Phase 2a). Official Playwright
+# Python image matching the pinned playwright version in
+# requirements-browser.txt; runs as the image's default non-root user.
+FROM mcr.microsoft.com/playwright/python:v1.66.1-noble
+
+WORKDIR /app
+
+COPY requirements-browser.txt .
+RUN pip install --no-cache-dir -r requirements-browser.txt
+
+COPY . .
+
+EXPOSE 9000
+
+CMD ["uvicorn", "app.browser_service.main:app", "--host", "0.0.0.0", "--port", "9000"]

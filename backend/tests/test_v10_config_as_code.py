@@ -203,6 +203,8 @@ async def test_export_serializes_config(auth_client):
         "grpc_use_tls": None,
         "udp_payload": None,
         "udp_expected_response": None,
+        # V18: browser steps ride along in the portable shape.
+        "browser_steps": None,
         "ssl_expiry_warn_days": 30,
         "request_headers": {"X-Env": "prod"},
         "request_body": '{"ping": true}',

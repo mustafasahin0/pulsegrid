@@ -278,6 +278,17 @@ class Settings(BaseSettings):
     retention_remediation_runs_days: int = 180
     retention_agent_investigations_days: int = 90
     retention_monitor_revisions_days: int = 90
+    # Synthetics Phase 2a: browser_runs (incl. failure screenshots) purge
+    # on a global-only window — no per-org override, so this is not part
+    # of the OrgRetentionSettings WINDOWS set.
+    retention_browser_runs_days: int = 30
+
+    # Synthetics Phase 2a: internal browser service (separate Compose
+    # service, no host port). browser_internal_token is a shared secret
+    # between worker/backend and the service; empty = fail closed.
+    browser_service_url: str = "http://browser:9000"
+    browser_internal_token: str = ""
+    browser_concurrency: int = 2
 
     # Alerting (SMTP). When smtp_host is unset (the default), email alerts
     # fall back to log-only delivery for local development.
@@ -421,6 +432,7 @@ class Settings(BaseSettings):
             ("retention_remediation_runs_days", 30, 730),
             ("retention_agent_investigations_days", 30, 365),
             ("retention_monitor_revisions_days", 7, 365),
+            ("retention_browser_runs_days", 30, 365),
         ):
             if not _min <= getattr(self, _attr) <= _max:
                 raise ValueError(

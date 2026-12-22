@@ -1107,6 +1107,65 @@ def evaluate_json_assertion(body: str, assertion: str) -> str | None:
     return None
 
 
+async def _browser_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResult:
+    """V18: delegate a multi-step browser run to the internal browser
+    service; never raises.
+
+    The service persists its own ``BrowserRun`` row; this only maps its
+    outcome onto a ``CheckResult`` for the unchanged incident pipeline.
+    Any transport failure or 4xx/5xx from the service (including the
+    busy 503) degrades to ``down`` with a generic message — internal
+    details must not leak into monitor-visible errors.
+    """
+    started = time.perf_counter()
+    timeout = monitor.timeout_ms / 1000.0 + 10
+    try:
+        response = await client.post(
+            f"{settings.browser_service_url.rstrip('/')}/v1/runs",
+            json={
+                "monitor_id": monitor.id,
+                "org_id": monitor.org_id,
+                "url": monitor.url,
+                "steps": monitor.browser_steps or [],
+                "timeout_ms": monitor.timeout_ms,
+                "degraded_threshold_ms": monitor.degraded_threshold_ms,
+            },
+            headers={"X-Browser-Internal-Token": settings.browser_internal_token},
+            timeout=timeout,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"browser service returned {response.status_code}")
+        payload = response.json()
+        status_ = payload.get("status")
+        if status_ not in ("up", "down", "degraded"):
+            raise RuntimeError("browser service returned an invalid status")
+        latency_ms = payload.get("latency_ms")
+        if not isinstance(latency_ms, int) or latency_ms < 0:
+            latency_ms = int((time.perf_counter() - started) * 1000)
+        status_code = payload.get("status_code")
+        if not isinstance(status_code, int):
+            status_code = None
+        return CheckResult(
+            monitor_id=monitor.id,
+            status=status_,
+            latency_ms=latency_ms,
+            status_code=status_code,
+            error_message=payload.get("error_message"),
+            assertion_error=payload.get("assertion_error"),
+            checked_at=datetime.now(UTC),
+        )
+    except Exception:  # noqa: BLE001 — worker must survive service outages
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message="Browser check unavailable",
+            checked_at=datetime.now(UTC),
+        )
+
+
 async def _http_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckResult:
     """HTTP(S) check: perform the request, then probe TLS expiry for https.
 
@@ -1259,6 +1318,8 @@ async def execute_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckRes
         return await _grpc_check(monitor)
     if monitor_type == "udp":
         return await _udp_check(monitor)
+    if monitor_type == "browser":
+        return await _browser_check(client, monitor)
     return await _http_check(client, monitor)
 
 

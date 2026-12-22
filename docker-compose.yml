@@ -13,6 +13,10 @@ x-backend-common: &backend-common
     # ranges (the nginx container is the only public entrypoint); set
     # TRUSTED_PROXY_HOSTS explicitly behind a load balancer.
     TRUSTED_PROXY_HOSTS: ${TRUSTED_PROXY_HOSTS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
+    # V18: internal browser service (Synthetics Phase 2a) — internal
+    # network only; the worker calls it synchronously.
+    BROWSER_SERVICE_URL: ${BROWSER_SERVICE_URL:-http://browser:9000}
+    BROWSER_INTERNAL_TOKEN: ${BROWSER_INTERNAL_TOKEN:-}
   # Note: no source bind mount — backend code is baked into the image
   # (COPY . . in backend/Dockerfile). Rebuild with `make build` after code
   # changes. (Host bind mounts from ~/Downloads are blocked by macOS TCC
@@ -92,6 +96,33 @@ services:
     <<: *backend-common
     container_name: pulsegrid-worker
     command: python -m app.worker
+
+  # ---------------------------------------------------------------------------
+  # Internal browser service (Synthetics Phase 2a) — no host port, no
+  # nginx route; reachable only from backend/worker on the pulsegrid
+  # network. Browser checks run here so Chromium never shares a process
+  # with the API or worker.
+  # ---------------------------------------------------------------------------
+  browser:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.browser
+    container_name: pulsegrid-browser
+    command: uvicorn app.browser_service.main:app --host 0.0.0.0 --port 9000
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required - set a strong password in .env}
+      SSRF_ALLOW_PRIVATE_TARGETS: ${SSRF_ALLOW_PRIVATE_TARGETS:-false}
+      SSRF_ALLOWED_HOSTS: ${SSRF_ALLOWED_HOSTS:-}
+      BROWSER_INTERNAL_TOKEN: ${BROWSER_INTERNAL_TOKEN:?BROWSER_INTERNAL_TOKEN is required - set a strong secret in .env}
+      BROWSER_CONCURRENCY: ${BROWSER_CONCURRENCY:-2}
+      RETENTION_BROWSER_RUNS_DAYS: ${RETENTION_BROWSER_RUNS_DAYS:-30}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - pulsegrid
 
   # ---------------------------------------------------------------------------
   # Next.js 15 frontend

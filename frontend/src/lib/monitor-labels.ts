@@ -26,7 +26,7 @@
  * advertise a degraded threshold here. That worker-side gap is tracked
  * separately and is intentionally NOT papered over by this module.
  */
-import type { DnsRecordType, MonitorType } from "./types";
+import type { BrowserStep, DnsRecordType, MonitorType } from "./types";
 
 /**
  * The subset of {@link Monitor} the Checks panel labels are derived from.
@@ -51,6 +51,8 @@ export interface MonitorCheckLabels {
   grpc_method: string | null;
   /** V17: expected substring in the first UDP reply; null = any reply. */
   udp_expected_response: string | null;
+  /** V18: ordered browser steps; null on non-browser monitors. */
+  browser_steps: BrowserStep[] | null;
   /** Only evaluated by the http, dns, grpc and udp checkers — see the note above. */
   degraded_threshold_ms: number | null;
 }
@@ -82,6 +84,10 @@ export function monitorTargetLabel(fields: MonitorCheckLabels): string {
   if (fields.monitor_type === "udp") {
     return `UDP ${fields.url}`;
   }
+  if (fields.monitor_type === "browser") {
+    const firstGoto = fields.browser_steps?.find((s) => s.action === "goto");
+    return `BROWSER ${firstGoto?.action === "goto" && firstGoto.url ? firstGoto.url : fields.url}`;
+  }
   return `${fields.method} ${fields.url}`;
 }
 
@@ -111,6 +117,12 @@ export function monitorExpectedLabel(fields: MonitorCheckLabels): string {
       `${fields.timeout_ms}ms` +
       degradedSuffix(fields)
     );
+  }
+  if (fields.monitor_type === "browser") {
+    const steps = fields.browser_steps ?? [];
+    const firstGoto = steps.find((s) => s.action === "goto");
+    const startUrl = firstGoto?.action === "goto" && firstGoto.url ? firstGoto.url : fields.url;
+    return `${steps.length} step${steps.length === 1 ? "" : "s"} from ${startUrl}`;
   }
   if (fields.monitor_type === "udp") {
     return (

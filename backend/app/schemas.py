@@ -14,6 +14,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.core.browser_steps import FILL_VALUE_MASK, MAX_BROWSER_STEPS
 from app.core.maintenance import normalize_days_csv
 from app.core.ssrf import (
     validate_dns_hostname,
@@ -24,7 +25,7 @@ from app.core.ssrf import (
 ORM = ConfigDict(from_attributes=True)
 
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
-MonitorType = Literal["http", "tcp", "dns", "grpc", "udp"]
+MonitorType = Literal["http", "tcp", "dns", "grpc", "udp", "browser"]
 # V15.1: DNS record types a ``dns`` monitor may query.
 DnsRecordType = Literal["A", "AAAA", "CNAME", "MX", "TXT", "NS"]
 DNS_RECORD_TYPES: tuple[str, ...] = ("A", "AAAA", "CNAME", "MX", "TXT", "NS")
@@ -1157,6 +1158,108 @@ def _clean_tags(tags: list[str]) -> list[str]:
     return cleaned
 
 
+# --- V18: browser (multi-step) monitor steps (Synthetics Phase 2a) -----------
+#
+# Discriminated by ``action``; every step carries a display ``name`` and a
+# per-step ``timeout_ms`` (bounded by the monitor's own timeout in the
+# validators below). Unknown actions/fields are 422 via extra="forbid".
+#: Step models shared by the create/update validators and MonitorRead.
+class _BrowserStepBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
+    timeout_ms: int = Field(default=10000, ge=100, le=30000)
+
+
+class GotoStep(_BrowserStepBase):
+    action: Literal["goto"]
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class ClickStep(_BrowserStepBase):
+    action: Literal["click"]
+    selector: str = Field(min_length=1, max_length=500)
+
+
+class FillStep(_BrowserStepBase):
+    action: Literal["fill"]
+    selector: str = Field(min_length=1, max_length=500)
+    value: str = Field(max_length=4096)
+
+
+class AssertTextStep(_BrowserStepBase):
+    action: Literal["assert_text"]
+    selector: str | None = Field(default=None, max_length=500)
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class AssertVisibleStep(_BrowserStepBase):
+    action: Literal["assert_visible"]
+    selector: str = Field(min_length=1, max_length=500)
+
+
+class WaitStep(_BrowserStepBase):
+    action: Literal["wait"]
+    selector: str | None = Field(default=None, max_length=500)
+    ms: int | None = Field(default=None, ge=100, le=30000)
+
+    @model_validator(mode="after")
+    def _check_selector_ms_xor(self) -> "WaitStep":
+        if (self.selector is None) == (self.ms is None):
+            raise ValueError("wait steps require exactly one of selector or ms")
+        return self
+
+
+BrowserStep = Annotated[
+    GotoStep | ClickStep | FillStep | AssertTextStep | AssertVisibleStep | WaitStep,
+    Field(discriminator="action"),
+]
+
+
+def _validate_browser_step_list(
+    steps: list[BrowserStep],
+    *,
+    timeout_ms: int | None = None,
+    allow_masked_fill: bool = False,
+) -> None:
+    """Structural + save-time SSRF validation shared by create/update.
+
+    Enforces the ≤10 cap, first-step-goto, goto URL SSRF, masked-sentinel
+    fill rejection, and (when the overall timeout is known) per-step
+    timeout ≤ monitor timeout. Effective-row checks that need stored
+    values (interval/regions/timeout) live in the monitors API.
+
+    ``allow_masked_fill`` is set only by config import: a masked export
+    carries the ``"***"`` sentinel, which the import resolves against
+    the stored monitor (see ``_guard_withheld_credentials``) instead of
+    rejecting outright. Create/PATCH keep the strict rejection.
+    """
+    if not steps:
+        raise ValueError("Browser monitors require at least one step")
+    if len(steps) > MAX_BROWSER_STEPS:
+        raise ValueError(
+            f"Browser monitors support at most {MAX_BROWSER_STEPS} steps"
+        )
+    if steps[0].action != "goto":
+        raise ValueError("The first browser step must be a goto step")
+    for step in steps:
+        if step.action == "goto":
+            validate_http_url(step.url)
+        if (
+            step.action == "fill"
+            and step.value == FILL_VALUE_MASK
+            and not allow_masked_fill
+        ):
+            raise ValueError(
+                'fill step value cannot be "***" (the masked placeholder); '
+                "submit the real value"
+            )
+        if timeout_ms is not None and step.timeout_ms > timeout_ms:
+            raise ValueError(
+                "Each browser step timeout_ms must not exceed the "
+                "monitor's timeout_ms"
+            )
+
+
 class MonitorCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     url: str = Field(min_length=8, max_length=2048)  # URL (http) or host:port (tcp)
@@ -1179,6 +1282,9 @@ class MonitorCreateRequest(BaseModel):
     grpc_use_tls: bool | None = None
     udp_payload: str | None = Field(default=None, max_length=65536)
     udp_expected_response: str | None = Field(default=None, max_length=255)
+    # V18: ordered multi-step browser check. Required for ``browser``
+    # monitors; cleared for every other type (see validator below).
+    browser_steps: list[BrowserStep] | None = None
     ssl_expiry_warn_days: int | None = Field(default=14, ge=0, le=365)
     # V3.1: rich HTTP assertions & degraded latency thresholds.
     request_headers_json: str | None = None
@@ -1251,6 +1357,27 @@ class MonitorCreateRequest(BaseModel):
             self.grpc_use_tls = None
             self.udp_payload = None
             self.udp_expected_response = None
+        # V18: browser monitors are cloud-only, single-region, and
+        # always start from a validated http(s) URL with an ordered
+        # step list. Non-browser types clear browser_steps (clearing
+        # convention, as for dns_*/grpc_*/udp_*).
+        if self.monitor_type == "browser":
+            if self.browser_steps is None:
+                raise ValueError("Browser monitors require browser_steps")
+            validate_http_url(self.url)
+            _validate_browser_step_list(
+                self.browser_steps, timeout_ms=self.timeout_ms
+            )
+            if self.interval_seconds < 60:
+                raise ValueError(
+                    "Browser monitors require interval_seconds of at least 60"
+                )
+            if self.regions != ["us-east"]:
+                raise ValueError(
+                    'Browser monitors run in a single region: ["us-east"]'
+                )
+        else:
+            self.browser_steps = None
         # Issue #62 (SSRF): http/tcp targets are fetched by the worker
         # from inside the deployment network — reject non-public
         # destinations at save time (connect time re-validates).
@@ -1283,7 +1410,11 @@ class MonitorCreateRequest(BaseModel):
             )
         # V16.2: probe agents execute only http/tcp checks in V16.
         # V17: grpc/udp are cloud-only in Phase 1, like dns.
-        if self.monitor_type in ("dns", "grpc", "udp") and self.probe_agent_id is not None:
+        # V18: browser monitors are cloud-only too.
+        if (
+            self.monitor_type in ("dns", "grpc", "udp", "browser")
+            and self.probe_agent_id is not None
+        ):
             raise ValueError(
                 f"{self.monitor_type.upper()} monitors cannot be assigned "
                 "to a probe agent (only http/tcp monitors can in V16)"
@@ -1328,6 +1459,9 @@ class MonitorUpdateRequest(BaseModel):
     grpc_use_tls: bool | None = None
     udp_payload: str | None = Field(default=None, max_length=65536)
     udp_expected_response: str | None = Field(default=None, max_length=255)
+    # V18: explicit null clears the steps; the monitors API applies the
+    # clearing convention when the *effective* type is not browser.
+    browser_steps: list[BrowserStep] | None = None
     ssl_expiry_warn_days: int | None = Field(default=None, ge=0, le=365)
     # V3.1: rich HTTP assertions & degraded latency thresholds.
     request_headers_json: str | None = None
@@ -1431,6 +1565,36 @@ class MonitorUpdateRequest(BaseModel):
                 "grpc_method must be in \"Service/Method\" form "
                 "(e.g. health.v1.Health/Check)"
             )
+        # V18: a browser patch carrying a target validates it here; the
+        # full effective-row rules (start URL, steps, interval, regions,
+        # probe agent, step timeouts vs the effective timeout) are
+        # re-validated in the monitors API against the stored row.
+        if self.monitor_type == "browser" and self.url is not None:
+            validate_http_url(self.url)
+        if (
+            "browser_steps" in self.model_fields_set
+            and self.browser_steps is not None
+        ):
+            _validate_browser_step_list(
+                self.browser_steps, timeout_ms=self.timeout_ms
+            )
+        if (
+            self.monitor_type == "browser"
+            and "interval_seconds" in self.model_fields_set
+            and self.interval_seconds is not None
+            and self.interval_seconds < 60
+        ):
+            raise ValueError(
+                "Browser monitors require interval_seconds of at least 60"
+            )
+        if (
+            self.monitor_type == "browser"
+            and "regions" in self.model_fields_set
+            and self.regions != ["us-east"]
+        ):
+            raise ValueError(
+                'Browser monitors run in a single region: ["us-east"]'
+            )
         # Issue #96 (SSRF): the same guard as create, for a patch that
         # carries both the type and a target. Everything else — a url-only
         # patch, or a type switch with no url — is re-validated against
@@ -1487,15 +1651,29 @@ class MonitorUpdateRequest(BaseModel):
                 "grpc_use_tls",
                 "udp_payload",
                 "udp_expected_response",
+                "browser_steps",
             ):
                 if field_name in self.model_fields_set:
                     setattr(self, field_name, None)
         elif self.monitor_type == "grpc":
-            for field_name in ("udp_payload", "udp_expected_response"):
+            for field_name in (
+                "udp_payload",
+                "udp_expected_response",
+                "browser_steps",
+            ):
                 if field_name in self.model_fields_set:
                     setattr(self, field_name, None)
         elif self.monitor_type == "udp":
-            for field_name in ("grpc_method", "grpc_use_tls"):
+            for field_name in ("grpc_method", "grpc_use_tls", "browser_steps"):
+                if field_name in self.model_fields_set:
+                    setattr(self, field_name, None)
+        elif self.monitor_type == "browser":
+            for field_name in (
+                "grpc_method",
+                "grpc_use_tls",
+                "udp_payload",
+                "udp_expected_response",
+            ):
                 if field_name in self.model_fields_set:
                     setattr(self, field_name, None)
         if "udp_expected_response" in self.model_fields_set and isinstance(
@@ -1575,6 +1753,9 @@ class MonitorRead(BaseModel):
     grpc_use_tls: bool | None
     udp_payload: str | None
     udp_expected_response: str | None
+    # V18: parsed browser steps (None on non-browser monitors). Fill
+    # values are masked to "***" for non-writer reads by the API.
+    browser_steps: list[BrowserStep] | None = None
     ssl_expiry_warn_days: int | None
     request_headers_json: str | None
     request_body: str | None
@@ -1600,6 +1781,38 @@ class MonitorRead(BaseModel):
     # V16.2 response-only: name of the assigned probe agent (null on
     # cloud monitors) — stamped by the monitors API like ssl_expiry_days.
     probe_agent_name: str | None = None
+
+
+class BrowserStepResult(BaseModel):
+    """One executed browser step's outcome (V18).
+
+    Deliberately excludes selectors, fill values and expected text so
+    run history can never echo secrets back to readers.
+    """
+
+    name: str
+    action: str
+    status: Literal["pass", "fail"]
+    duration_ms: int
+    error: str | None = None
+
+
+class BrowserRunRead(BaseModel):
+    """One browser-service execution (V18).
+
+    The screenshot blob is never serialized here — ``screenshot_available``
+    tells the UI to offer the authenticated screenshot endpoint instead.
+    """
+
+    model_config = ORM
+    id: int
+    monitor_id: int
+    status: str
+    total_duration_ms: int
+    step_results: list[BrowserStepResult] = []
+    error_message: str | None
+    screenshot_available: bool = False
+    ran_at: datetime
 
 
 class CheckResultRead(BaseModel):
@@ -4393,6 +4606,8 @@ class ConfigMonitorExport(BaseModel):
     grpc_use_tls: bool | None
     udp_payload: str | None
     udp_expected_response: str | None
+    # V18: browser (multi-step) monitor steps (None on non-browser).
+    browser_steps: list[BrowserStep] | None = None
     ssl_expiry_warn_days: int | None
     request_headers: dict[str, str] | None
     request_body: str | None
@@ -4450,6 +4665,9 @@ class ConfigMonitorImport(BaseModel):
     grpc_use_tls: bool | None = None
     udp_payload: str | None = Field(default=None, max_length=65536)
     udp_expected_response: str | None = Field(default=None, max_length=255)
+    # V18: browser (multi-step) monitor steps; required for ``browser``
+    # monitors, cleared for every other type (same as the monitor API).
+    browser_steps: list[BrowserStep] | None = None
     ssl_expiry_warn_days: int | None = Field(default=14, ge=0, le=365)
     # Serialized back to the request_headers_json column on import; an
     # empty dict means "no headers" (same as null).
@@ -4509,6 +4727,30 @@ class ConfigMonitorImport(BaseModel):
             self.grpc_use_tls = None
             self.udp_payload = None
             self.udp_expected_response = None
+        # V18: browser imports mirror the monitor API — steps required,
+        # start URL SSRF-checked, single-region, ≥60s interval.
+        if self.monitor_type == "browser":
+            if self.browser_steps is None:
+                raise ValueError("Browser monitors require browser_steps")
+            validate_http_url(self.url)
+            # Masked fill values ("***" from a member export) are
+            # resolved against the stored monitor by the import guard
+            # instead of rejected here.
+            _validate_browser_step_list(
+                self.browser_steps,
+                timeout_ms=self.timeout_ms,
+                allow_masked_fill=True,
+            )
+            if self.interval_seconds < 60:
+                raise ValueError(
+                    "Browser monitors require interval_seconds of at least 60"
+                )
+            if self.regions != ["us-east"]:
+                raise ValueError(
+                    'Browser monitors run in a single region: ["us-east"]'
+                )
+        else:
+            self.browser_steps = None
         # Issue #62 (SSRF): imports create real monitors — same guard
         # as the regular monitor API.
         if self.monitor_type == "http":
