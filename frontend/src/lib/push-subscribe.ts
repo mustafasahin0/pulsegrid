@@ -13,6 +13,7 @@
  * `enablePush()` (the settings-page button).
  */
 import { api } from "./api";
+import { registerPulseGridServiceWorker } from "./register-service-worker";
 
 export type PushSupport =
   | "supported"
@@ -75,8 +76,11 @@ export async function enablePush(): Promise<void> {
       "Push notifications are not configured on this server yet.",
     );
   }
-  const registration = await navigator.serviceWorker.register("/sw.js");
+  const registration = await registerPulseGridServiceWorker();
   await navigator.serviceWorker.ready;
+  if (!registration) {
+    throw new Error("This browser does not support push notifications.");
+  }
   const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: urlBase64ToUint8Array(public_key) as BufferSource,
@@ -86,6 +90,46 @@ export async function enablePush(): Promise<void> {
     p256dh: bufferToBase64Url(subscription.getKey("p256dh")),
     auth: bufferToBase64Url(subscription.getKey("auth")),
   });
+}
+
+/**
+ * Re-sync this browser's current push subscription with the server.
+ *
+ * Browsers rotate subscription keys (firing `pushsubscriptionchange`
+ * on the service worker); until then the server still holds the old
+ * `p256dh`/`auth` and deliveries fail until a 410/404 prunes them.
+ * Re-POST the browser's current subscription — the existing endpoint
+ * upsert refreshes the keys for a matching endpoint (or creates a
+ * fresh row) with no new endpoint. Reads are host-only by design
+ * (`PushSubscriptionRead` exposes no full endpoint), so there is no
+ * client-side way to know whether this browser's endpoint is already
+ * stored; re-POSTing unconditionally is the idempotent option and
+ * costs one cheap upsert per Settings visit.
+ *
+ * Best-effort by design: returns silently unless push is supported
+ * with permission granted, and swallows every failure (including a
+ * 409 for a foreign-owned endpoint) — a sync hiccup must never
+ * surface as a Settings error. Keys never leave the authenticated
+ * API call below.
+ */
+export async function syncBrowserPushSubscription(): Promise<void> {
+  if (pushSupport() !== "supported" || Notification.permission !== "granted") {
+    return;
+  }
+  try {
+    const registration =
+      (await navigator.serviceWorker.getRegistration("/sw.js")) ??
+      (await navigator.serviceWorker.ready);
+    const subscription = await registration.pushManager.getSubscription();
+    if (!subscription) return;
+    await api.createPushSubscription({
+      endpoint: subscription.endpoint,
+      p256dh: bufferToBase64Url(subscription.getKey("p256dh")),
+      auth: bufferToBase64Url(subscription.getKey("auth")),
+    });
+  } catch {
+    // Never surface a sync failure; the next visit retries.
+  }
 }
 
 /**

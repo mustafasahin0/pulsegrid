@@ -50,7 +50,10 @@ test("api.ts exposes the push-subscription endpoints", () => {
 });
 
 test("push-subscribe registers the service worker and stores subscriptions", () => {
-  assert.match(pushSubscribeSrc, /serviceWorker\.register\("\/sw\.js"\)/);
+  // Registration goes through the shared production-only helper now
+  // (also used by the global ServiceWorkerRegister component).
+  assert.match(pushSubscribeSrc, /registerPulseGridServiceWorker\(\)/);
+  assert.match(pushSubscribeSrc, /from "\.\/register-service-worker"/);
   assert.match(pushSubscribeSrc, /pushManager\.subscribe\(/);
   assert.match(pushSubscribeSrc, /api\.createPushSubscription\(/);
   assert.match(pushSubscribeSrc, /api\.getVapidPublicKey\(\)/);
