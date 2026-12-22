@@ -48,6 +48,13 @@ logs/
 pgdata/
 redisdata/
 
+# --- Postgres backups (dumps contain all tenant data; never commit) ----------
+backups/
+*.dump
+*.dump.enc
+*.dump.sha256
+*.dump.enc.sha256
+
 # --- Local tooling (JDK, Terraform CLI, SDK venvs) ---------------------------
 .local/
 
