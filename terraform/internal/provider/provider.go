@@ -50,9 +50,9 @@ func (p *pulsegridProvider) Schema(_ context.Context, _ provider.SchemaRequest, 
 		Description: "PulseGrid provider. Authenticates with an org-bound API key (write scope for resources, read scope for data sources). The key binds the tenant server-side, so no organization attribute is needed or accepted.",
 		Attributes: map[string]schema.Attribute{
 			"api_key": schema.StringAttribute{
-				Description: "PulseGrid API key. Required. Can also be set with the PULSEGRID_API_KEY environment variable. Use a write-scoped key for resources; data sources work with a read-scoped key.",
+				Description: "PulseGrid API key. Set here or via the PULSEGRID_API_KEY environment variable (Configure errors if neither is set). Use a write-scoped key for resources; data sources work with a read-scoped key.",
 				Sensitive:   true,
-				Required:    true,
+				Optional:    true,
 			},
 			"base_url": schema.StringAttribute{
 				Description: "Base URL of the PulseGrid instance, e.g. http://localhost:8000. Can also be set with the PULSEGRID_BASE_URL environment variable. Defaults to http://localhost:8000.",
