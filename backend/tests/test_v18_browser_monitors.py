@@ -1294,6 +1294,83 @@ async def test_revision_restore_malformed_step_types_are_422(auth_client, bad_st
     assert resp.status_code == 422, resp.text
 
 
+@pytest.mark.parametrize(
+    "bad_url", [None, 0, False, "", 42, "   "]
+)
+async def test_revision_restore_falsy_or_bad_top_level_url_is_422(auth_client, bad_url):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], url=bad_url)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["url"] == "https://example.com"
+
+
+_GOOD_GOTO = {"name": "Load page", "action": "goto", "url": "https://example.com", "timeout_ms": 10000}
+
+
+@pytest.mark.parametrize(
+    "bad_steps",
+    [
+        # Unknown / non-string action
+        [{**_GOOD_GOTO, "action": "hover"}],
+        [{**_GOOD_GOTO, "action": 42}],
+        [{**_GOOD_GOTO, "action": None}],
+        # Missing / mistyped per-action fields
+        [{**_GOOD_GOTO}, {"name": "Click", "action": "click", "timeout_ms": 10000}],
+        [
+            {**_GOOD_GOTO},
+            {"name": "Click", "action": "click", "selector": 42, "timeout_ms": 10000},
+        ],
+        [
+            {**_GOOD_GOTO},
+            {"name": "Fill", "action": "fill", "selector": "#pw", "value": None, "timeout_ms": 10000},
+        ],
+        [
+            {**_GOOD_GOTO},
+            {"name": "Fill", "action": "fill", "selector": "#pw", "value": 123, "timeout_ms": 10000},
+        ],
+        [
+            {**_GOOD_GOTO},
+            {"name": "Fill", "action": "fill", "selector": "#pw", "timeout_ms": 10000},
+        ],
+        [
+            {**_GOOD_GOTO},
+            {"name": "Check", "action": "assert_text", "timeout_ms": 10000},
+        ],
+        [
+            {**_GOOD_GOTO},
+            {"name": "Check", "action": "assert_visible", "timeout_ms": 10000},
+        ],
+        # wait: both selector and ms, or neither
+        [
+            {**_GOOD_GOTO},
+            {"name": "Wait", "action": "wait", "selector": ".x", "ms": 500, "timeout_ms": 10000},
+        ],
+        [{**_GOOD_GOTO}, {"name": "Wait", "action": "wait", "timeout_ms": 10000}],
+        [
+            {**_GOOD_GOTO},
+            {"name": "Wait", "action": "wait", "ms": "500", "timeout_ms": 10000},
+        ],
+        # Empty name / extra field
+        [{**_GOOD_GOTO, "name": ""}],
+        [{**_GOOD_GOTO, "surprise": True}],
+    ],
+)
+async def test_revision_restore_malformed_step_shapes_are_422(auth_client, bad_steps):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], browser_steps=bad_steps)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    # The stored row is untouched by a rejected restore.
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["browser_steps"] == _steps()
+
+
 async def test_config_import_preserves_masked_fill_from_member_export(auth_client):
     await _raise_plan(auth_client)
     await _create(auth_client, _browser_payload())

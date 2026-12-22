@@ -611,7 +611,14 @@ async def restore_revision(
     # anything is applied, so a rejected restore leaves the row wholly
     # untouched (no partial field application, no revision row).
     effective_type = snapshot.get("monitor_type") or monitor.monitor_type
-    effective_url = snapshot.get("url") or monitor.url
+    # ``url`` distinguishes an ABSENT key from an explicit falsy value
+    # the same way ``probe_agent_id`` does: an ``or`` fallback here would
+    # validate the stored URL while the setattr loop below commits the
+    # snapshot's null/0/False/"" — a 500 on the response serializer (or
+    # a committed empty URL) for an edit validation never saw.
+    effective_url = snapshot["url"] if "url" in snapshot else monitor.url
+    if not isinstance(effective_url, str) or not effective_url.strip():
+        raise HTTPException(status_code=422, detail="Invalid monitor URL")
     effective_agent_id = (
         snapshot["probe_agent_id"]
         if "probe_agent_id" in snapshot
@@ -686,7 +693,7 @@ async def restore_revision(
         # Hand-edited / pre-guard snapshots can carry wrong-typed values
         # (null, strings, bools) — every comparison below must reject
         # those with a 422, never raise TypeError/AttributeError (HTTP 500).
-        if not isinstance(effective_url, str):
+        if not isinstance(effective_url, str) or not effective_url.strip():
             raise HTTPException(status_code=422, detail="Invalid browser URL")
         try:
             validate_http_url(effective_url)
@@ -742,45 +749,94 @@ async def restore_revision(
                 status_code=422,
                 detail="The first browser step must be a goto step",
             )
+        # Per-step shape validation mirrors the schemas.py step models
+        # (extra="forbid", per-action required fields). Anything the
+        # response serializer would reject must be a 422 here, before
+        # the setattr loop commits it.
+        _STEP_FIELDS = {
+            "goto": {"name", "action", "timeout_ms", "url"},
+            "click": {"name", "action", "timeout_ms", "selector"},
+            "fill": {"name", "action", "timeout_ms", "selector", "value"},
+            "assert_text": {"name", "action", "timeout_ms", "selector", "text"},
+            "assert_visible": {"name", "action", "timeout_ms", "selector"},
+            "wait": {"name", "action", "timeout_ms", "selector", "ms"},
+        }
+
+        def _step_422(detail: str) -> HTTPException:
+            return HTTPException(status_code=422, detail=detail)
+
+        def _require_str(step: dict, key: str, *, min_len: int, max_len: int) -> str:
+            value = step.get(key)
+            if (
+                not isinstance(value, str)
+                or not min_len <= len(value) <= max_len
+            ):
+                raise _step_422(f"Invalid browser step {key!r}")
+            return value
+
+        def _optional_str(step: dict, key: str, *, max_len: int) -> str | None:
+            value = step.get(key)
+            if value is not None and (
+                not isinstance(value, str) or len(value) > max_len
+            ):
+                raise _step_422(f"Invalid browser step {key!r}")
+            return value
+
         for step in effective_steps:
             if not isinstance(step, dict):
-                raise HTTPException(
-                    status_code=422, detail="Invalid browser step"
+                raise _step_422("Invalid browser step")
+            action = step.get("action")
+            if not isinstance(action, str) or action not in _STEP_FIELDS:
+                raise _step_422("Invalid browser step action")
+            if set(step) - _STEP_FIELDS[action]:
+                raise _step_422(
+                    f"Browser step {action!r} has unexpected fields"
                 )
-            if step.get("action") == "goto":
-                if not isinstance(step.get("url"), str):
-                    raise HTTPException(
-                        status_code=422, detail="Invalid browser goto URL"
-                    )
-                try:
-                    validate_http_url(step["url"])
-                except ValueError as exc:
-                    raise HTTPException(
-                        status_code=422, detail=str(exc)
-                    ) from exc
-            if step.get("action") == "fill" and step.get("value") == FILL_VALUE_MASK:
-                raise HTTPException(
-                    status_code=422,
-                    detail='fill step value cannot be "***" (the masked '
-                    "placeholder); submit the real value",
-                )
+            _require_str(step, "name", min_len=1, max_len=80)
             step_timeout = step.get("timeout_ms", 10000)
             if (
                 not isinstance(step_timeout, int)
                 or isinstance(step_timeout, bool)
                 or not 100 <= step_timeout <= 30000
             ):
-                raise HTTPException(
-                    status_code=422, detail="Invalid browser step timeout_ms"
-                )
+                raise _step_422("Invalid browser step timeout_ms")
             if step_timeout > effective_timeout:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        "Each browser step timeout_ms must not exceed the "
-                        "monitor's timeout_ms"
-                    ),
+                raise _step_422(
+                    "Each browser step timeout_ms must not exceed the "
+                    "monitor's timeout_ms"
                 )
+            if action == "goto":
+                goto_url = _require_str(step, "url", min_len=1, max_len=2048)
+                try:
+                    validate_http_url(goto_url)
+                except ValueError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
+            elif action in ("click", "assert_visible"):
+                _require_str(step, "selector", min_len=1, max_len=500)
+            elif action == "fill":
+                _require_str(step, "selector", min_len=1, max_len=500)
+                fill_value = _require_str(step, "value", min_len=0, max_len=4096)
+                if fill_value == FILL_VALUE_MASK:
+                    raise _step_422(
+                        'fill step value cannot be "***" (the masked '
+                        "placeholder); submit the real value"
+                    )
+            elif action == "assert_text":
+                _optional_str(step, "selector", max_len=500)
+                _require_str(step, "text", min_len=1, max_len=1000)
+            elif action == "wait":
+                wait_selector = _optional_str(step, "selector", max_len=500)
+                wait_ms = step.get("ms")
+                if (wait_selector is None) == (wait_ms is None):
+                    raise _step_422(
+                        "wait steps require exactly one of selector or ms"
+                    )
+                if wait_ms is not None and (
+                    not isinstance(wait_ms, int)
+                    or isinstance(wait_ms, bool)
+                    or not 100 <= wait_ms <= 30000
+                ):
+                    raise _step_422("Invalid browser wait ms")
         if effective_interval < 60:
             raise HTTPException(
                 status_code=422,
