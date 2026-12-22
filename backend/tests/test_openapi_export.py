@@ -15,7 +15,30 @@ import pytest
 
 from app.main import _docs_config, app
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+
+def _find_repo_root() -> Path | None:
+    """Return the checkout root (the dir holding Makefile + compose file).
+
+    Returns None inside the backend image, where only backend/ is copied
+    in — the export tool (tools/) and the checked-in docs/ live outside
+    the image, so the subprocess tests below cannot run there. Mirrors
+    the guard in test_issue196_makefile_deploy_order.py; the in-process
+    schema tests above run everywhere.
+    """
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "Makefile").is_file() and (parent / "docker-compose.yml").is_file():
+            return parent
+    return None
+
+
+REPO_ROOT = _find_repo_root()
+EXPORT_SCRIPT = REPO_ROOT / "tools" / "export_openapi.py" if REPO_ROOT else None
+
+requires_repo_checkout = pytest.mark.skipif(
+    EXPORT_SCRIPT is None or not EXPORT_SCRIPT.is_file(),
+    reason="needs a repo checkout with tools/export_openapi.py "
+    "(absent inside the backend image)",
+)
 
 # The six phase-1 resource families plus the org/config surfaces the
 # provider data sources and SDK consumers rely on.
@@ -83,9 +106,10 @@ def test_docs_config_disables_routes_in_production_but_not_generation():
     assert app.openapi()["openapi"].startswith("3.")
 
 
+@requires_repo_checkout
 def test_export_openapi_script_writes_deterministic_schema(tmp_path):
     """Run the export tool in a subprocess and diff two runs."""
-    script = REPO_ROOT / "tools" / "export_openapi.py"
+    script = EXPORT_SCRIPT
     env = {**os.environ, "ENVIRONMENT": "development"}
     first = tmp_path / "first.json"
     second = tmp_path / "second.json"
@@ -109,12 +133,13 @@ def test_export_openapi_script_writes_deterministic_schema(tmp_path):
     assert any(p.startswith("/api/v1/monitors") for p in schema["paths"])
 
 
+@requires_repo_checkout
 @pytest.mark.parametrize("env_value", ["production", "prod"])
 def test_export_openapi_script_survives_production_environment(env_value):
     """The tool forces a non-production environment before importing
     the app, so a production ENVIRONMENT in the caller cannot break
     generation (the docs-disabled config only removes HTTP routes)."""
-    script = REPO_ROOT / "tools" / "export_openapi.py"
+    script = EXPORT_SCRIPT
     result = subprocess.run(
         [sys.executable, str(script)],
         cwd=REPO_ROOT / "backend",
