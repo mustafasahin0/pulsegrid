@@ -192,3 +192,29 @@ jobs:
         # sentinel, runs the real backup script, restores into a scratch
         # database, asserts the round-trip, and tears down with -v.
         run: bash scripts/postgres-restore-drill.sh ci
+  # Rust Phase 0 (parity harness): non-required advisory gate. It is
+  # deliberately NOT a "Protect main" required context yet — promote it
+  # once the Rust service is actually routed (see the deployability job
+  # comment for the same promotion path). Do not rename the job; the
+  # display name is the future required-context candidate.
+  rust:
+    name: Rust (fmt + clippy + test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked

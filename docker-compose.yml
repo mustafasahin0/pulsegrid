@@ -149,6 +149,26 @@ services:
       - pulsegrid
 
   # ---------------------------------------------------------------------------
+  # Rust backend (Phase 0 parity harness)
+  # ---------------------------------------------------------------------------
+  # Present but NOT routed: no nginx location points at it and it
+  # publishes no host ports. It answers only /api/health and
+  # /api/ready until routes migrate behind nginx prefix cutover
+  # (RUST_API_PREFIXES gates that future routing). No fixed
+  # container_name, so isolated E2E projects do not collide.
+  rust:
+    build:
+      context: ./rust
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      RUST_BIND: ${RUST_BIND:-0.0.0.0:8100}
+      RUST_API_PREFIXES: ${RUST_API_PREFIXES:-}
+    restart: unless-stopped
+    networks:
+      - pulsegrid
+
+  # ---------------------------------------------------------------------------
   # Nginx reverse proxy (single entrypoint)
   # ---------------------------------------------------------------------------
   nginx:
