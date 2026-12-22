@@ -1,0 +1,36 @@
+# GoReleaser configuration for the PulseGrid Terraform provider.
+#
+# PHASE 2 / INERT: this file is not wired into any workflow yet. Registry
+# publishing (Terraform Registry + GitHub releases) is a separate milestone
+# and needs GPG/cosign signing keys and release automation. Do not enable a
+# goreleaser workflow until that milestone lands.
+version: 2
+
+project_name: terraform-provider-pulsegrid
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X github.com/mustafasahin0/pulsegrid/terraform/internal/provider.version={{.Version}}
+    mod_timestamp: '{{ .Date }}'
+
+archives:
+  - format: zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE.txt
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
