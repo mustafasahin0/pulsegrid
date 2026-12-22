@@ -60,3 +60,6 @@ backups/
 
 # --- Terraform provider build artifact ---------------------------------------
 terraform/terraform-provider-pulsegrid
+# --- Playwright E2E artifacts -----------------------------------------------
+frontend/test-results/
+frontend/playwright-report/
