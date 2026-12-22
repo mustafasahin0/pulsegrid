@@ -180,6 +180,11 @@ def test_env_example_flow_seeds_demo_in_development(monkeypatch):
 
 
 def test_env_example_contains_no_false_pin_for_seed_demo_data():
+    if not ENV_EXAMPLE.exists():
+        # Skipped inside the backend image, whose build context is
+        # ./backend and does not ship the repo-root doc file (same
+        # rationale as test_issue398_env_example_sync.py).
+        pytest.skip(f"{ENV_EXAMPLE} not present in this environment")
     text = ENV_EXAMPLE.read_text(encoding="utf-8")
     assert not re.search(r"(?m)^SEED_DEMO_DATA=false\s*$", text), (
         ".env.example must not pin SEED_DEMO_DATA=false (issue #434)"
