@@ -312,6 +312,48 @@ test("a UDP monitor's expectation states the reply contract and expected substri
   assert.doesNotMatch(monitorExpectedLabel(anyReply), /\bHTTP\b/);
 });
 
+// --- 5b. Browser labels (V18) ----------------------------------------------------
+function browserMonitor(overrides = {}) {
+  return {
+    monitor_type: "browser",
+    method: "GET",
+    url: "https://shop.example.com",
+    expected_status: 200,
+    timeout_ms: 10000,
+    dns_record_type: "A",
+    dns_expected_value: null,
+    keyword: null,
+    json_path_assertion: null,
+    degraded_threshold_ms: null,
+    browser_steps: [
+      { action: "goto", name: "Load page", timeout_ms: 10000, url: "https://shop.example.com" },
+      { action: "assert_text", name: "Welcome", timeout_ms: 10000, selector: null, text: "Welcome" },
+      { action: "click", name: "Checkout", timeout_ms: 10000, selector: "#checkout" },
+    ],
+    ...overrides,
+  };
+}
+
+test("a browser monitor's labels describe its steps from the first goto URL", () => {
+  const monitor = browserMonitor();
+  assert.equal(monitorTargetLabel(monitor), "BROWSER https://shop.example.com");
+  assert.equal(
+    monitorExpectedLabel(monitor),
+    "3 steps from https://shop.example.com",
+  );
+  assert.doesNotMatch(monitorTargetLabel(monitor), /\bGET\b/);
+  assert.doesNotMatch(monitorExpectedLabel(monitor), /\bHTTP\b/);
+});
+
+test("a single-step browser monitor uses the singular form", () => {
+  const monitor = browserMonitor({
+    browser_steps: [
+      { action: "goto", name: "Load page", timeout_ms: 10000, url: "https://example.com" },
+    ],
+  });
+  assert.equal(monitorExpectedLabel(monitor), "1 step from https://example.com");
+});
+
 // --- 6. The Checks panel is wired to the helpers (render-site prover) ----------
 test("the Checks panel renders both cells through the label helpers", () => {
   // The panel must pull in the module tested above — a helper that nothing
@@ -382,7 +424,7 @@ test("every monitor type in types.ts has its own label branch", () => {
 
   // A new monitor type must not silently fall through to the HTTP contract —
   // that fall-through is the bug this file exists to prevent.
-  const handled = ["http", "tcp", "dns", "grpc", "udp"];
+  const handled = ["http", "tcp", "dns", "grpc", "udp", "browser"];
   assert.deepEqual(
     [...declared].sort(),
     [...handled].sort(),

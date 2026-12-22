@@ -55,6 +55,9 @@ class PlanDef:
     does not cap seats."""
 
     max_monitors: int
+    #: Synthetics Phase 2a: per-plan cap on ``browser`` monitors (heavier
+    #: than ordinary monitors — they drive Chromium). Free plans get 0.
+    max_browser_monitors: int = 0
     price_attr: str | None = None
     seats: int | None = None
     seat_price_attr: str | None = None
@@ -68,11 +71,13 @@ PLAN_CATALOG: dict[str, PlanDef] = {
     "free": PlanDef(max_monitors=3),
     "pro": PlanDef(
         max_monitors=25,
+        max_browser_monitors=3,
         price_attr="stripe_price_pro_monthly",
         seat_price_attr="stripe_price_pro_per_seat_monthly",
     ),
     "enterprise": PlanDef(
         max_monitors=100,
+        max_browser_monitors=10,
         price_attr="stripe_price_enterprise_monthly",
         seat_price_attr="stripe_price_enterprise_per_seat_monthly",
     ),

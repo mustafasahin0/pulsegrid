@@ -55,6 +55,8 @@ from app.api.v1.monitor_revisions import (
     revision_race_conflict,
     update_change_summary,
 )
+from app.core.billing import PLAN_CATALOG
+from app.core.browser_steps import mask_fill_values
 from app.core.database import get_db
 from app.core.redact import (
     REDACTED_VALUE,
@@ -214,6 +216,11 @@ def _monitor_export(
     udp_payload = monitor.udp_payload
     if not reveal_secrets and udp_payload is not None:
         udp_payload = REDACTED_VALUE
+    # V18: fill-step values may carry credentials — mask them to "***"
+    # in member-facing exports (writers with reveal see the real steps).
+    browser_steps = monitor.browser_steps
+    if not reveal_secrets and browser_steps:
+        browser_steps = mask_fill_values(browser_steps)
     return ConfigMonitorExport(
         name=monitor.name,
         url=monitor.url,
@@ -230,6 +237,7 @@ def _monitor_export(
         grpc_use_tls=monitor.grpc_use_tls,
         udp_payload=udp_payload,
         udp_expected_response=monitor.udp_expected_response,
+        browser_steps=browser_steps,
         ssl_expiry_warn_days=monitor.ssl_expiry_warn_days,
         request_headers=headers if isinstance(headers, dict) else None,
         request_body=monitor.request_body,
@@ -267,6 +275,12 @@ def _monitor_values(spec: ConfigMonitorImport) -> dict[str, object]:
         "grpc_use_tls": spec.grpc_use_tls,
         "udp_payload": spec.udp_payload,
         "udp_expected_response": spec.udp_expected_response,
+        # V18: dicts — the property setter serializes with json.dumps.
+        "browser_steps": (
+            [step.model_dump() for step in spec.browser_steps]
+            if spec.browser_steps is not None
+            else None
+        ),
         "ssl_expiry_warn_days": spec.ssl_expiry_warn_days,
         "request_headers_json": (
             json.dumps(spec.request_headers) if spec.request_headers else None
@@ -658,6 +672,11 @@ async def import_config(
     # were dropped from ``existing`` above, and counting the dict would
     # undercount the org (letting a later create slip past the plan limit).
     projected = len(monitor_rows)
+    # V18: same counting for the browser-monitor plan cap.
+    projected_browser = sum(
+        1 for row in monitor_rows if row.monitor_type == "browser"
+    )
+    browser_cap = PLAN_CATALOG.get(org.plan, PLAN_CATALOG["free"]).max_browser_monitors
 
     for spec in body.monitors:
         values = _monitor_values(spec)
@@ -704,7 +723,7 @@ async def import_config(
             # rest of the payload still applies. Same message as the PATCH
             # and create guards.
             if (
-                spec.monitor_type in ("dns", "grpc", "udp")
+                spec.monitor_type in ("dns", "grpc", "udp", "browser")
                 and monitor.probe_agent_id is not None
             ):
                 items.append(
@@ -720,6 +739,27 @@ async def import_config(
                     )
                 )
                 continue
+            # V18: switching a stored monitor to browser counts toward
+            # the plan's browser cap (the row itself is not double-counted).
+            if (
+                spec.monitor_type == "browser"
+                and monitor.monitor_type != "browser"
+                and projected_browser >= browser_cap
+            ):
+                items.append(
+                    ConfigImportItem(
+                        kind="monitor",
+                        name=spec.name,
+                        action="error",
+                        detail=(
+                            f"Browser monitor limit reached for plan "
+                            f"(max {browser_cap}). Upgrade your plan to add more."
+                        ),
+                    )
+                )
+                continue
+            if spec.monitor_type == "browser" and monitor.monitor_type != "browser":
+                projected_browser += 1
             changed = _monitor_changed(monitor, values)
             if changed:
                 if not body.dry_run:
@@ -804,7 +844,23 @@ async def import_config(
                 )
             )
             continue
+        # V18: browser creates additionally count toward the plan cap.
+        if spec.monitor_type == "browser" and projected_browser >= browser_cap:
+            items.append(
+                ConfigImportItem(
+                    kind="monitor",
+                    name=spec.name,
+                    action="error",
+                    detail=(
+                        f"Browser monitor limit reached for plan "
+                        f"(max {browser_cap}). Upgrade your plan to add more."
+                    ),
+                )
+            )
+            continue
         projected += 1
+        if spec.monitor_type == "browser":
+            projected_browser += 1
         # The row object is built either way and joins ``existing``:
         # dry runs keep it transient (never added to the session, no PK),
         # so a duplicate name later in the payload and SLO ``monitor``

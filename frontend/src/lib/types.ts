@@ -202,7 +202,91 @@ export interface TokenPair {
   token_type: string;
 }
 
-export type MonitorType = "http" | "tcp" | "dns" | "grpc" | "udp";
+export type MonitorType = "http" | "tcp" | "dns" | "grpc" | "udp" | "browser";
+
+/** V18: multi-step browser-check actions (Synthetics Phase 2a). */
+export type BrowserStepAction =
+  | "goto"
+  | "click"
+  | "fill"
+  | "assert_text"
+  | "assert_visible"
+  | "wait";
+
+export interface GotoStep {
+  action: "goto";
+  name: string;
+  timeout_ms: number;
+  url: string;
+}
+
+export interface ClickStep {
+  action: "click";
+  name: string;
+  timeout_ms: number;
+  selector: string;
+}
+
+export interface FillStep {
+  action: "fill";
+  name: string;
+  timeout_ms: number;
+  selector: string;
+  /** "***" when masked on non-writer reads. */
+  value: string;
+}
+
+export interface AssertTextStep {
+  action: "assert_text";
+  name: string;
+  timeout_ms: number;
+  selector: string | null;
+  text: string;
+}
+
+export interface AssertVisibleStep {
+  action: "assert_visible";
+  name: string;
+  timeout_ms: number;
+  selector: string;
+}
+
+export interface WaitStep {
+  action: "wait";
+  name: string;
+  timeout_ms: number;
+  /** Exactly one of selector / ms is set. */
+  selector: string | null;
+  ms: number | null;
+}
+
+export type BrowserStep =
+  | GotoStep
+  | ClickStep
+  | FillStep
+  | AssertTextStep
+  | AssertVisibleStep
+  | WaitStep;
+
+export interface BrowserStepResult {
+  name: string;
+  action: string;
+  status: "pass" | "fail";
+  duration_ms: number;
+  error: string | null;
+}
+
+/** V18: one recorded browser run for a monitor. */
+export interface BrowserRun {
+  id: number;
+  monitor_id: number;
+  status: "up" | "down" | "degraded";
+  total_duration_ms: number;
+  step_results: BrowserStepResult[];
+  error_message: string | null;
+  screenshot_available: boolean;
+  ran_at: string;
+}
 
 /** V15.1: DNS record types a "dns" monitor may query. */
 export type DnsRecordType = "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS";
@@ -239,6 +323,8 @@ export interface Monitor {
   udp_payload: string | null;
   /** V17: expected substring in the first UDP reply; null = any reply. */
   udp_expected_response: string | null;
+  /** V18: ordered browser steps; null on non-browser monitors. */
+  browser_steps: BrowserStep[] | null;
   ssl_expiry_warn_days: number | null;
   /** Custom request headers as a JSON object string (V3.1). */
   request_headers_json: string | null;

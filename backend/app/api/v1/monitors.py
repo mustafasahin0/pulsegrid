@@ -8,10 +8,12 @@ import json
 import math
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +32,8 @@ from app.api.v1.monitor_revisions import (
     revision_race_conflict,
     update_change_summary,
 )
+from app.core.billing import PLAN_CATALOG
+from app.core.browser_steps import FILL_VALUE_MASK, MAX_BROWSER_STEPS
 from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.core.redact import (
@@ -44,6 +48,7 @@ from app.core.ssrf import (
     validate_tcp_target,
 )
 from app.models import (
+    BrowserRun,
     CheckResult,
     EscalationPolicy,
     Membership,
@@ -54,7 +59,9 @@ from app.models import (
 )
 from app.schemas import (
     DNS_DEFAULT_RECORD_TYPE,
+    BrowserRunRead,
     CheckResultRead,
+    FillStep,
     LatencyMetrics,
     MonitorBulkRequest,
     MonitorBulkResult,
@@ -236,8 +243,9 @@ async def _attach_monitor_read_extras(
 
 
 #: Credential-capable fields on a monitor read, each revealed or masked
-#: independently (V17: ``udp_payload`` joins ``request_headers_json``).
-_CREDENTIAL_FIELDS = ("request_headers_json", "udp_payload")
+#: independently (V17: ``udp_payload`` joins ``request_headers_json``;
+#: V18: ``browser_steps`` — fill values may carry credentials).
+_CREDENTIAL_FIELDS = ("request_headers_json", "udp_payload", "browser_steps")
 
 #: The response-only mask for a withheld ``udp_payload`` (V17). A PATCH
 #: carrying this exact value means "no change supplied" — see
@@ -282,6 +290,15 @@ def _monitor_read(
     # mask is response-only; the row keeps the real value).
     if "udp_payload" not in reveal_fields and monitor.udp_payload is not None:
         read.udp_payload = UDP_PAYLOAD_MASK
+    # V18: fill-step values may carry credentials — mask them for
+    # non-writer reads (response-only; the stored row keeps real values).
+    if "browser_steps" not in reveal_fields and read.browser_steps:
+        read.browser_steps = [
+            step.model_copy(update={"value": FILL_VALUE_MASK})
+            if isinstance(step, FillStep)
+            else step
+            for step in read.browser_steps
+        ]
     return read
 
 
@@ -534,6 +551,81 @@ async def list_monitors(
     return [_monitor_read(m, reveal_fields=reveal_fields) for m in monitors]
 
 
+def _validate_browser_step_dicts(
+    steps: list[dict[str, Any]], *, timeout_ms: int | None = None
+) -> None:
+    """V18: structural + SSRF validation of stored/patch step dicts.
+
+    Mirrors ``_validate_browser_step_list`` in schemas.py for the
+    dict-shaped values seen in ``update_monitor`` (``model_dump`` output
+    or the ``Monitor.browser_steps`` property); raises 422 on violation.
+    """
+    if not steps:
+        raise HTTPException(
+            status_code=422,
+            detail="Browser monitors require at least one step",
+        )
+    if len(steps) > MAX_BROWSER_STEPS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Browser monitors support at most {MAX_BROWSER_STEPS} steps",
+        )
+    if not isinstance(steps[0], dict) or steps[0].get("action") != "goto":
+        raise HTTPException(
+            status_code=422,
+            detail="The first browser step must be a goto step",
+        )
+    for step in steps:
+        if not isinstance(step, dict):
+            raise HTTPException(status_code=422, detail="Invalid browser step")
+        action = step.get("action")
+        if action == "goto":
+            try:
+                validate_http_url(step.get("url", ""))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if action == "fill" and step.get("value") == FILL_VALUE_MASK:
+            raise HTTPException(
+                status_code=422,
+                detail='fill step value cannot be "***" (the masked '
+                "placeholder); submit the real value",
+            )
+        if timeout_ms is not None and step.get("timeout_ms", 10000) > timeout_ms:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Each browser step timeout_ms must not exceed the "
+                    "monitor's timeout_ms"
+                ),
+            )
+
+
+def _browser_monitor_cap(org: Organization) -> int:
+    """V18: per-plan browser-monitor cap; unknown plans fall back to free."""
+    return PLAN_CATALOG.get(org.plan, PLAN_CATALOG["free"]).max_browser_monitors
+
+
+async def _check_browser_cap(
+    db: AsyncSession, org: Organization, *, exclude_id: int | None = None
+) -> None:
+    """400 when the org is already at its plan's browser-monitor cap."""
+    cap = _browser_monitor_cap(org)
+    query = (
+        select(func.count())
+        .select_from(Monitor)
+        .where(Monitor.org_id == org.id, Monitor.monitor_type == "browser")
+    )
+    if exclude_id is not None:
+        query = query.where(Monitor.id != exclude_id)
+    count = await db.scalar(query)
+    if count >= cap:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Browser monitor limit reached for plan (max {cap}). "
+            "Upgrade your plan to add more.",
+        )
+
+
 @router.post(
     "", response_model=MonitorRead, status_code=status.HTTP_201_CREATED
 )
@@ -568,6 +660,10 @@ async def create_monitor(
             detail=f"Monitor limit reached for plan (max {org.max_monitors}). "
             "Upgrade your plan to add more.",
         )
+    # V18: browser monitors additionally count toward the plan's
+    # max_browser_monitors cap (free plans allow none).
+    if body.monitor_type == "browser":
+        await _check_browser_cap(db, org)
     # Issue #180: names identify monitors for the config importer and the
     # UI's name-keyed lookups — reject a duplicate instead of letting the
     # importer update an arbitrary row later.
@@ -846,13 +942,47 @@ async def update_monitor(
         updates["grpc_use_tls"] = None
         updates["udp_payload"] = None
         updates["udp_expected_response"] = None
+    # V18: browser effective-row validation (patch over stored values).
+    # Switching to browser needs steps, a ≥60s interval, and exactly
+    # ["us-east"] regions; step timeouts must fit the effective monitor
+    # timeout and every goto URL is SSRF-checked here (the schema only
+    # sees a patch-local timeout). Switching away clears browser_steps.
+    if effective_type == "browser":
+        effective_steps = updates.get("browser_steps", monitor.browser_steps)
+        effective_interval = updates.get(
+            "interval_seconds", monitor.interval_seconds
+        )
+        effective_regions = updates.get("regions", monitor.regions)
+        effective_timeout = updates.get("timeout_ms", monitor.timeout_ms)
+        if effective_steps is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Browser monitors require at least one step",
+            )
+        _validate_browser_step_dicts(
+            effective_steps, timeout_ms=effective_timeout
+        )
+        if effective_interval < 60:
+            raise HTTPException(
+                status_code=422,
+                detail="Browser monitors require an interval of at least 60 seconds",
+            )
+        if list(effective_regions or []) != ["us-east"]:
+            raise HTTPException(
+                status_code=422,
+                detail='Browser monitors currently run only in "us-east"',
+            )
+    else:
+        updates["browser_steps"] = None
+    if effective_type == "browser" and monitor.monitor_type != "browser":
+        await _check_browser_cap(db, org, exclude_id=monitor.id)
     # V16.2: validate the *effective* assignment (patch over stored
     # values) — DNS monitors cannot be agent-assigned (422), whether
     # the patch assigns an agent to a DNS monitor or switches an
     # assigned monitor to DNS; a non-null agent must exist in the org
     # (404). An explicit null probe_agent_id clears the assignment.
     effective_agent_id = updates.get("probe_agent_id", monitor.probe_agent_id)
-    if effective_type in ("dns", "grpc", "udp") and effective_agent_id is not None:
+    if effective_type in ("dns", "grpc", "udp", "browser") and effective_agent_id is not None:
         raise HTTPException(
             status_code=422,
             detail=(
@@ -879,7 +1009,7 @@ async def update_monitor(
         "url" in updates or "probe_agent_id" in updates
     ):
         try:
-            if effective_type == "http":
+            if effective_type in ("http", "browser"):
                 validate_http_url(effective_url)
             elif effective_type in ("tcp", "grpc", "udp"):
                 # V17: grpc/udp share the TCP host:port SSRF guard.
@@ -1073,6 +1203,79 @@ async def monitor_history(
         .limit(limit)
     )
     return list(result.all())
+
+
+@router.get("/{monitor_id}/browser-runs", response_model=list[BrowserRunRead])
+async def monitor_browser_runs(
+    monitor_id: int,
+    limit: int = Query(default=50, ge=1, le=100),
+    org: Organization = Depends(get_current_org),
+    db: AsyncSession = Depends(get_db),
+) -> list[BrowserRunRead]:
+    """V18: recent browser runs for a monitor (readable by any member).
+
+    Step results never carry fill values, and the screenshot blob is
+    deliberately not serialized here — fetch it through the gated
+    screenshot endpoint instead.
+    """
+    await _get_org_monitor(db, org, monitor_id)
+    rows = list(
+        (
+            await db.scalars(
+                select(BrowserRun)
+                .where(BrowserRun.monitor_id == monitor_id)
+                .order_by(BrowserRun.ran_at.desc(), BrowserRun.id.desc())
+                .limit(limit)
+            )
+        ).all()
+    )
+    return [_browser_run_read(row) for row in rows]
+
+
+def _browser_run_read(row: BrowserRun) -> BrowserRunRead:
+    return BrowserRunRead(
+        id=row.id,
+        monitor_id=row.monitor_id,
+        status=row.status,
+        total_duration_ms=row.total_duration_ms,
+        step_results=row.step_results,
+        error_message=row.error_message,
+        screenshot_available=row.screenshot_png is not None,
+        ran_at=row.ran_at,
+    )
+
+
+@router.get("/{monitor_id}/browser-runs/{run_id}/screenshot")
+async def monitor_browser_run_screenshot(
+    request: Request,
+    monitor_id: int,
+    run_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    """V18: failure screenshot for a browser run (writers only).
+
+    Screenshots are secret-bearing (page content may show filled
+    credentials), so API-key principals are rejected even when they hold
+    a writer role, and the response is ``private, no-store``.
+    """
+    if is_api_key_principal(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Screenshots are not available via API keys",
+        )
+    await _get_org_monitor(db, org, monitor_id)
+    row = await db.get(BrowserRun, run_id)
+    if row is None or row.monitor_id != monitor_id or row.org_id != org.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    if row.screenshot_png is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    return StreamingResponse(
+        BytesIO(row.screenshot_png),
+        media_type="image/png",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/{monitor_id}/stats", response_model=MonitorStats)

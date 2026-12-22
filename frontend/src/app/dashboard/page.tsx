@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { StatusBadge } from "@/components/badges";
+import { BrowserStepsEditor } from "@/components/browser-steps-editor";
 import { KpiCard } from "@/components/kpi-card";
 import { MonitorDetail } from "@/components/monitor-detail";
 import {
@@ -32,8 +33,10 @@ import {
 } from "@/components/modal";
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
+import { validateBrowserSteps } from "@/lib/browser-steps";
 import { parseIso } from "@/lib/time";
 import type {
+  BrowserStep,
   DashboardStats,
   DnsRecordType,
   EscalationPolicy,
@@ -76,7 +79,11 @@ const EMPTY_FORM = {
   timeout_ms: "10000",
   expected_status: "200",
   keyword: "",
-  monitor_type: "http" as "http" | "tcp" | "dns" | "grpc" | "udp",
+  monitor_type: "http" as "http" | "tcp" | "dns" | "grpc" | "udp" | "browser",
+  // V18: browser steps (first step must be a goto).
+  browser_steps: [
+    { name: "Load page", action: "goto" as const, url: "", timeout_ms: 10000 },
+  ] as BrowserStep[],
   // V15.1: DNS record query (shown only for DNS monitors).
   dns_record_type: "A" as DnsRecordType,
   dns_expected_value: "",
@@ -322,6 +329,19 @@ export default function DashboardPage() {
       const isHttp = form.monitor_type === "http";
       const isGrpc = form.monitor_type === "grpc";
       const isUdp = form.monitor_type === "udp";
+      const isBrowser = form.monitor_type === "browser";
+      if (isBrowser) {
+        if (Number(form.interval_seconds) < 60) {
+          throw new Error("Browser monitors require an interval of at least 60 seconds.");
+        }
+        const problems = validateBrowserSteps(
+          form.browser_steps,
+          Number(form.timeout_ms) || 10000,
+        );
+        if (problems.length > 0) {
+          throw new Error(problems.join(" "));
+        }
+      }
       const headersRaw = form.request_headers_json.trim();
       if (headersRaw) {
         try {
@@ -377,6 +397,8 @@ export default function DashboardPage() {
                 form.udp_expected_response.trim() || null,
             }
           : {}),
+        // V18: browser steps — omitted for other types.
+        ...(isBrowser ? { browser_steps: form.browser_steps } : {}),
         // HTTP-only knobs — omitted for TCP/DNS targets.
         ...(isHttp
           ? {
@@ -398,12 +420,13 @@ export default function DashboardPage() {
           : {}),
         escalation_policy_id:
           form.escalation_policy === "" ? null : Number(form.escalation_policy),
-        // V16.2: DNS/gRPC/UDP monitors always run on PulseGrid cloud.
+        // V16.2: DNS/gRPC/UDP/browser monitors always run on PulseGrid cloud.
         probe_agent_id:
-          isDns || isGrpc || isUdp || form.probe_agent === ""
+          isDns || isGrpc || isUdp || isBrowser || form.probe_agent === ""
             ? null
             : Number(form.probe_agent),
-        regions: form.regions,
+        // V18: browser checks run in a single region.
+        regions: isBrowser ? ["us-east"] : form.regions,
         failure_threshold: threshold,
         group_id: form.group === "" ? null : Number(form.group),
         tags: parseTags(form.tags),
@@ -969,7 +992,7 @@ export default function DashboardPage() {
               <div>
                 <span className={labelCls}>Monitor type</span>
                 <div className="flex gap-2">
-                  {(["http", "tcp", "dns", "grpc", "udp"] as const).map((t) => (
+                  {(["http", "tcp", "dns", "grpc", "udp", "browser"] as const).map((t) => (
                     <button
                       key={t}
                       type="button"
@@ -994,12 +1017,14 @@ export default function DashboardPage() {
                   ? "Target (host:port)"
                   : form.monitor_type === "dns"
                     ? "Hostname"
-                    : "URL"}
+                    : form.monitor_type === "browser"
+                      ? "Start URL"
+                      : "URL"}
               </label>
               <input
                 id="m-url"
                 required
-                type={form.monitor_type === "http" ? "url" : "text"}
+                type={form.monitor_type === "http" || form.monitor_type === "browser" ? "url" : "text"}
                 value={form.url}
                 onChange={(e) => setForm({ ...form, url: e.target.value })}
                 placeholder={
@@ -1128,6 +1153,13 @@ export default function DashboardPage() {
                 timeout; no reply = down.
               </p>
             ) : null}
+            {form.monitor_type === "browser" ? (
+              <BrowserStepsEditor
+                steps={form.browser_steps}
+                timeoutMs={Number(form.timeout_ms) || 10000}
+                onChange={(steps) => setForm({ ...form, browser_steps: steps })}
+              />
+            ) : null}
             <div className="grid gap-4 sm:grid-cols-3">
               <div>
                 <label className={labelCls} htmlFor="m-interval">
@@ -1141,6 +1173,11 @@ export default function DashboardPage() {
                   value={form.interval_seconds}
                   onChange={(e) =>
                     setForm({ ...form, interval_seconds: e.target.value })
+                  }
+                  title={
+                    form.monitor_type === "browser"
+                      ? "Browser monitors require an interval of at least 60 seconds."
+                      : undefined
                   }
                   className={inputCls}
                 />
@@ -1248,7 +1285,8 @@ export default function DashboardPage() {
                     >
                       <input
                         type="checkbox"
-                        checked={checked}
+                        checked={form.monitor_type === "browser" ? region === "us-east" : checked}
+                        disabled={form.monitor_type === "browser"}
                         onChange={() =>
                           setForm({
                             ...form,
@@ -1257,7 +1295,7 @@ export default function DashboardPage() {
                               : [...form.regions, region],
                           })
                         }
-                        className="h-3.5 w-3.5 accent-emerald-500"
+                        className="h-3.5 w-3.5 accent-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       {region}
                     </label>
@@ -1265,8 +1303,9 @@ export default function DashboardPage() {
                 })}
               </div>
               <p className="mt-1.5 text-[11px] text-zinc-600">
-                Each check runs from every selected region; the worst result
-                wins for the cycle.
+                {form.monitor_type === "browser"
+                  ? "Browser checks run in a single region (us-east)."
+                  : "Each check runs from every selected region; the worst result wins for the cycle."}
               </p>
             </div>
             <div>

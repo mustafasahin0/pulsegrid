@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Loader2, Plus, RotateCcw, Trash2 } from "lucide-react";
 
+import { BrowserRunsPanel } from "@/components/browser-runs-panel";
 import { LatencyChart, type LatencyPoint } from "@/components/latency-chart";
 import { StatusBadge } from "@/components/badges";
 import { api, errorMessage } from "@/lib/api";
@@ -101,7 +102,9 @@ export function MonitorDetail({
   const [metrics, setMetrics] = useState<MonitorMetrics | null>(null);
   // V11.1: "checks" = the original detail view, "history" = config revisions.
   // V12.2: "dependencies" = upstream/downstream dependency edges.
-  const [tab, setTab] = useState<"checks" | "history" | "dependencies">("checks");
+  const [tab, setTab] = useState<
+    "checks" | "history" | "dependencies" | "browser-runs"
+  >("checks");
 
   useEffect(() => {
     let cancelled = false;
@@ -168,6 +171,14 @@ export function MonitorDetail({
         >
           Dependencies
         </TabButton>
+        {monitor.monitor_type === "browser" ? (
+          <TabButton
+            active={tab === "browser-runs"}
+            onClick={() => setTab("browser-runs")}
+          >
+            Browser runs
+          </TabButton>
+        ) : null}
       </div>
 
       {tab === "checks" ? (
@@ -212,7 +223,8 @@ export function MonitorDetail({
           {canManageProbeAgent &&
           monitor.monitor_type !== "dns" &&
           monitor.monitor_type !== "grpc" &&
-          monitor.monitor_type !== "udp" ? (
+          monitor.monitor_type !== "udp" &&
+          monitor.monitor_type !== "browser" ? (
             <ProbeAgentAssignment
               monitor={monitor}
               onChanged={onProbeAgentChanged}
@@ -373,6 +385,8 @@ export function MonitorDetail({
           canRestore={canRestore}
           onRestored={onRestored}
         />
+      ) : tab === "browser-runs" ? (
+        <BrowserRunsPanel monitorId={monitor.id} />
       ) : (
         <DependenciesPanel monitor={monitor} canManage={canManageDependencies} />
       )}

@@ -7,6 +7,8 @@
  */
 import type {
   ActionItem,
+  BrowserRun,
+  BrowserStep,
   ActionItemCreatePayload,
   ActionItemSummary,
   ActiveHoursWindow,
@@ -661,7 +663,7 @@ export const api = {
     timeout_ms?: number;
     expected_status?: number;
     keyword?: string | null;
-    monitor_type?: "http" | "tcp" | "dns" | "grpc" | "udp";
+    monitor_type?: "http" | "tcp" | "dns" | "grpc" | "udp" | "browser";
     dns_record_type?: "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS";
     dns_expected_value?: string | null;
     /** V17: gRPC "Service/Method" (required for grpc monitors). */
@@ -672,6 +674,8 @@ export const api = {
     udp_payload?: string | null;
     /** V17: expected substring in the first UDP reply. */
     udp_expected_response?: string | null;
+    /** V18: ordered browser steps (required for browser monitors). */
+    browser_steps?: BrowserStep[] | null;
     ssl_expiry_warn_days?: number | null;
     request_headers_json?: string | null;
     request_body?: string | null;
@@ -700,7 +704,7 @@ export const api = {
       timeout_ms: number;
       expected_status: number;
       keyword: string | null;
-      monitor_type: "http" | "tcp" | "dns" | "grpc" | "udp";
+      monitor_type: "http" | "tcp" | "dns" | "grpc" | "udp" | "browser";
       dns_record_type: "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS";
       dns_expected_value: string | null;
       /** V17: gRPC "Service/Method"; explicit null clears it. */
@@ -711,6 +715,8 @@ export const api = {
       udp_payload: string | null;
       /** V17: expected substring in the first UDP reply. */
       udp_expected_response: string | null;
+      /** V18: ordered browser steps; explicit null clears them. */
+      browser_steps: BrowserStep[] | null;
       request_headers_json: string | null;
       request_body: string | null;
       json_path_assertion: string | null;
@@ -747,6 +753,18 @@ export const api = {
     request<CheckResult>(`/monitors/${id}/check-now`, { method: "POST" }),
   monitorHistory: (id: number, limit = 100) =>
     request<CheckResult[]>(`/monitors/${id}/history?limit=${limit}`),
+  /** V18: recent browser runs for a monitor (newest first). */
+  listBrowserRuns: (id: number, limit = 50) =>
+    request<BrowserRun[]>(`/monitors/${id}/browser-runs?limit=${limit}`),
+  /** V18: failure screenshot as an authenticated blob URL. The caller
+   *  owns the URL and must revoke it (URL.revokeObjectURL) when done. */
+  fetchBrowserScreenshot: async (id: number, runId: number): Promise<string> => {
+    const res = await fetchWithRefresh(`/monitors/${id}/browser-runs/${runId}/screenshot`);
+    if (!res.ok) {
+      throw new ApiError(res.statusText, res.status);
+    }
+    return URL.createObjectURL(await res.blob());
+  },
   monitorStats: (id: number) => request<MonitorStats>(`/monitors/${id}/stats`),
   /** V4.3: p50/p95/p99 latency & uptime over the last N days. */
   monitorMetrics: (id: number, days = 7) =>

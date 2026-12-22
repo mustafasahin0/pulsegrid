@@ -45,6 +45,7 @@ from app.api.deps import (
     is_api_key_principal,
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.core.browser_steps import mask_fill_values
 from app.core.database import get_db
 from app.core.redact import (
     REDACTED_VALUE,
@@ -94,6 +95,8 @@ MONITOR_CONFIG_FIELDS: tuple[str, ...] = (
     "grpc_use_tls",
     "udp_payload",
     "udp_expected_response",
+    # V18: browser (multi-step) monitor steps (Synthetics Phase 2a).
+    "browser_steps",
     "ssl_expiry_warn_days",
     "request_headers_json",
     "request_body",
@@ -158,6 +161,10 @@ def _mask_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     # header map, so the header-preserving mask does not apply).
     if masked.get("udp_payload") is not None:
         masked["udp_payload"] = REDACTED_VALUE
+    # V18: fill-step values may carry credentials — mask them to "***"
+    # in the response only (restore still re-applies the stored values).
+    if masked.get("browser_steps"):
+        masked["browser_steps"] = mask_fill_values(masked["browser_steps"])
     return masked
 
 
