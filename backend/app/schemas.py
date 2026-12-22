@@ -1216,7 +1216,10 @@ BrowserStep = Annotated[
 
 
 def _validate_browser_step_list(
-    steps: list[BrowserStep], *, timeout_ms: int | None = None
+    steps: list[BrowserStep],
+    *,
+    timeout_ms: int | None = None,
+    allow_masked_fill: bool = False,
 ) -> None:
     """Structural + save-time SSRF validation shared by create/update.
 
@@ -1224,6 +1227,11 @@ def _validate_browser_step_list(
     fill rejection, and (when the overall timeout is known) per-step
     timeout ≤ monitor timeout. Effective-row checks that need stored
     values (interval/regions/timeout) live in the monitors API.
+
+    ``allow_masked_fill`` is set only by config import: a masked export
+    carries the ``"***"`` sentinel, which the import resolves against
+    the stored monitor (see ``_guard_withheld_credentials``) instead of
+    rejecting outright. Create/PATCH keep the strict rejection.
     """
     if not steps:
         raise ValueError("Browser monitors require at least one step")
@@ -1236,7 +1244,11 @@ def _validate_browser_step_list(
     for step in steps:
         if step.action == "goto":
             validate_http_url(step.url)
-        if step.action == "fill" and step.value == FILL_VALUE_MASK:
+        if (
+            step.action == "fill"
+            and step.value == FILL_VALUE_MASK
+            and not allow_masked_fill
+        ):
             raise ValueError(
                 'fill step value cannot be "***" (the masked placeholder); '
                 "submit the real value"
@@ -4721,8 +4733,13 @@ class ConfigMonitorImport(BaseModel):
             if self.browser_steps is None:
                 raise ValueError("Browser monitors require browser_steps")
             validate_http_url(self.url)
+            # Masked fill values ("***" from a member export) are
+            # resolved against the stored monitor by the import guard
+            # instead of rejected here.
             _validate_browser_step_list(
-                self.browser_steps, timeout_ms=self.timeout_ms
+                self.browser_steps,
+                timeout_ms=self.timeout_ms,
+                allow_masked_fill=True,
             )
             if self.interval_seconds < 60:
                 raise ValueError(

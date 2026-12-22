@@ -48,9 +48,16 @@ def _truncate(text: str) -> str:
     return text[:MAX_ERROR_CHARS]
 
 
-def _step_error(exc: BaseException) -> str:
-    """Sanitized exception message — no page/selector/fill content."""
-    return _truncate(f"{type(exc).__name__}: {exc}")
+def _step_error(exc: BaseException, name: str = "") -> str:
+    """Sanitized failure message — exception class only, never raw text.
+
+    Playwright exception messages embed a call log naming locators and
+    ``fill(...)`` arguments, which would leak credentials into member-
+    readable run history. Only the exception class (``Error``,
+    ``TimeoutError``, ...) is safe to persist.
+    """
+    label = f"Step '{name}'" if name else "Step"
+    return _truncate(f"{label} failed: {type(exc).__name__}")
 
 
 async def _run_step(page: Any, step: dict[str, Any]) -> int | None:
@@ -159,7 +166,7 @@ async def run_steps(
                 assertion_error = message
                 step_error = message
             else:
-                step_error = _step_error(exc)
+                step_error = _step_error(exc, name)
                 error_message = step_error
             step_results.append(
                 {

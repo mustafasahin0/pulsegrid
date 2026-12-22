@@ -16,7 +16,7 @@ import logging
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.browser_service.runner import BrowserRunOutcome
 from app.core.config import settings
@@ -49,6 +49,57 @@ class BrowserRunRequest(BaseModel):
     steps: list[dict[str, Any]]
     timeout_ms: int = Field(ge=100, le=60000)
     degraded_threshold_ms: int | None = None
+
+    @model_validator(mode="after")
+    def _validate_steps(self) -> BrowserRunRequest:
+        """Shape-check step dicts at the service boundary.
+
+        Defense in depth: the worker is the sole caller and the API
+        validates on save, but a stale worker or hand-edited row must
+        not crash the runner with a malformed step.
+        """
+        if not self.steps:
+            raise ValueError("steps must be a non-empty list")
+        if len(self.steps) > 10:
+            raise ValueError("at most 10 browser steps are supported")
+        if not isinstance(self.steps[0], dict) or self.steps[0].get(
+            "action"
+        ) != "goto":
+            raise ValueError("the first browser step must be a goto step")
+        for step in self.steps:
+            if not isinstance(step, dict):
+                raise ValueError("each browser step must be an object")
+            action = step.get("action")
+            if action not in {
+                "goto",
+                "click",
+                "fill",
+                "assert_text",
+                "assert_visible",
+                "wait",
+            }:
+                raise ValueError(f"unknown browser step action: {action!r}")
+            timeout = step.get("timeout_ms", 10000)
+            if not isinstance(timeout, int) or not 100 <= timeout <= 30000:
+                raise ValueError("step timeout_ms must be between 100 and 30000")
+            if action == "goto" and not step.get("url"):
+                raise ValueError("goto steps require a url")
+            if action in ("click", "fill", "assert_visible") and not step.get(
+                "selector"
+            ):
+                raise ValueError(f"{action} steps require a selector")
+            if action == "fill" and step.get("value") is None:
+                raise ValueError("fill steps require a value")
+            if action == "assert_text" and step.get("text") is None:
+                raise ValueError("assert_text steps require text")
+            if action == "wait":
+                has_selector = bool(step.get("selector"))
+                has_ms = step.get("ms") is not None
+                if has_selector == has_ms:
+                    raise ValueError(
+                        "wait steps require exactly one of selector or ms"
+                    )
+        return self
 
 
 class BrowserRunResponse(BaseModel):

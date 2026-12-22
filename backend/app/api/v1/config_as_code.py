@@ -56,7 +56,7 @@ from app.api.v1.monitor_revisions import (
     update_change_summary,
 )
 from app.core.billing import PLAN_CATALOG
-from app.core.browser_steps import mask_fill_values
+from app.core.browser_steps import FILL_VALUE_MASK, mask_fill_values
 from app.core.database import get_db
 from app.core.redact import (
     REDACTED_VALUE,
@@ -329,12 +329,67 @@ def _withheld_header_keys(spec: ConfigMonitorImport) -> list[str]:
     return [key for key, value in headers.items() if value == REDACTED_VALUE]
 
 
+def _guard_browser_fill_steps(
+    values: dict[str, object],
+    spec: ConfigMonitorImport,
+    *,
+    stored_steps: list[dict[str, Any]] | None,
+) -> bool:
+    """V18: resolve masked fill values in imported browser steps.
+
+    A member export masks fill values to the ``"***"`` sentinel, just
+    like header values. Each masked fill is replaced with the stored
+    value of the stored fill step with the same selector (consumed
+    one-for-one so duplicate selectors cannot alias). Returns ``True``
+    when a masked fill could not be resolved from a stored monitor —
+    the caller then rejects the item instead of writing the sentinel
+    or dropping the whole step list.
+    """
+    incoming = values.get("browser_steps")
+    if not isinstance(incoming, list):
+        return False
+    masked_indexes = [
+        i
+        for i, step in enumerate(incoming)
+        if isinstance(step, dict)
+        and step.get("action") == "fill"
+        and step.get("value") == FILL_VALUE_MASK
+    ]
+    if not masked_indexes:
+        return False
+    if not stored_steps:
+        return True
+    guarded = [dict(step) if isinstance(step, dict) else step for step in incoming]
+    consumed: set[int] = set()
+    for i in masked_indexes:
+        selector = incoming[i].get("selector")
+        match = next(
+            (
+                j
+                for j, stored in enumerate(stored_steps)
+                if j not in consumed
+                and isinstance(stored, dict)
+                and stored.get("action") == "fill"
+                and stored.get("selector") == selector
+                and stored.get("value") not in (None, FILL_VALUE_MASK)
+            ),
+            None,
+        )
+        if match is None:
+            return True
+        consumed.add(match)
+        guarded[i]["value"] = stored_steps[match]["value"]
+    values["browser_steps"] = guarded
+    return False
+
+
 def _guard_withheld_credentials(
     values: dict[str, object],
     spec: ConfigMonitorImport,
     *,
     stored_headers: dict[str, str] | None,
-) -> tuple[list[str], bool]:
+    stored_steps: list[dict[str, Any]] | None = None,
+) -> tuple[list[str], bool, bool]:
     """Issue #228: make a masked header value mean "no change supplied".
 
     Without this the import persists the literal ``********`` over the live
@@ -366,8 +421,12 @@ def _guard_withheld_credentials(
     preserves the stored payload (and a create writes no payload) instead
     of storing the literal placeholder.
 
-    Returns ``(withheld header key names, udp_payload was masked)`` so the
-    caller can report them in the plan.
+    Returns ``(withheld header key names, udp_payload was masked,
+    browser fill value(s) masked but unresolvable)`` so the caller can
+    report them in the plan. A masked fill that resolves against a
+    stored monitor is substituted in place and is not flagged; only an
+    unresolvable sentinel (no stored monitor, or no stored fill with
+    the same selector) surfaces, as an error item.
     """
     withheld = _withheld_header_keys(spec)
     udp_payload_withheld = spec.udp_payload == REDACTED_VALUE
@@ -376,12 +435,15 @@ def _guard_withheld_credentials(
         # key preserves the stored value on update and writes none on
         # create, exactly like a withheld header key.
         values.pop("udp_payload", None)
+    browser_steps_withheld = _guard_browser_fill_steps(
+        values, spec, stored_steps=stored_steps
+    )
     if not withheld:
         # No sentinel anywhere in the document: keep the established
         # behaviour exactly, including ``{}`` / ``None`` meaning "no headers"
         # (which clears the column) and a fully revealed export round-tripping
         # every credential.
-        return [], udp_payload_withheld
+        return [], udp_payload_withheld, browser_steps_withheld
     preserved = dict(stored_headers or {})
     for key, value in (spec.request_headers or {}).items():
         if value != REDACTED_VALUE:
@@ -391,7 +453,7 @@ def _guard_withheld_credentials(
         values.pop("request_headers_json", None)
     else:
         values["request_headers_json"] = json.dumps(preserved) if preserved else None
-    return withheld, udp_payload_withheld
+    return withheld, udp_payload_withheld, browser_steps_withheld
 
 
 def _withheld_detail(
@@ -399,6 +461,7 @@ def _withheld_detail(
     *,
     preserved: bool,
     udp_payload_withheld: bool = False,
+    browser_steps_withheld: bool = False,
 ) -> str | None:
     """Plan text naming the credential values a masked document withheld.
 
@@ -418,7 +481,7 @@ def _withheld_detail(
     Returns ``None`` when nothing was withheld, so an ordinary import's item
     stays exactly as it was.
     """
-    if not keys and not udp_payload_withheld:
+    if not keys and not udp_payload_withheld and not browser_steps_withheld:
         return None
     outcome = (
         "the stored values were preserved"
@@ -433,6 +496,8 @@ def _withheld_detail(
         )
     if udp_payload_withheld:
         parts.append("the UDP payload masked in this document")
+    if browser_steps_withheld:
+        parts.append("browser step fill value(s) masked in this document")
     return f"{' and '.join(parts)} were not applied — {outcome}"
 
 
@@ -702,10 +767,13 @@ async def import_config(
         # the change gate — so both the update branch and the create branch
         # below consume the guarded values, and so a spec already reported as
         # an error above (an ambiguous name) never reaches it.
-        withheld_keys, udp_payload_withheld = _guard_withheld_credentials(
-            values,
-            spec,
-            stored_headers=_stored_header_values(monitor),
+        withheld_keys, udp_payload_withheld, browser_steps_withheld = (
+            _guard_withheld_credentials(
+                values,
+                spec,
+                stored_headers=_stored_header_values(monitor),
+                stored_steps=monitor.browser_steps if monitor is not None else None,
+            )
         )
         if monitor is not None:
             # Issue #157: validate the EFFECTIVE (imported type, stored
@@ -754,6 +822,23 @@ async def import_config(
                         detail=(
                             f"Browser monitor limit reached for plan "
                             f"(max {browser_cap}). Upgrade your plan to add more."
+                        ),
+                    )
+                )
+                continue
+            # V18: a masked fill that could not be resolved against the
+            # stored steps must not overwrite them with the literal mask —
+            # report the spec and leave the row unchanged.
+            if browser_steps_withheld:
+                items.append(
+                    ConfigImportItem(
+                        kind="monitor",
+                        name=spec.name,
+                        action="error",
+                        detail=(
+                            "Browser step fill value(s) are masked in this "
+                            "document and no stored value exists to preserve "
+                            "them — re-import with the real values"
                         ),
                     )
                 )
@@ -828,6 +913,7 @@ async def import_config(
                         withheld_keys,
                         preserved=True,
                         udp_payload_withheld=udp_payload_withheld,
+                        browser_steps_withheld=browser_steps_withheld,
                     ),
                 )
             )
@@ -854,6 +940,22 @@ async def import_config(
                     detail=(
                         f"Browser monitor limit reached for plan "
                         f"(max {browser_cap}). Upgrade your plan to add more."
+                    ),
+                )
+            )
+            continue
+        # V18: a create with a masked fill has nothing to resolve it
+        # against — never persist the literal mask as a credential.
+        if browser_steps_withheld:
+            items.append(
+                ConfigImportItem(
+                    kind="monitor",
+                    name=spec.name,
+                    action="error",
+                    detail=(
+                        "Browser step fill value(s) are masked in this "
+                        "document and no stored value exists to preserve "
+                        "them — re-import with the real values"
                     ),
                 )
             )
@@ -893,6 +995,7 @@ async def import_config(
                     withheld_keys,
                     preserved=False,
                     udp_payload_withheld=udp_payload_withheld,
+                    browser_steps_withheld=browser_steps_withheld,
                 ),
             )
         )

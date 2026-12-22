@@ -975,6 +975,13 @@ async def update_monitor(
     else:
         updates["browser_steps"] = None
     if effective_type == "browser" and monitor.monitor_type != "browser":
+        # Issue #78 pattern (create): serialize browser-cap enforcement
+        # per org so concurrent switches cannot overshoot the cap.
+        await db.execute(
+            select(Organization.id)
+            .where(Organization.id == org.id)
+            .with_for_update()
+        )
         await _check_browser_cap(db, org, exclude_id=monitor.id)
     # V16.2: validate the *effective* assignment (patch over stored
     # values) — DNS monitors cannot be agent-assigned (422), whether

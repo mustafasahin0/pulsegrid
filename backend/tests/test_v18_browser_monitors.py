@@ -43,7 +43,14 @@ from app.core import retention as retention_module
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, engine
 from app.main import app as main_app
-from app.models import Base, BrowserRun, CheckResult, Monitor, Organization
+from app.models import (
+    Base,
+    BrowserRun,
+    CheckResult,
+    Monitor,
+    MonitorRevision,
+    Organization,
+)
 
 MONITORS = "/api/v1/monitors"
 CONFIG = "/api/v1/config"
@@ -725,7 +732,9 @@ async def test_runner_ssrf_blocked_flag_aborts_run():
     page.ssrf_blocked = True
     outcome = await run_steps(page, _steps(), _deadline())
     assert outcome.status == "down"
-    assert "SSRFBlocked" in (outcome.error_message or "")
+    # Exception text is never persisted (it may embed locators / fill
+    # arguments) — only the sanitized class name survives.
+    assert outcome.error_message == "Step 'Load page' failed: PermissionError"
     # The blocked URL is never quoted.
     assert "169.254" not in json.dumps(outcome.step_results)
     assert "169.254" not in (outcome.error_message or "")
@@ -1121,3 +1130,165 @@ async def test_browser_runs_retention_purge(_reset_schema):
     async with AsyncSessionLocal() as db:
         remaining = await db.scalar(select(func.count()).select_from(BrowserRun))
     assert remaining == 1
+
+
+# --- Review-fix regressions ------------------------------------------------------
+
+
+class _LeakyPage(FakePage):
+    """A page whose fill raises a Playwright-style call log embedding the
+    selector and the submitted value — the leak the sanitizer must stop."""
+
+    async def fill(self, selector, value, timeout=10000):
+        raise RuntimeError(
+            f"Timeout {timeout}ms exceeded.\n"
+            f"Call log:\n  - fill('#password', 'hunter2-secret')\n"
+            f"  - waiting for locator('text=hunter2-secret')"
+        )
+
+
+async def test_runner_step_error_never_persists_exception_text():
+    outcome = await run_steps(_LeakyPage(texts={"#greeting": "Welcome back"}), _steps(), _deadline())
+    assert outcome.status == "down"
+    assert outcome.error_message == "Step 'Sign in' failed: RuntimeError"
+    blob = json.dumps(outcome.step_results) + (outcome.error_message or "")
+    assert "hunter2-secret" not in blob
+    assert "#password" not in blob
+    assert "Call log" not in blob
+
+
+async def test_service_rejects_malformed_step_shapes(monkeypatch):
+    monkeypatch.setattr(settings, "browser_internal_token", "tok")
+    bad_payloads = [
+        _run_payload(steps=[]),  # empty
+        _run_payload(steps=[_steps()[1]]),  # first step not goto
+        _run_payload(steps=[dict(GOTO_STEP, action="hover")]),  # unknown action
+        _run_payload(  # wait with both selector and ms
+            steps=[dict(GOTO_STEP), {"name": "W", "action": "wait", "selector": "#x", "ms": 100, "timeout_ms": 1000}]
+        ),
+        _run_payload(  # wait with neither selector nor ms
+            steps=[dict(GOTO_STEP), {"name": "W", "action": "wait", "timeout_ms": 1000}]
+        ),
+        _run_payload(steps=[dict(GOTO_STEP, timeout_ms=99999)]),  # step timeout out of bounds
+        _run_payload(steps=[dict(GOTO_STEP), {"name": "F", "action": "fill", "selector": "#x", "timeout_ms": 1000}]),  # fill without value
+    ]
+    async with _service_client_for(browser_service_main.app) as ac:
+        for payload in bad_payloads:
+            resp = await ac.post(
+                "/v1/runs",
+                json=payload,
+                headers={"X-Browser-Internal-Token": "tok"},
+            )
+            assert resp.status_code == 422, (payload, resp.status_code, resp.text)
+
+
+async def _hand_edit_snapshot(monitor_id: int, **changes) -> None:
+    """Edit the monitor's latest revision snapshot directly (as a
+    hand-edited / pre-guard snapshot would look)."""
+    async with AsyncSessionLocal() as db:
+        rev = await db.scalar(
+            select(MonitorRevision)
+            .where(MonitorRevision.monitor_id == monitor_id)
+            .order_by(MonitorRevision.version.desc())
+        )
+        assert rev is not None
+        snapshot = json.loads(rev.snapshot_json)
+        snapshot.update(changes)
+        rev.snapshot_json = json.dumps(snapshot)
+        await db.commit()
+
+
+async def _latest_revision(auth_client, monitor_id: int) -> dict:
+    resp = await auth_client.get(f"{MONITORS}/{monitor_id}/revisions")
+    assert resp.status_code == 200, resp.text
+    return resp.json()[-1]
+
+
+async def test_revision_restore_rejects_agent_assigned_browser(auth_client):
+    await _raise_plan(auth_client)
+    agent = await auth_client.post("/api/v1/probe-agents", json={"name": "v18-agent"})
+    assert agent.status_code == 201, agent.text
+    created = await _create(auth_client, _browser_payload())
+    # A snapshot carrying probe_agent_id alongside browser type is the
+    # effective (browser, assigned) pair create/PATCH reject — restore
+    # must reject it too, even though the monitor is currently unassigned.
+    await _hand_edit_snapshot(created["id"], probe_agent_id=agent.json()["id"])
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    assert "cannot be assigned to a probe agent" in resp.json()["detail"]
+
+
+async def test_revision_restore_rejects_private_goto(auth_client, monkeypatch):
+    monkeypatch.setattr(settings, "ssrf_allow_private_targets", False)
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    steps = _steps()
+    steps[0] = dict(steps[0], url="http://169.254.169.254/latest/meta-data/")
+    await _hand_edit_snapshot(created["id"], browser_steps=steps)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"interval_seconds": 30},  # < 60s
+        {"regions": ["eu-west"]},  # not us-east
+        {"timeout_ms": 1000},  # step timeouts (10000/5000) exceed monitor timeout
+    ],
+)
+async def test_revision_restore_rejects_invalid_browser_effective_row(auth_client, changes):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], **changes)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+
+
+async def test_config_import_preserves_masked_fill_from_member_export(auth_client):
+    await _raise_plan(auth_client)
+    await _create(auth_client, _browser_payload())
+    member = await _member_client(auth_client)
+    member_export = (await member.get(f"{CONFIG}/export")).json()
+    assert member_export["monitors"][0]["browser_steps"][1]["value"] == "***"
+    # Re-importing the member's masked document must not clobber the
+    # stored credential (Issue #228 pattern extended to browser steps).
+    resp = await auth_client.post(
+        f"{CONFIG}/import",
+        json={"name": "reimport", "dry_run": False, "monitors": member_export["monitors"]},
+    )
+    assert resp.status_code == 200, resp.text
+    exported = (await auth_client.get(f"{CONFIG}/export")).json()
+    assert exported["monitors"][0]["browser_steps"][1]["value"] == "hunter2-secret"
+
+
+async def test_config_import_create_with_masked_fill_is_item_error(auth_client):
+    await _raise_plan(auth_client)
+    steps = _steps()
+    steps[1] = dict(steps[1], value="***")
+    resp = await auth_client.post(
+        f"{CONFIG}/import",
+        json={
+            "name": "masked-create",
+            "dry_run": False,
+            "monitors": [
+                {
+                    "name": "Masked Browser",
+                    "url": "https://example.com",
+                    "monitor_type": "browser",
+                    "interval_seconds": 60,
+                    "timeout_ms": 10000,
+                    "regions": ["us-east"],
+                    "browser_steps": steps,
+                }
+            ],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["monitors_created"] == 0
+    assert body["items"][0]["action"] == "error"
+    assert "fill value" in body["items"][0]["detail"]

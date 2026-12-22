@@ -45,7 +45,11 @@ from app.api.deps import (
     is_api_key_principal,
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
-from app.core.browser_steps import mask_fill_values
+from app.core.browser_steps import (
+    FILL_VALUE_MASK,
+    MAX_BROWSER_STEPS,
+    mask_fill_values,
+)
 from app.core.database import get_db
 from app.core.redact import (
     REDACTED_VALUE,
@@ -632,8 +636,13 @@ async def restore_revision(
     # rejected too and key presence cannot bypass the guard.
     # V17: gRPC / UDP monitors share the DNS restriction — create, PATCH,
     # and config import all reject an agent-assigned grpc/udp row, and
-    # restore must enforce the same effective-pair invariant.
-    if effective_type in ("dns", "grpc", "udp") and effective_agent_id is not None:
+    # restore must enforce the same effective-pair invariant. V18 adds
+    # browser: browser checks run only on the cloud worker, so an
+    # agent-assigned restore would never execute (same false-DOWN mode).
+    if (
+        effective_type in ("dns", "grpc", "udp", "browser")
+        and effective_agent_id is not None
+    ):
         raise HTTPException(
             status_code=422,
             detail=(
@@ -666,6 +675,90 @@ async def restore_revision(
                 validate_dns_hostname(effective_url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # V18: a restored browser monitor gets the same effective-row
+    # validation as create/PATCH/config-import. Snapshots can predate
+    # the guards or be hand-edited, so without this a restore could
+    # smuggle a private goto target, a <60s interval, a non-us-east
+    # region, or a step timeout above the monitor timeout back into
+    # cloud execution. Browser + agent was already rejected above, so
+    # an effective browser row here is always cloud-executed.
+    if effective_type == "browser":
+        try:
+            validate_http_url(effective_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        effective_steps = (
+            snapshot["browser_steps"]
+            if "browser_steps" in snapshot
+            else monitor.browser_steps
+        )
+        effective_timeout = (
+            snapshot["timeout_ms"] if "timeout_ms" in snapshot else monitor.timeout_ms
+        )
+        effective_interval = (
+            snapshot["interval_seconds"]
+            if "interval_seconds" in snapshot
+            else monitor.interval_seconds
+        )
+        effective_regions = (
+            snapshot["regions"] if "regions" in snapshot else monitor.regions
+        )
+        if not effective_steps:
+            raise HTTPException(
+                status_code=422,
+                detail="Browser monitors require at least one step",
+            )
+        if len(effective_steps) > MAX_BROWSER_STEPS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Browser monitors support at most {MAX_BROWSER_STEPS} steps",
+            )
+        if not isinstance(effective_steps[0], dict) or effective_steps[0].get(
+            "action"
+        ) != "goto":
+            raise HTTPException(
+                status_code=422,
+                detail="The first browser step must be a goto step",
+            )
+        for step in effective_steps:
+            if not isinstance(step, dict):
+                raise HTTPException(
+                    status_code=422, detail="Invalid browser step"
+                )
+            if step.get("action") == "goto":
+                try:
+                    validate_http_url(step.get("url", ""))
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=422, detail=str(exc)
+                    ) from exc
+            if step.get("action") == "fill" and step.get("value") == FILL_VALUE_MASK:
+                raise HTTPException(
+                    status_code=422,
+                    detail='fill step value cannot be "***" (the masked '
+                    "placeholder); submit the real value",
+                )
+            if step.get("timeout_ms", 10000) > effective_timeout:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "Each browser step timeout_ms must not exceed the "
+                        "monitor's timeout_ms"
+                    ),
+                )
+        if effective_interval < 60:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Browser monitors require an interval of at least "
+                    "60 seconds"
+                ),
+            )
+        if list(effective_regions or []) != ["us-east"]:
+            raise HTTPException(
+                status_code=422,
+                detail='Browser monitors currently run only in "us-east"',
+            )
     # Issue #180: a snapshot can predate a rename that moved its name
     # onto another monitor — restoring it would collide with the new
     # ``uq_monitors_org_name`` constraint at commit. Probe first so the

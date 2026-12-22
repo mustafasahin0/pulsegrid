@@ -135,7 +135,10 @@ async def run_browser_steps(
         screenshot: bytes | None = None
         if outcome.status == "down":
             try:
-                captured = await page.screenshot()
+                # Bound the capture: it runs after the overall deadline,
+                # so an unbounded call would hold the concurrency
+                # semaphore (and the worker's timeout budget) open.
+                captured = await asyncio.wait_for(page.screenshot(), timeout=5.0)
             except Exception:  # noqa: BLE001 — screenshot is best-effort
                 logger.warning(
                     "browser: screenshot capture failed for monitor %s",
