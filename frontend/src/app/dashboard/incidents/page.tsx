@@ -34,9 +34,14 @@ import {
 } from "@/components/modal";
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
+import {
+  mentionPickerQuery,
+  splitCommentBody,
+} from "@/lib/comment-mentions";
 import type {
   Heartbeat,
   Incident,
+  IncidentComment,
   IncidentRole,
   IncidentRoleName,
   IncidentRunbookRun,
@@ -114,6 +119,16 @@ export default function IncidentsPage() {
   const [heartbeats, setHeartbeats] = useState<Heartbeat[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [updates, setUpdates] = useState<IncidentUpdate[]>([]);
+
+  // Internal incident comments (separate from the public Timeline).
+  const [comments, setComments] = useState<IncidentComment[]>([]);
+  const [commentTotal, setCommentTotal] = useState(0);
+  const [commentOffset, setCommentOffset] = useState(0);
+  const [commentLoading, setCommentLoading] = useState(false);
+  const [newComment, setNewComment] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
+  const [editBody, setEditBody] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -213,6 +228,112 @@ export default function IncidentsPage() {
       cancelled = true;
     };
   }, [selectedId, incidents]);
+
+  // Internal comments: reset pagination on selection change.
+  useEffect(() => {
+    if (selectedId === null) {
+      setComments([]);
+      setCommentTotal(0);
+      setCommentOffset(0);
+      return;
+    }
+    setCommentOffset(0);
+    let cancelled = false;
+    setCommentLoading(true);
+    api
+      .listIncidentComments(selectedId, 50, 0)
+      .then((resp) => {
+        if (!cancelled) {
+          setComments(resp.items);
+          setCommentTotal(resp.total);
+          setCommentOffset(0);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setComments([]);
+          setCommentTotal(0);
+          setError(errorMessage(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCommentLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
+
+  async function loadMoreComments() {
+    if (!selected || commentBusy) return;
+    const nextOffset = commentOffset + comments.length;
+    setCommentBusy(true);
+    try {
+      const resp = await api.listIncidentComments(selected.id, 50, nextOffset);
+      setComments((prev) => [...prev, ...resp.items]);
+      setCommentTotal(resp.total);
+      setCommentOffset(nextOffset);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCommentBusy(false);
+    }
+  }
+
+  async function refreshComments() {
+    if (!selected) return;
+    const resp = await api.listIncidentComments(selected.id, 50, 0);
+    setComments(resp.items);
+    setCommentTotal(resp.total);
+    setCommentOffset(0);
+  }
+
+  async function submitComment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selected || !newComment.trim()) return;
+    setCommentBusy(true);
+    setError(null);
+    try {
+      await api.createIncidentComment(selected.id, newComment.trim());
+      setNewComment("");
+      await refreshComments();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCommentBusy(false);
+    }
+  }
+
+  async function submitEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selected || editingCommentId === null || !editBody.trim()) return;
+    setCommentBusy(true);
+    setError(null);
+    try {
+      await api.patchIncidentComment(selected.id, editingCommentId, editBody.trim());
+      setEditingCommentId(null);
+      setEditBody("");
+      await refreshComments();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCommentBusy(false);
+    }
+  }
+
+  async function removeComment(commentId: number) {
+    if (!selected) return;
+    setCommentBusy(true);
+    setError(null);
+    try {
+      await api.deleteIncidentComment(selected.id, commentId);
+      await refreshComments();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCommentBusy(false);
+    }
+  }
 
   // V11.2: similar-incident panel for the selected incident.
   useEffect(() => {
@@ -1077,6 +1198,182 @@ export default function IncidentsPage() {
                     </button>
                   </div>
                 </form>
+
+                {/* Comments (internal only) */}
+                <div>
+                  <p className="mb-3 text-xs font-medium uppercase tracking-wider text-zinc-500">
+                    Comments
+                  </p>
+                  {commentLoading ? (
+                    <p className="text-sm text-zinc-600">Loading comments…</p>
+                  ) : comments.length === 0 ? (
+                    <p className="text-sm text-zinc-600">No comments yet.</p>
+                  ) : (
+                    <ol className="space-y-3 border-l border-zinc-800 pl-4">
+                      {comments.map((c) => (
+                        <li key={c.id} className="relative">
+                          <span className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-sky-500/70" />
+                          {c.is_deleted ? (
+                            <p className="text-sm italic text-zinc-600">
+                              Comment deleted
+                            </p>
+                          ) : editingCommentId === c.id ? (
+                            <form onSubmit={submitEdit} className="space-y-2">
+                              <textarea
+                                value={editBody}
+                                onChange={(e) => setEditBody(e.target.value)}
+                                className={`${inputCls} min-h-[64px]`}
+                                aria-label="Edit comment"
+                              />
+                              <div className="flex gap-2">
+                                <button
+                                  type="submit"
+                                  disabled={commentBusy || !editBody.trim()}
+                                  className={primaryBtnCls}
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCommentId(null);
+                                    setEditBody("");
+                                  }}
+                                  className={secondaryBtnCls}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </form>
+                          ) : (
+                            <p className="text-sm text-zinc-200">
+                              {splitCommentBody(c.body).map((seg, i) =>
+                                seg.kind === "mention" ? (
+                                  <span
+                                    key={i}
+                                    className="font-medium text-emerald-400"
+                                  >
+                                    @[
+                                    {members.find((m) => m.id === seg.userId)
+                                      ? members.find((m) => m.id === seg.userId)!.full_name ||
+                                        members.find((m) => m.id === seg.userId)!.email
+                                      : seg.name}
+                                    ]:{seg.userId}
+                                  </span>
+                                ) : (
+                                  <span key={i}>{seg.text}</span>
+                                )
+                              )}
+                            </p>
+                          )}
+                          <p className="mt-0.5 text-[11px] text-zinc-600">
+                            {c.author_name} · {fmtDateTime(c.created_at)}
+                            {c.edited_at ? " · Edited" : ""}
+                          </p>
+                          {!c.is_deleted && editingCommentId !== c.id && (
+                            <div className="mt-1 flex gap-2">
+                              {c.author_id === me?.user.id && isWriter && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCommentId(c.id);
+                                    setEditBody(c.body);
+                                  }}
+                                  className="text-xs text-zinc-400 hover:text-zinc-200"
+                                >
+                                  Edit
+                                </button>
+                              )}
+                              {(c.author_id === me?.user.id ||
+                                me?.role === "owner") &&
+                                isWriter && (
+                                  <button
+                                    type="button"
+                                    disabled={commentBusy}
+                                    onClick={() => removeComment(c.id)}
+                                    className="text-xs text-zinc-400 hover:text-red-400"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                  {commentOffset + comments.length < commentTotal && (
+                    <button
+                      type="button"
+                      onClick={loadMoreComments}
+                      disabled={commentBusy}
+                      className={`${secondaryBtnCls} mt-3`}
+                    >
+                      Load more
+                    </button>
+                  )}
+                  {isWriter && (
+                    <form onSubmit={submitComment} className="mt-4 space-y-2">
+                      <div className="relative">
+                        <textarea
+                          value={newComment}
+                          onChange={(e) => setNewComment(e.target.value)}
+                          placeholder="Write an internal comment… type @ to mention a teammate"
+                          className={`${inputCls} min-h-[64px]`}
+                          aria-label="New comment"
+                        />
+                        {(() => {
+                          const query = mentionPickerQuery(newComment);
+                          if (query === null) return null;
+                          const candidates = members.filter(
+                            (m) =>
+                              m.id !== me?.user.id &&
+                              `${m.full_name} ${m.email}`
+                                .toLowerCase()
+                                .includes(query.toLowerCase())
+                          );
+                          if (candidates.length === 0) return null;
+                          return (
+                            <ul className="absolute z-10 mt-1 max-h-48 w-full overflow-auto rounded-lg border border-zinc-700 bg-zinc-900 p-1 shadow-lg">
+                              {candidates.map((m) => (
+                                <li key={m.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const tail = newComment.slice(
+                                        newComment.lastIndexOf(" ") + 1
+                                      );
+                                      setNewComment(
+                                        `${newComment.slice(
+                                          0,
+                                          newComment.length - tail.length
+                                        )}@[${m.full_name || m.email}]:${m.id} `
+                                      );
+                                    }}
+                                    className="block w-full rounded px-2 py-1.5 text-left text-sm text-zinc-200 hover:bg-zinc-800"
+                                  >
+                                    {m.full_name || m.email}{" "}
+                                    <span className="text-xs text-zinc-500">
+                                      {m.email}
+                                    </span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          );
+                        })()}
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={commentBusy || !newComment.trim()}
+                        className={primaryBtnCls}
+                      >
+                        <Send className="h-4 w-4" />
+                        Comment
+                      </button>
+                    </form>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="py-20 text-center text-sm text-zinc-500">

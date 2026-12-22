@@ -22,6 +22,7 @@ from app.api.v1 import (
     external_dependencies,
     heartbeats,
     inbound,
+    incident_comments,
     incident_recurrence,
     incident_roles,
     incident_templates,
@@ -72,6 +73,7 @@ api_router.include_router(incidents.router)
 api_router.include_router(incident_recurrence.similar_router)
 api_router.include_router(incident_recurrence.router)
 api_router.include_router(incident_roles.router)
+api_router.include_router(incident_comments.router)
 api_router.include_router(action_items.router)
 api_router.include_router(action_items.incident_router)
 api_router.include_router(agent_triage.incident_router)

@@ -73,6 +73,8 @@ import type {
   IncidentSeverity,
   IncidentTemplate,
   IncidentTemplateDeclareResult,
+  IncidentComment,
+  IncidentCommentListResponse,
   IncidentUpdate,
   MaintenanceCalendarEvent,
   MaintenanceNotice,
@@ -1024,6 +1026,24 @@ export const api = {
     }),
   listIncidentUpdates: (id: number) =>
     request<IncidentUpdate[]>(`/incidents/${id}/updates`),
+  listIncidentComments: (id: number, limit = 50, offset = 0) =>
+    request<IncidentCommentListResponse>(
+      `/incidents/${id}/comments?limit=${limit}&offset=${offset}`
+    ),
+  createIncidentComment: (id: number, body: string) =>
+    request<IncidentComment>(`/incidents/${id}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    }),
+  patchIncidentComment: (id: number, commentId: number, body: string) =>
+    request<IncidentComment>(`/incidents/${id}/comments/${commentId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ body }),
+    }),
+  deleteIncidentComment: (id: number, commentId: number) =>
+    request<void>(`/incidents/${id}/comments/${commentId}`, {
+      method: "DELETE",
+    }),
   acknowledgeIncident: (id: number) =>
     request<Incident>(`/incidents/${id}/acknowledge`, { method: "POST" }),
 
