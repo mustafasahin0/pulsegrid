@@ -204,6 +204,7 @@ if [ -n "${E2E_BACKEND_PORT:-}" ] || [ -n "${E2E_NGINX_PORT:-}" ]; then
     NGINX_PORT="${E2E_NGINX_PORT:-}"
     if [ -z "$BACKEND_PORT" ] || [ -z "$NGINX_PORT" ] \
         || [ "$BACKEND_PORT" = "8000" ] || [ "$NGINX_PORT" = "80" ] \
+        || [ "$BACKEND_PORT" = "0" ] || [ "$NGINX_PORT" = "0" ] \
         || [ "$BACKEND_PORT" = "$NGINX_PORT" ] \
         || [ "$(port_free "$BACKEND_PORT")" != "free" ] \
         || [ "$(port_free "$NGINX_PORT")" != "free" ]; then

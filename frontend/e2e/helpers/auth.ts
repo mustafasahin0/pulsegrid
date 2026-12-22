@@ -12,8 +12,9 @@ export interface TestUser {
   email: string;
   password: string;
   fullName: string;
-  /** Already slug-safe: the backend derives the org slug by lower-casing
-   *  and collapsing non-alphanumerics to `-`, so this is the slug. */
+  /** Slug-safe by construction: `makeTestUser` normalizes the input with
+   *  the same rules as the backend's `_slugify`, so this is the slug the
+   *  backend will derive for the org. */
   orgName: string;
   orgSlug: string;
 }
@@ -21,12 +22,23 @@ export interface TestUser {
 const TEST_PASSWORD = "Pw-E2e-Test-42!";
 let counter = 0;
 
+/**
+ * Mirror of backend/app/api/v1/auth.py `_slugify`: lowercase, collapse
+ * runs of non-alphanumerics to a single `-`, strip edge dashes. The
+ * input is normalized here (never trusted to already be slug-safe), so
+ * `orgSlug === orgName` always holds after the backend derives the slug.
+ */
+function slugify(slug: string): string {
+  return slug.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "org";
+}
+
 export function makeTestUser(slug: string): TestUser {
   counter += 1;
+  const safeSlug = slugify(slug);
   const unique = `${Date.now().toString(36)}-${counter}`;
-  const orgName = `pw-${slug}-${unique}`;
+  const orgName = `pw-${safeSlug}-${unique}`;
   return {
-    email: `pw-${slug}-${unique}@example.com`,
+    email: `pw-${safeSlug}-${unique}@example.com`,
     password: TEST_PASSWORD,
     fullName: "Playwright E2E",
     orgName,
