@@ -1487,6 +1487,169 @@ async def test_revision_restore_unedited_snapshot_still_restores(auth_client):
     assert resp.json()["monitor_type"] == "browser"
 
 
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http:/x",  # 7 chars — below the create-schema min_length=8
+        "https://example.com/" + "a" * 2049,  # >2048: Postgres DataError, not 422
+    ],
+)
+async def test_revision_restore_url_length_bounds_are_422(auth_client, bad_url):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], url=bad_url)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["url"] == "https://example.com"
+
+
+async def test_revision_restore_unknown_region_is_422(auth_client):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], regions=["moon"])
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["regions"] == ["us-east"]
+
+
+@pytest.mark.parametrize(
+    "bad_tags",
+    [
+        ["  "],  # blank after strip
+        ["ok", ""],  # empty entry
+        ["x" * 51],  # over the 50-char create-schema limit
+    ],
+)
+async def test_revision_restore_dirty_tags_are_422(auth_client, bad_tags):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], tags=bad_tags)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["tags"] == []
+
+
+@pytest.mark.parametrize(
+    "bad_headers",
+    [
+        "not json",
+        '["x"]',  # JSON, but not an object
+        '{"X-A": 1}',  # non-string header value
+    ],
+)
+async def test_revision_restore_invalid_request_headers_json_is_422(auth_client, bad_headers):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], request_headers_json=bad_headers)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["request_headers_json"] is None
+
+
+@pytest.mark.parametrize("bad_method", ["bogus", "", None, 42])
+async def test_revision_restore_grpc_method_format_is_422(auth_client, bad_method):
+    await _raise_plan(auth_client)
+    created = await _create(
+        auth_client,
+        {
+            "name": "gRPC health",
+            "url": "api.example.com:443",
+            "monitor_type": "grpc",
+            "grpc_method": "health.v1.Health/Check",
+            "interval_seconds": 60,
+            "timeout_ms": 10000,
+        },
+    )
+    await _hand_edit_snapshot(created["id"], grpc_method=bad_method)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["grpc_method"] == "health.v1.Health/Check"
+
+
+async def test_revision_restore_unedited_grpc_snapshot_still_restores(auth_client):
+    await _raise_plan(auth_client)
+    created = await _create(
+        auth_client,
+        {
+            "name": "gRPC health 2",
+            "url": "api.example.com:443",
+            "monitor_type": "grpc",
+            "grpc_method": "health.v1.Health/Check",
+            "interval_seconds": 60,
+            "timeout_ms": 10000,
+        },
+    )
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["grpc_method"] == "health.v1.Health/Check"
+
+
+@pytest.mark.parametrize(
+    "bad_steps",
+    [
+        # 11 click-first steps: over the cap AND first-step-not-goto.
+        [
+            {"name": f"Click {i}", "action": "click", "selector": "#x", "timeout_ms": 10000}
+            for i in range(11)
+        ],
+        # A single well-formed step, but not a goto.
+        [{"name": "Click", "action": "click", "selector": "#x", "timeout_ms": 10000}],
+        # Empty list carried on a non-browser monitor.
+        [],
+    ],
+)
+async def test_revision_restore_http_with_count_or_first_step_violation_is_422(
+    auth_client, bad_steps
+):
+    await _raise_plan(auth_client)
+    created = await _create(
+        auth_client,
+        {
+            "name": "Plain HTTP 3",
+            "url": "https://example.com",
+            "monitor_type": "http",
+            "interval_seconds": 60,
+            "timeout_ms": 10000,
+        },
+    )
+    await _hand_edit_snapshot(created["id"], browser_steps=bad_steps)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["browser_steps"] is None
+
+
+async def test_revision_restore_http_with_valid_carried_steps_still_restores(auth_client):
+    await _raise_plan(auth_client)
+    created = await _create(
+        auth_client,
+        {
+            "name": "Plain HTTP 4",
+            "url": "https://example.com",
+            "monitor_type": "http",
+            "interval_seconds": 60,
+            "timeout_ms": 10000,
+        },
+    )
+    await _hand_edit_snapshot(created["id"], browser_steps=[_GOOD_GOTO])
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["browser_steps"] == [_GOOD_GOTO]
+
+
 async def test_config_import_preserves_masked_fill_from_member_export(auth_client):
     await _raise_plan(auth_client)
     await _create(auth_client, _browser_payload())

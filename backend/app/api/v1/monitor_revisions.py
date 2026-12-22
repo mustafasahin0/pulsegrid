@@ -31,6 +31,7 @@ but a *human* writer role, mirroring the monitors' current reads
 (issue #112 on top of #70); see ``_revision_read``.
 """
 import json
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -551,6 +552,10 @@ async def get_revision(
 _MONITOR_TYPE_ALLOWLIST = ("http", "tcp", "dns", "grpc", "udp", "browser")
 _METHOD_ALLOWLIST = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
 _DNS_RECORD_TYPE_ALLOWLIST = ("A", "AAAA", "CNAME", "MX", "TXT", "NS")
+_REGIONS_ALLOWLIST = ("us-east", "eu-west", "ap-south")
+# Mirrors schemas.py ``_GRPC_METHOD_RE``: exactly one slash, both sides
+# non-empty.
+_GRPC_METHOD_RE = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$")
 
 #: Per-action field sets for browser steps, mirroring the schemas.py
 #: step models (``extra="forbid"`` + per-action required fields).
@@ -573,7 +578,9 @@ def _restore_shape_422(detail: str) -> HTTPException:
     return HTTPException(status_code=422, detail=detail)
 
 
-def _validate_restore_snapshot(snapshot: dict[str, Any]) -> None:
+def _validate_restore_snapshot(
+    snapshot: dict[str, Any], *, effective_type: str
+) -> None:
     """422 on any malformed-typed snapshot value, before anything is applied.
 
     Snapshots are normally written by ``monitor_snapshot`` from a live row
@@ -584,7 +591,16 @@ def _validate_restore_snapshot(snapshot: dict[str, Any]) -> None:
     once swallowed, commits a blanked field). Only snapshot-carried values
     are checked — the stored row is already valid — with the same bounds
     the create schema enforces. FK existence is checked separately.
+    ``effective_type`` (snapshot over stored, resolved by key presence) is
+    needed for the type-scoped format checks, e.g. ``grpc_method``.
     """
+    if "url" in snapshot:
+        value = snapshot["url"]
+        # Column is String(2048): an over-long URL raises an uncaught
+        # Postgres DataError (not IntegrityError) at commit — a 500 the
+        # SQLite test suite cannot reproduce. Create enforces 8..2048.
+        if not isinstance(value, str) or not 8 <= len(value) <= 2048:
+            raise _restore_shape_422("Invalid monitor url")
     if "name" in snapshot:
         value = snapshot["name"]
         if not isinstance(value, str) or not 1 <= len(value) <= 120:
@@ -634,6 +650,13 @@ def _validate_restore_snapshot(snapshot: dict[str, Any]) -> None:
         _opt_str("dns_expected_value", max_len=255)
     if "grpc_method" in snapshot:
         _opt_str("grpc_method", max_len=255)
+        if effective_type == "grpc":
+            # Create requires a non-empty "Service/Method" value for
+            # grpc monitors (schemas._valid_grpc_method); a snapshot
+            # carrying "bogus" or null would otherwise commit as-is.
+            value = snapshot["grpc_method"]
+            if not isinstance(value, str) or not _GRPC_METHOD_RE.match(value):
+                raise _restore_shape_422("Invalid monitor grpc_method")
     if "grpc_use_tls" in snapshot:
         value = snapshot["grpc_use_tls"]
         if value is not None and not isinstance(value, bool):
@@ -652,6 +675,21 @@ def _validate_restore_snapshot(snapshot: dict[str, Any]) -> None:
         value = snapshot["request_headers_json"]
         if value is not None and not isinstance(value, str):
             raise _restore_shape_422("Invalid monitor request_headers_json")
+        if isinstance(value, str) and value != "":
+            # Create requires a JSON object of string headers
+            # (schemas._valid_headers_json); a non-JSON blob would
+            # otherwise commit and silently disable custom headers.
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                raise _restore_shape_422(
+                    "Invalid monitor request_headers_json"
+                ) from None
+            if not isinstance(parsed, dict) or not all(
+                isinstance(k, str) and isinstance(v, str)
+                for k, v in parsed.items()
+            ):
+                raise _restore_shape_422("Invalid monitor request_headers_json")
     if "request_body" in snapshot:
         value = snapshot["request_body"]
         if value is not None and not isinstance(value, str):
@@ -668,7 +706,10 @@ def _validate_restore_snapshot(snapshot: dict[str, Any]) -> None:
         if (
             not isinstance(value, list)
             or not value
-            or any(not isinstance(region, str) or not region for region in value)
+            or any(
+                not isinstance(region, str) or region not in _REGIONS_ALLOWLIST
+                for region in value
+            )
         ):
             raise _restore_shape_422("Invalid monitor regions")
     if "failure_threshold" in snapshot:
@@ -677,7 +718,12 @@ def _validate_restore_snapshot(snapshot: dict[str, Any]) -> None:
             raise _restore_shape_422("Invalid monitor failure_threshold")
     if "tags" in snapshot:
         value = snapshot["tags"]
-        if not isinstance(value, list) or any(not isinstance(tag, str) for tag in value):
+        if not isinstance(value, list) or any(
+            not isinstance(tag, str) or not tag.strip() or len(tag.strip()) > 50
+            for tag in value
+        ):
+            # Mirrors schemas._clean_tags (strip, no blank entries, max
+            # 50 chars); create rejects what restore used to commit.
             raise _restore_shape_422("Invalid monitor tags")
     if "is_active" in snapshot and not isinstance(snapshot["is_active"], bool):
         raise _restore_shape_422("Invalid monitor is_active")
@@ -694,6 +740,18 @@ def _validate_browser_step_shapes(steps: Any, *, timeout_ms: int) -> None:
     """
     if not isinstance(steps, list):
         raise _restore_shape_422("Invalid monitor browser_steps")
+    # Count and first-step rules apply to carried steps whatever the
+    # effective type — a non-browser restore used to skip both and
+    # commit 11 click-first steps (the browser branch re-checks these
+    # inline, harmlessly, before calling).
+    if not steps:
+        raise _restore_shape_422("Browser monitors require at least one step")
+    if len(steps) > MAX_BROWSER_STEPS:
+        raise _restore_shape_422(
+            f"Browser monitors support at most {MAX_BROWSER_STEPS} steps"
+        )
+    if not isinstance(steps[0], dict) or steps[0].get("action") != "goto":
+        raise _restore_shape_422("The first browser step must be a goto step")
 
     def _require_str(step: dict, key: str, *, min_len: int, max_len: int) -> str:
         value = step.get(key)
@@ -801,10 +859,19 @@ async def restore_revision(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Revision snapshot is invalid",
         )
+    # ``monitor_type`` distinguishes an ABSENT key from an explicit
+    # falsy value the same way ``probe_agent_id`` does — an ``or``
+    # fallback would validate the stored value while the setattr loop
+    # commits the snapshot's null/0/False/"". The effective type is
+    # resolved up here because _validate_restore_snapshot needs it for
+    # the type-scoped format checks (e.g. grpc_method).
+    effective_type = (
+        snapshot["monitor_type"] if "monitor_type" in snapshot else monitor.monitor_type
+    )
     # Malformed-typed values for any config field are a 422 before the
     # FK checks or the setattr loop — never a 500 from the serializer or
     # a committed blanked field (see _validate_restore_snapshot).
-    _validate_restore_snapshot(snapshot)
+    _validate_restore_snapshot(snapshot, effective_type=effective_type)
     if snapshot.get("escalation_policy_id") is not None:
         await _check_org_reference(
             db, org, EscalationPolicy, snapshot["escalation_policy_id"],
@@ -828,9 +895,6 @@ async def restore_revision(
     # ``_validate_restore_snapshot`` above.) Both guards run before
     # anything is applied, so a rejected restore leaves the row wholly
     # untouched (no partial field application, no revision row).
-    effective_type = (
-        snapshot["monitor_type"] if "monitor_type" in snapshot else monitor.monitor_type
-    )
     # ``url`` distinguishes an ABSENT key from an explicit falsy value
     # the same way ``probe_agent_id`` does: an ``or`` fallback here would
     # validate the stored URL while the setattr loop below commits the
