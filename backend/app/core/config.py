@@ -3,7 +3,7 @@ import ipaddress
 import json
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Environments where the public .env.example placeholders and the demo seed
@@ -301,6 +301,19 @@ class Settings(BaseSettings):
     # Startup behaviour. None means "environment default": demo seeding
     # (which creates a known demo/owner login) only in development.
     seed_demo_data: bool | None = None
+
+    @field_validator("seed_demo_data", mode="before")
+    @classmethod
+    def _empty_seed_demo_data_means_unset(cls, value: object) -> object:
+        # .env.example ships `SEED_DEMO_DATA=` (empty) so a fresh
+        # `.env.example` -> `.env` copy defers to the environment default
+        # below instead of pinning seeding off in every environment.
+        # Pydantic rejects "" for a bool field, so normalise an empty /
+        # whitespace-only value to None (unset) before coercion; explicit
+        # "true"/"false" (or True/False) are left untouched.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @model_validator(mode="before")
     @classmethod
