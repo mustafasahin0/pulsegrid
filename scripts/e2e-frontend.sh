@@ -77,12 +77,12 @@ cleanup() {
         exit "$rc"
     fi
     if [ -n "$PROJECT" ] && [ -n "$TMP" ] && [ -f "$TMP/docker-compose.e2e-fe.yml" ]; then
-        docker compose -p "$PROJECT" -f docker-compose.yml \
+        docker compose -p "$PROJECT" -f "$ROOT/docker-compose.yml" \
             -f "$TMP/docker-compose.e2e-fe.yml" down -v --remove-orphans \
             >/dev/null 2>&1 || true
     fi
     if [ "$CREATED_ENV" = "1" ]; then
-        rm -f ./.env
+        rm -f "$ROOT/.env"
     fi
     if [ -n "$TMP" ]; then
         rm -rf "$TMP"
@@ -110,7 +110,7 @@ fail() {
 }
 
 compose() {
-    docker compose -p "$PROJECT" -f docker-compose.yml \
+    docker compose -p "$PROJECT" -f "$ROOT/docker-compose.yml" \
         -f "$TMP/docker-compose.e2e-fe.yml" "$@"
 }
 
@@ -193,6 +193,11 @@ if [ ! -f docker-compose.yml ] || [ ! -f .env.example ]; then
     env_unavailable "not-repo-root"
 fi
 
+# Absolute repo root: the script `cd frontend` before the Playwright run,
+# but the EXIT-trap teardown (and `fail()` diagnostics) must keep resolving
+# docker-compose.yml / .env from here, not from frontend/.
+ROOT="$(pwd)"
+
 # Unique, non-default, free host ports.
 if [ -n "${E2E_BACKEND_PORT:-}" ] || [ -n "${E2E_NGINX_PORT:-}" ]; then
     BACKEND_PORT="${E2E_BACKEND_PORT:-}"
@@ -260,8 +265,8 @@ EOF
 
 # A repo-root .env is required by the base compose file (env_file). Create
 # it from the tracked example only when missing; never read/print it.
-if [ ! -f .env ]; then
-    cp .env.example .env
+if [ ! -f "$ROOT/.env" ]; then
+    cp "$ROOT/.env.example" "$ROOT/.env"
     CREATED_ENV=1
     echo "E2E_ENV_CREATED_FROM_EXAMPLE=1"
 fi
