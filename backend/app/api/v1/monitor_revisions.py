@@ -683,6 +683,11 @@ async def restore_revision(
     # cloud execution. Browser + agent was already rejected above, so
     # an effective browser row here is always cloud-executed.
     if effective_type == "browser":
+        # Hand-edited / pre-guard snapshots can carry wrong-typed values
+        # (null, strings, bools) — every comparison below must reject
+        # those with a 422, never raise TypeError/AttributeError (HTTP 500).
+        if not isinstance(effective_url, str):
+            raise HTTPException(status_code=422, detail="Invalid browser URL")
         try:
             validate_http_url(effective_url)
         except ValueError as exc:
@@ -703,7 +708,24 @@ async def restore_revision(
         effective_regions = (
             snapshot["regions"] if "regions" in snapshot else monitor.regions
         )
-        if not effective_steps:
+        if (
+            not isinstance(effective_timeout, int)
+            or isinstance(effective_timeout, bool)
+            or not 100 <= effective_timeout <= 60000
+        ):
+            raise HTTPException(
+                status_code=422, detail="Invalid browser timeout_ms"
+            )
+        if (
+            not isinstance(effective_interval, int)
+            or isinstance(effective_interval, bool)
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Browser monitors require an interval of at least "
+                "60 seconds",
+            )
+        if not isinstance(effective_steps, list) or not effective_steps:
             raise HTTPException(
                 status_code=422,
                 detail="Browser monitors require at least one step",
@@ -726,8 +748,12 @@ async def restore_revision(
                     status_code=422, detail="Invalid browser step"
                 )
             if step.get("action") == "goto":
+                if not isinstance(step.get("url"), str):
+                    raise HTTPException(
+                        status_code=422, detail="Invalid browser goto URL"
+                    )
                 try:
-                    validate_http_url(step.get("url", ""))
+                    validate_http_url(step["url"])
                 except ValueError as exc:
                     raise HTTPException(
                         status_code=422, detail=str(exc)
@@ -738,7 +764,16 @@ async def restore_revision(
                     detail='fill step value cannot be "***" (the masked '
                     "placeholder); submit the real value",
                 )
-            if step.get("timeout_ms", 10000) > effective_timeout:
+            step_timeout = step.get("timeout_ms", 10000)
+            if (
+                not isinstance(step_timeout, int)
+                or isinstance(step_timeout, bool)
+                or not 100 <= step_timeout <= 30000
+            ):
+                raise HTTPException(
+                    status_code=422, detail="Invalid browser step timeout_ms"
+                )
+            if step_timeout > effective_timeout:
                 raise HTTPException(
                     status_code=422,
                     detail=(
@@ -754,7 +789,9 @@ async def restore_revision(
                     "60 seconds"
                 ),
             )
-        if list(effective_regions or []) != ["us-east"]:
+        if not isinstance(effective_regions, list) or list(effective_regions) != [
+            "us-east"
+        ]:
             raise HTTPException(
                 status_code=422,
                 detail='Browser monitors currently run only in "us-east"',

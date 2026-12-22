@@ -1248,6 +1248,52 @@ async def test_revision_restore_rejects_invalid_browser_effective_row(auth_clien
     assert resp.status_code == 422, resp.text
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"timeout_ms": None},
+        {"timeout_ms": "10000"},
+        {"timeout_ms": True},
+        {"interval_seconds": None},
+        {"interval_seconds": "60"},
+        {"browser_steps": "not-a-list"},
+        {"browser_steps": 42},
+        {"regions": "us-east"},
+        {"regions": None},
+    ],
+)
+async def test_revision_restore_malformed_types_are_422_not_500(auth_client, changes):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], **changes)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    # The stored row is untouched by a rejected restore.
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["interval_seconds"] == 60
+    assert current["timeout_ms"] == 10000
+
+
+@pytest.mark.parametrize(
+    "bad_step",
+    [
+        {"name": "Load page", "action": "goto", "url": None, "timeout_ms": 10000},
+        {"name": "Load page", "action": "goto", "url": 42, "timeout_ms": 10000},
+        {"name": "Load page", "action": "goto", "url": "https://example.com", "timeout_ms": None},
+        {"name": "Load page", "action": "goto", "url": "https://example.com", "timeout_ms": "10000"},
+        {"name": "Load page", "action": "goto", "url": "https://example.com", "timeout_ms": 50},
+    ],
+)
+async def test_revision_restore_malformed_step_types_are_422(auth_client, bad_step):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], browser_steps=[bad_step])
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+
+
 async def test_config_import_preserves_masked_fill_from_member_export(auth_client):
     await _raise_plan(auth_client)
     await _create(auth_client, _browser_payload())
