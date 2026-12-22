@@ -688,3 +688,98 @@ def test_encrypt_channel_secret_round_trip():
         encrypt_channel_secret(b64url_encode(AUTH_SECRET_1))
     ) == b64url_encode(AUTH_SECRET_1)
     assert b64url_decode(b64url_encode(AUTH_SECRET_1)) == AUTH_SECRET_1
+
+
+# --- Web Push deep links --------------------------------------------------------
+
+
+def _send_webpush_capture(calls: list):
+    """Replace worker.send_webpush_message with a recording fake (201)."""
+
+    async def fake_send(**kwargs):
+        calls.append(kwargs)
+        return 201
+
+    return fake_send
+
+
+async def test_webpush_deep_link_with_incident_id(auth_client, monkeypatch):
+    private, public = _vapid_keypair()
+    _configure_vapid(monkeypatch, private, public)
+    channel = await _create_webpush_channel(auth_client)
+    sub = await _subscribe(auth_client, "https://push.example.com/sub/deep-link")
+
+    calls: list = []
+    monkeypatch.setattr(worker, "send_webpush_message", _send_webpush_capture(calls))
+    delivery = await _deliver(channel["id"])  # _deliver uses incident_id=7
+
+    assert delivery is not None and delivery.status == "delivered"
+    assert len(calls) == 1
+    sent = calls[0]
+    assert sent["endpoint"] == "https://push.example.com/sub/deep-link"
+    assert sent["payload"] == {
+        "title": "PulseGrid",
+        "body": EXPECTED_TEXT,
+        "url": "/dashboard/incidents?incident=7",
+        "tag": "pulsegrid-incident-7",
+    }
+    # The ledger still carries only text + subscription_id; the URL
+    # and tag are recomputed from incident_id on every attempt.
+    rows = await _rows(channel["id"])
+    assert [json.loads(r.payload_json) for r in rows] == [
+        {"text": EXPECTED_TEXT, "subscription_id": sub["id"]}
+    ]
+    _assert_no_auth_or_endpoint_in_ledger(rows)
+
+
+async def test_webpush_no_incident_falls_back_to_dashboard(auth_client, monkeypatch):
+    private, public = _vapid_keypair()
+    _configure_vapid(monkeypatch, private, public)
+    channel = await _create_webpush_channel(auth_client)
+    await _subscribe(auth_client, "https://push.example.com/sub/no-incident")
+
+    calls: list = []
+    monkeypatch.setattr(worker, "send_webpush_message", _send_webpush_capture(calls))
+    async with AsyncSessionLocal() as db:
+        row = await db.get(AlertChannel, channel["id"])
+        delivery = await deliver_alert_notification(
+            db,
+            row,
+            "alert_channel.test",
+            worker.build_slack_payload("incident.opened", INCIDENT_PAYLOAD),
+            incident_id=None,
+            schedule_retry=False,
+            respect_active_hours=False,
+        )
+
+    assert delivery is not None and delivery.status == "delivered"
+    assert len(calls) == 1
+    assert calls[0]["payload"] == {
+        "title": "PulseGrid",
+        "body": EXPECTED_TEXT,
+        "url": "/dashboard",
+    }
+    assert "tag" not in calls[0]["payload"]
+
+
+async def test_webpush_bool_incident_id_falls_back_to_dashboard(auth_client, monkeypatch):
+    private, public = _vapid_keypair()
+    _configure_vapid(monkeypatch, private, public)
+    channel = await _create_webpush_channel(auth_client)
+    await _subscribe(auth_client, "https://push.example.com/sub/bool-incident")
+
+    calls: list = []
+    monkeypatch.setattr(worker, "send_webpush_message", _send_webpush_capture(calls))
+    async with AsyncSessionLocal() as db:
+        row = await db.get(AlertChannel, channel["id"])
+        delivery = await deliver_alert_notification(
+            db,
+            row,
+            "incident.opened",
+            worker.build_slack_payload("incident.opened", INCIDENT_PAYLOAD),
+            incident_id=True,
+        )
+
+    assert delivery is not None and delivery.status == "delivered"
+    assert calls[0]["payload"]["url"] == "/dashboard"
+    assert "tag" not in calls[0]["payload"]

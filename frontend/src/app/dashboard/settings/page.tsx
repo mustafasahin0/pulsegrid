@@ -37,6 +37,7 @@ import {
   disablePush,
   enablePush,
   pushSupport,
+  syncBrowserPushSubscription,
   type PushSupport,
 } from "@/lib/push-subscribe";
 import type {
@@ -703,6 +704,10 @@ export default function SettingsPage() {
       // enable/disable actions surface their own errors.
       setPushSubscriptions([]);
     }
+    // Re-POST this browser's current subscription after the list
+    // fetch so a key rotation is picked up without a manual toggle.
+    // Fire-and-forget: sync swallows its own failures.
+    void syncBrowserPushSubscription();
   }, []);
 
   useEffect(() => {

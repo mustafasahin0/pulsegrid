@@ -3718,6 +3718,26 @@ async def deliver_alert_notification(
             )
             return None
         text = str(payload.get("text") or "")
+        # Deep-link the notification at the incident when one is known
+        # (opened/resolved/escalated/replayed dispatches all carry
+        # ``incident_id``; the channel-test path passes None). The URL
+        # is recomputed on every attempt — it never enters the ledger
+        # or any log line, so stored_payload stays {"text",
+        # "subscription_id"} exactly as before. The bool exclusion
+        # mirrors the stored_subscription_id guard below.
+        if isinstance(incident_id, int) and not isinstance(incident_id, bool):
+            webpush_payload: dict[str, Any] = {
+                "title": "PulseGrid",
+                "body": text,
+                "url": f"/dashboard/incidents?incident={incident_id}",
+                "tag": f"pulsegrid-incident-{incident_id}",
+            }
+        else:
+            webpush_payload = {
+                "title": "PulseGrid",
+                "body": text,
+                "url": "/dashboard",
+            }
         stored_subscription_id = payload.get("subscription_id")
         if stored_subscription_id is None:
             result = await db.execute(
@@ -3772,11 +3792,7 @@ async def deliver_alert_notification(
                     auth=auth,
                     vapid_private_key=vapid_private_key,
                     vapid_subject=settings.vapid_subject or None,
-                    payload={
-                        "title": "PulseGrid",
-                        "body": text,
-                        "url": "/dashboard",
-                    },
+                    payload=webpush_payload,
                 )
             except ValueError:
                 # Malformed stored key material / unusable endpoint:

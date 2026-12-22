@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   CheckCheck,
@@ -113,7 +114,25 @@ function fmtDateTime(iso: string): string {
   });
 }
 
-export default function IncidentsPage() {
+/** Parse the `?incident=` deep link (push-notification target). Only a
+ * positive integer string counts; anything else is ignored silently. */
+function parseIncidentDeepLink(raw: string | null): number | null {
+  if (raw === null || !/^\d+$/.test(raw)) return null;
+  const id = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+function IncidentsPageInner() {
+  const searchParams = useSearchParams();
+  // Capture the deep-link id once, on first render: later navigations
+  // keep `selectedId` as the source of truth.
+  const deepLinkIdRef = useRef<number | null | undefined>(undefined);
+  if (deepLinkIdRef.current === undefined) {
+    deepLinkIdRef.current = parseIncidentDeepLink(
+      searchParams.get("incident"),
+    );
+  }
+  const deepLinkAppliedRef = useRef(false);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [heartbeats, setHeartbeats] = useState<Heartbeat[]>([]);
@@ -196,9 +215,24 @@ export default function IncidentsPage() {
       setRunbooks(rbs);
       setMe(meResp);
       setMembers(memResp.members);
-      setSelectedId((prev) =>
-        prev !== null && inc.some((i) => i.id === prev) ? prev : inc[0]?.id ?? null
-      );
+      setSelectedId((prev) => {
+        // First load only: honour `?incident=<id>` when it names an
+        // incident in the fetched list; unknown ids fall through to
+        // the usual first-incident selection, no error banner.
+        if (!deepLinkAppliedRef.current) {
+          deepLinkAppliedRef.current = true;
+          const deepLinkId = deepLinkIdRef.current;
+          if (
+            typeof deepLinkId === "number" &&
+            inc.some((i) => i.id === deepLinkId)
+          ) {
+            return deepLinkId;
+          }
+        }
+        return prev !== null && inc.some((i) => i.id === prev)
+          ? prev
+          : inc[0]?.id ?? null;
+      });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -1806,5 +1840,20 @@ export default function IncidentsPage() {
         </Modal>
       ) : null}
     </div>
+  );
+}
+
+export default function IncidentsPage() {
+  // useSearchParams requires a Suspense boundary in the App Router.
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center gap-2 py-20 text-sm text-zinc-500">
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading incidents…
+        </div>
+      }
+    >
+      <IncidentsPageInner />
+    </Suspense>
   );
 }

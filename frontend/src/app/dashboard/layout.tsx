@@ -48,8 +48,10 @@ import {
   Zap,
 } from "lucide-react";
 
+import { InstallPrompt } from "@/components/install-prompt";
 import { useOrgEvents } from "@/hooks/useOrgEvents";
 import { api, clearTokens, isAuthenticated, setActiveOrgSlug } from "@/lib/api";
+import { syncBrowserPushSubscription } from "@/lib/push-subscribe";
 import { bootstrapSession } from "@/lib/session-bootstrap";
 import type { MeResponse, UserOrgRead } from "@/lib/types";
 
@@ -146,6 +148,24 @@ export default function DashboardLayout({
       active = false;
     };
   }, [router, attempt]);
+
+  // The service worker posts this when the browser rotates push keys;
+  // re-POST the fresh subscription while an authenticated tab is open.
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      if (
+        event.data &&
+        event.data.type === "pulsegrid:push-subscription-changed"
+      ) {
+        void syncBrowserPushSubscription();
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", onMessage);
+    };
+  }, []);
 
   if (meError !== null) {
     return (
@@ -309,7 +329,10 @@ export default function DashboardLayout({
       </aside>
 
       {/* Main */}
-      <main className="ml-60 flex-1 px-8 py-8">{children}</main>
+      <main className="ml-60 flex-1 px-8 py-8">
+        <InstallPrompt />
+        {children}
+      </main>
     </div>
   );
 }
