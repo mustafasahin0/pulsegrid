@@ -1,16 +1,36 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/mustafasahin0/pulsegrid/terraform-provider-pulsegrid/internal/client"
 )
+
+// importStateIntID sets the computed Int64 "id" attribute from the
+// import ID string. ImportStatePassthroughID cannot be used: it passes
+// the ID through as a Go string, which does not convert into an Int64
+// attribute.
+func importStateIntID(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	id, err := strconv.ParseInt(req.ID, 10, 64)
+	if err != nil {
+		resp.Diagnostics.AddError(
+			"Invalid Import ID",
+			fmt.Sprintf("Import ID %q is not a valid integer PulseGrid resource ID.", req.ID),
+		)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), types.Int64Value(id))...)
+}
 
 // strPtr returns a *string for non-null values, nil otherwise. It maps
 // Terraform null to the JSON null the API uses for clearable fields.

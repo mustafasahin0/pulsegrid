@@ -68,11 +68,11 @@ func TestAccAlertChannelResource(t *testing.T) {
 			{
 				Config: `
 resource "pulsegrid_alert_channel" "test" {
-  type   = "webhook"
-  config = "{\"webhook_url\": \"https://example.com/hook\"}"
+  type   = "slack"
+  config = "{\"webhook_url\": \"https://hooks.slack.com/services/T00000000/B00000000/acc-test-1\"}"
 }`,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("pulsegrid_alert_channel.test", "type", "webhook"),
+					resource.TestCheckResourceAttr("pulsegrid_alert_channel.test", "type", "slack"),
 					resource.TestCheckResourceAttr("pulsegrid_alert_channel.test", "is_active", "true"),
 					resource.TestCheckResourceAttrSet("pulsegrid_alert_channel.test", "id"),
 				),
@@ -80,8 +80,8 @@ resource "pulsegrid_alert_channel" "test" {
 			{
 				Config: `
 resource "pulsegrid_alert_channel" "test" {
-  type      = "webhook"
-  config    = "{\"webhook_url\": \"https://example.com/hook-2\"}"
+  type      = "slack"
+  config    = "{\"webhook_url\": \"https://hooks.slack.com/services/T00000000/B00000000/acc-test-2\"}"
   is_active = false
 }`,
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -196,7 +196,7 @@ resource "pulsegrid_webhook" "test" {
   url    = "https://example.com/events"
   name   = "acc-test-webhook-renamed"
   secret = "acc-test-signing-secret"
-  events = ["incident.created", "incident.resolved"]
+  events = ["heartbeat.missed", "incident.resolved"]
   is_active = false
 }`,
 				Check: resource.ComposeAggregateTestCheckFunc(
