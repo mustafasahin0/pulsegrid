@@ -202,9 +202,21 @@ ROOT="$(pwd)"
 if [ -n "${E2E_BACKEND_PORT:-}" ] || [ -n "${E2E_NGINX_PORT:-}" ]; then
     BACKEND_PORT="${E2E_BACKEND_PORT:-}"
     NGINX_PORT="${E2E_NGINX_PORT:-}"
-    if [ -z "$BACKEND_PORT" ] || [ -z "$NGINX_PORT" ] \
+    # Normalize explicitly: only plain decimal digits are valid, then
+    # canonicalize via 10# so "00", "080", "+0" cannot slip past the
+    # numeric range/banned checks below (port_free parses with int(), so
+    # "00" would otherwise bind port 0 and report "free").
+    numeric=1
+    case "$BACKEND_PORT" in ''|*[!0-9]*) numeric=0 ;; esac
+    case "$NGINX_PORT" in ''|*[!0-9]*) numeric=0 ;; esac
+    if [ "$numeric" = "1" ]; then
+        BACKEND_PORT=$((10#$BACKEND_PORT))
+        NGINX_PORT=$((10#$NGINX_PORT))
+    fi
+    if [ "$numeric" != "1" ] \
+        || [ "$BACKEND_PORT" -lt 1 ] || [ "$NGINX_PORT" -lt 1 ] \
+        || [ "$BACKEND_PORT" -gt 65535 ] || [ "$NGINX_PORT" -gt 65535 ] \
         || [ "$BACKEND_PORT" = "8000" ] || [ "$NGINX_PORT" = "80" ] \
-        || [ "$BACKEND_PORT" = "0" ] || [ "$NGINX_PORT" = "0" ] \
         || [ "$BACKEND_PORT" = "$NGINX_PORT" ] \
         || [ "$(port_free "$BACKEND_PORT")" != "free" ] \
         || [ "$(port_free "$NGINX_PORT")" != "free" ]; then
