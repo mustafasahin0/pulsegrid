@@ -124,8 +124,11 @@ RUNNING="$(docker inspect -f '{{.State.Running}}' "$DB_CONTAINER" 2>/dev/null ||
 
 wait_for_db() {
     local attempt=0
+    # Poll a real query, not pg_isready: pg_isready can report success while
+    # Postgres is still in startup/recovery, and the first psql then hits
+    # "the database system is shutting down".
     while [ $attempt -lt 30 ]; do
-        if docker compose exec -T db pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; then
+        if docker compose exec -T db psql -tA -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'SELECT 1;' >/dev/null 2>&1; then
             return 0
         fi
         attempt=$((attempt + 1))

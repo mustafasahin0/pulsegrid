@@ -124,9 +124,12 @@ existing="$(docker ps -a --format '{{.Names}}' 2>/dev/null \
 compose config --quiet || fail "compose config"
 compose up -d db || fail "compose up -d db"
 
+# Poll a real query, not pg_isready: pg_isready can report success while
+# Postgres is still in startup/recovery, and the first psql then hits
+# "the database system is shutting down".
 attempt=0
 while [ $attempt -lt 30 ]; do
-    if compose exec -T db pg_isready -U pulsegrid -d pulsegrid >/dev/null 2>&1; then
+    if compose exec -T db psql -tA -U pulsegrid -d pulsegrid -c 'SELECT 1;' >/dev/null 2>&1; then
         break
     fi
     attempt=$((attempt + 1))
