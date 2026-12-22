@@ -39,6 +39,7 @@ from app.api.deps import (
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
 from app.api.v1.slos import compute_slo_metrics
 from app.core.database import get_db
+from app.core.logging_config import set_correlation
 from app.core.redact import REDACTED_VALUE, can_reveal_credentials
 from app.models import (
     CheckResult,
@@ -427,6 +428,7 @@ async def list_dashboards(
     Issue #92: ``share_token`` is masked for everyone but a human writer
     role (a write-scoped key's synthetic admin membership is masked too).
     """
+    set_correlation(org_id=org.id)
     dashboards = (
         await db.scalars(
             select(CustomDashboard)

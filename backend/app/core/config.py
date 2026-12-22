@@ -38,6 +38,18 @@ class Settings(BaseSettings):
     # General
     environment: str = "development"
     log_level: str = "INFO"
+    # Log emission format for the backend and worker (app/core/logging_config).
+    # "text" preserves the historical human-readable shape; "json" emits one
+    # JSON object per line for log aggregators. Invalid values fail at
+    # startup via the validator below.
+    log_format: str = "text"
+
+    @field_validator("log_format")
+    @classmethod
+    def _validate_log_format(cls, value: str) -> str:
+        if value not in ("text", "json"):
+            raise ValueError('LOG_FORMAT must be "text" or "json"')
+        return value
 
     # Database / cache
     # Development-only fallback (compose always injects DATABASE_URL);
@@ -253,6 +265,24 @@ class Settings(BaseSettings):
     # check_timeout_seconds setting, which no application code ever read).
     worker_concurrency: int = 10
     check_interval_seconds: int = 30
+
+    # Self-alerting (app/core/self_alerting, wired into worker_loop). A
+    # process-local degradation detector emails OPERATOR addresses only
+    # (SELF_ALERT_EMAILS) when the worker's own cycles degrade sustainedly.
+    # Off and dry-run by default: enabling is a two-step opt-in (enable,
+    # then un-dry-run). Bounds enforced in _reject_known_public_defaults.
+    self_alert_enabled: bool = False
+    self_alert_emails: str = ""
+    self_alert_dry_run: bool = True
+    self_alert_consecutive_failures: int = 3
+    self_alert_cooldown_seconds: int = 1800
+    # 0 disables duration-based detection; otherwise a cycle longer than
+    # this many seconds counts as a bad cycle (2 * CHECK_INTERVAL_SECONDS
+    # is the recommended operator value).
+    self_alert_max_cycle_seconds: int = 0
+    # 0 disables backlog detection; otherwise a cycle with more due
+    # monitors than this counts as a bad cycle.
+    self_alert_due_backlog_threshold: int = 0
 
     # Data retention (feature/data-retention): global defaults for the
     # per-org retention windows (NULL on OrgRetentionSettings inherits
@@ -473,6 +503,26 @@ class Settings(BaseSettings):
                     "and a plain-http origin would leak the authorization "
                     "code in transit"
                 )
+
+        # Self-alerting bounds (all environments — the detector is safe
+        # everywhere because it is off/dry-run by default, but nonsense
+        # values fail fast at startup rather than silently disabling it).
+        if not 1 <= self.self_alert_consecutive_failures <= 20:
+            raise ValueError(
+                "SELF_ALERT_CONSECUTIVE_FAILURES must be between 1 and 20"
+            )
+        if not 60 <= self.self_alert_cooldown_seconds <= 86400:
+            raise ValueError(
+                "SELF_ALERT_COOLDOWN_SECONDS must be between 60 and 86400"
+            )
+        if not 0 <= self.self_alert_max_cycle_seconds <= 3600:
+            raise ValueError(
+                "SELF_ALERT_MAX_CYCLE_SECONDS must be between 0 and 3600"
+            )
+        if not 0 <= self.self_alert_due_backlog_threshold <= 100000:
+            raise ValueError(
+                "SELF_ALERT_DUE_BACKLOG_THRESHOLD must be between 0 and 100000"
+            )
 
         if not is_development:
             if self.secret_key.strip() in KNOWN_INSECURE_SECRET_KEYS:

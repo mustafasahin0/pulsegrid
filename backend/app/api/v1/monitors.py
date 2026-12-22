@@ -36,6 +36,7 @@ from app.core.billing import PLAN_CATALOG
 from app.core.browser_steps import FILL_VALUE_MASK, MAX_BROWSER_STEPS
 from app.core.database import get_db
 from app.core.events import publish_org_event
+from app.core.logging_config import set_correlation
 from app.core.redact import (
     REDACTED_VALUE,
     can_reveal_credentials,
@@ -843,6 +844,7 @@ async def get_monitor(
     db: AsyncSession = Depends(get_db),
 ) -> MonitorRead:
     """Member-facing read — header credentials masked for non-writers (#70)."""
+    set_correlation(org_id=org.id, monitor_id=monitor_id)
     monitor = await _get_org_monitor(db, org, monitor_id)
     await _attach_monitor_read_extras(db, [monitor])
     reveal_secrets = can_reveal_credentials(
