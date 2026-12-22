@@ -18,8 +18,10 @@ from app.api.ws import router as ws_router
 from app.core.accesslog import install_credential_log_filters
 from app.core.config import PRODUCTION_ENVIRONMENTS, settings
 from app.core.database import engine
+from app.core.logging_config import RequestIdMiddleware, configure_logging
 from app.core.ratelimit import RateLimitMiddleware
 from app.core.security import metrics_token_configured, verify_metrics_token
+from app.core.self_metrics import set_ready_component
 from app.seed import seed_demo_data
 
 logger = logging.getLogger("pulsegrid.api")
@@ -29,6 +31,10 @@ logger = logging.getLogger("pulsegrid.api")
 # configures logging before importing the app, and dictConfig does not
 # clear logger filters.
 install_credential_log_filters()
+# Structured logging (LOG_FORMAT text|json). Idempotent: called again in
+# lifespan so a uvicorn dictConfig reset cannot leave the process
+# unconfigured; replaces the root handler set but leaves uvicorn.* handlers.
+configure_logging("backend")
 
 
 @asynccontextmanager
@@ -36,6 +42,7 @@ async def lifespan(app: FastAPI):
     # Ensure tables exist and seed the demo tenant when the DB is empty.
     from app.core.database import init_db
 
+    configure_logging("backend")
     await init_db()
     if settings.seed_demo_data:
         try:
@@ -84,6 +91,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Registered AFTER CORS so it is innermost: CORS stays outermost and 429
+# responses still carry CORS headers, while every request (including
+# rate-limited ones) gets a request id for log correlation.
+app.add_middleware(RequestIdMiddleware)
+
 app.include_router(api_router, prefix="/api/v1")
 # Realtime WebSocket stream — absolute path /api/ws, no versioned prefix.
 app.include_router(ws_router)
@@ -120,6 +132,11 @@ async def ready() -> Response:
             await client.aclose()
     except Exception:  # noqa: BLE001
         logger.warning("readiness: redis check failed")
+
+    # Self-metrics: the alertable signal for an external scraper (the HTTP
+    # status stays 200 whenever the database is up, by contract).
+    set_ready_component("database", components["database"] == "up")
+    set_ready_component("redis", components["redis"] == "up")
 
     status_code = 200 if components["database"] == "up" else 503
     payload = {

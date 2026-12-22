@@ -45,6 +45,7 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.delivery import compute_backoff_seconds, is_retryable
 from app.core.events import publish_org_event
+from app.core.logging_config import configure_logging, set_correlation
 from app.core.maintenance import RECURRING_RECURRENCES, expand_occurrences
 from app.core.recurrence import record_incident_recurrence
 from app.core.redact import strip_urls
@@ -52,6 +53,23 @@ from app.core.remediation import run_remediation_from_events
 from app.core.reports import compute_report_digest, render_report_email, report_period
 from app.core.retention import purge_all
 from app.core.routing import org_rules, rules_firing
+from app.core.self_alerting import (
+    DetectorState,
+    parse_self_alert_emails,
+    render_self_alert,
+)
+from app.core.self_alerting import (
+    evaluate as evaluate_degradation,
+)
+from app.core.self_alerting import (
+    settings_snapshot as self_alert_settings_snapshot,
+)
+from app.core.self_metrics import (
+    increment_worker_cycle_failures,
+    observe_worker_cycle_duration,
+    set_worker_due_monitors,
+    set_worker_last_cycle_timestamp,
+)
 from app.core.ssrf import (
     SSRFBlocked,
     assess_dns_resolution,
@@ -5953,6 +5971,7 @@ async def _process_monitor(
     worker_id: str | None = None,
 ) -> None:
     async with semaphore:
+        set_correlation(monitor_id=monitor_id)
         claim_token: str | None = None
         if settings.worker_claim_enabled:
             claim_token = uuid.uuid4().hex
@@ -5979,6 +5998,7 @@ async def _process_monitor(
                                 release_db, monitor_id, claim_token
                             )
                     return
+                set_correlation(org_id=monitor.org_id)
                 results = await run_monitor_checks(client, monitor)
                 events = await apply_check_results(
                     db, monitor, results, claim_token=claim_token
@@ -6265,6 +6285,62 @@ def _retention_due(now: datetime) -> bool:
     )
 
 
+# Self-alerting degradation detector state (process-local, like the
+# throttles above). See app/core/self_alerting.py and worker_loop.
+_self_detector_state = DetectorState()
+
+
+async def maybe_self_alert(
+    *,
+    failed: bool,
+    duration_seconds: float,
+    due_count: int | None,
+) -> None:
+    """Fold one cycle outcome into the self-alerting detector and deliver.
+
+    Gate order, all fail-open: enabled → operator emails non-empty →
+    detector decision → dry-run (log only) or ``send_email_alert``.
+    Any exception is logged and swallowed — the detector must never
+    propagate into ``worker_loop``. Self-alerts go only to operator
+    addresses through the SMTP boundary; they never touch tenant alert
+    channels, webhooks, incidents, or the audit log.
+    """
+    try:
+        snapshot = self_alert_settings_snapshot(settings)
+        if not snapshot.enabled:
+            return
+        recipients = [
+            r for r in (_sanitize_recipient(a) for a in parse_self_alert_emails(snapshot.emails)) if r
+        ]
+        if not recipients:
+            return
+        decision = evaluate_degradation(
+            _self_detector_state,
+            failed=failed,
+            duration_seconds=duration_seconds,
+            due_count=due_count,
+            now=datetime.now(UTC),
+            consecutive_failures=snapshot.consecutive_failures,
+            cooldown_seconds=snapshot.cooldown_seconds,
+            max_cycle_seconds=snapshot.max_cycle_seconds,
+            due_backlog_threshold=snapshot.due_backlog_threshold,
+        )
+        if decision is None:
+            return
+        subject, body = render_self_alert(decision)
+        if snapshot.dry_run:
+            logger.warning(
+                "[self-alert dry-run] to=%s subject=%r body=%r",
+                recipients,
+                subject,
+                body,
+            )
+            return
+        await send_email_alert(recipients, subject, body)
+    except Exception:  # noqa: BLE001 — never fail the loop on self-alerting
+        logger.warning("self-alert evaluation failed", exc_info=True)
+
+
 async def run_cycle(
     client: httpx.AsyncClient,
     semaphore: asyncio.Semaphore,
@@ -6449,18 +6525,36 @@ async def worker_loop() -> None:
     worker_id = settings.worker_id.strip() or uuid.uuid4().hex
     async with httpx.AsyncClient() as client:
         while True:
+            started = time.monotonic()
+            failed = False
+            due_count: int | None = None
             try:
-                await run_cycle(client, semaphore, worker_id=worker_id)
+                due_count = await run_cycle(client, semaphore, worker_id=worker_id)
             except Exception:  # noqa: BLE001 — keep the loop alive
+                failed = True
+                increment_worker_cycle_failures()
                 logger.exception("worker cycle failed")
+            finally:
+                duration = time.monotonic() - started
+                observe_worker_cycle_duration(duration)
+                set_worker_last_cycle_timestamp()
+                if due_count is not None:
+                    set_worker_due_monitors(due_count)
+                # Detector in its own guard: a detector bug must not
+                # interrupt the sleep cadence or the loop.
+                try:
+                    await maybe_self_alert(
+                        failed=failed,
+                        duration_seconds=duration,
+                        due_count=due_count,
+                    )
+                except Exception:  # noqa: BLE001 — loop survives detector bugs
+                    logger.warning("self-alert hook failed", exc_info=True)
             await asyncio.sleep(settings.check_interval_seconds)
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=getattr(logging, settings.log_level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    configure_logging("worker")
     asyncio.run(worker_loop())
 
 

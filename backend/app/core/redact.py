@@ -239,3 +239,36 @@ def strip_urls(text: str | None) -> str | None:
     if not text:
         return text
     return _URL_IN_TEXT.sub(REDACTED_URL, text)
+
+
+#: ``Authorization: Bearer <token>`` header values in free text.
+_BEARER_IN_TEXT = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)\S+")
+#: ``password=…`` / ``secret: …`` / ``token=…`` style assignments in free text.
+_CREDENTIAL_ASSIGNMENT_IN_TEXT = re.compile(
+    r"(?i)((?:password|secret|token)\s*[=:]\s*)\S+"
+)
+
+
+def scrub_log_message(text: str | None) -> str | None:
+    """Remove secrets from a log *message* before it is emitted.
+
+    The logging counterpart of :func:`strip_urls`: URLs are stripped via
+    the single :data:`_URL_IN_TEXT` definition, then bearer tokens and
+    credential assignments are masked with :data:`REDACTED_VALUE`. Used by
+    ``app.core.logging_config.RedactingLogFilter`` on every record, in both
+    text and JSON formats, so no log line ever carries a destination URL
+    (which routinely embeds a capability token) or a credential verbatim.
+
+    Only the message string is touched — never ``record.exc_info``, whose
+    traceback stacks keep their diagnostics (mirroring
+    ``app.core.accesslog``). ``None`` and the empty string pass through
+    untouched, like :func:`strip_urls`.
+    """
+    if not text:
+        return text
+    scrubbed = _URL_IN_TEXT.sub(REDACTED_URL, text)
+    scrubbed = _BEARER_IN_TEXT.sub(rf"\g<1>{REDACTED_VALUE}", scrubbed)
+    scrubbed = _CREDENTIAL_ASSIGNMENT_IN_TEXT.sub(
+        rf"\g<1>{REDACTED_VALUE}", scrubbed
+    )
+    return scrubbed
