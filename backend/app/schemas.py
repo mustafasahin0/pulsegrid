@@ -1979,6 +1979,48 @@ class IncidentUpdateRead(BaseModel):
     created_at: datetime
 
 
+# --- Incident comments (internal, authored; separate from IncidentUpdate) -----
+class _IncidentCommentBody(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("body", mode="after")
+    @classmethod
+    def _reject_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("body cannot be blank")
+        return value
+
+
+class IncidentCommentCreateRequest(_IncidentCommentBody):
+    pass
+
+
+class IncidentCommentPatchRequest(_IncidentCommentBody):
+    pass
+
+
+class IncidentCommentRead(BaseModel):
+    model_config = ORM
+    id: int
+    org_id: int
+    incident_id: int
+    author_id: int | None
+    author_name: str
+    author_email: str | None
+    body: str
+    mentioned_user_ids: list[int]
+    edited_at: datetime | None
+    is_deleted: bool
+    created_at: datetime
+
+
+class IncidentCommentListResponse(BaseModel):
+    items: list[IncidentCommentRead]
+    total: int
+    limit: int
+    offset: int
+
+
 # --- V11.2: incident recurrence (clusters & similar incidents) ------------------------
 class IncidentClusterRead(BaseModel):
     """One recurring-incident pattern (a fingerprint group)."""
