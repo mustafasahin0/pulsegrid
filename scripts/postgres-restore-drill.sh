@@ -163,8 +163,13 @@ printf '%s\n' "$BACKUP_OUT"
 DUMP_PATH="$(printf '%s' "$BACKUP_OUT" | sed -n 's/^BACKUP_OK path=\([^ ]*\).*/\1/p')"
 [ -n "$DUMP_PATH" ] && [ -f "$DUMP_PATH" ] || fail "backup did not report a dump path"
 
-# Dumps are secrets: assert 0600.
-MODE="$(stat -f '%Lp' "$DUMP_PATH" 2>/dev/null || stat -c '%a' "$DUMP_PATH")"
+# Dumps are secrets: assert 0600. (Do not chain `stat -f` || `stat -c`:
+# on GNU, -f means filesystem status and exits 0 with junk on stdout.)
+if [ "$(uname -s)" = "Darwin" ]; then
+    MODE="$(stat -f '%Lp' "$DUMP_PATH")"
+else
+    MODE="$(stat -c '%a' "$DUMP_PATH")"
+fi
 [ "$MODE" = "600" ] || fail "dump mode is $MODE, expected 600"
 
 # --- Restore into a scratch database ------------------------------------------
