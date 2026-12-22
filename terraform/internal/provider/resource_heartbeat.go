@@ -197,15 +197,16 @@ func (r *heartbeatResource) Update(ctx context.Context, req resource.UpdateReque
 		body["is_active"] = plan.IsActive.ValueBool()
 	}
 	if len(body) == 0 {
-		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 		return
 	}
-	updated, err := r.client.UpdateHeartbeat(ctx, plan.ID.ValueInt64(), body)
+	updated, err := r.client.UpdateHeartbeat(ctx, state.ID.ValueInt64(), body)
 	if err != nil {
 		addClientError(&resp.Diagnostics, "update heartbeat", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, heartbeatFromWire(updated, &plan))...)
+	// Preserve the prior token: the plan's computed token is unknown.
+	resp.Diagnostics.Append(resp.State.Set(ctx, heartbeatFromWire(updated, &state))...)
 }
 
 func (r *heartbeatResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

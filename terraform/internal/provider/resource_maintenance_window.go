@@ -298,10 +298,10 @@ func (r *maintenanceWindowResource) Update(ctx context.Context, req resource.Upd
 	}
 
 	if len(body) == 0 {
-		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 		return
 	}
-	updated, err := r.client.UpdateMaintenanceWindow(ctx, plan.ID.ValueInt64(), body)
+	updated, err := r.client.UpdateMaintenanceWindow(ctx, state.ID.ValueInt64(), body)
 	if err != nil {
 		addClientError(&resp.Diagnostics, "update maintenance window", err)
 		return

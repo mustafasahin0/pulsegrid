@@ -253,13 +253,45 @@ func monitorFromWire(m *client.Monitor, prior *monitorModel) monitorModel {
 	}
 	if prior != nil {
 		out.RequestHeadersJSON = prior.RequestHeadersJSON
+		// Optional-only attributes are not Computed: the wire may
+		// normalize an unset value (e.g. tags [] instead of null), but
+		// state must keep the plan's null or Terraform rejects the
+		// apply as an inconsistent result. Preserve nulls from prior;
+		// when prior has a value, the wire value is authoritative.
+		if prior.Keyword.IsNull() {
+			out.Keyword = types.StringNull()
+		}
+		if prior.DNSExpectedValue.IsNull() {
+			out.DNSExpectedValue = types.StringNull()
+		}
+		if prior.RequestBody.IsNull() {
+			out.RequestBody = types.StringNull()
+		}
+		if prior.JSONPathAssertion.IsNull() {
+			out.JSONPathAssertion = types.StringNull()
+		}
+		if prior.DegradedThresholdMs.IsNull() {
+			out.DegradedThresholdMs = types.Int64Null()
+		}
+		if prior.EscalationPolicyID.IsNull() {
+			out.EscalationPolicyID = types.Int64Null()
+		}
+		if prior.GroupID.IsNull() {
+			out.GroupID = types.Int64Null()
+		}
+		if prior.Tags.IsNull() {
+			out.Tags = types.ListNull(types.StringType)
+		}
 	}
 	return out
 }
 
 func (r *monitorResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan monitorModel
+	var plan, config monitorModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	// WriteOnly attributes are nullified in the plan; their values are
+	// only available from the raw configuration at apply time.
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -282,8 +314,8 @@ func (r *monitorResource) Create(ctx context.Context, req resource.CreateRequest
 	if v := strPtr(plan.DNSExpectedValue); v != nil {
 		body["dns_expected_value"] = *v
 	}
-	if !plan.RequestHeadersJSON.IsNull() {
-		body["request_headers_json"] = plan.RequestHeadersJSON.ValueString()
+	if !config.RequestHeadersJSON.IsNull() && !config.RequestHeadersJSON.IsUnknown() {
+		body["request_headers_json"] = config.RequestHeadersJSON.ValueString()
 	}
 	if v := strPtr(plan.RequestBody); v != nil {
 		body["request_body"] = *v
@@ -309,7 +341,7 @@ func (r *monitorResource) Create(ctx context.Context, req resource.CreateRequest
 		addClientError(&resp.Diagnostics, "create monitor", err)
 		return
 	}
-	state := monitorFromWire(created, nil)
+	state := monitorFromWire(created, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
@@ -345,9 +377,10 @@ func listChanged(plan, state types.List) bool {
 }
 
 func (r *monitorResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan, state monitorModel
+	var plan, state, config monitorModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -382,12 +415,13 @@ func (r *monitorResource) Update(ctx context.Context, req resource.UpdateRequest
 	if plan.DNSExpectedValue != state.DNSExpectedValue {
 		body["dns_expected_value"] = strPtr(plan.DNSExpectedValue)
 	}
-	// WriteOnly: send whenever the user has it set. Removing the
+	// WriteOnly: send whenever the user has it set (read from the raw
+	// configuration, since the plan nullifies it). Removing the
 	// attribute from configuration does not produce a diff (WriteOnly
 	// values are never stored), so removal never clears headers
 	// server-side; use "{}" to clear them.
-	if !plan.RequestHeadersJSON.IsNull() && !plan.RequestHeadersJSON.IsUnknown() {
-		body["request_headers_json"] = plan.RequestHeadersJSON.ValueString()
+	if !config.RequestHeadersJSON.IsNull() && !config.RequestHeadersJSON.IsUnknown() {
+		body["request_headers_json"] = config.RequestHeadersJSON.ValueString()
 	}
 	if plan.RequestBody != state.RequestBody {
 		body["request_body"] = strPtr(plan.RequestBody)
@@ -427,10 +461,10 @@ func (r *monitorResource) Update(ctx context.Context, req resource.UpdateRequest
 
 	if len(body) == 0 {
 		// Only WriteOnly headers (or nothing) changed; nothing to send.
-		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 		return
 	}
-	updated, err := r.client.UpdateMonitor(ctx, plan.ID.ValueInt64(), body)
+	updated, err := r.client.UpdateMonitor(ctx, state.ID.ValueInt64(), body)
 	if err != nil {
 		addClientError(&resp.Diagnostics, "update monitor", err)
 		return

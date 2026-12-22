@@ -109,12 +109,15 @@ func alertChannelFromWire(ch *client.AlertChannel, prior *alertChannelModel) ale
 }
 
 func (r *alertChannelResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan alertChannelModel
+	var plan, config alertChannelModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	// WriteOnly attributes are nullified in the plan; their values are
+	// only available from the raw configuration at apply time.
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	cfg := decodeJSONObject(plan.Config.ValueString(), &resp.Diagnostics, "config")
+	cfg := decodeJSONObject(config.Config.ValueString(), &resp.Diagnostics, "config")
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -157,9 +160,10 @@ func (r *alertChannelResource) Read(ctx context.Context, req resource.ReadReques
 }
 
 func (r *alertChannelResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan, state alertChannelModel
+	var plan, state, config alertChannelModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -167,11 +171,12 @@ func (r *alertChannelResource) Update(ctx context.Context, req resource.UpdateRe
 	if plan.IsActive != state.IsActive {
 		body["is_active"] = plan.IsActive.ValueBool()
 	}
-	// WriteOnly config is re-sent whenever set: the server replaces
+	// WriteOnly config is re-sent whenever set (read from the raw
+	// configuration, since the plan nullifies it): the server replaces
 	// config wholesale but preserves stored native secrets omitted
 	// from the new config.
-	if !plan.Config.IsNull() && !plan.Config.IsUnknown() {
-		cfg := decodeJSONObject(plan.Config.ValueString(), &resp.Diagnostics, "config")
+	if !config.Config.IsNull() && !config.Config.IsUnknown() {
+		cfg := decodeJSONObject(config.Config.ValueString(), &resp.Diagnostics, "config")
 		if resp.Diagnostics.HasError() {
 			return
 		}
@@ -188,10 +193,10 @@ func (r *alertChannelResource) Update(ctx context.Context, req resource.UpdateRe
 		return
 	}
 	if len(body) == 0 {
-		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 		return
 	}
-	updated, err := r.client.UpdateAlertChannel(ctx, plan.ID.ValueInt64(), body)
+	updated, err := r.client.UpdateAlertChannel(ctx, state.ID.ValueInt64(), body)
 	if err != nil {
 		addClientError(&resp.Diagnostics, "update alert channel", err)
 		return

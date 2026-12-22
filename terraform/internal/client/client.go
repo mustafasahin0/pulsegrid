@@ -123,11 +123,39 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 func (c *Client) apiError(resp *http.Response) error {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
 	apiErr := &APIError{StatusCode: resp.StatusCode}
+	// FastAPI returns "detail" as a string for HTTPException but as a
+	// list of {loc, msg, type} objects for request validation (422).
 	var body struct {
-		Detail string `json:"detail"`
+		Detail json.RawMessage `json:"detail"`
 	}
-	if err := json.Unmarshal(raw, &body); err == nil {
-		apiErr.Detail = body.Detail
+	if err := json.Unmarshal(raw, &body); err != nil || len(body.Detail) == 0 {
+		return apiErr
+	}
+	var asString string
+	if err := json.Unmarshal(body.Detail, &asString); err == nil {
+		apiErr.Detail = asString
+		return apiErr
+	}
+	var asList []struct {
+		Loc []any  `json:"loc"`
+		Msg string `json:"msg"`
+	}
+	if err := json.Unmarshal(body.Detail, &asList); err == nil && len(asList) > 0 {
+		parts := make([]string, 0, len(asList))
+		for _, item := range asList {
+			field := ""
+			for _, step := range item.Loc {
+				if s, ok := step.(string); ok {
+					field = s
+				}
+			}
+			if field != "" {
+				parts = append(parts, field+": "+item.Msg)
+			} else {
+				parts = append(parts, item.Msg)
+			}
+		}
+		apiErr.Detail = strings.Join(parts, "; ")
 	}
 	return apiErr
 }

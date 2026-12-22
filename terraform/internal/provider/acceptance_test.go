@@ -179,7 +179,7 @@ resource "pulsegrid_webhook" "test" {
   url    = "https://example.com/events"
   name   = "acc-test-webhook"
   secret = "acc-test-signing-secret"
-  events = ["incident.created"]
+  events = ["incident.opened"]
 }`,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("pulsegrid_webhook.test", "url", "https://example.com/events"),

@@ -140,8 +140,11 @@ func webhookFromWire(w *client.Webhook, prior *webhookModel) webhookModel {
 }
 
 func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan webhookModel
+	var plan, config webhookModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	// WriteOnly attributes are nullified in the plan; their values are
+	// only available from the raw configuration at apply time.
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -153,8 +156,8 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	if v := strPtr(plan.Name); v != nil {
 		body["name"] = *v
 	}
-	if !plan.Secret.IsNull() && !plan.Secret.IsUnknown() {
-		body["secret"] = plan.Secret.ValueString()
+	if !config.Secret.IsNull() && !config.Secret.IsUnknown() {
+		body["secret"] = config.Secret.ValueString()
 	}
 	if !plan.Events.IsNull() {
 		body["events"] = stringListSlice(plan.Events)
@@ -217,15 +220,17 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 		body["max_attempts"] = plan.MaxAttempts.ValueInt64()
 	}
 	if len(body) == 0 {
-		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 		return
 	}
-	updated, err := r.client.UpdateWebhook(ctx, plan.ID.ValueInt64(), body)
+	updated, err := r.client.UpdateWebhook(ctx, state.ID.ValueInt64(), body)
 	if err != nil {
 		addClientError(&resp.Diagnostics, "update webhook", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, webhookFromWire(updated, &plan))...)
+	// Preserve the prior (real) URL and WriteOnly secret state; the
+	// plan carries unknown computed values for these.
+	resp.Diagnostics.Append(resp.State.Set(ctx, webhookFromWire(updated, &state))...)
 }
 
 func (r *webhookResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
