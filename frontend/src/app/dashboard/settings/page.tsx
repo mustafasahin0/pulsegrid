@@ -120,6 +120,8 @@ const AUDIT_ACTIONS = [
   "probe_agent.create",
   "probe_agent.update",
   "probe_agent.delete",
+  "probe_agent.enroll",
+  "probe_agent.rotate_signing_key",
   // Issue #216: these five families have no other entries in this
   // partial mirror (their create/delete actions are absent here too);
   // the new update actions are listed so they are filterable.

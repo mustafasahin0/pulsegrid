@@ -10,6 +10,8 @@ payload builder shape, a full fake cycle (heartbeat -> jobs ->
 execute -> post), and `main --once` exit codes + token-never-logged.
 No external network anywhere.
 """
+import hashlib
+import hmac as _hmac
 import importlib.util
 import io
 import json
@@ -700,3 +702,207 @@ def test_main_poll_interval_must_be_positive(bad):
         agent.main(
             ["--token", "pg_agent_tok", f"--poll-interval={bad}", "--once"]
         )
+
+
+# --- Signed mode (HMAC-SHA256 data plane) -------------------------------------------
+
+
+def _verify_signed_headers(request, secret: str, agent_id: int, key_id: str):
+    """Independently recompute the signature from the wire headers/body.
+
+    Deliberately does not call the agent's signing helpers, so a
+    canonical-string drift between client and server construction is
+    caught here.
+    """
+    assert "X-agent-token" not in {k.lower() for k in request.headers}
+    assert request.headers.get("X-agent-id") == str(agent_id)
+    assert request.headers.get("X-agent-key-id") == key_id
+    timestamp = request.headers["X-agent-timestamp"]
+    nonce = request.headers["X-agent-nonce"]
+    assert len(nonce) >= 22
+    parsed = urllib.parse.urlparse(request.full_url)
+    target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    body = request.data or b""
+    canonical = "\n".join(
+        [
+            "pulsegrid-agent-v1",
+            request.get_method().upper(),
+            target,
+            timestamp,
+            nonce,
+            hashlib.sha256(body).hexdigest(),
+        ]
+    )
+    expected = "hmac-sha256=" + _hmac.new(
+        secret.encode(), canonical.encode(), hashlib.sha256
+    ).hexdigest()
+    assert request.headers["X-agent-signature"] == expected
+    return timestamp, nonce
+
+
+def test_signed_client_signs_every_request_with_fresh_nonce():
+    opener = _fixed_opener(FakeResponse(200, b"[]"))
+    client = agent.AgentClient(
+        "http://pulsegrid.test",
+        opener=opener,
+        agent_id=42,
+        key_id="key-abc",
+        signing_secret="top-secret",
+    )
+    client.heartbeat()
+    client.poll_jobs(limit=5)
+    client.post_result({"monitor_id": 1, "status": "up"})
+
+    assert len(opener.calls) == 3
+    nonces = set()
+    timestamps = set()
+    for request, _ in opener.calls:
+        ts, nonce = _verify_signed_headers(request, "top-secret", 42, "key-abc")
+        nonces.add(nonce)
+        timestamps.add(ts)
+    assert len(nonces) == 3  # fresh nonce per request (replay protection)
+    assert all(abs(int(t) - int(time.time())) <= 5 for t in timestamps)
+
+
+def test_signed_client_requires_agent_id_key_id_and_secret():
+    with pytest.raises(ValueError):
+        agent.AgentClient("http://x.test", opener=_fixed_opener(), signing_secret="s")
+    with pytest.raises(ValueError):
+        agent.AgentClient(
+            "http://x.test", opener=_fixed_opener(), agent_id=1, signing_secret="s"
+        )
+    with pytest.raises(ValueError):
+        agent.AgentClient("http://x.test", opener=_fixed_opener())
+
+
+def test_legacy_client_sends_token_header_unchanged():
+    opener = _fixed_opener(FakeResponse(200, b"{}"))
+    client = agent.AgentClient("http://pulsegrid.test", "pg_agent_tok", opener=opener)
+    client.heartbeat()
+    request = opener.calls[0][0]
+    assert request.headers.get("X-agent-token") == "pg_agent_tok"
+    assert "X-agent-signature" not in request.headers
+
+
+def test_canonical_request_string_matches_server_construction():
+    canonical = agent.canonical_request_string(
+        "post", "/api/v1/probe-agents/me/results?x=1", "1700000000", "nonce123", b"{}"
+    )
+    assert canonical == "\n".join(
+        [
+            "pulsegrid-agent-v1",
+            "POST",
+            "/api/v1/probe-agents/me/results?x=1",
+            "1700000000",
+            "nonce123",
+            hashlib.sha256(b"{}").hexdigest(),
+        ]
+    )
+
+
+def test_enroll_agent_posts_unauthenticated_and_returns_secret():
+    captured = {}
+
+    def opener(request, timeout=None):
+        captured["url"] = request.full_url
+        captured["data"] = request.data
+        captured["headers"] = dict(request.headers)
+        return FakeResponse(
+            201,
+            b'{"agent_id": 42, "key_id": "k1", "signing_secret": "sekret", '
+            b'"signing_secret_prefix": "sekret"}',
+        )
+
+    result = agent.enroll_agent(
+        "http://pulsegrid.test", 42, "pg_agent_enroll_once", opener=opener
+    )
+    assert result["signing_secret"] == "sekret"
+    assert captured["url"].endswith("/api/v1/probe-agents/enroll")
+    assert json.loads(captured["data"]) == {
+        "agent_id": 42,
+        "enrollment_token": "pg_agent_enroll_once",
+    }
+    assert "X-agent-token" not in {k.lower() for k in captured["headers"]}
+    assert "X-agent-signature" not in {k.lower() for k in captured["headers"]}
+
+
+def test_enroll_agent_http_error_raises_api_error():
+    def opener(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url, 401, "Unauthorized", None, io.BytesIO(b"{}")
+        )
+
+    with pytest.raises(agent.AgentAPIError):
+        agent.enroll_agent("http://x.test", 1, "bad", opener=opener)
+
+
+def test_main_enroll_mode_prints_secret_once(capsys):
+    def opener(request, timeout=None):
+        return FakeResponse(
+            201,
+            b'{"agent_id": 42, "key_id": "k1", "signing_secret": "sekret", '
+            b'"signing_secret_prefix": "sekret"}',
+        )
+
+    code = agent.main(
+        [
+            "--server",
+            "http://pulsegrid.test",
+            "--enroll",
+            "42",
+            "--enrollment-token",
+            "pg_agent_enroll_once",
+        ],
+        opener=opener,
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "signing_secret=sekret" in captured.out
+    assert "key_id=k1" in captured.out
+    assert "pg_agent_enroll_once" not in captured.out + captured.err
+
+
+def test_main_enroll_failure_returns_one_without_token(capsys):
+    def opener(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url, 410, "Gone", None, io.BytesIO(b"{}")
+        )
+
+    code = agent.main(
+        [
+            "--server",
+            "http://pulsegrid.test",
+            "--enroll",
+            "42",
+            "--enrollment-token",
+            "pg_agent_enroll_once",
+        ],
+        opener=opener,
+    )
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "pg_agent_enroll_once" not in captured.out + captured.err
+
+
+def test_main_signed_mode_uses_env_credentials(monkeypatch, capsys):
+    monkeypatch.setenv("PULSEGRID_AGENT_ID", "42")
+    monkeypatch.setenv("PULSEGRID_AGENT_KEY_ID", "k1")
+    monkeypatch.setenv("PULSEGRID_AGENT_SIGNING_SECRET", "sekret")
+    opener = _fixed_opener(FakeResponse(200, b"[]"))
+    code = agent.main(
+        ["--server", "http://pulsegrid.test", "--once"], opener=opener
+    )
+    assert code == 0
+    assert "sekret" not in capsys.readouterr().out + capsys.readouterr().err
+    # Heartbeat + jobs were both signed (no token header anywhere).
+    for request, _ in opener.calls:
+        assert "X-agent-token" not in {k.lower() for k in request.headers}
+        assert request.headers.get("X-agent-signature", "").startswith("hmac-sha256=")
+
+
+def test_main_signed_mode_requires_identity(monkeypatch):
+    monkeypatch.setenv("PULSEGRID_AGENT_SIGNING_SECRET", "sekret")
+    monkeypatch.delenv("PULSEGRID_AGENT_ID", raising=False)
+    monkeypatch.delenv("PULSEGRID_AGENT_KEY_ID", raising=False)
+    with pytest.raises(SystemExit):
+        agent.main(["--server", "http://x.test", "--once"], opener=_fixed_opener())

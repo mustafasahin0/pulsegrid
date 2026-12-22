@@ -21,7 +21,13 @@ import {
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
-import type { MeResponse, ProbeAgent, ProbeAgentCreated } from "@/lib/types";
+import type {
+  MeResponse,
+  ProbeAgent,
+  ProbeAgentCreated,
+  ProbeAgentRotateResponse,
+  ProbeAgentSignedCreated,
+} from "@/lib/types";
 
 function fmtDateTime(iso: string): string {
   return parseIso(iso).toLocaleString([], {
@@ -55,10 +61,18 @@ export default function AgentsPage() {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<ProbeAgent | null>(null);
   const [agentName, setAgentName] = useState("");
+  // UI defaults to signed; the API default stays legacy for compatibility.
+  const [createAuthMode, setCreateAuthMode] = useState<"legacy" | "signed">(
+    "signed"
+  );
 
-  // Token shown exactly once, right after creation.
-  const [created, setCreated] = useState<ProbeAgentCreated | null>(null);
+  // Secret shown exactly once, right after creation / rotation.
+  const [created, setCreated] = useState<
+    ProbeAgentCreated | ProbeAgentSignedCreated | null
+  >(null);
   const [copied, setCopied] = useState(false);
+  const [rotated, setRotated] = useState<ProbeAgentRotateResponse | null>(null);
+  const [rotatedCopied, setRotatedCopied] = useState(false);
 
   const isWriter = me?.role === "owner" || me?.role === "admin";
 
@@ -111,9 +125,12 @@ export default function AgentsPage() {
         setShowForm(false);
         await load(false);
       } else {
-        const tokenAgent = await api.createProbeAgent(agentName.trim());
+        const newAgent = await api.createProbeAgent(
+          agentName.trim(),
+          createAuthMode
+        );
         setShowForm(false);
-        setCreated(tokenAgent);
+        setCreated(newAgent);
         setCopied(false);
         await load(false);
       }
@@ -137,7 +154,7 @@ export default function AgentsPage() {
   async function deleteAgent(agent: ProbeAgent) {
     if (
       !window.confirm(
-        `Delete probe agent "${agent.name}"? Its token stops working immediately.`
+        `Delete probe agent "${agent.name}"? Its token/credentials stop working immediately.`
       )
     )
       return;
@@ -149,14 +166,24 @@ export default function AgentsPage() {
     }
   }
 
-  async function copyToken() {
-    if (!created) return;
+  async function rotateSigningKey(agent: ProbeAgent) {
+    setError(null);
     try {
-      await navigator.clipboard.writeText(created.token);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      const result = await api.rotateProbeAgentSigningKey(agent.id);
+      setRotated(result);
+      setRotatedCopied(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  async function copyText(value: string, setDone: (v: boolean) => void) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setDone(true);
+      window.setTimeout(() => setDone(false), 2000);
     } catch {
-      // Clipboard API unavailable (e.g. non-HTTPS) — the token stays
+      // Clipboard API unavailable (e.g. non-HTTPS) — the value stays
       // selectable in the modal for manual copy.
     }
   }
@@ -167,9 +194,11 @@ export default function AgentsPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Probe Agents</h1>
           <p className="mt-0.5 text-sm text-zinc-500">
-            Self-hosted runners enrol with a token, then poll for assigned
-            monitors and post results back. Enrol only machines you trust —
-            agents can reach the targets they check.
+            Self-hosted runners enrol (signed agents exchange a one-time
+            enrollment token for an HMAC signing secret; legacy agents use
+            a bearer token), then poll for assigned monitors and post
+            results back. Enrol only machines you trust — agents can reach
+            the targets they check.
           </p>
         </div>
         {isWriter ? (
@@ -225,9 +254,27 @@ export default function AgentsPage() {
                         Disabled
                       </span>
                     )}
+                    {agent.auth_mode === "signed" ? (
+                      agent.key_id ? (
+                        <span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-400">
+                          Signed (hmac-sha256)
+                        </span>
+                      ) : (
+                        <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-400">
+                          Pending enrollment
+                        </span>
+                      )
+                    ) : (
+                      <span className="rounded-full border border-zinc-700 bg-zinc-800/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                        Legacy token
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1 text-xs text-zinc-500">
-                    {agent.token_prefix}… ·{" "}
+                    {agent.auth_mode === "signed" && agent.key_id
+                      ? `key ${agent.key_id}`
+                      : `${agent.token_prefix}…`}{" "}
+                    ·{" "}
                     {agent.last_seen_at
                       ? `Last seen ${fmtDateTime(agent.last_seen_at)} (${fmtRelative(agent.last_seen_at)})`
                       : "Never seen"}{" "}
@@ -235,10 +282,22 @@ export default function AgentsPage() {
                     {agent.assigned_monitors === 1
                       ? "assigned monitor"
                       : "assigned monitors"}
+                    {agent.auth_mode === "signed" && agent.key_id ? null : agent.enrollment_expires_at ? (
+                      <> · enrollment expires {fmtDateTime(agent.enrollment_expires_at)}</>
+                    ) : null}
                   </p>
                 </div>
                 {isWriter ? (
                   <>
+                    {agent.auth_mode === "signed" && agent.key_id ? (
+                      <button
+                        onClick={() => void rotateSigningKey(agent)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-400"
+                        title="Rotate the HMAC signing secret (old key keeps working during the grace window)"
+                      >
+                        Rotate signing key
+                      </button>
+                    ) : null}
                     <button
                       onClick={() => void toggleActive(agent)}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-400"
@@ -290,11 +349,48 @@ export default function AgentsPage() {
               />
             </div>
             {editing ? null : (
-              <p className="text-xs text-zinc-500">
-                A token is generated on creation and shown exactly once —
-                only its SHA-256 hash is stored. Copy it into your secret
-                manager before closing.
-              </p>
+              <fieldset>
+                <legend className={labelCls}>Auth mode</legend>
+                <div className="space-y-2">
+                  <label className="flex cursor-pointer items-start gap-2 text-sm text-zinc-200">
+                    <input
+                      type="radio"
+                      name="agent-auth-mode"
+                      checked={createAuthMode === "signed"}
+                      onChange={() => setCreateAuthMode("signed")}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span className="font-medium">Signed (hmac-sha256)</span>
+                      <span className="block text-xs text-zinc-500">
+                        You get a one-time enrollment token. The runner
+                        exchanges it for a per-agent signing secret and
+                        signs every request — no bearer token on the wire.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-2 text-sm text-zinc-200">
+                    <input
+                      type="radio"
+                      name="agent-auth-mode"
+                      checked={createAuthMode === "legacy"}
+                      onChange={() => setCreateAuthMode("legacy")}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span className="font-medium">Legacy token</span>
+                      <span className="block text-xs text-zinc-500">
+                        A bearer token shown exactly once; only its
+                        SHA-256 hash is stored.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+                <p className="mt-2 text-xs text-zinc-500">
+                  The API default remains legacy; this form defaults to
+                  signed.
+                </p>
+              </fieldset>
             )}
             <div className="flex justify-end gap-2 pt-1">
               <button
@@ -313,30 +409,58 @@ export default function AgentsPage() {
         </Modal>
       ) : null}
 
-      {/* Token shown exactly once */}
+      {/* Secret shown exactly once after creation */}
       {created ? (
-        <Modal title="Probe Agent Token" onClose={() => setCreated(null)}>
+        <Modal
+          title={
+            "enrollment_token" in created
+              ? "Enrollment Token"
+              : "Probe Agent Token"
+          }
+          onClose={() => setCreated(null)}
+        >
           <div className="space-y-4">
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4">
               <p className="flex items-center gap-2 text-sm font-medium text-amber-300">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
-                “{created.name}” created — copy this token now
+                “{created.name}” created — copy this{" "}
+                {"enrollment_token" in created ? "enrollment token" : "token"}{" "}
+                now
               </p>
               <p className="mt-1 text-xs text-zinc-400">
-                This is the <strong>only time</strong> the full token is
+                This is the <strong>only time</strong> the full value is
                 shown. Once you close this dialog it cannot be recovered —
                 you would need to delete the agent and create a new one.
+                {"enrollment_token" in created ? (
+                  <>
+                    {" "}
+                    Give it to the runner with{" "}
+                    <code className="font-mono">--enroll {created.id} --enrollment-token …</code>{" "}
+                    before it expires ({fmtDateTime(created.enrollment_expires_at)});
+                    the enrollment returns the signing secret, also shown
+                    only once.
+                  </>
+                ) : null}
               </p>
             </div>
             <div className="flex items-center gap-2">
               <code className="min-w-0 flex-1 truncate rounded-lg bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-200">
-                {created.token}
+                {"enrollment_token" in created
+                  ? created.enrollment_token
+                  : created.token}
               </code>
               <button
                 type="button"
-                onClick={() => void copyToken()}
+                onClick={() =>
+                  void copyText(
+                    "enrollment_token" in created
+                      ? created.enrollment_token
+                      : created.token,
+                    setCopied
+                  )
+                }
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-400"
-                title="Copy agent token"
+                title="Copy value"
               >
                 {copied ? (
                   <>
@@ -344,7 +468,7 @@ export default function AgentsPage() {
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3.5 w-3.5" /> Copy token
+                    <Copy className="h-3.5 w-3.5" /> Copy
                   </>
                 )}
               </button>
@@ -355,7 +479,60 @@ export default function AgentsPage() {
                 onClick={() => setCreated(null)}
                 className={primaryBtnCls}
               >
-                Done — I saved the token
+                Done — I saved it
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+
+      {/* New signing secret shown exactly once after rotation */}
+      {rotated ? (
+        <Modal title="New Signing Secret" onClose={() => setRotated(null)}>
+          <div className="space-y-4">
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4">
+              <p className="flex items-center gap-2 text-sm font-medium text-amber-300">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                Signing key rotated — copy the new secret now
+              </p>
+              <p className="mt-1 text-xs text-zinc-400">
+                The new key (<code className="font-mono">{rotated.key_id}</code>)
+                is the <strong>only time</strong> the full secret is shown.
+                The previous key keeps working until{" "}
+                {fmtDateTime(rotated.previous_key_expires_at)}, then it
+                returns 401 — update the runner before then.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <code className="min-w-0 flex-1 truncate rounded-lg bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-200">
+                {rotated.signing_secret}
+              </code>
+              <button
+                type="button"
+                onClick={() =>
+                  void copyText(rotated.signing_secret, setRotatedCopied)
+                }
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-400"
+                title="Copy signing secret"
+              >
+                {rotatedCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" /> Copy secret
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setRotated(null)}
+                className={primaryBtnCls}
+              >
+                Done — I saved the secret
               </button>
             </div>
           </div>

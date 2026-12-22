@@ -283,6 +283,16 @@ class Settings(BaseSettings):
     # of the OrgRetentionSettings WINDOWS set.
     retention_browser_runs_days: int = 30
 
+    # Signed probe agents (app/core/agent_signing.py, app/api/deps.py):
+    # HMAC-SHA256 data-plane signing for self-hosted runners. Bounds are
+    # validated in _reject_known_public_defaults below so a misconfigured
+    # deployment fails at startup rather than accepting stale or
+    # unbounded enrollment/rotation windows. Signing secrets are
+    # Fernet-encrypted with MFA_ENCRYPTION_KEY above — no separate key.
+    probe_agent_signature_max_skew_seconds: int = 300
+    probe_agent_enrollment_ttl_hours: int = 24
+    probe_agent_key_grace_hours: int = 24
+
     # Synthetics Phase 2a: internal browser service (separate Compose
     # service, no host port). browser_internal_token is a shared secret
     # between worker/backend and the service; empty = fail closed.
@@ -397,6 +407,22 @@ class Settings(BaseSettings):
         # (schemas.OrgRetentionSettingsPatchRequest) and
         # app.core.retention.WINDOWS — a misconfigured default must fail
         # at startup, not silently purge on wrong windows.
+        # Signed probe-agent bounds (app/core/agent_signing.py): the
+        # signature window must leave room for real agent clock skew
+        # without opening a wide replay window; enrollment TTL and the
+        # rotation grace window are operational windows, not security
+        # windows, but both must stay positive and bounded.
+        if not 60 <= self.probe_agent_signature_max_skew_seconds <= 900:
+            raise ValueError(
+                "PROBE_AGENT_SIGNATURE_MAX_SKEW_SECONDS must be between 60 and 900"
+            )
+        if not 1 <= self.probe_agent_enrollment_ttl_hours <= 168:
+            raise ValueError(
+                "PROBE_AGENT_ENROLLMENT_TTL_HOURS must be between 1 and 168"
+            )
+        if not 1 <= self.probe_agent_key_grace_hours <= 168:
+            raise ValueError("PROBE_AGENT_KEY_GRACE_HOURS must be between 1 and 168")
+
         if not 1 <= self.stripe_grace_days <= 30:
             raise ValueError("STRIPE_GRACE_DAYS must be between 1 and 30")
         if not 300 <= self.billing_dunning_interval_seconds <= 86400:

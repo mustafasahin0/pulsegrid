@@ -110,6 +110,8 @@ import type {
   Postmortem,
   ProbeAgent,
   ProbeAgentCreated,
+  ProbeAgentRotateResponse,
+  ProbeAgentSignedCreated,
   PublicDashboard,
   PushSubscription,
   VapidPublicKey,
@@ -1311,10 +1313,17 @@ export const api = {
 
   // Probe agents (V16.1)
   listProbeAgents: () => request<ProbeAgent[]>("/probe-agents"),
-  createProbeAgent: (name: string) =>
-    request<ProbeAgentCreated>("/probe-agents", {
+  createProbeAgent: (
+    name: string,
+    authMode: "legacy" | "signed" = "legacy"
+  ): Promise<ProbeAgentCreated | ProbeAgentSignedCreated> =>
+    request<ProbeAgentCreated | ProbeAgentSignedCreated>("/probe-agents", {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, auth_mode: authMode }),
+    }),
+  rotateProbeAgentSigningKey: (id: number) =>
+    request<ProbeAgentRotateResponse>(`/probe-agents/${id}/rotate-signing-key`, {
+      method: "POST",
     }),
   patchProbeAgent: (
     id: number,

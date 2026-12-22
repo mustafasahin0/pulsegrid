@@ -1009,6 +1009,48 @@ class ProbeAgent(Base):
     name: Mapped[str] = mapped_column(String(120))
     token_prefix: Mapped[str] = mapped_column(String(32), index=True)
     hashed_token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # Signed data-plane auth (app/core/agent_signing.py): "legacy" agents
+    # authenticate with the X-Agent-Token bearer above; "signed" agents
+    # authenticate with HMAC-SHA256 signatures over the raw request and
+    # never send the token. server_default keeps pre-existing rows
+    # "legacy" on migration-built databases, matching create_all.
+    auth_mode: Mapped[str] = mapped_column(
+        String(16), default="legacy", server_default="legacy"
+    )
+    # Current signing key id (selects current vs grace-period previous
+    # secret); NULL for legacy and pending (un-enrolled) agents.
+    key_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    # Fernet-encrypted (mfa_fernet_key) HMAC signing secret. Must be
+    # *usable* for verification, so it is encrypted, never hashed, and
+    # never serialized by any read. signing_secret_prefix is the
+    # display-only hint (first chars of the raw secret).
+    signing_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    signing_secret_prefix: Mapped[str | None] = mapped_column(
+        String(16), nullable=True
+    )
+    # Grace-period previous key after writer-initiated rotation: both
+    # key ids verify until previous_key_expires_at, then the old key
+    # returns 401. Only one grace key is retained.
+    previous_key_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    previous_signing_secret_encrypted: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    previous_key_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # One-time enrollment bootstrap for signed agents: only the SHA-256
+    # hash is stored (cleared on successful enroll, when
+    # enrollment_used_at is stamped atomically). Pending agents are
+    # is_active=False and serve no data-plane requests.
+    enrollment_token_hash: Mapped[str | None] = mapped_column(
+        String(64), unique=True, index=True, nullable=True
+    )
+    enrollment_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    enrollment_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
@@ -1031,6 +1073,40 @@ class ProbeAgent(Base):
         if seen.tzinfo is None:
             seen = seen.replace(tzinfo=UTC)
         return (datetime.now(UTC) - seen).total_seconds() <= 120
+
+
+class ProbeAgentNonce(Base):
+    """Replay-protection record for signed probe-agent requests.
+
+    One row per accepted signed request, keyed by the SHA-256 hash of
+    the raw nonce (never the raw nonce itself). Recorded only *after*
+    the signature verifies, so unauthenticated callers cannot burn
+    nonces. The ``(agent_id, nonce_hash)`` unique constraint is the
+    replay guard: a duplicate insert raises ``IntegrityError`` and the
+    dependency answers 409. Rows are inert once ``expires_at`` passes
+    (the signing window has closed); stale rows are pruned lazily per
+    agent on the next signed request.
+    """
+
+    __tablename__ = "probe_agent_nonces"
+    __table_args__ = (
+        UniqueConstraint(
+            "agent_id", "nonce_hash", name="uq_probe_agent_nonce_agent_hash"
+        ),
+        Index("ix_probe_agent_nonces_agent_expires", "agent_id", "expires_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_id: Mapped[int] = mapped_column(
+        ForeignKey("probe_agents.id", ondelete="CASCADE"), index=True
+    )
+    nonce_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
 
 
 class AlertChannel(Base):

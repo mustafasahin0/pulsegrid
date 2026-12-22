@@ -883,6 +883,14 @@ export interface ProbeAgent {
   is_online: boolean;
   /** V16.2: monitors currently assigned to this agent. */
   assigned_monitors: number;
+  /** Auth mode: "legacy" (X-Agent-Token) or "signed" (HMAC-SHA256). */
+  auth_mode: string;
+  /** Current signing key id for signed agents; null for legacy/pending. */
+  key_id: string | null;
+  /** Display hint only (first chars of the signing secret); never the secret. */
+  signing_secret_prefix: string | null;
+  /** When a pending signed agent's enrollment token expires; null once enrolled. */
+  enrollment_expires_at: string | null;
   created_by_user_id: number | null;
   created_at: string;
 }
@@ -890,6 +898,29 @@ export interface ProbeAgent {
 /** Creation response — carries the raw token exactly once. */
 export interface ProbeAgentCreated extends ProbeAgent {
   token: string;
+}
+
+/** Signed creation response — carries the one-time enrollment token exactly once. */
+export interface ProbeAgentSignedCreated extends ProbeAgent {
+  enrollment_token: string;
+  enrollment_expires_at: string;
+}
+
+/** Enrollment exchange response — carries the signing secret exactly once. */
+export interface ProbeAgentEnrolled {
+  agent_id: number;
+  key_id: string;
+  signing_secret: string;
+  signing_secret_prefix: string;
+}
+
+/** Key-rotation response — carries the new signing secret exactly once. */
+export interface ProbeAgentRotateResponse {
+  agent_id: number;
+  key_id: string;
+  signing_secret: string;
+  signing_secret_prefix: string;
+  previous_key_expires_at: string;
 }
 
 // --- Alert channels (V2.3) -------------------------------------------------------------
