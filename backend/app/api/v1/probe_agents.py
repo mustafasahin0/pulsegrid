@@ -35,6 +35,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -44,6 +45,15 @@ from app.api.deps import (
     require_human_principal,
 )
 from app.api.v1.audit import client_ip, get_actor_id, record_audit
+from app.core.agent_signing import (
+    encrypt_signing_secret,
+    generate_enrollment_token,
+    generate_key_id,
+    generate_signing_secret,
+    hash_enrollment_token,
+    secret_prefix,
+)
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.events import publish_org_event
 from app.core.remediation import run_remediation_from_events
@@ -52,11 +62,15 @@ from app.models import CheckResult, Monitor, Organization, ProbeAgent
 from app.schemas import (
     ProbeAgentCreated,
     ProbeAgentCreateRequest,
+    ProbeAgentEnrolled,
+    ProbeAgentEnrollRequest,
     ProbeAgentHeartbeatResponse,
     ProbeAgentJobRead,
     ProbeAgentRead,
     ProbeAgentResultCreate,
     ProbeAgentResultCreated,
+    ProbeAgentRotateResponse,
+    ProbeAgentSignedCreated,
     ProbeAgentUpdateRequest,
 )
 from app.worker import (
@@ -78,6 +92,10 @@ def _read(agent: ProbeAgent, assigned_monitors: int = 0) -> ProbeAgentRead:
         is_active=agent.is_active,
         last_seen_at=agent.last_seen_at,
         is_online=agent.is_online,
+        auth_mode=agent.auth_mode,
+        key_id=agent.key_id,
+        signing_secret_prefix=agent.signing_secret_prefix,
+        enrollment_expires_at=agent.enrollment_expires_at,
         assigned_monitors=assigned_monitors,
         created_by_user_id=agent.created_by_user_id,
         created_at=agent.created_at,
@@ -359,7 +377,9 @@ async def list_probe_agents(
 
 
 @router.post(
-    "", response_model=ProbeAgentCreated, status_code=status.HTTP_201_CREATED
+    "",
+    response_model=ProbeAgentCreated | ProbeAgentSignedCreated,
+    status_code=status.HTTP_201_CREATED,
 )
 async def create_probe_agent(
     body: ProbeAgentCreateRequest,
@@ -370,7 +390,11 @@ async def create_probe_agent(
     actor_id: int | None = Depends(get_actor_id),
     ip_addr: str | None = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
-) -> ProbeAgentCreated:
+) -> ProbeAgentCreated | ProbeAgentSignedCreated:
+    if body.auth_mode == "signed":
+        return await _create_signed_agent(
+            body, org, actor_id, ip_addr, db
+        )
     raw_token = generate_probe_agent_token()
     agent = ProbeAgent(
         org_id=org.id,
@@ -397,6 +421,210 @@ async def create_probe_agent(
     return ProbeAgentCreated(
         **_read(agent).model_dump(),
         token=raw_token,
+    )
+
+
+async def _create_signed_agent(
+    body: ProbeAgentCreateRequest,
+    org: Organization,
+    actor_id: int | None,
+    ip_addr: str | None,
+    db: AsyncSession,
+) -> ProbeAgentSignedCreated:
+    """Create a pending signed agent and hand out a one-time enrollment token.
+
+    The agent stays inactive (no data-plane access) until it exchanges
+    the token at POST /probe-agents/enroll for a signing secret. Only
+    the token's SHA-256 hash is stored. ``hashed_token`` is populated
+    with a discarded random token's hash because the column is NOT NULL
+    unique — vestigial for signed agents: it is never returned and the
+    auth dependency rejects it for signed agents.
+    """
+    now = datetime.now(UTC)
+    enrollment_expires_at = now + timedelta(
+        hours=settings.probe_agent_enrollment_ttl_hours
+    )
+    enrollment_token = generate_enrollment_token()
+    discarded = generate_probe_agent_token()
+    agent = ProbeAgent(
+        org_id=org.id,
+        name=body.name,
+        token_prefix=discarded[:16],
+        hashed_token=hash_probe_agent_token(discarded),
+        auth_mode="signed",
+        is_active=False,
+        enrollment_token_hash=hash_enrollment_token(enrollment_token),
+        enrollment_expires_at=enrollment_expires_at,
+        created_by_user_id=actor_id,
+    )
+    db.add(agent)
+    await db.flush()  # assign PK so the audit row can reference it
+    await record_audit(
+        db,
+        org.id,
+        "probe_agent.create",
+        resource_type="probe_agent",
+        resource_id=agent.id,
+        actor_user_id=actor_id,
+        metadata={"name": agent.name, "auth_mode": "signed"},
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    await db.refresh(agent)
+    return ProbeAgentSignedCreated(
+        **_read(agent).model_dump(),
+        enrollment_token=enrollment_token,
+    )
+
+
+@router.post(
+    "/enroll", response_model=ProbeAgentEnrolled, status_code=status.HTTP_201_CREATED
+)
+async def enroll_probe_agent(
+    body: ProbeAgentEnrollRequest,
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> ProbeAgentEnrolled:
+    """One-time enrollment exchange: enrollment token -> signing secret.
+
+    Unauthenticated by design — the enrollment token is the credential.
+    The token is consumed atomically (rowcount must be 1), so a replay
+    or a concurrent duplicate enroll can never mint a second secret.
+    Unknown hash -> 401; id mismatch -> 404; used or expired -> 410.
+    The signing secret is returned exactly once and never again.
+    """
+    now = datetime.now(UTC)
+    token_hash = hash_enrollment_token(body.enrollment_token)
+    agent = await db.scalar(
+        select(ProbeAgent).where(ProbeAgent.enrollment_token_hash == token_hash)
+    )
+    if agent is None:
+        raise HTTPException(status_code=401, detail="Invalid enrollment token")
+    if agent.id != body.agent_id:
+        raise HTTPException(status_code=404, detail="Probe agent not found")
+    if agent.enrollment_used_at is not None:
+        raise HTTPException(
+            status_code=410, detail="Enrollment token has already been used"
+        )
+    if agent.enrollment_expires_at is not None:
+        expires_at = agent.enrollment_expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if now >= expires_at:
+            raise HTTPException(
+                status_code=410, detail="Enrollment token has expired"
+            )
+    # Atomic single-use consume: only one concurrent request can win.
+    result = await db.execute(
+        update(ProbeAgent)
+        .where(
+            ProbeAgent.id == agent.id,
+            ProbeAgent.enrollment_token_hash == token_hash,
+            ProbeAgent.enrollment_used_at.is_(None),
+        )
+        .values(enrollment_used_at=now)
+    )
+    if result.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(status_code=401, detail="Invalid enrollment token")
+    try:
+        await db.refresh(agent)
+        secret = generate_signing_secret()
+        agent.key_id = generate_key_id()
+        agent.signing_secret_encrypted = encrypt_signing_secret(secret)
+        agent.signing_secret_prefix = secret_prefix(secret)
+        agent.auth_mode = "signed"
+        agent.is_active = True
+        # Keep enrollment_token_hash: enrollment_used_at (set by the
+        # atomic consume above) distinguishes a replayed one-time token
+        # (410) from an unknown token (401). The hash alone is not a
+        # credential — the raw token is dead once used_at is set.
+        agent.enrollment_expires_at = None
+        await record_audit(
+            db,
+            agent.org_id,
+            "probe_agent.enroll",
+            resource_type="probe_agent",
+            resource_id=agent.id,
+            actor_user_id=None,
+            metadata={"name": agent.name, "key_id": agent.key_id},
+            ip_address=ip_addr,
+        )
+        await db.commit()
+    except SQLAlchemyError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Enrollment failed; try again"
+        ) from None
+    return ProbeAgentEnrolled(
+        agent_id=agent.id,
+        key_id=agent.key_id,
+        signing_secret=secret,
+        signing_secret_prefix=agent.signing_secret_prefix or "",
+    )
+
+
+@router.post(
+    "/{agent_id}/rotate-signing-key",
+    response_model=ProbeAgentRotateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def rotate_probe_agent_signing_key(
+    agent_id: int,
+    org: Organization = Depends(get_current_org),
+    _writer: None = Depends(WriterRole),
+    _human: None = Depends(require_human_principal),
+    actor_id: int | None = Depends(get_actor_id),
+    ip_addr: str | None = Depends(client_ip),
+    db: AsyncSession = Depends(get_db),
+) -> ProbeAgentRotateResponse:
+    """Rotate a signed agent's HMAC signing secret (show-once).
+
+    The previous key keeps verifying until
+    ``previous_key_expires_at`` (grace window), then returns 401.
+    Legacy agents and pending (un-enrolled) signed agents -> 422.
+    Audit metadata carries key ids only — never secret material.
+    """
+    agent = await _get_org_agent(db, org, agent_id)
+    if agent.auth_mode != "signed" or not agent.key_id:
+        raise HTTPException(
+            status_code=422,
+            detail="Only enrolled signed agents can rotate a signing key",
+        )
+    now = datetime.now(UTC)
+    previous_expires_at = now + timedelta(
+        hours=settings.probe_agent_key_grace_hours
+    )
+    old_key_id = agent.key_id
+    agent.previous_key_id = old_key_id
+    agent.previous_signing_secret_encrypted = agent.signing_secret_encrypted
+    agent.previous_key_expires_at = previous_expires_at
+    secret = generate_signing_secret()
+    agent.key_id = generate_key_id()
+    agent.signing_secret_encrypted = encrypt_signing_secret(secret)
+    agent.signing_secret_prefix = secret_prefix(secret)
+    await record_audit(
+        db,
+        org.id,
+        "probe_agent.rotate_signing_key",
+        resource_type="probe_agent",
+        resource_id=agent.id,
+        actor_user_id=actor_id,
+        metadata={
+            "name": agent.name,
+            "previous_key_id": old_key_id,
+            "key_id": agent.key_id,
+        },
+        ip_address=ip_addr,
+    )
+    await db.commit()
+    await db.refresh(agent)
+    return ProbeAgentRotateResponse(
+        agent_id=agent.id,
+        key_id=agent.key_id,
+        signing_secret=secret,
+        signing_secret_prefix=agent.signing_secret_prefix or "",
+        previous_key_expires_at=previous_expires_at,
     )
 
 

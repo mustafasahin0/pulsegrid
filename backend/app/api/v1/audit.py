@@ -103,6 +103,10 @@ AUDIT_ACTIONS = (
     "probe_agent.create",
     "probe_agent.update",
     "probe_agent.delete",
+    # Signed agents: enrollment exchange and writer-initiated key rotation.
+    # Metadata carries key ids only — never enrollment tokens or secrets.
+    "probe_agent.enroll",
+    "probe_agent.rotate_signing_key",
     # Agentic incident triage: triggering a run and each proposal decision
     # are separate audited mutations (the run itself mutates no tenant data).
     "agent_investigation.triggered",

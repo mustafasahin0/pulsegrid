@@ -20,12 +20,19 @@ from datetime import UTC, datetime
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import APIKeyHeader, OAuth2PasswordBearer
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.agent_signing import (
+    canonical_request_string,
+    decrypt_signing_secret,
+    hash_nonce,
+    verify_request_signature,
+)
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import decode_token, hash_api_key, hash_probe_agent_token
-from app.models import ApiKey, Membership, Organization, ProbeAgent, User
+from app.models import ApiKey, Membership, Organization, ProbeAgent, ProbeAgentNonce, User
 
 #: HTTP methods that never mutate state; a read-scoped API key may use them.
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -176,16 +183,159 @@ async def get_current_user_optional(
         return None
 
 
+#: Signing headers for signed probe agents. Any one present selects
+#: the signed path — an incomplete signing header set is a 401, never
+#: a fall-back to bearer-token auth.
+_SIGNING_HEADERS = (
+    "x-agent-id",
+    "x-agent-key-id",
+    "x-agent-timestamp",
+    "x-agent-nonce",
+    "x-agent-signature",
+)
+
+#: Minimum accepted nonce length (``secrets.token_urlsafe(16)``-shaped).
+_MIN_NONCE_LENGTH = 22
+
+
+async def _stamp_last_seen(db: AsyncSession, agent: ProbeAgent) -> None:
+    """Best-effort ``last_seen_at`` stamp; never blocks the request."""
+    try:
+        agent.last_seen_at = datetime.now(UTC)
+        await db.commit()
+        await db.refresh(agent)
+    except Exception:
+        await db.rollback()
+
+
+async def _verify_signed_agent(
+    request: Request, db: AsyncSession
+) -> ProbeAgent:
+    """Verify a signed data-plane request (HMAC over the raw request).
+
+    Verification order is deliberate — no oracle for unauthenticated
+    callers: parse headers, resolve a signed+active agent, select the
+    secret by key id, check the timestamp window, verify the
+    signature, and only *then* record the nonce (so an attacker
+    without the secret cannot burn nonces). Replay -> 409; every
+    other failure -> 401.
+    """
+    headers = request.headers
+    present = {name: headers.get(name) for name in _SIGNING_HEADERS}
+    if any(not value for value in present.values()):
+        raise CredentialsException
+    try:
+        agent_id = int(present["x-agent-id"])  # type: ignore[arg-type]
+        timestamp = int(present["x-agent-timestamp"])  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise CredentialsException from None
+    if agent_id <= 0 or len(present["x-agent-nonce"]) < _MIN_NONCE_LENGTH:  # type: ignore[arg-type]
+        raise CredentialsException
+
+    agent = await db.get(ProbeAgent, agent_id)
+    # A legacy token presented for a signed agent never lands here:
+    # signed agents ignore X-Agent-Token entirely (token path rejects
+    # auth_mode == "signed" below). Unknown / inactive / non-signed
+    # agents are one indistinguishable 401.
+    if agent is None or not agent.is_active or agent.auth_mode != "signed":
+        raise CredentialsException
+
+    key_id = present["x-agent-key-id"]
+    now = datetime.now(UTC)
+    ciphertext: str | None = None
+    if key_id == agent.key_id:
+        ciphertext = agent.signing_secret_encrypted
+    elif (
+        key_id == agent.previous_key_id
+        and agent.previous_key_id is not None
+        and agent.previous_signing_secret_encrypted is not None
+        and agent.previous_key_expires_at is not None
+    ):
+        # Grace-period previous key, only while inside its window.
+        # SQLite returns naive datetimes; normalize before comparing.
+        expires_at = agent.previous_key_expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if now < expires_at:
+            ciphertext = agent.previous_signing_secret_encrypted
+    if not ciphertext:
+        raise CredentialsException
+    try:
+        secret = decrypt_signing_secret(ciphertext)
+    except Exception:
+        # Fail closed: a corrupt/undecryptable stored secret is a
+        # misconfigured agent, never an auth bypass.
+        raise CredentialsException from None
+
+    skew = settings.probe_agent_signature_max_skew_seconds
+    if abs(now.timestamp() - timestamp) > skew:
+        raise CredentialsException
+
+    # Starlette caches the body (Request._body), so reading it here
+    # leaves it available for downstream Pydantic parsing. Hash the
+    # exact bytes received — never re-serialize parsed JSON.
+    body = await request.body()
+    target = request.url.path
+    if request.url.query:
+        target = f"{target}?{request.url.query}"
+    canonical = canonical_request_string(
+        request.method,
+        target,
+        present["x-agent-timestamp"],  # type: ignore[arg-type]
+        present["x-agent-nonce"],  # type: ignore[arg-type]
+        body,
+    )
+    if not verify_request_signature(secret, canonical, present["x-agent-signature"]):  # type: ignore[arg-type]
+        raise CredentialsException
+
+    # Only after the signature verifies: record the nonce. Commit so
+    # replay protection survives even if the handler later rejects
+    # (404/422/409 ingest outcomes); the unique constraint is the
+    # race-safe guard — a simultaneous duplicate gets IntegrityError.
+    from sqlalchemy.exc import IntegrityError  # local: error path only
+
+    expires_at = datetime.fromtimestamp(timestamp + skew + 60, tz=UTC)
+    try:
+        await db.execute(
+            delete(ProbeAgentNonce).where(
+                ProbeAgentNonce.agent_id == agent.id,
+                ProbeAgentNonce.expires_at < now,
+            )
+        )
+        db.add(
+            ProbeAgentNonce(
+                agent_id=agent.id,
+                nonce_hash=hash_nonce(present["x-agent-nonce"]),  # type: ignore[arg-type]
+                expires_at=expires_at,
+            )
+        )
+        await db.commit()
+        await db.refresh(agent)
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Duplicate nonce: this signed request was already received",
+        ) from None
+    await _stamp_last_seen(db, agent)
+    return agent
+
+
 async def get_current_probe_agent(
+    request: Request,
     agent_token: str | None = Depends(agent_token_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> ProbeAgent:
-    """Resolve an X-Agent-Token header to its probe agent (V16.1).
+    """Resolve an agent credential to its probe agent (V16.1 + signed).
 
-    Mirrors ``_resolve_api_key``: hash lookup, 401 on unknown or
-    inactive agents, and a best-effort ``last_seen_at`` stamp that
-    never blocks the request.
+    Signed requests (any ``X-Agent-*`` signing header) verify via
+    HMAC over the raw request; incomplete signing headers are a 401,
+    never a fall-back. Otherwise the legacy ``X-Agent-Token`` hash
+    lookup applies — but a signed agent's vestigial token is rejected
+    (401): signed agents authenticate with signatures only.
     """
+    if any(request.headers.get(name) for name in _SIGNING_HEADERS):
+        return await _verify_signed_agent(request, db)
     if not agent_token:
         raise CredentialsException
     agent = await db.scalar(
@@ -193,14 +343,9 @@ async def get_current_probe_agent(
             ProbeAgent.hashed_token == hash_probe_agent_token(agent_token)
         )
     )
-    if agent is None or not agent.is_active:
+    if agent is None or not agent.is_active or agent.auth_mode == "signed":
         raise CredentialsException
-    try:
-        agent.last_seen_at = datetime.now(UTC)
-        await db.commit()
-        await db.refresh(agent)
-    except Exception:
-        await db.rollback()
+    await _stamp_last_seen(db, agent)
     return agent
 
 

@@ -559,6 +559,10 @@ class ApiKeyCreated(ApiKeyRead):
 # --- Probe agents (V16.1) ----------------------------------------------------------
 class ProbeAgentCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    # "legacy" (default, back-compatible) authenticates with the
+    # X-Agent-Token bearer; "signed" creates a pending agent whose
+    # data-plane requests are HMAC-signed (see ProbeAgentSignedCreated).
+    auth_mode: Literal["legacy", "signed"] = "legacy"
 
 
 class ProbeAgentUpdateRequest(BaseModel):
@@ -591,6 +595,14 @@ class ProbeAgentRead(BaseModel):
     is_active: bool
     last_seen_at: datetime | None
     is_online: bool
+    # Signed data-plane auth: "legacy" (X-Agent-Token) or "signed"
+    # (HMAC). key_id / signing_secret_prefix / enrollment_expires_at
+    # are display hints only — signing secret material is never
+    # serialized here (show-once at enroll/rotation only).
+    auth_mode: str = "legacy"
+    key_id: str | None = None
+    signing_secret_prefix: str | None = None
+    enrollment_expires_at: datetime | None = None
     # V16.2: monitors currently assigned to this agent. Response-only
     # (counted by the probe-agents API, not an ORM column).
     assigned_monitors: int = 0
@@ -667,6 +679,45 @@ class ProbeAgentCreated(ProbeAgentRead):
     """Creation response — carries the raw token exactly once."""
 
     token: str
+
+
+class ProbeAgentSignedCreated(ProbeAgentRead):
+    """Signed-mode creation response — carries the one-time enrollment
+    token exactly once. The agent exchanges it at POST /probe-agents/enroll
+    for a show-once HMAC signing secret; the enrollment token itself
+    cannot sign anything."""
+
+    enrollment_token: str
+    enrollment_expires_at: datetime
+
+
+class ProbeAgentEnrollRequest(BaseModel):
+    """Enrollment exchange: the one-time token is the credential."""
+
+    agent_id: int
+    enrollment_token: str = Field(min_length=1)
+
+
+class ProbeAgentEnrolled(BaseModel):
+    """Enrollment response — the HMAC signing secret exactly once."""
+
+    agent_id: int
+    key_id: str
+    signing_secret: str
+    signing_secret_prefix: str
+
+
+class ProbeAgentRotateResponse(BaseModel):
+    """Key-rotation response — the new signing secret exactly once.
+
+    The previous key verifies until ``previous_key_expires_at``.
+    """
+
+    agent_id: int
+    key_id: str
+    signing_secret: str
+    signing_secret_prefix: str
+    previous_key_expires_at: datetime
 
 
 class ProbeAgentHeartbeatResponse(BaseModel):

@@ -7,6 +7,19 @@ page), copy its one-time token, then run this on a machine you trust:
     python3 tools/pulsegrid_agent.py --server http://localhost \
         --token pg_agent_... [--poll-interval 10] [--once]
 
+Signed agents (created with auth mode ``signed``) instead exchange a
+one-time enrollment token for a per-agent HMAC signing secret and
+sign every request (timestamp + nonce + HMAC-SHA256 over the raw
+body); no shared bearer token travels on the wire:
+
+    python3 tools/pulsegrid_agent.py --server http://localhost \
+        --enroll 42 --enrollment-token pg_agent_enroll_...
+    # then, with the key_id and signing_secret printed once:
+    python3 tools/pulsegrid_agent.py --server http://localhost \
+        --agent-id 42 --key-id <key_id> \
+        --signing-secret-file /path/to/signing-secret \
+        [--poll-interval 10] [--once]
+
 Loop: heartbeat -> poll due jobs -> execute each check locally ->
 post the result back, sequentially. Results feed the exact same
 check pipeline as cloud checks (incidents, thresholds, alerts).
@@ -16,10 +29,10 @@ SECURITY: agents are trusted runners. They can reach internal
 targets (that is the point — checks from inside your network) and
 they receive assigned monitors' custom request headers so they can
 execute authenticated checks. Enrol only machines you trust, keep
-the token secret (it is shown once at creation; only its SHA-256
-hash is stored server-side — revoke by disabling/deleting the agent
-in the dashboard), and this script never prints the token or any
-header values (logs go to stderr).
+the token/secret secret (it is shown once at creation; only its
+SHA-256 hash is stored server-side — revoke by disabling/deleting
+the agent in the dashboard), and this script never prints the token,
+the secret, or any header values (logs go to stderr).
 
 Check semantics mirror the cloud worker for the fields jobs carry:
 method/headers/body, expected_status, keyword substring, dotted
@@ -36,9 +49,12 @@ dedupe in V16), so a retried post may create an extra result row.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
+import secrets
 import socket
 import sys
 import time
@@ -57,12 +73,15 @@ __all__ = [
     "AgentAPIError",
     "AgentClient",
     "build_result_payload",
+    "canonical_request_string",
+    "enroll_agent",
     "evaluate_json_assertion",
     "execute_http",
     "execute_job",
     "execute_tcp",
     "main",
     "run_cycle",
+    "sign_request",
 ]
 
 #: Cap on response bytes read per HTTP check (keyword/JSON semantics
@@ -334,6 +353,50 @@ def build_result_payload(job: dict, outcome: dict, checked_at: str | None = None
     }
 
 
+# --- Request signing (signed agents) ---------------------------------------------------
+
+
+#: Version tag of the canonical request string; keep in sync with
+#: ``backend/app/core/agent_signing.py`` — the server verifies with
+#: exactly this construction.
+CANONICAL_VERSION = "pulsegrid-agent-v1"
+
+
+def canonical_request_string(
+    method: str, target: str, timestamp: str, nonce: str, body: bytes
+) -> str:
+    """Build the newline-joined string that HMAC signs.
+
+    ``target`` is the path plus ``?query`` when a query string is
+    present (``request.url.path`` semantics on the server), exactly
+    as sent on the wire; ``timestamp``/``nonce`` are the raw header
+    values; ``body`` is the exact request bytes (empty for GET).
+    """
+    body_hash = hashlib.sha256(body).hexdigest()
+    return "\n".join(
+        [CANONICAL_VERSION, method.upper(), target, timestamp, nonce, body_hash]
+    )
+
+
+def sign_request(secret: str, canonical: str) -> str:
+    """Return ``hmac-sha256=<hex>`` for a canonical request string."""
+    digest = hmac.new(secret.encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256)
+    return f"hmac-sha256={digest.hexdigest()}"
+
+
+def _signed_headers(agent_id: int, key_id: str, secret: str, method: str, path: str, data: bytes | None) -> dict:
+    timestamp = str(int(time.time()))
+    nonce = secrets.token_urlsafe(16)  # 22 chars, matches the server minimum
+    canonical = canonical_request_string(method, path, timestamp, nonce, data or b"")
+    return {
+        "X-Agent-Id": str(agent_id),
+        "X-Agent-Key-Id": key_id,
+        "X-Agent-Timestamp": timestamp,
+        "X-Agent-Nonce": nonce,
+        "X-Agent-Signature": sign_request(secret, canonical),
+    }
+
+
 # --- Server client --------------------------------------------------------------------
 
 
@@ -342,24 +405,55 @@ class AgentAPIError(RuntimeError):
 
 
 class AgentClient:
-    """Thin client for the agent endpoints; opener injectable for tests."""
+    """Thin client for the agent endpoints; opener injectable for tests.
 
-    def __init__(self, server: str, token: str, opener=None) -> None:
+    Legacy mode: ``AgentClient(server, token)`` sends ``X-Agent-Token``.
+    Signed mode: pass ``agent_id=``, ``key_id=`` and ``signing_secret=``
+    (keyword-only); every request is then HMAC-signed with a fresh
+    timestamp and nonce and no token header is sent.
+    """
+
+    def __init__(
+        self,
+        server: str,
+        token: str | None = None,
+        opener=None,
+        *,
+        agent_id: int | None = None,
+        key_id: str | None = None,
+        signing_secret: str | None = None,
+    ) -> None:
+        if signing_secret is not None:
+            if agent_id is None or not key_id:
+                raise ValueError(
+                    "signed mode requires agent_id and key_id alongside signing_secret"
+                )
+            self._signed = (agent_id, key_id, signing_secret)
+            self._token = None
+        else:
+            if not token:
+                raise ValueError("legacy mode requires a token")
+            self._signed = None
+            self._token = token
         self._base = server.rstrip("/")
-        self._token = token
         self._opener = opener or _default_opener()
 
     def _request(self, method: str, path: str, body: dict | None = None):
         data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if self._signed is not None:
+            agent_id, key_id, secret = self._signed
+            headers.update(_signed_headers(agent_id, key_id, secret, method, path, data))
+        else:
+            headers["X-Agent-Token"] = self._token
         request = urllib.request.Request(
             f"{self._base}{path}",
             data=data,
             method=method,
-            headers={
-                "X-Agent-Token": self._token,
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
+            headers=headers,
         )
         try:
             resp = self._opener(request, timeout=30)
@@ -388,6 +482,43 @@ class AgentClient:
 
     def post_result(self, payload: dict) -> None:
         self._request("POST", "/api/v1/probe-agents/me/results", payload)
+
+
+def enroll_agent(server: str, agent_id: int, enrollment_token: str, opener=None) -> dict:
+    """Exchange a one-time enrollment token for a signing secret.
+
+    Returns the parsed ``ProbeAgentEnrolled`` body (``agent_id``,
+    ``key_id``, ``signing_secret``, ``signing_secret_prefix``). The
+    secret is shown exactly once — the caller must persist it securely
+    (file/env) and never log it.
+    """
+    opener = opener or _default_opener()
+    data = json.dumps(
+        {"agent_id": agent_id, "enrollment_token": enrollment_token}
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        f"{server.rstrip('/')}/api/v1/probe-agents/enroll",
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+    )
+    try:
+        resp = opener(request, timeout=30)
+    except urllib.error.HTTPError as exc:
+        raise AgentAPIError(f"enroll failed: HTTP {exc.code}") from None
+    except Exception as exc:  # noqa: BLE001 — surfaced uniformly to the caller
+        raise AgentAPIError(f"enroll failed: {exc}") from None
+    try:
+        raw = resp.read()
+    finally:
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
+    if not raw:
+        return {}
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    return json.loads(raw)
 
 
 # --- Loop -------------------------------------------------------------------------------
@@ -455,7 +586,7 @@ def _is_loopback_host(host: str) -> bool:
 
 
 def _warn_if_insecure_server(server: str, allow_insecure: bool) -> None:
-    """Warn (stderr) when the token would travel over plaintext HTTP
+    """Warn (stderr) when credentials would travel over plaintext HTTP
     to a non-loopback host. Loopback http stays quiet — local dev/E2E
     against http://localhost is a supported setup."""
     parsed = urllib.parse.urlparse(server)
@@ -465,9 +596,9 @@ def _warn_if_insecure_server(server: str, allow_insecure: bool) -> None:
         return
     _stderr_log(
         f"WARNING: --server {server} uses plaintext HTTP to a "
-        "non-loopback host — the agent token and monitor request "
-        "headers will travel unencrypted. Use an https:// server URL "
-        "or pass --allow-insecure-http to silence this warning."
+        "non-loopback host — the agent credentials and monitor "
+        "request headers will travel unencrypted. Use an https:// "
+        "server URL or pass --allow-insecure-http to silence this warning."
     )
 
 
@@ -494,6 +625,62 @@ def _resolve_token(args, parser: argparse.ArgumentParser) -> str:
     return token
 
 
+def _resolve_enrollment_token(args, parser: argparse.ArgumentParser) -> str:
+    """Enrollment token precedence: --enrollment-token > --enrollment-token-file > $PULSEGRID_AGENT_ENROLLMENT_TOKEN."""
+    token = args.enrollment_token
+    if token is None and args.enrollment_token_file:
+        try:
+            with open(args.enrollment_token_file, encoding="utf-8") as fh:
+                token = fh.read().strip() or None
+        except OSError as exc:
+            parser.error(f"cannot read --enrollment-token-file: {exc.strerror or exc}")
+    if token is None:
+        token = os.environ.get("PULSEGRID_AGENT_ENROLLMENT_TOKEN") or None
+    if not token:
+        parser.error(
+            "--enrollment-token, --enrollment-token-file, or the "
+            "PULSEGRID_AGENT_ENROLLMENT_TOKEN environment variable is required"
+        )
+    return token
+
+
+def _resolve_signing_secret(args, parser: argparse.ArgumentParser) -> str | None:
+    """Signing-secret precedence: --signing-secret > --signing-secret-file > $PULSEGRID_AGENT_SIGNING_SECRET."""
+    secret = args.signing_secret
+    if secret is None and args.signing_secret_file:
+        try:
+            with open(args.signing_secret_file, encoding="utf-8") as fh:
+                secret = fh.read().strip() or None
+        except OSError as exc:
+            parser.error(f"cannot read --signing-secret-file: {exc.strerror or exc}")
+    if secret is None:
+        secret = os.environ.get("PULSEGRID_AGENT_SIGNING_SECRET") or None
+    return secret
+
+
+def _do_enroll(args, parser: argparse.ArgumentParser, opener) -> int:
+    """--enroll mode: exchange the enrollment token, print the secret once."""
+    enrollment_token = _resolve_enrollment_token(args, parser)
+    _warn_if_insecure_server(args.server, args.allow_insecure_http)
+    try:
+        enrolled = enroll_agent(args.server, args.enroll, enrollment_token, opener=opener)
+    except Exception as exc:  # noqa: BLE001 — CLI boundary: report, exit 1
+        _stderr_log(f"enrollment failed: {exc}")
+        return 1
+    secret = enrolled.get("signing_secret") or ""
+    _stderr_log(
+        "enrolled agent "
+        f"{enrolled.get('agent_id')} (key_id={enrolled.get('key_id')}). "
+        "The signing secret below is shown exactly once — store it in a "
+        "file (chmod 600) or secret manager, then run with "
+        "--agent-id/--key-id/--signing-secret-file."
+    )
+    print(f"agent_id={enrolled.get('agent_id')}")
+    print(f"key_id={enrolled.get('key_id')}")
+    print(f"signing_secret={secret}")
+    return 0
+
+
 def main(argv=None, opener=None, connect=None, sleep=None) -> int:
     parser = argparse.ArgumentParser(
         prog="pulsegrid_agent",
@@ -513,15 +700,60 @@ def main(argv=None, opener=None, connect=None, sleep=None) -> int:
         "--token",
         default=None,
         help=(
-            "Agent token pg_agent_... (shown once at creation; keep "
-            "secret). Prefer PULSEGRID_AGENT_TOKEN or --token-file over "
-            "argv, which leaks into process listings/shell history."
+            "Legacy agent token pg_agent_... (shown once at creation; "
+            "keep secret). Prefer PULSEGRID_AGENT_TOKEN or --token-file "
+            "over argv, which leaks into process listings/shell history."
         ),
     )
     parser.add_argument(
         "--token-file",
         default=None,
-        help="Read the agent token from this file (first line, stripped)",
+        help="Read the legacy agent token from this file (first line, stripped)",
+    )
+    parser.add_argument(
+        "--enroll",
+        type=int,
+        default=None,
+        metavar="AGENT_ID",
+        help=(
+            "Enroll a signed agent by id: exchange a one-time enrollment "
+            "token for an HMAC signing secret (printed once, then exit)"
+        ),
+    )
+    parser.add_argument(
+        "--enrollment-token",
+        default=None,
+        help="One-time enrollment token pg_agent_enroll_... (shown once at creation)",
+    )
+    parser.add_argument(
+        "--enrollment-token-file",
+        default=None,
+        help="Read the enrollment token from this file (first line, stripped)",
+    )
+    parser.add_argument(
+        "--agent-id",
+        type=int,
+        default=None,
+        help="Signed agent id (with --key-id/--signing-secret; or $PULSEGRID_AGENT_ID)",
+    )
+    parser.add_argument(
+        "--key-id",
+        default=None,
+        help="Signed agent key id (or $PULSEGRID_AGENT_KEY_ID)",
+    )
+    parser.add_argument(
+        "--signing-secret",
+        default=None,
+        help=(
+            "HMAC signing secret for a signed agent. Prefer "
+            "PULSEGRID_AGENT_SIGNING_SECRET or --signing-secret-file "
+            "over argv, which leaks into process listings/shell history."
+        ),
+    )
+    parser.add_argument(
+        "--signing-secret-file",
+        default=None,
+        help="Read the signing secret from this file (first line, stripped)",
     )
     parser.add_argument(
         "--allow-insecure-http",
@@ -540,10 +772,36 @@ def main(argv=None, opener=None, connect=None, sleep=None) -> int:
         help="Run a single cycle and exit (0 on success, 1 on failure)",
     )
     args = parser.parse_args(argv)
-    token = _resolve_token(args, parser)
-    _warn_if_insecure_server(args.server, args.allow_insecure_http)
-    sleep = sleep or time.sleep
-    client = AgentClient(args.server, token, opener=opener)
+    if args.enroll is not None:
+        return _do_enroll(args, parser, opener)
+    signing_secret = _resolve_signing_secret(args, parser)
+    if signing_secret is not None:
+        agent_id = args.agent_id
+        if agent_id is None and os.environ.get("PULSEGRID_AGENT_ID"):
+            try:
+                agent_id = int(os.environ["PULSEGRID_AGENT_ID"])
+            except ValueError:
+                parser.error("PULSEGRID_AGENT_ID must be an integer")
+        key_id = args.key_id or os.environ.get("PULSEGRID_AGENT_KEY_ID")
+        if agent_id is None or not key_id:
+            parser.error(
+                "signed mode requires --agent-id and --key-id "
+                "(or $PULSEGRID_AGENT_ID / $PULSEGRID_AGENT_KEY_ID)"
+            )
+        _warn_if_insecure_server(args.server, args.allow_insecure_http)
+        sleep = sleep or time.sleep
+        client = AgentClient(
+            args.server,
+            opener=opener,
+            agent_id=agent_id,
+            key_id=key_id,
+            signing_secret=signing_secret,
+        )
+    else:
+        token = _resolve_token(args, parser)
+        _warn_if_insecure_server(args.server, args.allow_insecure_http)
+        sleep = sleep or time.sleep
+        client = AgentClient(args.server, token, opener=opener)
     if args.once:
         try:
             run_cycle(client, opener=opener, connect=connect)
