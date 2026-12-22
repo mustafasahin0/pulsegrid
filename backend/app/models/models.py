@@ -671,6 +671,71 @@ class IncidentUpdate(Base):
     incident: Mapped["Incident"] = relationship(back_populates="updates")
 
 
+class IncidentComment(Base):
+    """Internal, authored comment on an incident.
+
+    Deliberately separate from ``IncidentUpdate`` (the public,
+    subscriber-fanned-out timeline): comments are internal-only, carry an
+    author, and never reach status pages or subscriber fan-out. Soft-
+    deleted via ``deleted_at`` so the thread shape survives deletion.
+    """
+
+    __tablename__ = "incident_comments"
+    __table_args__ = (
+        Index("ix_incident_comments_incident_created", "incident_id", "created_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+    author_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    edited_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class IncidentCommentMention(Base):
+    """A resolved ``@[Display Name]:<user_id>`` mention on an incident comment.
+
+    Only resolved mentions (current org members, not the author) are
+    stored; the set is replaced wholesale on comment edit.
+    """
+
+    __tablename__ = "incident_comment_mentions"
+    __table_args__ = (
+        UniqueConstraint(
+            "comment_id", "mentioned_user_id", name="uq_incident_comment_mention"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    comment_id: Mapped[int] = mapped_column(
+        ForeignKey("incident_comments.id", ondelete="CASCADE"), index=True
+    )
+    org_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    mentioned_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+
+
 class Postmortem(Base):
     """Blameless postmortem for an incident (V4.4).
 

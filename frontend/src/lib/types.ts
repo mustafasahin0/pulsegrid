@@ -577,6 +577,27 @@ export interface IncidentUpdate {
   created_at: string;
 }
 
+export interface IncidentComment {
+  id: number;
+  org_id: number;
+  incident_id: number;
+  author_id: number | null;
+  author_name: string;
+  author_email: string | null;
+  body: string;
+  mentioned_user_ids: number[];
+  edited_at: string | null;
+  is_deleted: boolean;
+  created_at: string;
+}
+
+export interface IncidentCommentListResponse {
+  items: IncidentComment[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 // --- Postmortems (V4.4) -------------------------------------------------------------
 /** Legacy free-form action item stored as JSON inside a postmortem.
  *  The structured, queryable action items live in the V12.4 section
