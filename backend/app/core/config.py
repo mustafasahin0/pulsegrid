@@ -253,6 +253,16 @@ class Settings(BaseSettings):
     # check_timeout_seconds setting, which no application code ever read).
     worker_concurrency: int = 10
     check_interval_seconds: int = 30
+    # Multi-replica scaling: per-monitor atomic claims (see
+    # app.worker.claim_monitor) and single-flight leases for the
+    # non-idempotent sweeps. Empty worker_id means a per-process uuid4
+    # hex, generated once in worker_loop. Claim state lives only in the
+    # database — never Redis — so claiming works with Redis down.
+    worker_id: str = ""
+    worker_claim_enabled: bool = True
+    worker_claim_lease_seconds: int = 120
+    worker_single_flight_enabled: bool = True
+    worker_single_flight_lease_seconds: int = 300
 
     # Data retention (feature/data-retention): global defaults for the
     # per-org retention windows (NULL on OrgRetentionSettings inherits
@@ -425,6 +435,14 @@ class Settings(BaseSettings):
 
         if not 1 <= self.stripe_grace_days <= 30:
             raise ValueError("STRIPE_GRACE_DAYS must be between 1 and 30")
+        if not 30 <= self.worker_claim_lease_seconds <= 1800:
+            raise ValueError(
+                "WORKER_CLAIM_LEASE_SECONDS must be between 30 and 1800"
+            )
+        if not 60 <= self.worker_single_flight_lease_seconds <= 3600:
+            raise ValueError(
+                "WORKER_SINGLE_FLIGHT_LEASE_SECONDS must be between 60 and 3600"
+            )
         if not 300 <= self.billing_dunning_interval_seconds <= 86400:
             raise ValueError(
                 "BILLING_DUNNING_INTERVAL_SECONDS must be between 300 and 86400"

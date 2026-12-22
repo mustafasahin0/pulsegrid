@@ -92,9 +92,12 @@ services:
   # ---------------------------------------------------------------------------
   # Async synthetic monitor worker
   # ---------------------------------------------------------------------------
+  # Scalable: no container_name (Compose forbids it on scaled services) —
+  # run multiple replicas with `docker compose up -d --scale worker=2`.
+  # Worker claims + single-flight leases keep replicas from duplicating
+  # checks or sweeps.
   worker:
     <<: *backend-common
-    container_name: pulsegrid-worker
     command: python -m app.worker
 
   # ---------------------------------------------------------------------------
