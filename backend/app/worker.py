@@ -11,6 +11,7 @@ attempt a socket connection to their host:port target; ``dns`` monitors
 resolve a record of the configured type for their hostname target.
 """
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -35,6 +36,7 @@ import grpc.aio
 import httpx
 from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import and_, exists, false, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
 from app.core.billing import DUNNING_STATUSES, PLAN_CATALOG, PLAN_LABELS
@@ -91,6 +93,7 @@ from app.models import (
     User,
     WebhookDelivery,
     WebhookEndpoint,
+    WorkerLease,
 )
 
 logger = logging.getLogger("pulsegrid.worker")
@@ -1913,7 +1916,7 @@ async def _down_dependencies(db, monitor: Monitor) -> list[str]:
 
 
 async def apply_check_results(
-    db, monitor: Monitor, results: list[CheckResult]
+    db, monitor: Monitor, results: list[CheckResult], *, claim_token: str | None = None
 ) -> CheckEvents:
     """Persist one cycle's per-region results; react to the aggregate (V4.3).
 
@@ -1946,6 +1949,28 @@ async def apply_check_results(
     await db.execute(
         select(Monitor.id).where(Monitor.id == monitor.id).with_for_update()
     )
+
+    if claim_token is not None:
+        # Worker-scaling ownership revalidation (worker path only; the
+        # check-now API and probe-agent ingestion pass no token). Under
+        # the row lock above, re-read the claim: if the lease expired and
+        # a peer replica claimed the monitor while this check was in
+        # flight, the peer's fresher check owns it — drop this stale
+        # apply silently and write nothing. On match, clear the claim in
+        # this same transaction so results and claim release commit
+        # atomically (a failed apply rolls the claim back too, which is
+        # the safe direction: under-check, never double-check).
+        current_token = await db.scalar(
+            select(Monitor.claim_token)
+            .where(Monitor.id == monitor.id)
+            .with_for_update()
+        )
+        if current_token != claim_token:
+            await db.rollback()
+            return CheckEvents()
+        monitor.claim_token = None
+        monitor.claim_worker_id = None
+        monitor.claim_expires_at = None
 
     previous_status = monitor.last_status
     events = CheckEvents()
@@ -4914,6 +4939,164 @@ async def _due_workflows(db, now: datetime) -> list[SyntheticWorkflow]:
     return [w for w in workflows if workflow_is_due(w, now)]
 
 
+async def claim_monitor(
+    db,
+    monitor_id: int,
+    *,
+    worker_id: str,
+    token: str,
+    lease_seconds: int,
+    now: datetime,
+) -> bool:
+    """Atomically claim *monitor_id* for one check execution.
+
+    A single conditional UPDATE — dialect-portable, no Redis, no row
+    lock held across I/O: exactly one replica wins (``rowcount == 1``);
+    the loser gets ``rowcount == 0`` and skips without probing. The
+    ``is_active`` / ``probe_agent_id`` predicates are re-checked inside
+    the UPDATE to close the race where a monitor was deactivated or
+    agent-assigned between the due scan and the claim. An expired lease
+    may be taken over by any replica — that is the crash-recovery path.
+    The caller commits immediately, before any network I/O.
+    """
+    result = await db.execute(
+        update(Monitor)
+        .where(
+            Monitor.id == monitor_id,
+            Monitor.is_active.is_(True),
+            Monitor.probe_agent_id.is_(None),
+            or_(
+                Monitor.claim_token.is_(None),
+                Monitor.claim_expires_at <= now,
+            ),
+        )
+        .values(
+            claim_token=token,
+            claim_worker_id=worker_id,
+            claim_expires_at=now + timedelta(seconds=lease_seconds),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    return result.rowcount == 1
+
+
+async def release_monitor_claim(db, monitor_id: int, token: str) -> None:
+    """Release a monitor claim only if *token* still owns it.
+
+    Conditional on the token, so releasing after a successful apply
+    (which already cleared the claim in the same transaction) or after
+    a peer took over is a harmless no-op. Idempotent by construction.
+    """
+    await db.execute(
+        update(Monitor)
+        .where(Monitor.id == monitor_id, Monitor.claim_token == token)
+        .values(claim_token=None, claim_worker_id=None, claim_expires_at=None)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+
+
+async def claim_sweep(
+    db,
+    name: str,
+    *,
+    worker_id: str,
+    token: str,
+    lease_seconds: int,
+    now: datetime,
+) -> bool:
+    """Claim the single-flight lease for sweep *name*.
+
+    UPDATE-first: an existing row whose lease has expired (or that was
+    never held) is reclaimed in place. If no row matches, INSERT; a
+    unique-name ``IntegrityError`` means a peer created the row first,
+    so roll back and report ``False`` — never raise into the cycle.
+    """
+    result = await db.execute(
+        update(WorkerLease)
+        .where(
+            WorkerLease.name == name,
+            or_(
+                WorkerLease.expires_at.is_(None),
+                WorkerLease.expires_at <= now,
+            ),
+        )
+        .values(
+            holder_token=token,
+            worker_id=worker_id,
+            acquired_at=now,
+            expires_at=now + timedelta(seconds=lease_seconds),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount == 1:
+        await db.commit()
+        return True
+    await db.rollback()
+    try:
+        db.add(
+            WorkerLease(
+                name=name,
+                holder_token=token,
+                worker_id=worker_id,
+                acquired_at=now,
+                expires_at=now + timedelta(seconds=lease_seconds),
+            )
+        )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return False
+    return True
+
+
+async def release_sweep(db, name: str, token: str) -> None:
+    """Expire sweep *name*'s lease immediately, only if *token* holds it.
+
+    Expiring rather than deleting keeps the next claimant on the uniform
+    UPDATE path. A release after a takeover is a harmless no-op.
+    """
+    await db.execute(
+        update(WorkerLease)
+        .where(WorkerLease.name == name, WorkerLease.holder_token == token)
+        .values(expires_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+
+
+@contextlib.asynccontextmanager
+async def _single_flight(name: str, worker_id: str):
+    """Yield True when this replica holds sweep *name*'s lease.
+
+    Claim and release run in short sessions so the lease is never held
+    across an open transaction. When ``worker_single_flight_enabled`` is
+    False, sweeps run ungated (single-worker behaviour).
+    """
+    if not settings.worker_single_flight_enabled:
+        yield True
+        return
+    token = uuid.uuid4().hex
+    async with AsyncSessionLocal() as db:
+        claimed = await claim_sweep(
+            db,
+            name,
+            worker_id=worker_id,
+            token=token,
+            lease_seconds=settings.worker_single_flight_lease_seconds,
+            now=datetime.now(UTC),
+        )
+    if not claimed:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        async with AsyncSessionLocal() as db:
+            await release_sweep(db, name, token)
+
+
 async def _due_cloud_monitors(db, now: datetime) -> list[Monitor]:
     """Active, agent-unassigned monitors due at *now*, selected in SQL.
 
@@ -5763,26 +5946,82 @@ async def run_due_reports(db, now: datetime | None = None) -> int:
 
 
 async def _process_monitor(
-    client: httpx.AsyncClient, monitor_id: int, semaphore: asyncio.Semaphore
+    client: httpx.AsyncClient,
+    monitor_id: int,
+    semaphore: asyncio.Semaphore,
+    *,
+    worker_id: str | None = None,
 ) -> None:
     async with semaphore:
-        async with AsyncSessionLocal() as db:
-            monitor = await db.get(Monitor, monitor_id)
-            if monitor is None or not monitor.is_active:
+        claim_token: str | None = None
+        if settings.worker_claim_enabled:
+            claim_token = uuid.uuid4().hex
+            async with AsyncSessionLocal() as claim_db:
+                claimed = await claim_monitor(
+                    claim_db,
+                    monitor_id,
+                    worker_id=worker_id or uuid.uuid4().hex,
+                    token=claim_token,
+                    lease_seconds=settings.worker_claim_lease_seconds,
+                    now=datetime.now(UTC),
+                )
+            if not claimed:
+                # Another replica owns this check — skip without probing,
+                # writing results, or dispatching anything.
                 return
-            results = await run_monitor_checks(client, monitor)
-            events = await apply_check_results(db, monitor, results)
-            await db.commit()
-        for event_name, payload in events.webhook_events:
+        try:
             async with AsyncSessionLocal() as db:
-                await fire_webhook(db, monitor.org_id, event_name, payload)
-        async with AsyncSessionLocal() as db:
-            await dispatch_alerts(db, monitor.org_id, events)
-        # V12.1: fire enabled remediation actions for incidents opened above.
-        async with AsyncSessionLocal() as db:
-            await run_remediation_from_events(db, monitor.org_id, events.webhook_events)
-        for event_name, payload in events.live_events:
-            await publish_org_event(monitor.org_id, event_name, payload)
+                monitor = await db.get(Monitor, monitor_id)
+                if monitor is None or not monitor.is_active:
+                    if claim_token is not None:
+                        async with AsyncSessionLocal() as release_db:
+                            await release_monitor_claim(
+                                release_db, monitor_id, claim_token
+                            )
+                    return
+                results = await run_monitor_checks(client, monitor)
+                events = await apply_check_results(
+                    db, monitor, results, claim_token=claim_token
+                )
+                await db.commit()
+            if (
+                claim_token is not None
+                and not events.webhook_events
+                and not events.live_events
+            ):
+                # The claim was taken over while probing: a peer's fresher
+                # check owns this monitor and its apply already handled it.
+                return
+            for event_name, payload in events.webhook_events:
+                async with AsyncSessionLocal() as db:
+                    await fire_webhook(db, monitor.org_id, event_name, payload)
+            async with AsyncSessionLocal() as db:
+                await dispatch_alerts(db, monitor.org_id, events)
+            # V12.1: fire enabled remediation actions for incidents opened above.
+            async with AsyncSessionLocal() as db:
+                await run_remediation_from_events(
+                    db, monitor.org_id, events.webhook_events
+                )
+            for event_name, payload in events.live_events:
+                await publish_org_event(monitor.org_id, event_name, payload)
+        except Exception:
+            if claim_token is not None:
+                # Failed before the apply could clear the claim: release
+                # it conditionally (a no-op if the apply already did) so
+                # the monitor is retried next cycle instead of waiting
+                # out the lease. Never mask the original exception.
+                async with AsyncSessionLocal() as release_db:
+                    try:
+                        await release_monitor_claim(
+                            release_db, monitor_id, claim_token
+                        )
+                    except Exception:  # noqa: BLE001
+                        await release_db.rollback()
+                        logger.exception(
+                            "failed to release monitor claim for monitor %s",
+                            monitor_id,
+                        )
+            raise
 
 
 def monitor_is_due(monitor: Monitor, now: datetime) -> bool:
@@ -6026,10 +6265,16 @@ def _retention_due(now: datetime) -> bool:
     )
 
 
-async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> int:
+async def run_cycle(
+    client: httpx.AsyncClient,
+    semaphore: asyncio.Semaphore,
+    *,
+    worker_id: str | None = None,
+) -> int:
     """One polling cycle: check due monitors, scan heartbeats, escalate,
     run due synthetic workflows."""
     now = datetime.now(UTC)
+    worker_id = worker_id or uuid.uuid4().hex
     # V13.1: keep recurring maintenance occurrences materialized before the
     # check pass, so a window starting this cycle already suppresses alerts.
     async with AsyncSessionLocal() as db:
@@ -6079,7 +6324,10 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
     if due_ids:
         logger.info("checking %d due monitor(s)", len(due_ids))
         results = await asyncio.gather(
-            *(_process_monitor(client, mid, semaphore) for mid in due_ids),
+            *(
+                _process_monitor(client, mid, semaphore, worker_id=worker_id)
+                for mid in due_ids
+            ),
             return_exceptions=True,
         )
         # Issue #148: return_exceptions=True collects per-monitor failures
@@ -6114,25 +6362,39 @@ async def run_cycle(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> 
 
     # V4.2: escalation sweep — advance policies on open, unacknowledged
     # incidents. The step's alert channel is notified inside the sweep, so
-    # only live events need dispatching here.
-    async with AsyncSessionLocal() as db:
-        escalation_results = await escalate_incidents(db)
+    # only live events need dispatching here. Single-flight: the sweep
+    # advances steps in Python with a single commit, so two replicas
+    # would both advance the same step and both page.
+    escalation_results: list[tuple[int, CheckEvents]] = []
+    async with _single_flight("escalate_incidents", worker_id) as claimed:
+        if claimed:
+            async with AsyncSessionLocal() as db:
+                escalation_results = await escalate_incidents(db)
     for org_id, events in escalation_results:
         for event_name, payload in events.live_events:
             await publish_org_event(org_id, event_name, payload)
 
     # V5.1: synthetic multi-step workflows — run every due active workflow
-    # and persist the run for the history drawer.
-    async with AsyncSessionLocal() as db:
-        executed = await run_due_workflows(client, db)
+    # and persist the run for the history drawer. Single-flight: the sweep
+    # stamps last_run_at only after running, so a duplicate run would
+    # double the SyntheticRun rows and side effects.
+    executed = 0
+    async with _single_flight("run_due_workflows", worker_id) as claimed:
+        if claimed:
+            async with AsyncSessionLocal() as db:
+                executed = await run_due_workflows(client, db)
     if executed:
         logger.info("ran %d due synthetic workflow(s)", executed)
     # V7.4: scheduled reports — run every due active report on its cadence and
     # email the digest to its recipients, stamping last_sent_at only on a real
     # send (issue #126). Runs after the check pass so a report's digest sees
-    # this cycle's fresh check results.
-    async with AsyncSessionLocal() as db:
-        sent_reports = await run_due_reports(db)
+    # this cycle's fresh check results. Single-flight: two replicas would
+    # both read a report as due and both email the digest.
+    sent_reports = 0
+    async with _single_flight("run_due_reports", worker_id) as claimed:
+        if claimed:
+            async with AsyncSessionLocal() as db:
+                sent_reports = await run_due_reports(db)
     if sent_reports:
         logger.info("sent %d scheduled report(s)", sent_reports)
     # Data retention: purge expired append-only rows, throttled per
@@ -6184,10 +6446,11 @@ async def worker_loop() -> None:
         settings.check_interval_seconds,
     )
     semaphore = asyncio.Semaphore(settings.worker_concurrency)
+    worker_id = settings.worker_id.strip() or uuid.uuid4().hex
     async with httpx.AsyncClient() as client:
         while True:
             try:
-                await run_cycle(client, semaphore)
+                await run_cycle(client, semaphore, worker_id=worker_id)
             except Exception:  # noqa: BLE001 — keep the loop alive
                 logger.exception("worker cycle failed")
             await asyncio.sleep(settings.check_interval_seconds)

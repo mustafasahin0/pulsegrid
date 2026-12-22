@@ -255,6 +255,7 @@ class Monitor(Base):
     # backstop; migration 0063 dedupes pre-existing rows before adding it.
     __table_args__ = (
         UniqueConstraint("org_id", "name", name="uq_monitors_org_name"),
+        Index("ix_monitors_claim_expires_at", "claim_expires_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -355,6 +356,17 @@ class Monitor(Base):
     # up | down | degraded (plain string column — "degraded" needs no DDL)
     last_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Worker replica claim (worker-scaling): ownership lease taken by an
+    # atomic conditional UPDATE before probing. ``claim_token`` is the
+    # ownership proof, ``claim_worker_id`` diagnostic only, and
+    # ``claim_expires_at`` the lease deadline a peer may take over once
+    # passed. All three are cleared together in the same transaction as
+    # the check results they gate.
+    claim_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    claim_worker_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    claim_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -1764,6 +1776,34 @@ class SyntheticWorkflow(Base):
         if not isinstance(parsed, list):
             return []
         return [step for step in parsed if isinstance(step, dict)]
+
+
+class WorkerLease(Base):
+    """Single-flight lease for one non-idempotent worker sweep.
+
+    One row per sweep ``name`` (unique). A replica claims it with an atomic
+    conditional ``UPDATE`` (or ``INSERT`` on first use) and releases by
+    expiring it immediately; an expired lease may be taken over. The lease
+    is purely advisory bookkeeping — ``holder_token`` is the ownership
+    proof, ``worker_id`` is diagnostic only.
+    """
+
+    __tablename__ = "worker_leases"
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_worker_leases_name"),
+        Index("ix_worker_leases_expires_at", "expires_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    holder_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    worker_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    acquired_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class SyntheticRun(Base):
