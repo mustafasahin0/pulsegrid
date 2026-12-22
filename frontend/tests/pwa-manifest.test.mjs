@@ -117,8 +117,10 @@ test("nginx sends no-cache for the worker and the manifest (not next.config)", (
       "s"
     ).exec(nginxSrc);
     assert.ok(block, `nginx must declare an exact-match location for ${uri}`);
-    assert.match(block[1], /expires off;/);
-    assert.match(block[1], /proxy_hide_header Cache-Control;/);
+    // `expires -1;` emits Cache-Control: no-cache; `expires off;` would
+    // disable header emission entirely (verified against a live stack).
+    assert.match(block[1], /expires -1;/);
+    assert.doesNotMatch(block[1], /expires off;/);
     assert.match(block[1], /proxy_pass http:\/\/pulsegrid_frontend;/);
     // No add_header in these locations: it would drop the inherited
     // security headers (the #209 inheritance trap).
