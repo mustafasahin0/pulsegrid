@@ -661,9 +661,17 @@ export const api = {
     timeout_ms?: number;
     expected_status?: number;
     keyword?: string | null;
-    monitor_type?: "http" | "tcp" | "dns";
+    monitor_type?: "http" | "tcp" | "dns" | "grpc" | "udp";
     dns_record_type?: "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS";
     dns_expected_value?: string | null;
+    /** V17: gRPC "Service/Method" (required for grpc monitors). */
+    grpc_method?: string | null;
+    /** V17: TLS channel for gRPC monitors (null = plaintext). */
+    grpc_use_tls?: boolean | null;
+    /** V17: datagram payload for UDP monitors. */
+    udp_payload?: string | null;
+    /** V17: expected substring in the first UDP reply. */
+    udp_expected_response?: string | null;
     ssl_expiry_warn_days?: number | null;
     request_headers_json?: string | null;
     request_body?: string | null;
@@ -692,9 +700,17 @@ export const api = {
       timeout_ms: number;
       expected_status: number;
       keyword: string | null;
-      monitor_type: "http" | "tcp" | "dns";
+      monitor_type: "http" | "tcp" | "dns" | "grpc" | "udp";
       dns_record_type: "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS";
       dns_expected_value: string | null;
+      /** V17: gRPC "Service/Method"; explicit null clears it. */
+      grpc_method: string | null;
+      /** V17: TLS channel for gRPC monitors; explicit null clears it. */
+      grpc_use_tls: boolean | null;
+      /** V17: datagram payload for UDP monitors; explicit null clears it. */
+      udp_payload: string | null;
+      /** V17: expected substring in the first UDP reply. */
+      udp_expected_response: string | null;
       request_headers_json: string | null;
       request_body: string | null;
       json_path_assertion: string | null;

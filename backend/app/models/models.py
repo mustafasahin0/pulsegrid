@@ -280,13 +280,27 @@ class Monitor(Base):
     degraded_threshold_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     monitor_type: Mapped[str] = mapped_column(
         String(8), default="http", server_default="http"
-    )  # http | tcp | dns
+    )  # http | tcp | dns | grpc | udp
     # V15.1: DNS record monitors. Non-DNS monitors always store the
     # defaults (cleared by the API schemas — see schemas.py).
     dns_record_type: Mapped[str] = mapped_column(
         String(8), default="A", server_default="A"
     )  # A | AAAA | CNAME | MX | TXT | NS
     dns_expected_value: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    # V17: gRPC / UDP synthetic monitors (Phase 1). Nullable,
+    # type-specific config, cleared by the API schemas for
+    # non-matching types — same convention as the dns_* columns.
+    # grpc_method: "Service/Method" (e.g. health.v1.Health/Check);
+    # grpc_use_tls: TLS channel when truthy, plaintext otherwise.
+    # udp_payload: datagram text (may carry credentials — masked on
+    # member-facing reads); udp_expected_response: substring that must
+    # appear in the first reply datagram (null/empty = any reply).
+    grpc_method: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    grpc_use_tls: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    udp_payload: Mapped[str | None] = mapped_column(Text, nullable=True)
+    udp_expected_response: Mapped[str | None] = mapped_column(
         String(255), nullable=True
     )
     ssl_expiry_warn_days: Mapped[int | None] = mapped_column(

@@ -209,7 +209,10 @@ export function MonitorDetail({
             </div>
           </div>
 
-          {canManageProbeAgent && monitor.monitor_type !== "dns" ? (
+          {canManageProbeAgent &&
+          monitor.monitor_type !== "dns" &&
+          monitor.monitor_type !== "grpc" &&
+          monitor.monitor_type !== "udp" ? (
             <ProbeAgentAssignment
               monitor={monitor}
               onChanged={onProbeAgentChanged}

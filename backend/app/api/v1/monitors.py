@@ -64,6 +64,8 @@ from app.schemas import (
     MonitorStats,
     MonitorUpdateRequest,
     _valid_dns_hostname,
+    _valid_grpc_method,
+    _valid_host_port,
     _valid_tcp_target,
 )
 from app.worker import (
@@ -233,32 +235,53 @@ async def _attach_monitor_read_extras(
     return monitors
 
 
-def _monitor_read(monitor: Monitor, *, reveal_secrets: bool) -> MonitorRead:
-    """Serialize a monitor row, masking custom-header credentials.
+#: Credential-capable fields on a monitor read, each revealed or masked
+#: independently (V17: ``udp_payload`` joins ``request_headers_json``).
+_CREDENTIAL_FIELDS = ("request_headers_json", "udp_payload")
+
+#: The response-only mask for a withheld ``udp_payload`` (V17). A PATCH
+#: carrying this exact value means "no change supplied" — see
+#: :func:`_preserve_masked_udp_payload` — and a create carrying it is
+#: refused, mirroring the masked-header rules (#380).
+UDP_PAYLOAD_MASK = "***"
+
+
+def _monitor_read(
+    monitor: Monitor, *, reveal_fields: Iterable[str]
+) -> MonitorRead:
+    """Serialize a monitor row, masking credential fields not revealed.
 
     Issue #70: ``request_headers_json`` routinely carries credentials
     for the monitored target (the schema's own example is an
     ``X-API-Key`` secret). Member-facing reads (list/get) mask every
     value unless the caller is a *human* writer role, mirroring the
-    alert-channel config pattern.
+    alert-channel config pattern. V17 extends the same treatment to
+    ``udp_payload``, which may likewise carry credentials.
 
     Issue #227: the ``WriterRole``-gated write responses come through
     here too rather than bypassing the helper with an unconditional
-    reveal — ``create``/``update`` decide via
+    reveal — ``create``/``update`` decide per field via
     :func:`_write_response_reveal`, and ``monitor_revisions.
     restore_revision`` applies the principal rule directly. Keeping one
     serializer means a credential field added to ``MonitorRead`` cannot
     be leaked by one endpoint that forgot to mask it.
 
-    The mask is applied to the response object, never to the ORM row —
-    writing it back would mark the live instance dirty and could
-    persist the mask over the real credential.
+    Reveal is decided *per field*: a caller that submitted only
+    ``udp_payload`` sees the payload but never the stored header map,
+    and vice versa. The mask is applied to the response object, never
+    to the ORM row — writing it back would mark the live instance
+    dirty and could persist the mask over the real credential.
     """
     read = MonitorRead.model_validate(monitor)
-    if not reveal_secrets:
+    if "request_headers_json" not in reveal_fields:
         read.request_headers_json = redact_headers_json(
             monitor.request_headers_json
         )
+    # V17: a UDP payload may carry credentials for the monitored
+    # target — mask it the same way for non-writer reads (the
+    # mask is response-only; the row keeps the real value).
+    if "udp_payload" not in reveal_fields and monitor.udp_payload is not None:
+        read.udp_payload = UDP_PAYLOAD_MASK
     return read
 
 
@@ -266,7 +289,7 @@ def _write_response_reveal(
     request: Request,
     membership: Membership,
     submitted: Iterable[str],
-) -> bool:
+) -> frozenset[str]:
     """Reveal policy for a writer-gated *write* response (issue #227).
 
     ``create`` and ``update`` used to pass ``reveal_secrets=True``
@@ -291,6 +314,11 @@ def _write_response_reveal(
       ``schemas.py``) means a response only ever echoes what the request
       carried.
 
+    The decision is *per credential field* (V17): the returned set
+    contains exactly the fields the request carried, so submitting
+    ``udp_payload`` reveals the payload but never the stored header
+    map, and submitting headers never reveals the payload.
+
     Revision ``restore`` has no request body, so its endpoint applies the
     principal rule alone — see ``monitor_revisions.restore_revision``.
 
@@ -301,8 +329,10 @@ def _write_response_reveal(
     if not can_reveal_credentials(
         membership.role, is_api_key=is_api_key_principal(request)
     ):
-        return False
-    return "request_headers_json" in submitted
+        return frozenset()
+    return frozenset(
+        field for field in _CREDENTIAL_FIELDS if field in submitted
+    )
 
 
 # --- Issue #380: a masked header value means "no change supplied" -------------------
@@ -379,6 +409,44 @@ def _reject_masked_headers_on_create(body: MonitorCreateRequest) -> None:
             "Send the real value."
         ),
     )
+
+
+def _reject_masked_udp_payload_on_create(body: MonitorCreateRequest) -> None:
+    """V17: refuse the ``udp_payload`` mask sentinel on ``POST /monitors``.
+
+    The mirror of :func:`_reject_masked_headers_on_create` for the scalar
+    payload: a masked read response round-tripped into a create would
+    store the literal ``"***"`` as the probe's payload, failing every
+    check with no visible cause. A create has no stored value to
+    preserve, so the sentinel can only mean "the caller never saw the
+    real value" — reject it and ask for the real one.
+    """
+    if body.udp_payload == UDP_PAYLOAD_MASK:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                f"udp_payload is the masked placeholder ({UDP_PAYLOAD_MASK!r}). "
+                "A masked value means 'no change supplied' on update, where "
+                "the stored value is preserved; a create has no stored value "
+                "to preserve, so submitting one would send a literal "
+                "placeholder as the payload. Send the real value."
+            ),
+        )
+
+
+def _preserve_masked_udp_payload(updates: dict[str, Any]) -> None:
+    """V17: make a masked ``udp_payload`` mean "no change supplied" on PATCH.
+
+    Mirrors :func:`_preserve_masked_headers`: a client that read a
+    monitor without reveal permission sees ``"***"``, and writing that
+    response body back must leave the stored payload untouched rather
+    than store the literal placeholder. Dropping the key from
+    ``updates`` also keeps ``changed_fields`` from filing a revision
+    for a no-op read-modify-write. ``None`` still clears the column
+    (the #135 convention) — only the sentinel means "no change".
+    """
+    if updates.get("udp_payload") == UDP_PAYLOAD_MASK:
+        updates.pop("udp_payload", None)
 
 
 def _preserve_masked_headers(
@@ -462,7 +530,8 @@ async def list_monitors(
     reveal_secrets = can_reveal_credentials(
         membership.role, is_api_key=is_api_key_principal(request)
     )
-    return [_monitor_read(m, reveal_secrets=reveal_secrets) for m in monitors]
+    reveal_fields = frozenset(_CREDENTIAL_FIELDS) if reveal_secrets else frozenset()
+    return [_monitor_read(m, reveal_fields=reveal_fields) for m in monitors]
 
 
 @router.post(
@@ -516,6 +585,8 @@ async def create_monitor(
     # Issue #380: a create cannot preserve anything, so a submitted sentinel
     # is refused rather than stored as the literal header the probe would send.
     _reject_masked_headers_on_create(body)
+    # V17: same rule for the UDP payload mask sentinel.
+    _reject_masked_udp_payload_on_create(body)
     monitor = Monitor(org_id=org.id, **body.model_dump())
     db.add(monitor)
     # The probe above is check-then-act: a concurrent create can commit the
@@ -592,7 +663,7 @@ async def create_monitor(
     # it holds.
     return _monitor_read(
         monitor,
-        reveal_secrets=_write_response_reveal(
+        reveal_fields=_write_response_reveal(
             request, membership, body.model_fields_set
         ),
     )
@@ -678,12 +749,11 @@ async def get_monitor(
     """Member-facing read — header credentials masked for non-writers (#70)."""
     monitor = await _get_org_monitor(db, org, monitor_id)
     await _attach_monitor_read_extras(db, [monitor])
-    return _monitor_read(
-        monitor,
-        reveal_secrets=can_reveal_credentials(
-            membership.role, is_api_key=is_api_key_principal(request)
-        ),
+    reveal_secrets = can_reveal_credentials(
+        membership.role, is_api_key=is_api_key_principal(request)
     )
+    reveal_fields = frozenset(_CREDENTIAL_FIELDS) if reveal_secrets else frozenset()
+    return _monitor_read(monitor, reveal_fields=reveal_fields)
 
 
 @router.patch("/{monitor_id}", response_model=MonitorRead)
@@ -735,18 +805,59 @@ async def update_monitor(
                 "(e.g. db.example.com:5432)"
             ),
         )
+    # V17: gRPC / UDP effective-row validation, mirroring DNS/TCP
+    # above. Switching to grpc needs a valid host:port *and* a valid
+    # effective grpc_method (patch over stored); switching to udp
+    # needs a valid host:port. Switching away (or to the other type)
+    # clears the other type's fields to NULL.
+    if effective_type == "grpc":
+        if not _valid_host_port(effective_url):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "gRPC monitors require a host:port target "
+                    "(e.g. api.example.com:443)"
+                ),
+            )
+        effective_method = updates.get("grpc_method", monitor.grpc_method)
+        if not _valid_grpc_method(effective_method):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "gRPC monitors require a grpc_method in "
+                    '"Service/Method" form (e.g. health.v1.Health/Check)'
+                ),
+            )
+        updates["udp_payload"] = None
+        updates["udp_expected_response"] = None
+    elif effective_type == "udp":
+        if not _valid_host_port(effective_url):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "UDP monitors require a host:port target "
+                    "(e.g. dns.example.com:53)"
+                ),
+            )
+        updates["grpc_method"] = None
+        updates["grpc_use_tls"] = None
+    else:
+        updates["grpc_method"] = None
+        updates["grpc_use_tls"] = None
+        updates["udp_payload"] = None
+        updates["udp_expected_response"] = None
     # V16.2: validate the *effective* assignment (patch over stored
     # values) — DNS monitors cannot be agent-assigned (422), whether
     # the patch assigns an agent to a DNS monitor or switches an
     # assigned monitor to DNS; a non-null agent must exist in the org
     # (404). An explicit null probe_agent_id clears the assignment.
     effective_agent_id = updates.get("probe_agent_id", monitor.probe_agent_id)
-    if effective_type == "dns" and effective_agent_id is not None:
+    if effective_type in ("dns", "grpc", "udp") and effective_agent_id is not None:
         raise HTTPException(
             status_code=422,
             detail=(
-                "DNS monitors cannot be assigned to a probe agent "
-                "(only http/tcp monitors can in V16)"
+                f"{effective_type.upper()} monitors cannot be assigned "
+                "to a probe agent (only http/tcp monitors can in V16)"
             ),
         )
     if updates.get("probe_agent_id") is not None:
@@ -770,7 +881,8 @@ async def update_monitor(
         try:
             if effective_type == "http":
                 validate_http_url(effective_url)
-            elif effective_type == "tcp":
+            elif effective_type in ("tcp", "grpc", "udp"):
+                # V17: grpc/udp share the TCP host:port SSRF guard.
                 validate_tcp_target(effective_url)
             elif effective_type == "dns":
                 validate_dns_hostname(effective_url)
@@ -798,6 +910,8 @@ async def update_monitor(
     # of a monitor a client may not reveal credentials for therefore leaves the
     # row — and the revision history — exactly as it was.
     _preserve_masked_headers(updates, monitor.request_headers_json)
+    # V17: a masked udp_payload in the patch means "no change supplied".
+    _preserve_masked_udp_payload(updates)
     # V11.1: snapshot before/after; a PATCH that changes nothing records
     # no revision (the history stays a change log, not an access log).
     before = monitor_snapshot(monitor)
@@ -856,7 +970,7 @@ async def update_monitor(
     # the stored header map back at a caller that never sent it.
     return _monitor_read(
         monitor,
-        reveal_secrets=_write_response_reveal(
+        reveal_fields=_write_response_reveal(
             request, membership, body.model_fields_set
         ),
     )

@@ -24,7 +24,7 @@ from app.core.ssrf import (
 ORM = ConfigDict(from_attributes=True)
 
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
-MonitorType = Literal["http", "tcp", "dns"]
+MonitorType = Literal["http", "tcp", "dns", "grpc", "udp"]
 # V15.1: DNS record types a ``dns`` monitor may query.
 DnsRecordType = Literal["A", "AAAA", "CNAME", "MX", "TXT", "NS"]
 DNS_RECORD_TYPES: tuple[str, ...] = ("A", "AAAA", "CNAME", "MX", "TXT", "NS")
@@ -42,6 +42,29 @@ _TCP_TARGET_RE = re.compile(r"^(?P<host>[^:/\s]+):(?P<port>\d{1,5})$")
 def _valid_tcp_target(target: str) -> bool:
     match = _TCP_TARGET_RE.match(target)
     return bool(match) and 0 < int(match.group("port")) <= 65535
+
+
+# V17: gRPC and UDP targets are also host:port, but unlike the TCP
+# shape above they accept the bracketed IPv6 form ("[::1]:50051") —
+# ``ssrf.validate_tcp_target`` / ``validated_tcp_ip`` already strip
+# the brackets, so the save-time and connect-time guards agree with
+# this shape check.
+_HOST_PORT_RE = re.compile(r"^(?P<host>\[[^\]\s]+\]|[^\s:/]+):(?P<port>\d{1,5})$")
+
+
+def _valid_host_port(target: str) -> bool:
+    match = _HOST_PORT_RE.match(target or "")
+    return bool(match) and 0 < int(match.group("port")) <= 65535
+
+
+# V17: a gRPC monitor names one unary method as "Service/Method"
+# (e.g. "health.v1.Health/Check") — exactly one slash, both sides
+# non-empty.
+_GRPC_METHOD_RE = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$")
+
+
+def _valid_grpc_method(method: str | None) -> bool:
+    return bool(method) and _GRPC_METHOD_RE.match(method) is not None
 
 
 # V15.1: DNS monitor targets are bare hostnames. An optional scheme
@@ -1148,6 +1171,14 @@ class MonitorCreateRequest(BaseModel):
     # the validator below — DNS fields are meaningless there.
     dns_record_type: DnsRecordType = DNS_DEFAULT_RECORD_TYPE
     dns_expected_value: str | None = Field(default=None, max_length=255)
+    # V17: gRPC / UDP synthetic monitors (Phase 1). For non-matching
+    # types these are cleared by the validator below — the same
+    # convention as dns_*. ``grpc_use_tls`` None on create means
+    # plaintext; the worker treats None as False.
+    grpc_method: str | None = Field(default=None, max_length=255)
+    grpc_use_tls: bool | None = None
+    udp_payload: str | None = Field(default=None, max_length=65536)
+    udp_expected_response: str | None = Field(default=None, max_length=255)
     ssl_expiry_warn_days: int | None = Field(default=14, ge=0, le=365)
     # V3.1: rich HTTP assertions & degraded latency thresholds.
     request_headers_json: str | None = None
@@ -1187,6 +1218,39 @@ class MonitorCreateRequest(BaseModel):
             # Clearing convention: DNS fields only exist on DNS monitors.
             self.dns_record_type = DNS_DEFAULT_RECORD_TYPE  # type: ignore[assignment]
             self.dns_expected_value = None
+        # V17: gRPC / UDP monitors target a host:port. gRPC needs a
+        # "Service/Method" (Phase 1 is a unary liveness probe); UDP's
+        # expected response is stripped, empty meaning "any reply".
+        # Clearing convention, as for DNS: fields only exist on the
+        # type they configure.
+        if self.monitor_type == "grpc":
+            if not _valid_host_port(self.url):
+                raise ValueError(
+                    "gRPC monitors require a host:port target "
+                    "(e.g. api.example.com:443)"
+                )
+            if not _valid_grpc_method(self.grpc_method):
+                raise ValueError(
+                    "gRPC monitors require a grpc_method in "
+                    '"Service/Method" form (e.g. health.v1.Health/Check)'
+                )
+            self.udp_payload = None
+            self.udp_expected_response = None
+        elif self.monitor_type == "udp":
+            if not _valid_host_port(self.url):
+                raise ValueError(
+                    "UDP monitors require a host:port target "
+                    "(e.g. dns.example.com:53)"
+                )
+            if self.udp_expected_response is not None:
+                self.udp_expected_response = self.udp_expected_response.strip() or None
+            self.grpc_method = None
+            self.grpc_use_tls = None
+        else:
+            self.grpc_method = None
+            self.grpc_use_tls = None
+            self.udp_payload = None
+            self.udp_expected_response = None
         # Issue #62 (SSRF): http/tcp targets are fetched by the worker
         # from inside the deployment network — reject non-public
         # destinations at save time (connect time re-validates).
@@ -1198,7 +1262,9 @@ class MonitorCreateRequest(BaseModel):
         if self.probe_agent_id is None:
             if self.monitor_type == "http":
                 validate_http_url(self.url)
-            elif self.monitor_type == "tcp":
+            elif self.monitor_type in ("tcp", "grpc", "udp"):
+                # V17: grpc/udp dial the same host:port shape from the
+                # cloud worker, so the TCP save-time guard applies.
                 validate_tcp_target(self.url)
         # Issue #96 (SSRF): a dns target is *resolved* by the cloud
         # worker's resolver, which inside the deployment reaches docker
@@ -1216,10 +1282,11 @@ class MonitorCreateRequest(BaseModel):
                 'headers (e.g. {"X-API-Key": "secret"})'
             )
         # V16.2: probe agents execute only http/tcp checks in V16.
-        if self.monitor_type == "dns" and self.probe_agent_id is not None:
+        # V17: grpc/udp are cloud-only in Phase 1, like dns.
+        if self.monitor_type in ("dns", "grpc", "udp") and self.probe_agent_id is not None:
             raise ValueError(
-                "DNS monitors cannot be assigned to a probe agent "
-                "(only http/tcp monitors can in V16)"
+                f"{self.monitor_type.upper()} monitors cannot be assigned "
+                "to a probe agent (only http/tcp monitors can in V16)"
             )
         return self
 
@@ -1254,6 +1321,13 @@ class MonitorUpdateRequest(BaseModel):
     # the *effective* type (patch over stored row) is not DNS.
     dns_record_type: DnsRecordType | None = None
     dns_expected_value: str | None = Field(default=None, max_length=255)
+    # V17: gRPC / UDP fields. Explicit null clears them (like
+    # dns_expected_value); the monitors API applies the same clearing
+    # convention when the *effective* type is not grpc/udp.
+    grpc_method: str | None = Field(default=None, max_length=255)
+    grpc_use_tls: bool | None = None
+    udp_payload: str | None = Field(default=None, max_length=65536)
+    udp_expected_response: str | None = Field(default=None, max_length=255)
     ssl_expiry_warn_days: int | None = Field(default=None, ge=0, le=365)
     # V3.1: rich HTTP assertions & degraded latency thresholds.
     request_headers_json: str | None = None
@@ -1326,6 +1400,37 @@ class MonitorUpdateRequest(BaseModel):
                 "DNS monitors require a valid hostname "
                 "(e.g. example.com — no spaces, port or path)"
             )
+        # V17: same rule for gRPC/UDP patches that carry a target, and
+        # for a grpc_method a patch itself sets. Patches that switch to
+        # grpc/udp without the other field are validated against the
+        # effective row in the monitors API.
+        if (
+            self.monitor_type == "grpc"
+            and self.url is not None
+            and not _valid_host_port(self.url)
+        ):
+            raise ValueError(
+                "gRPC monitors require a host:port target "
+                "(e.g. api.example.com:443)"
+            )
+        if (
+            self.monitor_type == "udp"
+            and self.url is not None
+            and not _valid_host_port(self.url)
+        ):
+            raise ValueError(
+                "UDP monitors require a host:port target "
+                "(e.g. dns.example.com:53)"
+            )
+        if (
+            "grpc_method" in self.model_fields_set
+            and self.grpc_method is not None
+            and not _valid_grpc_method(self.grpc_method)
+        ):
+            raise ValueError(
+                "grpc_method must be in \"Service/Method\" form "
+                "(e.g. health.v1.Health/Check)"
+            )
         # Issue #96 (SSRF): the same guard as create, for a patch that
         # carries both the type and a target. Everything else — a url-only
         # patch, or a type switch with no url — is re-validated against
@@ -1360,12 +1465,12 @@ class MonitorUpdateRequest(BaseModel):
                 else:
                     validate_http_url(self.url)
         if (
-            self.monitor_type in ("http", "tcp")
+            self.monitor_type in ("http", "tcp", "grpc", "udp")
             and "dns_record_type" in self.model_fields_set
         ):
             self.dns_record_type = DNS_DEFAULT_RECORD_TYPE  # type: ignore[assignment]
         if (
-            self.monitor_type in ("http", "tcp")
+            self.monitor_type in ("http", "tcp", "grpc", "udp")
             and "dns_expected_value" in self.model_fields_set
         ):
             self.dns_expected_value = None
@@ -1373,6 +1478,30 @@ class MonitorUpdateRequest(BaseModel):
             self.dns_expected_value, str
         ):
             self.dns_expected_value = self.dns_expected_value.strip() or None
+        # V17: clearing convention for the grpc/udp fields, mirroring
+        # DNS above (the monitors API does the same for the effective
+        # row, so a switch with no new fields also clears them).
+        if self.monitor_type in ("http", "tcp", "dns"):
+            for field_name in (
+                "grpc_method",
+                "grpc_use_tls",
+                "udp_payload",
+                "udp_expected_response",
+            ):
+                if field_name in self.model_fields_set:
+                    setattr(self, field_name, None)
+        elif self.monitor_type == "grpc":
+            for field_name in ("udp_payload", "udp_expected_response"):
+                if field_name in self.model_fields_set:
+                    setattr(self, field_name, None)
+        elif self.monitor_type == "udp":
+            for field_name in ("grpc_method", "grpc_use_tls"):
+                if field_name in self.model_fields_set:
+                    setattr(self, field_name, None)
+        if "udp_expected_response" in self.model_fields_set and isinstance(
+            self.udp_expected_response, str
+        ):
+            self.udp_expected_response = self.udp_expected_response.strip() or None
         if "request_headers_json" in self.model_fields_set and not _valid_headers_json(
             self.request_headers_json
         ):
@@ -1395,9 +1524,10 @@ class MonitorUpdateRequest(BaseModel):
         unhandled IntegrityError (500). The nullable columns (``keyword``,
         ``request_headers_json``, ``request_body``, ``json_path_assertion``,
         ``degraded_threshold_ms``, ``dns_expected_value``,
-        ``ssl_expiry_warn_days`` and the ``escalation_policy_id`` /
-        ``probe_agent_id`` / ``group_id`` links) are intentional clears and
-        stay unguarded.
+        ``grpc_method`` / ``grpc_use_tls`` / ``udp_payload`` /
+        ``udp_expected_response``, ``ssl_expiry_warn_days`` and the
+        ``escalation_policy_id`` / ``probe_agent_id`` / ``group_id``
+        links) are intentional clears and stay unguarded.
 
         Defined *after* ``_check_tcp_target`` on purpose: that validator
         rewrites ``dns_record_type`` to ``DNS_DEFAULT_RECORD_TYPE`` when the
@@ -1438,6 +1568,13 @@ class MonitorRead(BaseModel):
     # V15.1: DNS record configuration ("A"/None on non-DNS monitors).
     dns_record_type: str
     dns_expected_value: str | None
+    # V17: gRPC / UDP configuration (None on non-matching monitors).
+    # ``udp_payload`` is masked to "***" for non-writer reads by the
+    # monitors API (it may carry credentials).
+    grpc_method: str | None
+    grpc_use_tls: bool | None
+    udp_payload: str | None
+    udp_expected_response: str | None
     ssl_expiry_warn_days: int | None
     request_headers_json: str | None
     request_body: str | None
@@ -4251,6 +4388,11 @@ class ConfigMonitorExport(BaseModel):
     monitor_type: str
     dns_record_type: str
     dns_expected_value: str | None
+    # V17: gRPC / UDP configuration (None on non-matching monitors).
+    grpc_method: str | None
+    grpc_use_tls: bool | None
+    udp_payload: str | None
+    udp_expected_response: str | None
     ssl_expiry_warn_days: int | None
     request_headers: dict[str, str] | None
     request_body: str | None
@@ -4301,6 +4443,13 @@ class ConfigMonitorImport(BaseModel):
     # pre-V15 payloads without these keys still import.
     dns_record_type: DnsRecordType = DNS_DEFAULT_RECORD_TYPE
     dns_expected_value: str | None = Field(default=None, max_length=255)
+    # V17: gRPC / UDP configuration; defaults match the regular
+    # monitor API so a hand-written payload and an exported one
+    # behave identically on import.
+    grpc_method: str | None = Field(default=None, max_length=255)
+    grpc_use_tls: bool | None = None
+    udp_payload: str | None = Field(default=None, max_length=65536)
+    udp_expected_response: str | None = Field(default=None, max_length=255)
     ssl_expiry_warn_days: int | None = Field(default=14, ge=0, le=365)
     # Serialized back to the request_headers_json column on import; an
     # empty dict means "no headers" (same as null).
@@ -4330,11 +4479,41 @@ class ConfigMonitorImport(BaseModel):
         else:
             self.dns_record_type = DNS_DEFAULT_RECORD_TYPE  # type: ignore[assignment]
             self.dns_expected_value = None
+        # V17: grpc/udp imports follow the same host:port + method rules
+        # and clearing convention as the regular monitor API.
+        if self.monitor_type == "grpc":
+            if not _valid_host_port(self.url):
+                raise ValueError(
+                    "gRPC monitors require a host:port target "
+                    "(e.g. api.example.com:443)"
+                )
+            if not _valid_grpc_method(self.grpc_method):
+                raise ValueError(
+                    "gRPC monitors require a grpc_method in "
+                    '"Service/Method" form (e.g. health.v1.Health/Check)'
+                )
+            self.udp_payload = None
+            self.udp_expected_response = None
+        elif self.monitor_type == "udp":
+            if not _valid_host_port(self.url):
+                raise ValueError(
+                    "UDP monitors require a host:port target "
+                    "(e.g. dns.example.com:53)"
+                )
+            if self.udp_expected_response is not None:
+                self.udp_expected_response = self.udp_expected_response.strip() or None
+            self.grpc_method = None
+            self.grpc_use_tls = None
+        else:
+            self.grpc_method = None
+            self.grpc_use_tls = None
+            self.udp_payload = None
+            self.udp_expected_response = None
         # Issue #62 (SSRF): imports create real monitors — same guard
         # as the regular monitor API.
         if self.monitor_type == "http":
             validate_http_url(self.url)
-        elif self.monitor_type == "tcp":
+        elif self.monitor_type in ("tcp", "grpc", "udp"):
             validate_tcp_target(self.url)
         elif self.monitor_type == "dns":
             # Issue #96 (SSRF): an import has no probe-agent field, so

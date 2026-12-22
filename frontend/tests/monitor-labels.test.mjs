@@ -270,7 +270,49 @@ test("DNS monitors keep the exact target and expectation they had before", () =>
   );
 });
 
-// --- 5. The Checks panel is wired to the helpers (render-site prover) ----------
+// --- 5. V17 grpc/udp labels: the contracts _grpc_check / _udp_check implement -
+test("a gRPC monitor's target and expectation name the method, not HTTP", () => {
+  const monitor = tcpMonitor({
+    monitor_type: "grpc",
+    url: "grpc.internal:50051",
+    grpc_method: "health.v1.Health/Check",
+    degraded_threshold_ms: 900,
+  });
+  assert.equal(monitorTargetLabel(monitor), "GRPC grpc.internal:50051");
+  assert.equal(
+    monitorExpectedLabel(monitor),
+    "gRPC health.v1.Health/Check call succeeds within 5000ms · degraded > 900ms"
+  );
+  assert.doesNotMatch(monitorExpectedLabel(monitor), /\bHTTP\b/);
+  assert.doesNotMatch(monitorTargetLabel(monitor), /\b(GET|POST)\b/);
+});
+
+test("a UDP monitor's expectation states the reply contract and expected substring", () => {
+  const withExpected = tcpMonitor({
+    monitor_type: "udp",
+    url: "dns.example.com:53",
+    udp_expected_response: "pong",
+    degraded_threshold_ms: 250,
+  });
+  assert.equal(monitorTargetLabel(withExpected), "UDP dns.example.com:53");
+  assert.equal(
+    monitorExpectedLabel(withExpected),
+    'UDP datagram reply within 5000ms containing "pong" · degraded > 250ms'
+  );
+
+  const anyReply = tcpMonitor({
+    monitor_type: "udp",
+    url: "dns.example.com:53",
+    udp_expected_response: null,
+  });
+  assert.equal(
+    monitorExpectedLabel(anyReply),
+    "UDP datagram reply within 5000ms (any reply)"
+  );
+  assert.doesNotMatch(monitorExpectedLabel(anyReply), /\bHTTP\b/);
+});
+
+// --- 6. The Checks panel is wired to the helpers (render-site prover) ----------
 test("the Checks panel renders both cells through the label helpers", () => {
   // The panel must pull in the module tested above — a helper that nothing
   // calls would leave the mislabel in place.
@@ -328,7 +370,7 @@ test("the Checks panel renders both cells through the label helpers", () => {
   }
 });
 
-// --- 6. Every MonitorType is handled (drift guard) -----------------------------
+// --- 7. Every MonitorType is handled (drift guard) -----------------------------
 test("every monitor type in types.ts has its own label branch", () => {
   const typesSrc = fs.readFileSync(path.join(frontendDir, TYPES_REL), "utf8");
   const union = /export type MonitorType\s*=\s*([^;]+);/.exec(typesSrc);
@@ -340,7 +382,7 @@ test("every monitor type in types.ts has its own label branch", () => {
 
   // A new monitor type must not silently fall through to the HTTP contract —
   // that fall-through is the bug this file exists to prevent.
-  const handled = ["http", "tcp", "dns"];
+  const handled = ["http", "tcp", "dns", "grpc", "udp"];
   assert.deepEqual(
     [...declared].sort(),
     [...handled].sort(),
@@ -354,7 +396,7 @@ test("every monitor type in types.ts has its own label branch", () => {
     const expected = monitorExpectedLabel(fields);
     assert.ok(target.length > 0, `${monitor_type}: empty target label`);
     assert.ok(expected.length > 0, `${monitor_type}: empty expected label`);
-    // Only http may advertise a status code; only http/dns a degraded threshold.
+    // Only http may advertise a status code; only http/dns/grpc/udp a degraded threshold.
     if (monitor_type !== "http") {
       assert.doesNotMatch(
         expected,

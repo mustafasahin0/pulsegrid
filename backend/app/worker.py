@@ -30,6 +30,8 @@ from zoneinfo import ZoneInfo
 
 import dns.exception
 import dns.resolver
+import grpc
+import grpc.aio
 import httpx
 from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import and_, exists, false, func, or_, select, update
@@ -705,6 +707,331 @@ async def _dns_check(monitor: Monitor) -> CheckResult:
     )
 
 
+# --- V17: gRPC / UDP synthetic monitors (Phase 1) -----------------------------
+
+
+def _parse_host_port(target: str) -> tuple[str, int] | None:
+    """Split a ``host:port`` target (bracketed IPv6 accepted).
+
+    Returns ``(host_without_brackets, port)``, or None when the shape
+    or port range is invalid — mirroring the API's ``_valid_host_port``
+    so a stored row and a validated payload agree.
+    """
+    raw = (target or "").strip()
+    host, sep, port_str = raw.rpartition(":")
+    if not sep or not host:
+        return None
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host or any(ch.isspace() for ch in host):
+        return None
+    try:
+        port = int(port_str)
+    except ValueError:
+        return None
+    if not 0 < port <= 65535:
+        return None
+    return host, port
+
+
+async def _grpc_check(monitor: Monitor) -> CheckResult:
+    """Unary-unary gRPC liveness check against a ``host:port`` target.
+
+    Phase 1 scope: one generic unary-unary call with an empty request
+    payload against ``/<grpc_method>``; no generated stubs, streaming,
+    metadata, or response-body assertions. ``OK`` is up (``degraded``
+    past ``degraded_threshold_ms``); any other status is down with the
+    numeric status code. Connect-time SSRF pinning dials the validated
+    IP while the channel authority keeps the tenant's hostname (so TLS
+    SNI / ``:authority`` still present it). Never raises; the channel
+    is always closed.
+    """
+    started = time.perf_counter()
+    timeout = max(monitor.timeout_ms, 100) / 1000.0
+    parsed = _parse_host_port(monitor.url)
+    if parsed is None:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=None,
+            status_code=None,
+            error_message=(
+                f"Invalid gRPC target '{monitor.url}' (expected host:port)"
+            ),
+            checked_at=datetime.now(UTC),
+        )
+    host, port = parsed
+    method = (monitor.grpc_method or "").strip()
+    if not method or "/" not in method:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=None,
+            status_code=None,
+            error_message="gRPC monitor has no valid grpc_method "
+            '("Service/Method") configured',
+            checked_at=datetime.now(UTC),
+        )
+    try:
+        # Connect-time SSRF guard (issue #62, same contract as _tcp_check):
+        # dial the validated IP, never the tenant-supplied name.
+        pinned = await validated_tcp_ip(host, port)
+    except SSRFBlocked as exc:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=None,
+            status_code=None,
+            error_message=f"SSRFBlocked: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    except Exception as exc:  # noqa: BLE001 — worker must survive any target error
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"{type(exc).__name__}: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    channel = None
+    try:
+        # gRPC channel targets need bracketed IPv6 literals
+        # ("[::1]:50051"); ``validated_tcp_ip`` returns the bare address,
+        # so an unbracketed f"{pinned}:{port}" is rejected as a
+        # misformatted hostname. The authority gets the same treatment
+        # (SNI / ``:authority`` for IPv6).
+        target = f"[{pinned}]:{port}" if ":" in pinned else f"{pinned}:{port}"
+        authority = f"[{host}]" if ":" in host else host
+        options = [("grpc.default_authority", authority)]
+        if monitor.grpc_use_tls:
+            channel = grpc.aio.secure_channel(
+                target,
+                grpc.ssl_channel_credentials(),
+                options=options,
+            )
+        else:
+            channel = grpc.aio.insecure_channel(target, options=options)
+        call = channel.unary_unary(
+            f"/{method}",
+            request_serializer=lambda _: b"",
+            response_deserializer=lambda b: b,
+        )
+        await call(b"", timeout=timeout)
+    except grpc.aio.AioRpcError as exc:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        code = exc.code()
+        # StatusCode.value is a (number, name) tuple in grpcio >= 1.66.
+        status_code = int(code.value[0]) if code is not None else None
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=status_code,
+            error_message=(
+                f"gRPC {method} returned "
+                f"{code.name if code is not None else 'UNKNOWN'}: "
+                f"{exc.details()}"
+            ),
+            checked_at=datetime.now(UTC),
+        )
+    except TimeoutError:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"gRPC call to {method} timed out after {timeout}s",
+            checked_at=datetime.now(UTC),
+        )
+    except Exception as exc:  # noqa: BLE001 — worker must survive any target error
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"{type(exc).__name__}: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    finally:
+        if channel is not None:
+            try:
+                await channel.close(grace=None)
+            except Exception:  # noqa: BLE001 — cleanup must not mask the result
+                pass
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    status = (
+        "degraded"
+        if (
+            monitor.degraded_threshold_ms is not None
+            and latency_ms > monitor.degraded_threshold_ms
+        )
+        else "up"
+    )
+    return CheckResult(
+        monitor_id=monitor.id,
+        status=status,
+        latency_ms=latency_ms,
+        status_code=0,  # grpc.StatusCode.OK
+        error_message=None,
+        checked_at=datetime.now(UTC),
+    )
+
+
+class _UdpExchangeProtocol(asyncio.DatagramProtocol):
+    """Capture the first datagram received by ``_udp_exchange``."""
+
+    def __init__(self) -> None:
+        self.transport: asyncio.Transport | None = None
+        self.response: bytes | None = None
+        self._future: asyncio.Future[bytes | None] | None = None
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.transport = transport  # type: ignore[assignment]
+
+    def datagram_received(self, data: bytes, addr: Any) -> None:
+        if self._future is not None and not self._future.done():
+            self._future.set_result(data)
+
+    def connection_lost(self, exc: BaseException | None) -> None:
+        if self._future is not None and not self._future.done():
+            self._future.set_result(self.response)
+
+
+async def _udp_exchange(
+    host: str, port: int, payload: bytes, timeout: float
+) -> bytes | None:
+    """Send one datagram to ``host:port``; return the first reply, or None.
+
+    The exchange seam for tests (mirrors ``_resolve_dns``): returns
+    ``None`` when no datagram arrives within *timeout*, and lets
+    socket errors (``OSError`` and friends) propagate to the caller.
+    """
+    loop = asyncio.get_running_loop()
+    protocol = _UdpExchangeProtocol()
+    future: asyncio.Future[bytes | None] = loop.create_future()
+    protocol._future = future
+    transport, _proto = await loop.create_datagram_endpoint(
+        lambda: protocol, remote_addr=(host, port)
+    )
+    protocol.transport = transport
+    try:
+        transport.sendto(payload)
+        return await asyncio.wait_for(future, timeout=timeout)
+    except TimeoutError:
+        return None
+    finally:
+        transport.close()
+
+
+async def _udp_check(monitor: Monitor) -> CheckResult:
+    """One-datagram UDP check against a ``host:port`` target; never raises.
+
+    UDP is connectionless: there is no "refused" signal, so a silent
+    peer is indistinguishable from a filtered one — a missing reply
+    within the timeout *is* the failure mode. Up when a reply arrives
+    and (when ``udp_expected_response`` is set) the decoded reply
+    contains it (``assertion_error`` on mismatch, naming the expected
+    value only — never the reply or the payload, which may carry
+    credentials). ``degraded`` past ``degraded_threshold_ms`` on up.
+    """
+    started = time.perf_counter()
+    timeout = max(monitor.timeout_ms, 100) / 1000.0
+    parsed = _parse_host_port(monitor.url)
+    if parsed is None:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=None,
+            status_code=None,
+            error_message=(
+                f"Invalid UDP target '{monitor.url}' (expected host:port)"
+            ),
+            checked_at=datetime.now(UTC),
+        )
+    host, port = parsed
+    try:
+        # Connect-time SSRF guard (same contract as _tcp_check): dial
+        # the validated IP, never the tenant-supplied name.
+        pinned = await validated_tcp_ip(host, port)
+    except SSRFBlocked as exc:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=None,
+            status_code=None,
+            error_message=f"SSRFBlocked: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    except Exception as exc:  # noqa: BLE001 — worker must survive any target error
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"{type(exc).__name__}: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    payload = (monitor.udp_payload or "").encode("utf-8")
+    try:
+        response = await _udp_exchange(pinned, port, payload, timeout)
+    except Exception as exc:  # noqa: BLE001 — worker must survive any target error
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"{type(exc).__name__}: {exc}",
+            checked_at=datetime.now(UTC),
+        )
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    if response is None:
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=f"UDP check timed out after {timeout}s "
+            "(no reply datagram)",
+            checked_at=datetime.now(UTC),
+        )
+    expected = (monitor.udp_expected_response or "").strip()
+    if expected and expected not in response.decode("utf-8", errors="replace"):
+        mismatch = (
+            f"UDP response did not contain expected value '{expected}'"
+        )
+        return CheckResult(
+            monitor_id=monitor.id,
+            status="down",
+            latency_ms=latency_ms,
+            status_code=None,
+            error_message=mismatch,
+            assertion_error=mismatch,
+            checked_at=datetime.now(UTC),
+        )
+    status = (
+        "degraded"
+        if (
+            monitor.degraded_threshold_ms is not None
+            and latency_ms > monitor.degraded_threshold_ms
+        )
+        else "up"
+    )
+    return CheckResult(
+        monitor_id=monitor.id,
+        status=status,
+        latency_ms=latency_ms,
+        status_code=None,
+        error_message=None,
+        checked_at=datetime.now(UTC),
+    )
+
+
 # --- V3.1: custom request headers, JSON assertions, degraded thresholds -------
 
 # Header names whose values must never reach the logs.
@@ -917,15 +1244,21 @@ async def execute_check(client: httpx.AsyncClient, monitor: Monitor) -> CheckRes
     """Perform one check against a monitor; never raises.
 
     Dispatches on ``monitor.monitor_type``: ``tcp`` monitors get a raw
-    socket connect probe, ``dns`` monitors a record lookup; everything
-    else runs the HTTP(S) check (which also records TLS certificate
-    expiry for https targets).
+    socket connect probe, ``dns`` monitors a record lookup, ``grpc``
+    monitors a unary-unary liveness call and ``udp`` monitors a
+    one-datagram exchange (V17, Phase 1); everything else runs the
+    HTTP(S) check (which also records TLS certificate expiry for
+    https targets).
     """
     monitor_type = monitor.monitor_type or "http"
     if monitor_type == "tcp":
         return await _tcp_check(monitor)
     if monitor_type == "dns":
         return await _dns_check(monitor)
+    if monitor_type == "grpc":
+        return await _grpc_check(monitor)
+    if monitor_type == "udp":
+        return await _udp_check(monitor)
     return await _http_check(client, monitor)
 
 

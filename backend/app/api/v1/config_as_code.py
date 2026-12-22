@@ -207,6 +207,13 @@ def _monitor_export(
     )
     if not reveal_secrets and isinstance(headers, dict):
         headers = redact_headers(headers)
+    # V17: a UDP payload may carry credentials for the monitored target,
+    # so a member-facing export masks it to the same sentinel the
+    # header values use — importing such a document preserves the stored
+    # payload instead of clobbering it (see _guard_withheld_credentials).
+    udp_payload = monitor.udp_payload
+    if not reveal_secrets and udp_payload is not None:
+        udp_payload = REDACTED_VALUE
     return ConfigMonitorExport(
         name=monitor.name,
         url=monitor.url,
@@ -218,6 +225,11 @@ def _monitor_export(
         monitor_type=monitor.monitor_type,
         dns_record_type=monitor.dns_record_type,
         dns_expected_value=monitor.dns_expected_value,
+        # V17: gRPC / UDP configuration.
+        grpc_method=monitor.grpc_method,
+        grpc_use_tls=monitor.grpc_use_tls,
+        udp_payload=udp_payload,
+        udp_expected_response=monitor.udp_expected_response,
         ssl_expiry_warn_days=monitor.ssl_expiry_warn_days,
         request_headers=headers if isinstance(headers, dict) else None,
         request_body=monitor.request_body,
@@ -248,6 +260,13 @@ def _monitor_values(spec: ConfigMonitorImport) -> dict[str, object]:
         "monitor_type": spec.monitor_type,
         "dns_record_type": spec.dns_record_type,
         "dns_expected_value": spec.dns_expected_value,
+        # V17: always applied (defaults None), so an import that
+        # changes the type also clears the other type's config —
+        # the same normalization the monitors API applies.
+        "grpc_method": spec.grpc_method,
+        "grpc_use_tls": spec.grpc_use_tls,
+        "udp_payload": spec.udp_payload,
+        "udp_expected_response": spec.udp_expected_response,
         "ssl_expiry_warn_days": spec.ssl_expiry_warn_days,
         "request_headers_json": (
             json.dumps(spec.request_headers) if spec.request_headers else None
@@ -301,7 +320,7 @@ def _guard_withheld_credentials(
     spec: ConfigMonitorImport,
     *,
     stored_headers: dict[str, str] | None,
-) -> list[str]:
+) -> tuple[list[str], bool]:
     """Issue #228: make a masked header value mean "no change supplied".
 
     Without this the import persists the literal ``********`` over the live
@@ -328,15 +347,27 @@ def _guard_withheld_credentials(
     one whose probe sends a literal star as its credential fails every check
     with no visible cause.
 
-    Returns the withheld key names so the caller can report them in the plan.
+    V17 extends the same rule to ``udp_payload``: a masked export carries
+    the sentinel for the payload, and the import drops the key so an update
+    preserves the stored payload (and a create writes no payload) instead
+    of storing the literal placeholder.
+
+    Returns ``(withheld header key names, udp_payload was masked)`` so the
+    caller can report them in the plan.
     """
     withheld = _withheld_header_keys(spec)
+    udp_payload_withheld = spec.udp_payload == REDACTED_VALUE
+    if udp_payload_withheld:
+        # Sentinel means "not shown": never write it back. Dropping the
+        # key preserves the stored value on update and writes none on
+        # create, exactly like a withheld header key.
+        values.pop("udp_payload", None)
     if not withheld:
         # No sentinel anywhere in the document: keep the established
         # behaviour exactly, including ``{}`` / ``None`` meaning "no headers"
         # (which clears the column) and a fully revealed export round-tripping
         # every credential.
-        return []
+        return [], udp_payload_withheld
     preserved = dict(stored_headers or {})
     for key, value in (spec.request_headers or {}).items():
         if value != REDACTED_VALUE:
@@ -346,10 +377,15 @@ def _guard_withheld_credentials(
         values.pop("request_headers_json", None)
     else:
         values["request_headers_json"] = json.dumps(preserved) if preserved else None
-    return withheld
+    return withheld, udp_payload_withheld
 
 
-def _withheld_detail(keys: list[str], *, preserved: bool) -> str | None:
+def _withheld_detail(
+    keys: list[str],
+    *,
+    preserved: bool,
+    udp_payload_withheld: bool = False,
+) -> str | None:
     """Plan text naming the credential values a masked document withheld.
 
     Issue #228 requires the substitution to be surfaced rather than applied
@@ -362,22 +398,28 @@ def _withheld_detail(keys: list[str], *, preserved: bool) -> str | None:
     Naming the header *keys* is not a new disclosure and is deliberately the
     other half of the mask: ``redact_headers`` keeps keys by design so a member
     can see which headers a monitor sends without learning any of their
-    values. No value is ever quoted here.
+    values. No value is ever quoted here. V17 adds the UDP payload to the
+    same report.
 
     Returns ``None`` when nothing was withheld, so an ordinary import's item
     stays exactly as it was.
     """
-    if not keys:
+    if not keys and not udp_payload_withheld:
         return None
     outcome = (
         "the stored values were preserved"
         if preserved
         else "there was no stored value to preserve"
     )
-    return (
-        f"{len(keys)} credential header value(s) masked in this document "
-        f"({', '.join(keys)}) were not applied — {outcome}"
-    )
+    parts: list[str] = []
+    if keys:
+        parts.append(
+            f"{len(keys)} credential header value(s) masked in this document "
+            f"({', '.join(keys)})"
+        )
+    if udp_payload_withheld:
+        parts.append("the UDP payload masked in this document")
+    return f"{' and '.join(parts)} were not applied — {outcome}"
 
 
 def _monitor_changed(monitor: Monitor, values: dict[str, object]) -> bool:
@@ -641,7 +683,7 @@ async def import_config(
         # the change gate — so both the update branch and the create branch
         # below consume the guarded values, and so a spec already reported as
         # an error above (an ambiguous name) never reaches it.
-        withheld_keys = _guard_withheld_credentials(
+        withheld_keys, udp_payload_withheld = _guard_withheld_credentials(
             values,
             spec,
             stored_headers=_stored_header_values(monitor),
@@ -661,14 +703,18 @@ async def import_config(
             # per-item error and skip it; the row stays unchanged and the
             # rest of the payload still applies. Same message as the PATCH
             # and create guards.
-            if spec.monitor_type == "dns" and monitor.probe_agent_id is not None:
+            if (
+                spec.monitor_type in ("dns", "grpc", "udp")
+                and monitor.probe_agent_id is not None
+            ):
                 items.append(
                     ConfigImportItem(
                         kind="monitor",
                         name=spec.name,
                         action="error",
                         detail=(
-                            "DNS monitors cannot be assigned to a probe agent "
+                            f"{spec.monitor_type.upper()} monitors cannot be "
+                            "assigned to a probe agent "
                             "(only http/tcp monitors can in V16)"
                         ),
                     )
@@ -738,7 +784,11 @@ async def import_config(
                     action=action,
                     # Issue #228: report the withheld credential fields so the
                     # operator can see what the masked document did *not* apply.
-                    detail=_withheld_detail(withheld_keys, preserved=True),
+                    detail=_withheld_detail(
+                        withheld_keys,
+                        preserved=True,
+                        udp_payload_withheld=udp_payload_withheld,
+                    ),
                 )
             )
             continue
@@ -783,7 +833,11 @@ async def import_config(
                 action="create",
                 # Issue #228: on the create path there was no stored value to
                 # preserve, so say so rather than implying one was kept.
-                detail=_withheld_detail(withheld_keys, preserved=False),
+                detail=_withheld_detail(
+                    withheld_keys,
+                    preserved=False,
+                    udp_payload_withheld=udp_payload_withheld,
+                ),
             )
         )
 
