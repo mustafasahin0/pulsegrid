@@ -1371,6 +1371,122 @@ async def test_revision_restore_malformed_step_shapes_are_422(auth_client, bad_s
     assert current["browser_steps"] == _steps()
 
 
+@pytest.mark.parametrize(
+    "bad_type", [None, 0, "", 42, True, "bogus", "BROWSER"]
+)
+async def test_revision_restore_malformed_monitor_type_is_422(auth_client, bad_type):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], monitor_type=bad_type)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    # The stored row is untouched by a rejected restore.
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["monitor_type"] == "browser"
+
+
+@pytest.mark.parametrize("bad_name", [None, 42, 3.5, ["x"], ""])
+async def test_revision_restore_malformed_name_is_422(auth_client, bad_name):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], name=bad_name)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["name"] == "Browser checkout"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"interval_seconds": 29},
+        {"interval_seconds": 86401},
+        {"timeout_ms": 99},
+        {"timeout_ms": 60001},
+        {"expected_status": 99},
+        {"failure_threshold": 0},
+        {"is_active": "yes"},
+        {"method": "FETCH"},
+        {"dns_record_type": "SRV"},
+        {"regions": []},
+        {"regions": ["us-east", 42]},
+        {"tags": "not-a-list"},
+        {"probe_agent_id": "1"},
+        {"group_id": True},
+    ],
+)
+async def test_revision_restore_malformed_scalar_shapes_are_422(auth_client, changes):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    await _hand_edit_snapshot(created["id"], **changes)
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["interval_seconds"] == 60
+    assert current["timeout_ms"] == 10000
+
+
+async def test_revision_restore_http_with_malformed_browser_steps_is_422(auth_client):
+    await _raise_plan(auth_client)
+    created = await _create(
+        auth_client,
+        {
+            "name": "Plain HTTP",
+            "url": "https://example.com",
+            "monitor_type": "http",
+            "interval_seconds": 60,
+            "timeout_ms": 10000,
+        },
+    )
+    assert created["browser_steps"] is None
+    await _hand_edit_snapshot(created["id"], browser_steps="not-a-list")
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["browser_steps"] is None
+    assert current["monitor_type"] == "http"
+
+
+async def test_revision_restore_http_with_malformed_step_shape_is_422(auth_client):
+    await _raise_plan(auth_client)
+    created = await _create(
+        auth_client,
+        {
+            "name": "Plain HTTP 2",
+            "url": "https://example.com",
+            "monitor_type": "http",
+            "interval_seconds": 60,
+            "timeout_ms": 10000,
+        },
+    )
+    await _hand_edit_snapshot(
+        created["id"],
+        browser_steps=[
+            _GOOD_GOTO,
+            {"name": "Click", "action": "click", "timeout_ms": 10000},
+        ],
+    )
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 422, resp.text
+    current = (await auth_client.get(f"{MONITORS}/{created['id']}")).json()
+    assert current["browser_steps"] is None
+
+
+async def test_revision_restore_unedited_snapshot_still_restores(auth_client):
+    await _raise_plan(auth_client)
+    created = await _create(auth_client, _browser_payload())
+    rev = await _latest_revision(auth_client, created["id"])
+    resp = await auth_client.post(f"{MONITORS}/{created['id']}/revisions/{rev['id']}/restore")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["browser_steps"] == _steps()
+    assert resp.json()["monitor_type"] == "browser"
+
+
 async def test_config_import_preserves_masked_fill_from_member_export(auth_client):
     await _raise_plan(auth_client)
     await _create(auth_client, _browser_payload())
