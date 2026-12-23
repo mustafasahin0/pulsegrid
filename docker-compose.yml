@@ -88,6 +88,17 @@ services:
     # local Swagger/diagnostics (http://localhost:8000/docs).
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    # /api/health is static (no DB/Redis dependency), so this flips healthy
+    # as soon as uvicorn binds. The rust service waits on it: the E2E
+    # harness polls /api/ready (now served by Rust) and then probes the
+    # backend port directly, so Rust must not become ready before Python
+    # is actually bound.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/health >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
   # ---------------------------------------------------------------------------
   # Async synthetic monitor worker
@@ -182,6 +193,8 @@ services:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      backend:
         condition: service_healthy
     restart: unless-stopped
     networks:
