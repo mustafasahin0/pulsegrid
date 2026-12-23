@@ -19,7 +19,7 @@
 //!   effects stay worker-side in Phase 3a.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,8 +46,8 @@ use crate::core::redact::{
     can_reveal_credentials, is_redacted, redact_headers_json, REDACTED_VALUE,
 };
 use crate::core::ssrf::{
-    validate_dns_hostname, validate_http_url, validate_tcp_target, SsrfBlocked, SsrfConfig,
-    SystemResolver,
+    assess_dns_resolution, pin_http_url, validate_dns_hostname, validate_http_url,
+    validate_tcp_target, validated_tcp_ip, SsrfBlocked, SsrfConfig, SystemResolver,
 };
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -2578,100 +2578,393 @@ fn elapsed_ms(started: Instant) -> i32 {
     i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX)
 }
 
-async fn probe_http(row: &MonitorRow) -> ProbeOutcome {
-    let started = Instant::now();
-    let timeout = Duration::from_millis(row.timeout_ms.max(100) as u64);
-    let client = match reqwest::Client::builder()
-        .timeout(timeout)
-        .no_proxy()
-        .build()
-    {
-        Ok(client) => client,
-        Err(err) => return outcome_down(None, format!("HTTP client error: {err}")),
+const MAX_HTTP_BODY_BYTES: usize = 1 << 20; // 1 MiB, mirrors worker MAX_HTTP_BODY_BYTES
+const MAX_REDIRECTS: usize = 10;
+const REDIRECT_STATUSES: [u16; 5] = [301, 302, 303, 307, 308];
+const SENSITIVE_REDIRECT_HEADERS: [&str; 4] = [
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "x-api-key",
+];
+
+/// Mirror of `worker.evaluate_json_assertion`: dot-notation
+/// `path=value` against a JSON body. Returns `Some(error)` on failure,
+/// `None` when the assertion passes.
+fn evaluate_json_assertion(body: &str, assertion: &str) -> Option<String> {
+    let Some((raw_path, raw_expected)) = assertion.split_once('=') else {
+        return Some(format!(
+            "Invalid assertion '{assertion}' (expected path=value, e.g. status=ok or data.healthy=true)"
+        ));
     };
-    let mut request = client.request(
-        reqwest::Method::from_bytes(row.method.as_bytes()).unwrap_or(reqwest::Method::GET),
-        &row.url,
-    );
-    if let Some(document) = parse_header_document(row.request_headers_json.as_deref()) {
-        for (key, value) in &document {
-            if let Some(text) = value.as_str() {
-                request = request.header(key, text);
+    let path = raw_path.trim();
+    let expected = raw_expected.trim();
+    if path.is_empty() {
+        return Some(format!("Invalid assertion '{assertion}' (empty path)"));
+    }
+    let data: Value = match serde_json::from_str(body) {
+        Ok(value) => value,
+        Err(_) => {
+            return Some(format!(
+                "Assertion '{assertion}' failed: response body is not valid JSON"
+            ))
+        }
+    };
+    let mut current: &Value = &data;
+    for segment in path.split('.') {
+        match current {
+            Value::Object(map) if map.contains_key(segment) => {
+                current = map.get(segment).expect("key checked above");
+            }
+            Value::Array(items)
+                if segment.chars().all(|c| c.is_ascii_digit())
+                    && segment.parse::<usize>().is_ok_and(|idx| idx < items.len()) =>
+            {
+                current = &items[segment.parse::<usize>().expect("digit checked above")];
+            }
+            _ => {
+                return Some(format!(
+                    "Assertion '{assertion}' failed: path '{path}' not found in response"
+                ))
             }
         }
     }
-    if let Some(body) = &row.request_body {
-        request = request.body(body.clone());
+    let actual_str = match current {
+        Value::Bool(true) => "true".to_string(),
+        Value::Bool(false) => "false".to_string(),
+        Value::Object(_) | Value::Array(_) => serde_json::to_string(current).unwrap_or_default(),
+        Value::Null => "None".to_string(),
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+    };
+    if actual_str != expected {
+        return Some(format!(
+            "Assertion '{assertion}' failed: got '{actual_str}'"
+        ));
     }
-    match request.send().await {
-        Ok(response) => {
-            let status_code = response.status().as_u16() as i32;
-            let body_text = response.text().await.unwrap_or_default();
-            let latency_ms = elapsed_ms(started);
-            let mut ok = status_code == row.expected_status;
-            let mut error = None;
-            if !ok {
-                error = Some(format!(
-                    "Expected status {}, got {status_code}",
-                    row.expected_status
-                ));
-            } else if let Some(keyword) = &row.keyword {
-                if !keyword.is_empty() && !body_text.contains(keyword.as_str()) {
-                    ok = false;
-                    error = Some(format!("Keyword '{keyword}' not found in response body"));
-                }
-            }
-            // JSON-path assertions and TLS-expiry probing stay with the
-            // worker in Phase 3a; a latency breach degrades an otherwise
-            // passing check, mirroring `_http_check`.
-            if ok {
-                if let Some(threshold) = row.degraded_threshold_ms {
-                    if latency_ms > threshold {
-                        return ProbeOutcome {
-                            status: "degraded",
-                            latency_ms: Some(latency_ms),
-                            status_code: Some(status_code),
-                            error_message: None,
-                            assertion_error: None,
-                            ssl_expiry_days: None,
-                        };
-                    }
-                }
-                ProbeOutcome {
-                    status: "up",
-                    latency_ms: Some(latency_ms),
-                    status_code: Some(status_code),
-                    error_message: None,
-                    assertion_error: None,
-                    ssl_expiry_days: None,
-                }
-            } else {
-                ProbeOutcome {
-                    status: "down",
-                    latency_ms: Some(latency_ms),
-                    status_code: Some(status_code),
-                    error_message: error,
-                    assertion_error: None,
-                    ssl_expiry_days: None,
-                }
-            }
+    None
+}
+
+fn dns_hostname(url: &str) -> Option<String> {
+    // Mirror of `worker._dns_hostname`: bare hostname, or a URL with only a
+    // hostname (no path/query/fragment/userinfo/port).
+    let raw = url.trim();
+    if raw.is_empty() || raw.chars().any(|c| c.is_whitespace()) {
+        return None;
+    }
+    let host = if raw.contains("://") {
+        let parsed = url::Url::parse(raw).ok()?;
+        if !parsed.path().is_empty() && parsed.path() != "/" {
+            return None;
         }
-        Err(err) => outcome_down(Some(elapsed_ms(started)), err.to_string()),
+        if !parsed.query().is_none() || !parsed.fragment().is_none() {
+            return None;
+        }
+        if !parsed.username().is_empty() || !parsed.password().is_none() {
+            return None;
+        }
+        if parsed.port().is_some() {
+            return None;
+        }
+        parsed.host_str()?.to_string()
+    } else {
+        if raw.chars().any(|c| "/?#@:[]\\".contains(c)) {
+            return None;
+        }
+        raw.to_string()
+    };
+    let host = host.strip_suffix('.').unwrap_or(&host).to_string();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host)
     }
 }
 
-async fn probe_tcp(row: &MonitorRow) -> ProbeOutcome {
+async fn probe_http(row: &MonitorRow, ssrf: &SsrfConfig) -> ProbeOutcome {
     let started = Instant::now();
     let timeout = Duration::from_millis(row.timeout_ms.max(100) as u64);
-    let target = row.url.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let addrs = target.to_socket_addrs().map_err(|err| err.to_string())?;
-        for addr in addrs {
-            if let Ok(_stream) = TcpStream::connect_timeout(&addr, timeout) {
-                return Ok(());
+    let mut current_headers: Vec<(String, String)> = Vec::new();
+    if let Some(document) = parse_header_document(row.request_headers_json.as_deref()) {
+        for (key, value) in &document {
+            if let Some(text) = value.as_str() {
+                current_headers.push((key.clone(), text.to_string()));
             }
         }
-        Err(format!("Connection failed to {target}"))
+    }
+    let mut current_url = row.url.clone();
+    let mut current_method = row.method.clone();
+    let mut current_content: Option<String> = row.request_body.clone();
+    for hop in 0..=MAX_REDIRECTS {
+        // Connect-time SSRF pinning per hop (issue #62): resolve and
+        // validate the current target, then dial the validated IP via
+        // `ClientBuilder::resolve` so the original Host/SNI survive.
+        // A redirect to a non-public target fails here, never follows.
+        let (pinned_url, host_header, _sni) = match pin_http_url(ssrf, &current_url).await {
+            Ok(pinned) => pinned,
+            Err(err) => {
+                return outcome_down(Some(elapsed_ms(started)), format!("SSRFBlocked: {err}"))
+            }
+        };
+        let mut builder = reqwest::Client::builder()
+            .timeout(timeout)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+        let pinned = host_header.is_some();
+        if pinned {
+            let Ok(parsed_pinned) = url::Url::parse(&pinned_url) else {
+                return outcome_down(Some(elapsed_ms(started)), "SSRFBlocked: invalid pinned URL");
+            };
+            let Some(pinned_ip) = parsed_pinned
+                .host_str()
+                .and_then(|text| text.parse::<IpAddr>().ok())
+            else {
+                return outcome_down(
+                    Some(elapsed_ms(started)),
+                    "SSRFBlocked: pinned target is not an IP address",
+                );
+            };
+            let Ok(parsed_current) = url::Url::parse(&current_url) else {
+                return outcome_down(
+                    Some(elapsed_ms(started)),
+                    "SSRFBlocked: invalid monitor URL",
+                );
+            };
+            let Some(domain) = parsed_current.host_str() else {
+                return outcome_down(
+                    Some(elapsed_ms(started)),
+                    "SSRFBlocked: monitor URL has no host",
+                );
+            };
+            let Some(port) = parsed_current.port_or_known_default() else {
+                return outcome_down(
+                    Some(elapsed_ms(started)),
+                    "SSRFBlocked: monitor URL has no port",
+                );
+            };
+            builder = builder.resolve(domain, SocketAddr::new(pinned_ip, port));
+        }
+        let client = match builder.build() {
+            Ok(client) => client,
+            Err(err) => return outcome_down(None, format!("HTTP client error: {err}")),
+        };
+        let mut request = client.request(
+            reqwest::Method::from_bytes(current_method.as_bytes()).unwrap_or(reqwest::Method::GET),
+            &current_url,
+        );
+        for (key, value) in &current_headers {
+            request = request.header(key, value);
+        }
+        if let Some(body) = &current_content {
+            request = request.body(body.clone());
+        }
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(err) => {
+                return outcome_down(Some(elapsed_ms(started)), format!("RequestError: {err}"))
+            }
+        };
+        let status_code = response.status().as_u16() as i32;
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        if REDIRECT_STATUSES.contains(&(status_code as u16)) && hop < MAX_REDIRECTS {
+            if let Some(next_location) = location {
+                // Redirect hop: close without reading the body, rewrite
+                // method/body per 303 / 301-302-POST, strip sensitive
+                // headers on cross-host or https->http hops, then loop so
+                // the next URL is pinned and validated in turn.
+                let hop_status = status_code as u16;
+                let next_url = match url::Url::parse(&current_url)
+                    .ok()
+                    .and_then(|base| base.join(&next_location).ok())
+                {
+                    Some(next_url) => next_url.to_string(),
+                    None => {
+                        return ProbeOutcome {
+                            status: "down",
+                            latency_ms: Some(elapsed_ms(started)),
+                            status_code: Some(status_code),
+                            error_message: Some(format!(
+                                "Redirect target '{next_location}' is not a valid URL"
+                            )),
+                            assertion_error: None,
+                            ssl_expiry_days: None,
+                        }
+                    }
+                };
+                let upper = current_method.to_ascii_uppercase();
+                if (hop_status == 303 && upper != "HEAD")
+                    || ((hop_status == 301 || hop_status == 302) && upper == "POST")
+                {
+                    current_method = "GET".to_string();
+                    current_content = None;
+                    current_headers.retain(|(key, _)| {
+                        !matches!(
+                            key.to_ascii_lowercase().as_str(),
+                            "content-length" | "content-type"
+                        )
+                    });
+                }
+                let (Some(current_parsed), Some(next_parsed)) = (
+                    url::Url::parse(&current_url).ok(),
+                    url::Url::parse(&next_url).ok(),
+                ) else {
+                    return outcome_down(Some(elapsed_ms(started)), "Invalid redirect target");
+                };
+                let cross_host = !current_parsed
+                    .host_str()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case(next_parsed.host_str().unwrap_or_default());
+                let downgrade =
+                    current_parsed.scheme() == "https" && next_parsed.scheme() == "http";
+                if cross_host || downgrade {
+                    current_headers.retain(|(key, _)| {
+                        !SENSITIVE_REDIRECT_HEADERS.contains(&key.to_ascii_lowercase().as_str())
+                    });
+                }
+                current_url = next_url;
+                continue;
+            }
+        }
+        // Final response: bounded body read (1 MiB cap + deadline).
+        let mut buf: Vec<u8> = Vec::new();
+        let mut body_error: Option<String> = None;
+        loop {
+            if started.elapsed() > timeout {
+                body_error = Some(format!(
+                    "BodyReadTimeoutError: response body read exceeded the {}s deadline",
+                    timeout.as_secs_f64()
+                ));
+                break;
+            }
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if buf.len() + chunk.len() > MAX_HTTP_BODY_BYTES {
+                        body_error = Some(format!(
+                            "BodyTooLargeError: response body exceeded the {MAX_HTTP_BODY_BYTES}-byte cap"
+                        ));
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    body_error = Some(format!("RequestError: {err}"));
+                    break;
+                }
+            }
+        }
+        let latency_ms = elapsed_ms(started);
+        if let Some(message) = body_error {
+            return ProbeOutcome {
+                status: "down",
+                latency_ms: Some(latency_ms),
+                status_code: Some(status_code),
+                error_message: Some(message),
+                assertion_error: None,
+                ssl_expiry_days: None,
+            };
+        }
+        let body_text = String::from_utf8_lossy(&buf).into_owned();
+        let mut ok = status_code == row.expected_status;
+        let mut error: Option<String> = None;
+        let mut assertion_error: Option<String> = None;
+        if !ok {
+            error = Some(format!(
+                "Expected status {}, got {status_code}",
+                row.expected_status
+            ));
+        } else if let Some(keyword) = &row.keyword {
+            if !keyword.is_empty() && !body_text.contains(keyword.as_str()) {
+                ok = false;
+                error = Some(format!("Keyword '{keyword}' not found in response body"));
+            }
+        } else if let Some(assertion) = &row.json_path_assertion {
+            if let Some(assertion_error_text) = evaluate_json_assertion(&body_text, assertion) {
+                ok = false;
+                assertion_error = Some(assertion_error_text.clone());
+                error = Some(assertion_error_text);
+            }
+        }
+        // TLS-expiry probing and gRPC unary calls stay worker-side in
+        // Phase 3a; a latency breach degrades an otherwise passing
+        // check, mirroring `_http_check`.
+        return if ok {
+            if let Some(threshold) = row.degraded_threshold_ms {
+                if latency_ms > threshold {
+                    return ProbeOutcome {
+                        status: "degraded",
+                        latency_ms: Some(latency_ms),
+                        status_code: Some(status_code),
+                        error_message: None,
+                        assertion_error: None,
+                        ssl_expiry_days: None,
+                    };
+                }
+            }
+            ProbeOutcome {
+                status: "up",
+                latency_ms: Some(latency_ms),
+                status_code: Some(status_code),
+                error_message: None,
+                assertion_error: None,
+                ssl_expiry_days: None,
+            }
+        } else {
+            ProbeOutcome {
+                status: "down",
+                latency_ms: Some(latency_ms),
+                status_code: Some(status_code),
+                error_message: error,
+                assertion_error,
+                ssl_expiry_days: None,
+            }
+        };
+    }
+    outcome_down(
+        Some(elapsed_ms(started)),
+        format!("Exceeded {MAX_REDIRECTS} redirects"),
+    )
+}
+
+fn parse_host_port(target: &str) -> Option<(String, u16)> {
+    // Mirror of `worker._parse_host_port` / `rpartition(':')` parsing.
+    let (host, port_str) = target.rsplit_once(':')?;
+    if host.is_empty() {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    if !(1..=65535).contains(&port) {
+        return None;
+    }
+    Some((host.to_string(), port))
+}
+
+async fn probe_tcp(row: &MonitorRow, ssrf: &SsrfConfig) -> ProbeOutcome {
+    let started = Instant::now();
+    let timeout = Duration::from_millis(row.timeout_ms.max(100) as u64);
+    let Some((host, port)) = parse_host_port(&row.url) else {
+        return outcome_down(
+            None,
+            format!("Invalid TCP target '{}' (expected host:port)", row.url),
+        );
+    };
+    let pinned = match validated_tcp_ip(ssrf, &host, port).await {
+        Ok(pinned) => pinned,
+        Err(err) => {
+            return outcome_down(None, format!("SSRFBlocked: {err}"));
+        }
+    };
+    let Ok(pinned_addr) = pinned.parse::<IpAddr>().map(|ip| SocketAddr::new(ip, port)) else {
+        return outcome_down(None, "SSRFBlocked: invalid pinned address".to_string());
+    };
+    let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        TcpStream::connect_timeout(&pinned_addr, timeout)
+            .map(|_| ())
+            .map_err(|err| err.to_string())
     })
     .await;
     match result {
@@ -2688,62 +2981,122 @@ async fn probe_tcp(row: &MonitorRow) -> ProbeOutcome {
     }
 }
 
-async fn probe_dns(row: &MonitorRow) -> ProbeOutcome {
+async fn probe_dns(row: &MonitorRow, ssrf: &SsrfConfig) -> ProbeOutcome {
     let started = Instant::now();
-    let host = row.url.clone();
-    let host_for_error = host.clone();
-    let resolved: Option<String> = tokio::task::spawn_blocking(move || {
-        (host.as_str(), 0u16)
+    let Some(hostname) = dns_hostname(&row.url) else {
+        return outcome_down(
+            None,
+            format!(
+                "Invalid DNS target '{}' (expected a hostname, e.g. example.com)",
+                row.url
+            ),
+        );
+    };
+    let record_type = row.dns_record_type.to_ascii_uppercase();
+    if !matches!(record_type.as_str(), "A" | "AAAA") {
+        return outcome_down(
+            None,
+            format!(
+                "DNS record type {record_type} is not supported by check-now (A and AAAA only)"
+            ),
+        );
+    }
+    let host_for_resolve = hostname.clone();
+    let resolved = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        (host_for_resolve.as_str(), 0u16)
             .to_socket_addrs()
-            .ok()?
-            .map(|addr| addr.ip().to_string())
-            .collect::<Vec<_>>()
-            .first()
-            .cloned()
+            .map_err(|err| err.to_string())
+            .map(|addrs| addrs.map(|addr| addr.ip().to_string()).collect::<Vec<_>>())
     })
-    .await
-    .ok()
-    .flatten();
+    .await;
     let latency_ms = elapsed_ms(started);
-    match resolved {
-        Some(answer) => {
-            if let Some(expected) = &row.dns_expected_value {
-                if !expected.is_empty() && !answer.contains(expected.as_str()) {
-                    return ProbeOutcome {
-                        status: "down",
-                        latency_ms: Some(latency_ms),
-                        status_code: None,
-                        error_message: Some(format!("DNS record {expected} not found in response")),
-                        assertion_error: None,
-                        ssl_expiry_days: None,
-                    };
-                }
-            }
-            ProbeOutcome {
-                status: "up",
+    let answers = match resolved {
+        Ok(Ok(answers)) if !answers.is_empty() => answers,
+        _ => {
+            return outcome_down(
+                Some(latency_ms),
+                format!("DNS lookup failed for {hostname} ({record_type})"),
+            )
+        }
+    };
+    if let Err(err) = assess_dns_resolution(ssrf, &hostname, &record_type, &answers) {
+        return outcome_down(Some(latency_ms), format!("SSRFBlocked: {err}"));
+    }
+    if let Some(expected) = &row.dns_expected_value {
+        let expected = expected.trim();
+        if !expected.is_empty()
+            && !answers.iter().any(|answer| {
+                answer
+                    .to_ascii_lowercase()
+                    .contains(&expected.to_ascii_lowercase())
+            })
+        {
+            let shown = answers
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let shown = if shown.chars().count() > 250 {
+                let truncated: String = shown.chars().take(247).collect();
+                format!("{truncated}…")
+            } else {
+                shown
+            };
+            return ProbeOutcome {
+                status: "down",
+                latency_ms: Some(latency_ms),
+                status_code: None,
+                error_message: Some(format!(
+                    "DNS {record_type} answer for {hostname} did not contain expected value '{expected}' (answers: {shown})"
+                )),
+                assertion_error: None,
+                ssl_expiry_days: None,
+            };
+        }
+    }
+    if let Some(threshold) = row.degraded_threshold_ms {
+        if latency_ms > threshold {
+            return ProbeOutcome {
+                status: "degraded",
                 latency_ms: Some(latency_ms),
                 status_code: None,
                 error_message: None,
                 assertion_error: None,
                 ssl_expiry_days: None,
-            }
+            };
         }
-        None => outcome_down(
-            Some(latency_ms),
-            format!(
-                "DNS lookup failed for {host_for_error} ({})",
-                row.dns_record_type
-            ),
-        ),
+    }
+    ProbeOutcome {
+        status: "up",
+        latency_ms: Some(latency_ms),
+        status_code: None,
+        error_message: None,
+        assertion_error: None,
+        ssl_expiry_days: None,
     }
 }
 
-async fn probe_udp(row: &MonitorRow) -> ProbeOutcome {
+async fn probe_udp(row: &MonitorRow, ssrf: &SsrfConfig) -> ProbeOutcome {
     let started = Instant::now();
-    let target = row.url.clone();
+    let Some((host, port)) = parse_host_port(&row.url) else {
+        return outcome_down(
+            None,
+            format!("Invalid UDP target '{}' (expected host:port)", row.url),
+        );
+    };
+    let pinned = match validated_tcp_ip(ssrf, &host, port).await {
+        Ok(pinned) => pinned,
+        Err(err) => {
+            return outcome_down(None, format!("SSRFBlocked: {err}"));
+        }
+    };
     let payload = row.udp_payload.clone().unwrap_or_default();
     let expected = row.udp_expected_response.clone();
     let timeout = Duration::from_millis(row.timeout_ms.max(100) as u64);
+    let Ok(pinned_addr) = pinned.parse::<IpAddr>().map(|ip| SocketAddr::new(ip, port)) else {
+        return outcome_down(None, "SSRFBlocked: invalid pinned address".to_string());
+    };
     let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
         let socket = UdpSocket::bind("0.0.0.0:0").map_err(|err| err.to_string())?;
         socket
@@ -2752,13 +3105,8 @@ async fn probe_udp(row: &MonitorRow) -> ProbeOutcome {
         socket
             .set_write_timeout(Some(timeout))
             .map_err(|err| err.to_string())?;
-        let addr = target
-            .to_socket_addrs()
-            .map_err(|err| err.to_string())?
-            .next()
-            .ok_or_else(|| format!("Cannot resolve {target}"))?;
         socket
-            .send_to(payload.as_bytes(), addr)
+            .send_to(payload.as_bytes(), pinned_addr)
             .map_err(|err| err.to_string())?;
         let mut buffer = [0u8; 4096];
         let (count, _) = socket
@@ -2771,14 +3119,27 @@ async fn probe_udp(row: &MonitorRow) -> ProbeOutcome {
     match result {
         Ok(Ok(response)) => {
             if let Some(expected) = &expected {
-                if !expected.is_empty() && !response.contains(expected.as_str()) {
+                let expected = expected.trim();
+                if !expected.is_empty() && !response.contains(expected) {
+                    let mismatch =
+                        format!("UDP response did not contain expected value '{expected}'");
                     return ProbeOutcome {
                         status: "down",
                         latency_ms: Some(latency_ms),
                         status_code: None,
-                        error_message: Some(format!(
-                            "Expected response '{expected}' not found in UDP reply"
-                        )),
+                        error_message: Some(mismatch.clone()),
+                        assertion_error: Some(mismatch),
+                        ssl_expiry_days: None,
+                    };
+                }
+            }
+            if let Some(threshold) = row.degraded_threshold_ms {
+                if latency_ms > threshold {
+                    return ProbeOutcome {
+                        status: "degraded",
+                        latency_ms: Some(latency_ms),
+                        status_code: None,
+                        error_message: None,
                         assertion_error: None,
                         ssl_expiry_days: None,
                     };
@@ -2813,27 +3174,33 @@ pub async fn check_now(
     }
     let regions = parse_regions(row.regions_json.as_deref());
     let cycle_time = Utc::now();
+    // Probe every region before opening a transaction: probes can take
+    // up to `timeout_ms` each and must not hold a pooled connection.
+    let mut outcomes: Vec<(String, ProbeOutcome)> = Vec::new();
+    for region in &regions {
+        let outcome = match row.monitor_type.as_str() {
+            "tcp" => probe_tcp(&row, &state.config.ssrf).await,
+            "dns" => probe_dns(&row, &state.config.ssrf).await,
+            "udp" => probe_udp(&row, &state.config.ssrf).await,
+            "browser" => outcome_down(
+                None,
+                "Browser checks require the browser service and are not available via check-now in Phase 3a",
+            ),
+            // http, grpc (connect-only liveness), and any legacy type.
+            _ => {
+                if row.monitor_type == "grpc" {
+                    probe_tcp(&row, &state.config.ssrf).await
+                } else {
+                    probe_http(&row, &state.config.ssrf).await
+                }
+            }
+        };
+        outcomes.push((region.clone(), outcome));
+    }
     let mut persisted: Vec<CheckResultRead> = Vec::new();
     {
         let mut tx = begin(pool).await?;
-        for region in &regions {
-            let outcome = match row.monitor_type.as_str() {
-                "tcp" => probe_tcp(&row).await,
-                "dns" => probe_dns(&row).await,
-                "udp" => probe_udp(&row).await,
-                "browser" => outcome_down(
-                    None,
-                    "Browser checks require the browser service and are not available via check-now in Phase 3a",
-                ),
-                // http, grpc (connect-only liveness), and any legacy type.
-                _ => {
-                    if row.monitor_type == "grpc" {
-                        probe_tcp(&row).await
-                    } else {
-                        probe_http(&row).await
-                    }
-                }
-            };
+        for (region, outcome) in &outcomes {
             let inserted = sqlx::query_as::<_, CheckResultRead>(
                 "INSERT INTO check_results (monitor_id, status, region, latency_ms, \
                  status_code, error_message, assertion_error, ssl_expiry_days, \
@@ -2846,8 +3213,8 @@ pub async fn check_now(
             .bind(region)
             .bind(outcome.latency_ms)
             .bind(outcome.status_code)
-            .bind(outcome.error_message)
-            .bind(outcome.assertion_error)
+            .bind(&outcome.error_message)
+            .bind(&outcome.assertion_error)
             .bind(outcome.ssl_expiry_days)
             .bind(cycle_time)
             .fetch_one(&mut *tx)
@@ -3124,4 +3491,58 @@ pub async fn monitor_metrics(
             .map(|(region, region_rows)| (region, metrics_for(&region_rows)))
             .collect(),
     }))
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::{dns_hostname, evaluate_json_assertion, parse_host_port};
+
+    #[test]
+    fn json_assertion_dot_paths_and_lists() {
+        assert!(
+            evaluate_json_assertion(r#"{"data":{"healthy":true}}"#, "data.healthy=true").is_none()
+        );
+        assert!(
+            evaluate_json_assertion(r#"{"items":[{"status":"ok"}]}"#, "items.0.status=ok")
+                .is_none()
+        );
+        assert_eq!(
+            evaluate_json_assertion(r#"{"status":"down"}"#, "status=ok").as_deref(),
+            Some("Assertion 'status=ok' failed: got 'down'")
+        );
+        assert_eq!(
+            evaluate_json_assertion(r#"{"status":"up"}"#, "missing=up").as_deref(),
+            Some("Assertion 'missing=up' failed: path 'missing' not found in response")
+        );
+        assert!(evaluate_json_assertion("not json", "status=ok").is_some());
+        assert!(evaluate_json_assertion(r#"{}"#, "noequals").is_some());
+    }
+
+    #[test]
+    fn dns_hostname_rejects_url_dressing() {
+        assert_eq!(dns_hostname("example.com").as_deref(), Some("example.com"));
+        assert_eq!(dns_hostname("example.com.").as_deref(), Some("example.com"));
+        assert_eq!(
+            dns_hostname("https://example.com").as_deref(),
+            Some("example.com")
+        );
+        assert!(dns_hostname("https://example.com/path").is_none());
+        assert!(dns_hostname("example.com:53").is_none());
+        assert!(dns_hostname("exa mple.com").is_none());
+    }
+
+    #[test]
+    fn host_port_parsing() {
+        assert_eq!(
+            parse_host_port("example.com:443"),
+            Some(("example.com".to_string(), 443))
+        );
+        assert_eq!(
+            parse_host_port("[::1]:5432"),
+            Some(("[::1]".to_string(), 5432))
+        );
+        assert!(parse_host_port("example.com").is_none());
+        assert!(parse_host_port("example.com:0").is_none());
+        assert!(parse_host_port(":80").is_none());
+    }
 }

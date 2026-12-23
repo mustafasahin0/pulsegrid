@@ -826,8 +826,14 @@ pub(crate) async fn restore_revision(
         }
     }
 
-    if let Some(name) = presence_based(&snapshot, "name").and_then(Value::as_str) {
-        if name != monitor.name && monitor_name_taken(pool, org_id, name, Some(monitor.id)).await? {
+    let restored_name: Option<String> = presence_based(&snapshot, "name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let name_restored = restored_name
+        .as_deref()
+        .is_some_and(|name| name != monitor.name);
+    if let Some(name) = &restored_name {
+        if name_restored && monitor_name_taken(pool, org_id, name, Some(monitor.id)).await? {
             return Err(ApiError::conflict(NAME_TAKEN_DETAIL));
         }
     }
@@ -843,7 +849,6 @@ pub(crate) async fn restore_revision(
     }
 
     let mut tx = begin(pool).await?;
-    let before_snapshot = monitor_snapshot(&monitor);
     let mut qb = QueryBuilder::<Postgres>::new("UPDATE monitors SET ");
     let mut first = true;
     for (field, value) in &updates {
@@ -867,8 +872,14 @@ pub(crate) async fn restore_revision(
         Ok(row) => row,
         Err(error) if is_unique_violation(&error) => {
             tx.rollback().await.map_err(|_| ApiError::Internal)?;
-            if monitor_name_taken(pool, org_id, &monitor.name, Some(monitor.id)).await? {
-                return Err(ApiError::conflict(NAME_TAKEN_DETAIL));
+            // Re-probe the *restored* name (the pre-restore name is
+            // this monitor's own and can never collide).
+            if name_restored {
+                if let Some(restored) = &restored_name {
+                    if monitor_name_taken(pool, org_id, restored, Some(monitor.id)).await? {
+                        return Err(ApiError::conflict(NAME_TAKEN_DETAIL));
+                    }
+                }
             }
             return Err(ApiError::conflict(REVISION_CONFLICT_DETAIL));
         }
@@ -876,25 +887,25 @@ pub(crate) async fn restore_revision(
     };
 
     let after_snapshot = monitor_snapshot(&updated);
-    if !changed_fields(&before_snapshot, &after_snapshot).is_empty() {
-        let summary = format!("Restored from v{}", revision.version);
-        match record_revision(
-            &mut tx,
-            org_id,
-            monitor_id,
-            &after_snapshot,
-            actor_id(&membership.principal),
-            &summary,
-        )
-        .await
-        {
-            Ok(_) => {}
-            Err(RevisionInsertError::UniqueViolation) => {
-                tx.rollback().await.map_err(|_| ApiError::Internal)?;
-                return Err(ApiError::conflict(REVISION_CONFLICT_DETAIL));
-            }
-            Err(RevisionInsertError::Internal) => return Err(ApiError::Internal),
+    // Python records a revision unconditionally on restore (even when
+    // the snapshot equals the current row), so mirror that here.
+    let summary = format!("Restored from v{}", revision.version);
+    match record_revision(
+        &mut tx,
+        org_id,
+        monitor_id,
+        &after_snapshot,
+        actor_id(&membership.principal),
+        &summary,
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(RevisionInsertError::UniqueViolation) => {
+            tx.rollback().await.map_err(|_| ApiError::Internal)?;
+            return Err(ApiError::conflict(REVISION_CONFLICT_DETAIL));
         }
+        Err(RevisionInsertError::Internal) => return Err(ApiError::Internal),
     }
     let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
     let metadata = serde_json::json!({

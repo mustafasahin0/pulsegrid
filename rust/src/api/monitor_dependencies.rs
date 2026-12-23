@@ -404,8 +404,9 @@ pub(crate) async fn delete_monitor_dependency(
         ip.as_deref(),
     )
     .await?;
-    sqlx::query("DELETE FROM monitor_dependencies WHERE id = $1")
+    sqlx::query("DELETE FROM monitor_dependencies WHERE id = $1 AND org_id = $2")
         .bind(edge_id)
+        .bind(org_id)
         .execute(&mut *tx)
         .await
         .map_err(|_| ApiError::Internal)?;

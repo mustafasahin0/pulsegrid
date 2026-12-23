@@ -464,8 +464,9 @@ pub(crate) async fn delete_group(
     let group = get_org_group(pool, org_id, group_id).await?;
     let mut tx = begin(pool).await?;
     // Ungroup first: deleting a group never deletes its monitors.
-    sqlx::query("UPDATE monitors SET group_id = NULL WHERE group_id = $1")
+    sqlx::query("UPDATE monitors SET group_id = NULL WHERE group_id = $1 AND org_id = $2")
         .bind(group_id)
+        .bind(org_id)
         .execute(&mut *tx)
         .await
         .map_err(|_| ApiError::Internal)?;

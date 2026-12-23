@@ -517,6 +517,104 @@ async fn check_now_persists_down_result_and_history() {
 }
 
 #[tokio::test]
+async fn check_now_blocks_private_tcp_target_at_probe_time() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let owner = insert_user(&pool, "probe-guard-owner@example.com").await;
+    let org = insert_org(&pool, "Probe Guard Org", "probe-guard-org").await;
+    insert_membership(&pool, owner, org, "owner").await;
+
+    // Insert a loopback TCP monitor directly, bypassing save-time SSRF
+    // validation, so the check-time pin must be what blocks the dial.
+    let id: i32 = sqlx::query_scalar(
+        "INSERT INTO monitors (org_id, name, url, monitor_type, regions_json, \
+         interval_seconds, timeout_ms, expected_status, failure_threshold) \
+         VALUES ($1, 'loopback-tcp', '127.0.0.1:1', 'tcp', '[\"us-east\"]', \
+         60, 2000, 200, 3) RETURNING id",
+    )
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .expect("direct insert");
+
+    let (status, body) = post(
+        &app,
+        &format!("/api/v1/monitors/{id}/check-now"),
+        bearer(owner),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let result: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["status"], serde_json::json!("down"));
+    assert!(
+        result["error_message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("SSRFBlocked")),
+        "expected SSRFBlocked at probe time, got: {body}"
+    );
+}
+
+#[tokio::test]
+async fn restore_with_no_changes_still_records_a_revision() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let owner = insert_user(&pool, "restore-noop-owner@example.com").await;
+    let org = insert_org(&pool, "Restore Noop Org", "restore-noop-org").await;
+    insert_membership(&pool, owner, org, "owner").await;
+
+    let created = create_monitor(&app, owner, CREATE_HTTP).await;
+    let id = created["id"].as_i64().unwrap();
+
+    let (status, body) = get(
+        &app,
+        &format!("/api/v1/monitors/{id}/revisions"),
+        bearer(owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let revisions: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(revisions.len(), 1, "expected only v1 after create: {body}");
+    let v1_id = revisions[0]["id"].as_i64().unwrap();
+
+    // Restoring v1 while the monitor is already at v1 state changes
+    // nothing; Python still records a revision unconditionally.
+    let (status, body) = post(
+        &app,
+        &format!("/api/v1/monitors/{id}/revisions/{v1_id}/restore"),
+        bearer(owner),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = get(
+        &app,
+        &format!("/api/v1/monitors/{id}/revisions"),
+        bearer(owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let revisions: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        revisions.len(),
+        2,
+        "restore must record a revision even with no changes: {body}"
+    );
+    assert_eq!(revisions[0]["version"], serde_json::json!(2));
+    assert!(
+        revisions[0]["change_summary"]
+            .as_str()
+            .is_some_and(|summary| summary.contains("Restored from v1")),
+        "expected restore summary, got: {body}"
+    );
+}
+
+#[tokio::test]
 async fn cross_tenant_isolation_for_monitors_groups_and_dependencies() {
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
