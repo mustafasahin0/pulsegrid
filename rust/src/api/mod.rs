@@ -5,6 +5,7 @@ pub mod audit;
 pub mod auth;
 pub mod auth_common;
 pub mod auth_me;
+pub mod certificates;
 pub mod deps;
 pub mod health;
 pub mod heartbeats;

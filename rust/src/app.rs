@@ -20,8 +20,8 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    api_keys, audit, auth, auth_me, health, heartbeats, mfa, monitor_dependencies, monitor_groups,
-    monitor_revisions, monitors, oidc, orgs,
+    api_keys, audit, auth, auth_me, certificates, health, heartbeats, mfa, monitor_dependencies,
+    monitor_groups, monitor_revisions, monitors, oidc, orgs,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -204,6 +204,42 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/ping/{token}",
             get(heartbeats::heartbeat_ping_get).post(heartbeats::heartbeat_ping_post),
+        )
+        .route(
+            "/api/v1/certificates",
+            get(certificates::list_certificates).post(certificates::create_certificate),
+        )
+        .route(
+            "/api/v1/certificates/",
+            get(certificates::list_certificates).post(certificates::create_certificate),
+        )
+        .route(
+            "/api/v1/certificates/expiring",
+            get(certificates::list_expiring_certificates),
+        )
+        .route(
+            "/api/v1/certificates/expiring/",
+            get(certificates::list_expiring_certificates),
+        )
+        .route(
+            "/api/v1/certificates/{certificate_id}",
+            get(certificates::get_certificate)
+                .patch(certificates::update_certificate)
+                .delete(certificates::delete_certificate),
+        )
+        .route(
+            "/api/v1/certificates/{certificate_id}/",
+            get(certificates::get_certificate)
+                .patch(certificates::update_certificate)
+                .delete(certificates::delete_certificate),
+        )
+        .route(
+            "/api/v1/certificates/{certificate_id}/record-check",
+            post(certificates::record_certificate_check),
+        )
+        .route(
+            "/api/v1/certificates/{certificate_id}/record-check/",
+            post(certificates::record_certificate_check),
         )
         .route(
             "/api/v1/oidc-providers",
