@@ -1,11 +1,22 @@
-//! Configuration skeleton for the Rust service (Phase 0).
+//! Configuration for the Rust service (Phase 1).
 //!
-//! Reads the same env keys as `backend/app/core/config.py` for the keys
-//! this crate consults today, plus the Rust-only keys documented in
-//! `.env.example` (`RUST_BIND`, `RUST_API_PREFIXES`). Full settings parity
-//! (all 103 Python keys, `SECRET_KEY` strength validation, wildcard-CORS
-//! rejection) lands in Phase 1; nothing here fails startup on a missing
-//! optional key, and no secret is ever defaulted to a usable value.
+//! Reads the same env keys as `backend/app/core/config.py` for the keys this
+//! crate consults, plus the Rust-only keys documented in `.env.example`
+//! (`RUST_BIND`, `RUST_API_PREFIXES`). Python remains the source of truth
+//! for keys the Rust service does not read yet; keys added here mirror
+//! Python's defaults and validation posture:
+//!
+//! - `SECRET_KEY` is rejected outside development when empty, a known
+//!   placeholder, or shorter than 32 characters (mirrors #178).
+//! - `CORS_ORIGINS` / `TRUSTED_PROXY_HOSTS` wildcard (`*`) and prefixlen-0
+//!   CIDR entries are rejected outside development.
+//! - `LOG_FORMAT` must be `text` or `json`.
+//!
+//! A missing `DATABASE_URL` or `REDIS_URL` is *not* a startup failure: the
+//! service boots degraded (ready reports the component down, rate limiting
+//! fails open) so a database blip cannot take the whole stack down. This
+//! deliberately differs from the Python lifespan, which fails startup on
+//! `init_db`; the Rust service runs no DDL and never needs to.
 
 use std::net::SocketAddr;
 
@@ -13,19 +24,47 @@ use crate::core::ssrf::SsrfConfig;
 
 pub const DEFAULT_BIND: &str = "0.0.0.0:8100";
 
+/// Development environments where weak `SECRET_KEY` / wildcard settings
+/// are tolerated, mirroring `Settings` validators in `config.py`.
+const DEV_ENVIRONMENTS: &[&str] = &["development", "dev", "local", "test", "testing"];
+
+/// Values Python refuses as `SECRET_KEY` outside development.
+const INSECURE_SECRET_KEYS: &[&str] = &[
+    "",
+    "change-me-generate-with-openssl-rand-hex-32",
+    "change-me",
+    "secret",
+    "dev-secret",
+    "development",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    pub environment: String,
+    pub log_level: String,
+    /// `"text"` or `"json"` (from `LOG_FORMAT`).
+    pub log_format: String,
     /// Listen address from `RUST_BIND`.
     pub bind: SocketAddr,
     /// Comma-separated nginx prefixes routed to Rust (from
     /// `RUST_API_PREFIXES`). Empty in Phase 0: nothing is routed.
     pub api_prefixes: Vec<String>,
-    /// `DATABASE_URL` — consumed by later phases; not dialed in Phase 0.
+    /// `DATABASE_URL` — `postgres://`/`postgresql://` only; any other
+    /// scheme (e.g. the SQLite URL the parity harness sets for Python)
+    /// leaves the pool unset and ready reports the database down.
     pub database_url: Option<String>,
-    /// `REDIS_URL` — consumed by later phases; not dialed in Phase 0.
+    /// `REDIS_URL` — consumed by the ready probe and the rate limiter.
     pub redis_url: Option<String>,
     /// `SECRET_KEY` — shared with the Python stack; never logged.
     pub secret_key: Option<String>,
+    /// `METRICS_TOKEN` — bearer token for `GET /api/metrics`.
+    pub metrics_token: Option<String>,
+    pub access_token_expire_minutes: i64,
+    pub refresh_token_expire_days: i64,
+    pub rate_limit_auth_per_minute: i64,
+    pub rate_limit_window_seconds: i64,
+    pub trusted_proxy_hosts: Vec<String>,
+    pub cors_origins: Vec<String>,
     /// SSRF guard posture from `SSRF_ALLOW_PRIVATE_TARGETS` /
     /// `SSRF_ALLOWED_HOSTS`, mirroring `app.core.config`.
     pub ssrf: SsrfConfig,
@@ -34,6 +73,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            environment: "development".to_string(),
+            log_level: "INFO".to_string(),
+            log_format: "text".to_string(),
             bind: DEFAULT_BIND
                 .parse()
                 .expect("DEFAULT_BIND is a valid SocketAddr"),
@@ -41,33 +83,161 @@ impl Default for Config {
             database_url: None,
             redis_url: None,
             secret_key: None,
+            metrics_token: None,
+            access_token_expire_minutes: 30,
+            refresh_token_expire_days: 7,
+            rate_limit_auth_per_minute: 20,
+            rate_limit_window_seconds: 60,
+            trusted_proxy_hosts: Vec::new(),
+            cors_origins: vec!["http://localhost:3000".to_string()],
             ssrf: SsrfConfig::default(),
         }
     }
 }
 
-impl Config {
-    /// Build from the process environment, falling back to safe defaults.
-    pub fn from_env() -> Self {
-        let mut cfg = Self::default();
-        if let Ok(bind) = std::env::var("RUST_BIND") {
-            if let Ok(addr) = bind.trim().parse::<SocketAddr>() {
-                cfg.bind = addr;
+fn env_str(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// Strip a SQLAlchemy driver suffix from a Postgres URL scheme:
+/// `postgresql+asyncpg://...` (the form `DATABASE_URL` takes for the
+/// Python stack) becomes `postgresql://...` for SQLx. Non-Postgres
+/// URLs (e.g. the SQLite URL the parity harness sets) pass through
+/// unchanged so `connect_pool` still degrades on them.
+fn normalize_database_url(raw: &str) -> String {
+    if let Some((scheme, rest)) = raw.split_once("://") {
+        if let Some(base) = scheme.split_once('+').map(|(b, _)| b) {
+            if base == "postgres" || base == "postgresql" {
+                return format!("{base}://{rest}");
             }
         }
-        if let Ok(raw) = std::env::var("RUST_API_PREFIXES") {
-            cfg.api_prefixes = raw
+    }
+    raw.to_string()
+}
+
+fn env_i64(key: &str, default: i64) -> i64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(default)
+}
+
+fn env_list(key: &str) -> Vec<String> {
+    std::env::var(key)
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl Config {
+    /// Build from the process environment.
+    ///
+    /// Returns `Err` on a value Python would reject (weak secret outside
+    /// development, wildcard CORS/proxy settings outside development,
+    /// invalid `LOG_FORMAT` or bind address) so the service fails
+    /// startup loudly instead of running with an unsafe posture.
+    pub fn from_env() -> Result<Self, String> {
+        let defaults = Self::default();
+        let log_format = env_str("LOG_FORMAT").unwrap_or_else(|| "text".into());
+        if log_format != "text" && log_format != "json" {
+            return Err(format!(
+                "LOG_FORMAT must be 'text' or 'json', got '{log_format}'"
+            ));
+        }
+        let bind = match std::env::var("RUST_BIND") {
+            Ok(raw) => raw
+                .trim()
+                .parse::<SocketAddr>()
+                .map_err(|e| format!("invalid RUST_BIND '{raw}': {e}"))?,
+            Err(_) => defaults.bind,
+        };
+        let rate_limit_auth_per_minute = env_i64("RATE_LIMIT_AUTH_PER_MINUTE", 20);
+        if rate_limit_auth_per_minute <= 0 {
+            return Err("RATE_LIMIT_AUTH_PER_MINUTE must be positive".into());
+        }
+        let rate_limit_window_seconds = env_i64("RATE_LIMIT_WINDOW_SECONDS", 60);
+        if rate_limit_window_seconds <= 0 {
+            return Err("RATE_LIMIT_WINDOW_SECONDS must be positive".into());
+        }
+        let cors_origins = match env_str("CORS_ORIGINS") {
+            Some(raw) => raw
                 .split(',')
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
                 .map(ToString::to_string)
-                .collect();
+                .collect(),
+            None => defaults.cors_origins,
+        };
+        let cfg = Self {
+            environment: env_str("ENVIRONMENT").unwrap_or_else(|| "development".into()),
+            log_level: env_str("LOG_LEVEL").unwrap_or_else(|| "INFO".into()),
+            log_format,
+            bind,
+            api_prefixes: env_list("RUST_API_PREFIXES"),
+            database_url: env_str("DATABASE_URL").map(|raw| normalize_database_url(&raw)),
+            redis_url: env_str("REDIS_URL"),
+            secret_key: env_str("SECRET_KEY"),
+            metrics_token: env_str("METRICS_TOKEN"),
+            access_token_expire_minutes: env_i64("ACCESS_TOKEN_EXPIRE_MINUTES", 30),
+            refresh_token_expire_days: env_i64("REFRESH_TOKEN_EXPIRE_DAYS", 7),
+            rate_limit_auth_per_minute,
+            rate_limit_window_seconds,
+            trusted_proxy_hosts: env_list("TRUSTED_PROXY_HOSTS"),
+            cors_origins,
+            ssrf: SsrfConfig::from_env(),
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// True outside the development environment set.
+    pub fn is_production_like(&self) -> bool {
+        !DEV_ENVIRONMENTS.contains(&self.environment.to_ascii_lowercase().as_str())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.is_production_like() {
+            match &self.secret_key {
+                None => {
+                    return Err("SECRET_KEY must be set outside development".into());
+                }
+                // Python validates the stripped key; whitespace padding
+                // must not smuggle a short placeholder past the check.
+                Some(key) if INSECURE_SECRET_KEYS.contains(&key.trim()) => {
+                    return Err("SECRET_KEY is a known insecure placeholder".into());
+                }
+                Some(key) if key.trim().len() < 32 => {
+                    return Err(
+                        "SECRET_KEY must be at least 32 characters outside development".into(),
+                    );
+                }
+                _ => {}
+            }
+            if self.cors_origins.iter().any(|o| o == "*") {
+                return Err("CORS_ORIGINS must not contain '*' outside development".into());
+            }
+            for entry in &self.trusted_proxy_hosts {
+                if entry == "*" {
+                    return Err(
+                        "TRUSTED_PROXY_HOSTS must not contain '*' outside development".into(),
+                    );
+                }
+                if let Some((_, prefix)) = entry.rsplit_once('/') {
+                    if prefix == "0" {
+                        return Err(
+                            "TRUSTED_PROXY_HOSTS must not contain a prefixlen-0 CIDR".into()
+                        );
+                    }
+                }
+            }
         }
-        cfg.database_url = std::env::var("DATABASE_URL").ok().filter(|v| !v.is_empty());
-        cfg.redis_url = std::env::var("REDIS_URL").ok().filter(|v| !v.is_empty());
-        cfg.secret_key = std::env::var("SECRET_KEY").ok().filter(|v| !v.is_empty());
-        cfg.ssrf = SsrfConfig::from_env();
-        cfg
+        Ok(())
     }
 }
 
@@ -82,5 +252,93 @@ mod tests {
         assert!(cfg.api_prefixes.is_empty());
         assert!(!cfg.ssrf.allow_private_targets);
         assert!(cfg.ssrf.allowed_hosts.is_empty());
+        assert_eq!(cfg.access_token_expire_minutes, 30);
+    }
+
+    #[test]
+    fn database_url_scheme_normalization() {
+        assert_eq!(
+            normalize_database_url("postgresql+asyncpg://u:p@db:5432/app"),
+            "postgresql://u:p@db:5432/app"
+        );
+        assert_eq!(
+            normalize_database_url("postgres+psycopg://u:p@db:5432/app"),
+            "postgres://u:p@db:5432/app"
+        );
+        assert_eq!(
+            normalize_database_url("postgresql://u:p@db:5432/app"),
+            "postgresql://u:p@db:5432/app"
+        );
+        // Non-Postgres URLs are untouched so connect_pool degrades.
+        assert_eq!(
+            normalize_database_url("sqlite+aiosqlite:///:memory:"),
+            "sqlite+aiosqlite:///:memory:"
+        );
+    }
+
+    #[test]
+    fn dev_allows_missing_secret() {
+        let cfg = Config {
+            environment: "development".into(),
+            secret_key: None,
+            ..Config::default()
+        };
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn prod_rejects_weak_and_short_secrets() {
+        for bad in [
+            None,
+            Some("".to_string()),
+            Some("change-me".into()),
+            Some("short".into()),
+        ] {
+            let cfg = Config {
+                environment: "production".into(),
+                secret_key: bad.clone(),
+                ..Config::default()
+            };
+            assert!(cfg.validate().is_err(), "secret {bad:?} must be rejected");
+        }
+        let cfg = Config {
+            environment: "production".into(),
+            secret_key: Some("a".repeat(32)),
+            ..Config::default()
+        };
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn prod_rejects_wildcard_cors_and_proxy() {
+        let base = || Config {
+            environment: "production".into(),
+            secret_key: Some("a".repeat(32)),
+            ..Config::default()
+        };
+        assert!(Config {
+            cors_origins: vec!["*".into()],
+            ..base()
+        }
+        .validate()
+        .is_err());
+        assert!(Config {
+            trusted_proxy_hosts: vec!["*".into()],
+            ..base()
+        }
+        .validate()
+        .is_err());
+        assert!(Config {
+            trusted_proxy_hosts: vec!["0.0.0.0/0".into()],
+            ..base()
+        }
+        .validate()
+        .is_err());
+        assert!(Config {
+            trusted_proxy_hosts: vec!["172.16.0.0/12".into()],
+            ..base()
+        }
+        .validate()
+        .is_ok());
     }
 }
