@@ -16,6 +16,7 @@ use axum::{
     extract::{FromRef, FromRequestParts, State},
     http::{header, request::Parts, HeaderMap, Method},
 };
+use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 
 use crate::core::security::{decode_token, hash_token};
@@ -48,6 +49,11 @@ pub struct OrgRow {
     pub name: String,
     pub slug: String,
     pub plan: String,
+    pub max_monitors: i32,
+    pub brand_color: Option<String>,
+    pub logo_url: Option<String>,
+    pub announcement_banner: Option<String>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -331,12 +337,15 @@ pub fn require_role(membership: &MembershipInfo, roles: &[&str]) -> Result<(), A
 /// (mirrors `get_current_org`).
 pub async fn fetch_org(state: &AppState, org_id: i32) -> Result<OrgRow, ApiError> {
     let pool = state.require_pool()?;
-    sqlx::query_as::<_, OrgRow>("SELECT id, name, slug, plan FROM organizations WHERE id = $1")
-        .bind(org_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|_| ApiError::Internal)?
-        .ok_or_else(|| ApiError::not_found("Organization not found"))
+    sqlx::query_as::<_, OrgRow>(
+        "SELECT id, name, slug, plan, max_monitors, brand_color, logo_url, \
+         announcement_banner, created_at FROM organizations WHERE id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?
+    .ok_or_else(|| ApiError::not_found("Organization not found"))
 }
 
 #[cfg(test)]

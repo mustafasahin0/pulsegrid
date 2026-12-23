@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use axum::{extract::State, Json};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::FromRow;
 use utoipa::ToSchema;
@@ -31,6 +32,11 @@ pub struct OrgRead {
     pub name: String,
     pub slug: String,
     pub plan: String,
+    pub max_monitors: i32,
+    pub brand_color: Option<String>,
+    pub logo_url: Option<String>,
+    pub announcement_banner: Option<String>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -53,6 +59,11 @@ struct OrgWithRole {
     pub name: String,
     pub slug: String,
     pub plan: String,
+    pub max_monitors: i32,
+    pub brand_color: Option<String>,
+    pub logo_url: Option<String>,
+    pub announcement_banner: Option<String>,
+    pub created_at: DateTime<Utc>,
     pub role: String,
 }
 
@@ -103,6 +114,11 @@ pub async fn me(
             name: org.name,
             slug: org.slug,
             plan: org.plan,
+            max_monitors: org.max_monitors,
+            brand_color: org.brand_color,
+            logo_url: org.logo_url,
+            announcement_banner: org.announcement_banner,
+            created_at: org.created_at,
         },
         role: membership.role,
         mfa_enabled,
@@ -130,7 +146,8 @@ pub async fn orgs(
         .expect("require_human guarantees a human principal");
     let pool = state.require_pool()?;
     let rows = sqlx::query_as::<_, OrgWithRole>(
-        "SELECT o.id, o.name, o.slug, o.plan, m.role \
+        "SELECT o.id, o.name, o.slug, o.plan, o.max_monitors, o.brand_color, \
+         o.logo_url, o.announcement_banner, o.created_at, m.role \
          FROM organizations o \
          JOIN memberships m ON m.org_id = o.id \
          WHERE m.user_id = $1 ORDER BY m.id",
@@ -147,6 +164,11 @@ pub async fn orgs(
                     name: row.name,
                     slug: row.slug,
                     plan: row.plan,
+                    max_monitors: row.max_monitors,
+                    brand_color: row.brand_color,
+                    logo_url: row.logo_url,
+                    announcement_banner: row.announcement_banner,
+                    created_at: row.created_at,
                 },
                 role: row.role,
             })

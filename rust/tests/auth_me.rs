@@ -99,12 +99,32 @@ async fn setup() -> Option<(PgPool, axum::Router)> {
 }
 
 async fn insert_org(pool: &PgPool, name: &str, slug: &str, plan: &str) -> i32 {
+    insert_org_full(pool, name, slug, plan, 3, None, None, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_org_full(
+    pool: &PgPool,
+    name: &str,
+    slug: &str,
+    plan: &str,
+    max_monitors: i32,
+    brand_color: Option<&str>,
+    logo_url: Option<&str>,
+    announcement_banner: Option<&str>,
+) -> i32 {
     sqlx::query_scalar::<_, i32>(
-        "INSERT INTO organizations (name, slug, plan) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO organizations \
+         (name, slug, plan, max_monitors, brand_color, logo_url, announcement_banner) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
     )
     .bind(name)
     .bind(slug)
     .bind(plan)
+    .bind(max_monitors)
+    .bind(brand_color)
+    .bind(logo_url)
+    .bind(announcement_banner)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -179,7 +199,17 @@ async fn me_returns_first_membership_and_mfa_flag() {
     let Some((pool, app)) = setup().await else {
         return;
     };
-    let org_a = insert_org(&pool, "Alpha", "alpha", "pro").await;
+    let org_a = insert_org_full(
+        &pool,
+        "Alpha",
+        "alpha",
+        "pro",
+        25,
+        Some("#3366ff"),
+        Some("https://example.com/logo.png"),
+        Some("Welcome back"),
+    )
+    .await;
     let org_b = insert_org(&pool, "Beta", "beta", "free").await;
     let user = insert_user(&pool, "ada@example.com", "Ada Lovelace").await;
     insert_membership(&pool, user, org_a, "admin").await;
@@ -194,6 +224,22 @@ async fn me_returns_first_membership_and_mfa_flag() {
     assert_eq!(json["user"]["full_name"], "Ada Lovelace");
     assert_eq!(json["organization"]["slug"], "alpha");
     assert_eq!(json["organization"]["plan"], "pro");
+    // Full OrgRead parity with Python's schemas.OrgRead: branding and
+    // quota fields must round-trip, or the settings page would wipe
+    // them on save.
+    assert_eq!(json["organization"]["max_monitors"], 25);
+    assert_eq!(json["organization"]["brand_color"], "#3366ff");
+    assert_eq!(
+        json["organization"]["logo_url"],
+        "https://example.com/logo.png"
+    );
+    assert_eq!(json["organization"]["announcement_banner"], "Welcome back");
+    assert!(
+        json["organization"]["created_at"]
+            .as_str()
+            .is_some_and(|v| v.contains('T')),
+        "created_at should be RFC 3339: {body}"
+    );
     assert_eq!(json["role"], "admin");
     assert_eq!(json["mfa_enabled"], false);
 
@@ -335,7 +381,17 @@ async fn orgs_lists_memberships_ordered_by_membership_id() {
     let Some((pool, app)) = setup().await else {
         return;
     };
-    let org_a = insert_org(&pool, "Alpha", "alpha", "pro").await;
+    let org_a = insert_org_full(
+        &pool,
+        "Alpha",
+        "alpha",
+        "pro",
+        25,
+        Some("#3366ff"),
+        None,
+        None,
+    )
+    .await;
     let org_b = insert_org(&pool, "Beta", "beta", "free").await;
     let user = insert_user(&pool, "multi@example.com", "Multi").await;
     // Insert Beta first so membership-id order differs from slug order.
@@ -349,6 +405,14 @@ async fn orgs_lists_memberships_ordered_by_membership_id() {
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["organization"]["slug"], "beta");
     assert_eq!(items[0]["role"], "member");
+    assert_eq!(items[0]["organization"]["max_monitors"], 3);
+    assert_eq!(
+        items[0]["organization"]["brand_color"],
+        serde_json::Value::Null
+    );
     assert_eq!(items[1]["organization"]["slug"], "alpha");
     assert_eq!(items[1]["role"], "owner");
+    assert_eq!(items[1]["organization"]["max_monitors"], 25);
+    assert_eq!(items[1]["organization"]["brand_color"], "#3366ff");
+    assert!(items[1]["organization"]["created_at"].is_string());
 }
