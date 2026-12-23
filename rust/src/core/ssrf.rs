@@ -148,8 +148,11 @@ fn ipv4_is_public(v4: Ipv4Addr) -> bool {
     if o[0] == 172 && (o[1] & 0xF0) == 0x10 {
         return false; // 172.16.0.0/12
     }
-    if o[0] == 192 && (o[1] == 0 || o[1] == 168) {
-        return false; // 192.0.0.0/24 + 192.168.0.0/16
+    if o[0] == 192 && o[1] == 168 {
+        return false; // 192.168.0.0/16 private
+    }
+    if o[0] == 192 && o[1] == 0 && o[2] == 0 {
+        return false; // 192.0.0.0/24 only (192.0.1.0/24 and above are global)
     }
     if o[0] == 192 && o[1] == 0 && o[2] == 2 {
         return false; // 192.0.2.0/24 TEST-NET-1
@@ -644,6 +647,8 @@ mod tests {
         "http://172.16.0.9/",
         "http://192.168.1.1/",
         "http://169.254.169.254/latest/meta-data/",
+        "http://192.0.0.1/",
+        "http://192.0.0.255/",
         "http://100.64.0.1/",
         "http://[::1]/",
         "http://[::ffff:127.0.0.1]/",
@@ -688,6 +693,24 @@ mod tests {
     fn accepts_public_target() {
         let r = stub(&[("example.com", &["93.184.215.14"])]);
         assert!(validate_http_url(&strict(), &r, "https://example.com/health").is_ok());
+    }
+
+    #[test]
+    fn ipv4_192_0_boundary_matches_python_is_global() {
+        // Python `ipaddress.is_global` is False only for 192.0.0.0/24
+        // (and 192.0.2.0/24 TEST-NET-1); 192.0.1.0/24 and above are global.
+        let r = StubResolver::default();
+        for url in [
+            "https://192.0.1.1/",
+            "https://192.0.1.255/",
+            "https://192.0.255.255/",
+            "https://192.1.0.1/",
+        ] {
+            assert!(
+                validate_http_url(&strict(), &r, url).is_ok(),
+                "{url} should be allowed (Python is_global is True)"
+            );
+        }
     }
 
     #[test]
