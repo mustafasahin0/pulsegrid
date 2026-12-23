@@ -243,12 +243,17 @@ async def test_filter_by_owner(auth_client):
 
 
 async def test_overdue_filter_uses_strict_before_today(auth_client):
-    await _create(auth_client, title="overdue", due_date=YESTERDAY.isoformat())
+    # Evaluate "today" at test time, not import time: the suite can span a
+    # UTC midnight, and import-time TODAY would make "due-today" overdue.
+    today = datetime.now(UTC).date()
+    yesterday = today - timedelta(days=1)
+    tomorrow = today + timedelta(days=1)
+    await _create(auth_client, title="overdue", due_date=yesterday.isoformat())
     await _create(
-        auth_client, title="done-past-due", status="done", due_date=YESTERDAY.isoformat()
+        auth_client, title="done-past-due", status="done", due_date=yesterday.isoformat()
     )
-    await _create(auth_client, title="future", due_date=TOMORROW.isoformat())
-    await _create(auth_client, title="due-today", due_date=TODAY.isoformat())
+    await _create(auth_client, title="future", due_date=tomorrow.isoformat())
+    await _create(auth_client, title="due-today", due_date=today.isoformat())
     await _create(auth_client, title="no-due-date")
 
     resp = await auth_client.get("/api/v1/action-items?overdue=true")

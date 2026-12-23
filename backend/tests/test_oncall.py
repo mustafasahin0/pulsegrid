@@ -250,12 +250,15 @@ async def test_delete_schedule_cascades_overrides(auth_client):
 
 # --- GET /current -----------------------------------------------------------------
 async def test_current_rotation_daily(auth_client):
+    # Evaluate "now" at test time, not import time: the suite can span a
+    # UTC midnight, and a stale import-time NOW flips the daily slot.
+    now = datetime.now(UTC)
     schedule = await _create_schedule(
         auth_client, rotation_type="daily", handoff_hour_utc=0
     )
     # Backdate creation 3 days: handoffs at 00:00 UTC daily => slot 2 of 3
     # (handoff #2 happened 2 days ago), next is tomorrow midnight.
-    await _seed_created_at(schedule["id"], NOW - timedelta(hours=72))
+    await _seed_created_at(schedule["id"], now - timedelta(hours=72))
     resp = await auth_client.get(
         f"/api/v1/oncall-schedules/{schedule['id']}/current"
     )
@@ -266,7 +269,7 @@ async def test_current_rotation_daily(auth_client):
     assert body["responder"] == PARTICIPANTS[2]
     assert body["active_override"] is None
     expected_next = datetime.combine(
-        (NOW + timedelta(days=1)).date(), time.min, tzinfo=UTC
+        (now + timedelta(days=1)).date(), time.min, tzinfo=UTC
     )
     assert datetime.fromisoformat(body["next_handoff_at"]) == expected_next
 
