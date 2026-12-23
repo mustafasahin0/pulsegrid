@@ -176,6 +176,13 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
         while j < after_key.len() && after_key.as_bytes()[j].is_ascii_whitespace() {
             j += 1;
         }
+        // Python's regex requires a \S+ value; a bare "Bearer" (or
+        // trailing whitespace only) is left unchanged.
+        if j >= after_key.len() {
+            out.push_str(&rest[..pos + 1]);
+            rest = &rest[pos + 1..];
+            continue;
+        }
         // Separator whitespace is part of the kept prefix (Python's
         // group 1 includes the trailing \s*), so capture after skipping.
         let value_start = j;
@@ -210,6 +217,13 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
         j += 1;
         while j < after_key.len() && after_key.as_bytes()[j].is_ascii_whitespace() {
             j += 1;
+        }
+        // Python's regex requires a \S+ value; a bare "token=" is
+        // left unchanged.
+        if j >= after_key.len() {
+            out.push_str(&rest[..pos + 1]);
+            rest = &rest[pos + 1..];
+            continue;
         }
         let end = j + after_key[j..]
             .find(char::is_whitespace)
@@ -371,6 +385,23 @@ mod tests {
         assert_eq!(
             scrub_log_message(Some("token: xyz789")),
             Some("token: ********".to_string())
+        );
+        // Python's \S+ requirement: no value, no mask.
+        assert_eq!(
+            scrub_log_message(Some("Authorization: Bearer")),
+            Some("Authorization: Bearer".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("Authorization: Bearer   ")),
+            Some("Authorization: Bearer   ".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("token=")),
+            Some("token=".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("password: ")),
+            Some("password: ".to_string())
         );
         assert_eq!(
             scrub_log_message(Some("secret = shh")),

@@ -179,13 +179,18 @@ fn ipv6_is_public(v6: Ipv6Addr) -> bool {
     }
     if s[0] == 0x2001 {
         // Empirically probed against Python `ipaddress.is_global`:
-        // Teredo /32, benchmarking /48, 2001:1:1::/48 carve-out, the
-        // 2001:4::/29 + 2001:10::/28 block, and 2001:40::/28.
+        // 2001::/32 (Teredo), 2001:2::/48 (benchmarking),
+        // 2001:4::/29 through 2001:1f::/32 and 2001:40::/28 through
+        // 2001:1ff::/32 are non-global, as is the whole 2001:1::/48
+        // except the PCP anycast addresses ::1 and ::2.
         if s[1] == 0 || s[1] == 0x0002 || (0x0004..=0x001F).contains(&s[1]) {
             return false;
         }
-        if s[1] == 0x0001 && s[2] != 0 {
-            return false;
+        if s[1] == 0x0001 {
+            let middle_zero = s[2..7].iter().all(|seg| *seg == 0);
+            if !(middle_zero && (s[7] == 1 || s[7] == 2)) {
+                return false;
+            }
         }
         if (0x0040..=0x01FF).contains(&s[1]) {
             return false;
@@ -193,6 +198,12 @@ fn ipv6_is_public(v6: Ipv6Addr) -> bool {
     }
     if s[0] == 0x3FFF && s[1] & 0xF000 == 0 {
         return false; // 3fff::/20 documentation
+    }
+    if s[0] == 0x2002 {
+        return false; // 2002::/16 Teredo
+    }
+    if s[0] == 0x0064 && s[1] == 0xFF9B && s[2] == 0x0001 {
+        return false; // 64:ff9b:1::/48 local-use NAT64
     }
     if s[0] == 0x0100 {
         return false; // 100::/64 discard-only
@@ -653,6 +664,12 @@ mod tests {
         "http://[2001:40::1]/",
         "http://[3fff::1]/",
         "http://[2001:db8::1]/",
+        "http://[2002::1]/",
+        "http://[2002:0808::1]/",
+        "http://[2002:7f00::1]/",
+        "http://[2001:1::3]/",
+        "http://[2001:1:0:1::1]/",
+        "http://[64:ff9b:1::a9fe:a9fe]/",
         "ftp://example.com/file",
     ];
 
@@ -680,8 +697,11 @@ mod tests {
         for url in [
             "https://[2606:4700::1]/",
             "https://[2001:20::1]/",
-            "https://[2001:1:0::1]/",
+            "https://[2001:1::1]/",
+            "https://[2001:1::2]/",
             "https://[3fff:1000::1]/",
+            "https://[64:ff9b::a9fe:a9fe]/",
+            "https://[64:ff9b:2::1]/",
         ] {
             assert!(
                 validate_http_url(&strict(), &r, url).is_ok(),
