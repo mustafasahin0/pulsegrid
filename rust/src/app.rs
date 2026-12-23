@@ -19,7 +19,7 @@ use axum::{
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
-use crate::api::{api_keys, audit, auth, auth_me, health, orgs};
+use crate::api::{api_keys, audit, auth, auth_me, health, mfa, orgs};
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
 use crate::error::ApiError;
@@ -64,6 +64,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/api-keys/{key_id}",
             delete(api_keys::delete_api_key),
+        )
+        .route("/api/v1/auth/mfa/verify", post(mfa::verify))
+        .route("/api/v1/auth/mfa/enroll", post(mfa::enroll))
+        .route("/api/v1/auth/mfa/confirm", post(mfa::confirm))
+        .route("/api/v1/auth/mfa/status", get(mfa::status))
+        .route("/api/v1/auth/mfa/disable", post(mfa::disable))
+        .route(
+            "/api/v1/auth/mfa/backup-codes/regenerate",
+            post(mfa::regenerate_backup_codes),
         )
         .route("/api/v1/audit-logs", get(audit::list_audit_logs))
         .with_state(state.clone());

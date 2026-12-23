@@ -7,5 +7,6 @@ pub mod auth_common;
 pub mod auth_me;
 pub mod deps;
 pub mod health;
+pub mod mfa;
 pub mod orgs;
 pub mod validation;

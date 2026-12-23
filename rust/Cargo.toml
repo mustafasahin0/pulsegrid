@@ -9,13 +9,18 @@ name = "pulsegrid-rust"
 path = "src/main.rs"
 
 [dependencies]
+aes = "0.8.4"
 axum = "0.8.9"
+base64 = "0.22.1"
 bcrypt = "0.19.3"
+cbc = { version = "0.1.2", features = ["alloc"] }
+cipher = { version = "0.4", features = ["alloc", "block-padding"] }
 hmac = "0.13.0"
 jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
 redis = { version = "=2.0.0-rc.6", features = ["tokio-comp"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha1 = "0.11.0"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "chrono"] }
 chrono = { version = "0.4.34", features = ["serde"] }
@@ -28,6 +33,7 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
 url = "2.5.9"
 utoipa = { version = "6.0.0", features = ["axum_extras", "chrono"] }
+zeroize = "1.9"
 uuid = { version = "1.17.0", features = ["v4"] }
 
 [dev-dependencies]

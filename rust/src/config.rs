@@ -38,7 +38,7 @@ const INSECURE_SECRET_KEYS: &[&str] = &[
     "development",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub environment: String,
     pub log_level: String,
@@ -64,6 +64,21 @@ pub struct Config {
     /// `MFA_CHALLENGE_EXPIRE_MINUTES` — TTL of `mfa_challenge` tokens and
     /// their `MfaLoginChallenge` rows (Python default 5).
     pub mfa_challenge_expire_minutes: i64,
+    /// `MFA_ENCRYPTION_KEY` — Fernet key (base64, 32 bytes) encrypting
+    /// TOTP secrets, OIDC client secrets, and PKCE verifiers at rest.
+    /// Empty outside development is a startup error in Python; in Rust
+    /// the derived-from-`SECRET_KEY` fallback (see `core::totp`) keeps
+    /// dev/test working, and production sets the key explicitly.
+    pub mfa_encryption_key: Option<String>,
+    /// `PUBLIC_BASE_URL` — public origin used to build OIDC redirect
+    /// URIs; empty falls back to the request base URL in development.
+    pub public_base_url: String,
+    /// `OIDC_HTTP_TIMEOUT_SECONDS` (Python default 15).
+    pub oidc_http_timeout_seconds: f64,
+    /// `OIDC_FLOW_EXPIRE_MINUTES` (Python default 10).
+    pub oidc_flow_expire_minutes: i64,
+    /// `OIDC_DISCOVERY_CACHE_TTL_SECONDS` (Python default 300).
+    pub oidc_discovery_cache_ttl_seconds: i64,
     pub rate_limit_auth_per_minute: i64,
     pub rate_limit_window_seconds: i64,
     pub trusted_proxy_hosts: Vec<String>,
@@ -90,6 +105,11 @@ impl Default for Config {
             access_token_expire_minutes: 30,
             refresh_token_expire_days: 7,
             mfa_challenge_expire_minutes: 5,
+            mfa_encryption_key: None,
+            public_base_url: String::new(),
+            oidc_http_timeout_seconds: 15.0,
+            oidc_flow_expire_minutes: 10,
+            oidc_discovery_cache_ttl_seconds: 300,
             rate_limit_auth_per_minute: 20,
             rate_limit_window_seconds: 60,
             trusted_proxy_hosts: Vec::new(),
@@ -191,6 +211,15 @@ impl Config {
             access_token_expire_minutes: env_i64("ACCESS_TOKEN_EXPIRE_MINUTES", 30),
             refresh_token_expire_days: env_i64("REFRESH_TOKEN_EXPIRE_DAYS", 7),
             mfa_challenge_expire_minutes: env_i64("MFA_CHALLENGE_EXPIRE_MINUTES", 5),
+            mfa_encryption_key: env_str("MFA_ENCRYPTION_KEY"),
+            public_base_url: env_str("PUBLIC_BASE_URL").unwrap_or_default(),
+            oidc_http_timeout_seconds: std::env::var("OIDC_HTTP_TIMEOUT_SECONDS")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| *v >= 1.0)
+                .unwrap_or(15.0),
+            oidc_flow_expire_minutes: env_i64("OIDC_FLOW_EXPIRE_MINUTES", 10),
+            oidc_discovery_cache_ttl_seconds: env_i64("OIDC_DISCOVERY_CACHE_TTL_SECONDS", 300),
             rate_limit_auth_per_minute,
             rate_limit_window_seconds,
             trusted_proxy_hosts: env_list("TRUSTED_PROXY_HOSTS"),

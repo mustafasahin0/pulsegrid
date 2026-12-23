@@ -6,3 +6,4 @@ pub mod ratelimit;
 pub mod redact;
 pub mod security;
 pub mod ssrf;
+pub mod totp;
