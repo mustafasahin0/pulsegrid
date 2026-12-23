@@ -19,7 +19,7 @@ use axum::{
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
-use crate::api::{api_keys, audit, auth, auth_me, health, mfa, oidc, orgs};
+use crate::api::{api_keys, audit, auth, auth_me, health, mfa, monitors, oidc, orgs};
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
 use crate::error::ApiError;
@@ -75,6 +75,38 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(mfa::regenerate_backup_codes),
         )
         .route("/api/v1/audit-logs", get(audit::list_audit_logs))
+        .route(
+            "/api/v1/monitors",
+            get(monitors::list_monitors).post(monitors::create_monitor),
+        )
+        .route(
+            "/api/v1/monitors/",
+            get(monitors::list_monitors).post(monitors::create_monitor),
+        )
+        .route("/api/v1/monitors/bulk", post(monitors::bulk_monitors))
+        .route("/api/v1/monitors/bulk/", post(monitors::bulk_monitors))
+        .route(
+            "/api/v1/monitors/{monitor_id}",
+            get(monitors::get_monitor)
+                .patch(monitors::update_monitor)
+                .delete(monitors::delete_monitor),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/check-now",
+            post(monitors::check_now),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/history",
+            get(monitors::monitor_history),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/stats",
+            get(monitors::monitor_stats),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/metrics",
+            get(monitors::monitor_metrics),
+        )
         .route(
             "/api/v1/oidc-providers",
             get(oidc::list_providers).post(oidc::create_provider),
