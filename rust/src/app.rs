@@ -20,8 +20,8 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    api_keys, audit, auth, auth_me, health, mfa, monitor_groups, monitor_revisions, monitors, oidc,
-    orgs,
+    api_keys, audit, auth, auth_me, health, mfa, monitor_dependencies, monitor_groups,
+    monitor_revisions, monitors, oidc, orgs,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -141,6 +141,26 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore/",
             post(monitor_revisions::restore_revision),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/dependencies",
+            get(monitor_dependencies::list_monitor_dependencies)
+                .post(monitor_dependencies::create_monitor_dependency)
+                .delete(monitor_dependencies::delete_monitor_dependency),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/dependencies/",
+            get(monitor_dependencies::list_monitor_dependencies)
+                .post(monitor_dependencies::create_monitor_dependency)
+                .delete(monitor_dependencies::delete_monitor_dependency),
+        )
+        .route(
+            "/api/v1/monitor-dependencies/graph",
+            get(monitor_dependencies::monitor_dependency_graph),
+        )
+        .route(
+            "/api/v1/monitor-dependencies/graph/",
+            get(monitor_dependencies::monitor_dependency_graph),
         )
         .route(
             "/api/v1/monitor-groups",
