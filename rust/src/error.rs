@@ -39,6 +39,10 @@ pub enum ApiError {
     ServiceUnavailable(String),
     #[error("{0}")]
     BadGateway(String),
+    /// 413, mirroring Python's `HTTPException(413)` body-cap rejections
+    /// (e.g. the public ping endpoint, issue #83).
+    #[error("{0}")]
+    PayloadTooLarge(String),
     #[error("Internal server error")]
     Internal,
     #[error("Rate limit exceeded. Try again later.")]
@@ -75,6 +79,10 @@ impl ApiError {
         Self::Gone(detail.into())
     }
 
+    pub fn payload_too_large(detail: impl Into<String>) -> Self {
+        Self::PayloadTooLarge(detail.into())
+    }
+
     pub fn service_unavailable(detail: impl Into<String>) -> Self {
         Self::ServiceUnavailable(detail.into())
     }
@@ -98,6 +106,7 @@ impl ApiError {
             Self::Validation(_) | Self::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
+            Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
         }
@@ -113,7 +122,8 @@ impl ApiError {
             | Self::Gone(d)
             | Self::Unprocessable(d)
             | Self::ServiceUnavailable(d)
-            | Self::BadGateway(d) => d.clone(),
+            | Self::BadGateway(d)
+            | Self::PayloadTooLarge(d) => d.clone(),
             Self::Internal => "Internal server error".to_string(),
             Self::RateLimited { .. } => "Rate limit exceeded. Try again later.".to_string(),
             Self::Validation(_) => "Unprocessable entity".to_string(),

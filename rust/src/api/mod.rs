@@ -7,6 +7,7 @@ pub mod auth_common;
 pub mod auth_me;
 pub mod deps;
 pub mod health;
+pub mod heartbeats;
 pub mod mfa;
 pub mod monitor_dependencies;
 pub mod monitor_groups;
