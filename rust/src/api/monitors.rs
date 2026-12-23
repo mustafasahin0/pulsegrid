@@ -2952,7 +2952,7 @@ pub async fn monitor_stats(
     let monitor = get_org_monitor(pool, membership.membership.org_id, monitor_id).await?;
     let since = Utc::now() - Duration::from_secs(24 * 60 * 60);
     let rows = sqlx::query_as::<_, (String, i64, Option<f64>, i64)>(
-        "SELECT status, COUNT(*), AVG(latency_ms), COUNT(latency_ms) \
+        "SELECT status, COUNT(*), AVG(latency_ms)::double precision, COUNT(latency_ms) \
          FROM check_results WHERE monitor_id = $1 AND checked_at >= $2 GROUP BY status",
     )
     .bind(monitor_id)

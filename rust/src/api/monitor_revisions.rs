@@ -402,11 +402,13 @@ fn validate_restore_snapshot(
     }
     opt_str("dns_expected_value", 255)?;
     if let Some(value) = snapshot.get("grpc_method") {
-        if value.as_str().is_none_or(|text| text.len() > 255) {
-            return Err(value_error("Invalid monitor grpc_method"));
-        }
-        if effective_type == "grpc" && !valid_grpc_method(value.as_str()) {
-            return Err(value_error("Invalid monitor grpc_method"));
+        if !value.is_null() {
+            if !matches!(value.as_str(), Some(text) if text.len() <= 255) {
+                return Err(value_error("Invalid monitor grpc_method"));
+            }
+            if effective_type == "grpc" && !valid_grpc_method(value.as_str()) {
+                return Err(value_error("Invalid monitor grpc_method"));
+            }
         }
     }
     if let Some(value) = snapshot.get("grpc_use_tls") {
