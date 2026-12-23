@@ -30,6 +30,11 @@ pub enum ApiError {
     /// 422 rendering FastAPI-style `{"detail": [{loc, msg, type}, ...]}`.
     #[error("Unprocessable entity")]
     Validation(Vec<serde_json::Value>),
+    /// 422 with a plain string detail, mirroring Python handlers that
+    /// raise `HTTPException(422, detail="...")` instead of a pydantic
+    /// validation error.
+    #[error("{0}")]
+    Unprocessable(String),
     #[error("{0}")]
     ServiceUnavailable(String),
     #[error("{0}")]
@@ -78,6 +83,10 @@ impl ApiError {
         Self::BadGateway(detail.into())
     }
 
+    pub fn unprocessable(detail: impl Into<String>) -> Self {
+        Self::Unprocessable(detail.into())
+    }
+
     fn status(&self) -> StatusCode {
         match self {
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
@@ -86,7 +95,7 @@ impl ApiError {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Gone(_) => StatusCode::GONE,
-            Self::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Validation(_) | Self::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -102,6 +111,7 @@ impl ApiError {
             | Self::NotFound(d)
             | Self::Conflict(d)
             | Self::Gone(d)
+            | Self::Unprocessable(d)
             | Self::ServiceUnavailable(d)
             | Self::BadGateway(d) => d.clone(),
             Self::Internal => "Internal server error".to_string(),

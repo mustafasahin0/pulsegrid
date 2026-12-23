@@ -10,6 +10,9 @@
 //!   placeholder, or shorter than 32 characters (mirrors #178).
 //! - `CORS_ORIGINS` / `TRUSTED_PROXY_HOSTS` wildcard (`*`) and prefixlen-0
 //!   CIDR entries are rejected outside development.
+//! - `MFA_ENCRYPTION_KEY` is required outside development and any
+//!   configured value is eagerly validated as padded base64url decoding
+//!   to exactly 32 bytes (mirrors Python's `mfa_fernet_key` validator).
 //! - `LOG_FORMAT` must be `text` or `json`.
 //!
 //! A missing `DATABASE_URL` or `REDIS_URL` is *not* a startup failure: the
@@ -19,6 +22,8 @@
 //! `init_db`; the Rust service runs no DDL and never needs to.
 
 use std::net::SocketAddr;
+
+use base64::Engine as _;
 
 use crate::core::ssrf::SsrfConfig;
 
@@ -38,7 +43,7 @@ const INSECURE_SECRET_KEYS: &[&str] = &[
     "development",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub environment: String,
     pub log_level: String,
@@ -64,6 +69,22 @@ pub struct Config {
     /// `MFA_CHALLENGE_EXPIRE_MINUTES` — TTL of `mfa_challenge` tokens and
     /// their `MfaLoginChallenge` rows (Python default 5).
     pub mfa_challenge_expire_minutes: i64,
+    /// `MFA_ENCRYPTION_KEY` — Fernet key (base64, 32 bytes) encrypting
+    /// TOTP secrets, OIDC client secrets, and PKCE verifiers at rest.
+    /// Mirroring Python: required outside development, and any
+    /// configured value is eagerly validated at startup (see
+    /// `validate()`). The derived-from-`SECRET_KEY` fallback in
+    /// `core::totp` only applies when development leaves it unset.
+    pub mfa_encryption_key: Option<String>,
+    /// `PUBLIC_BASE_URL` — public origin used to build OIDC redirect
+    /// URIs; empty falls back to the request base URL in development.
+    pub public_base_url: String,
+    /// `OIDC_HTTP_TIMEOUT_SECONDS` (Python default 15).
+    pub oidc_http_timeout_seconds: f64,
+    /// `OIDC_FLOW_EXPIRE_MINUTES` (Python default 10).
+    pub oidc_flow_expire_minutes: i64,
+    /// `OIDC_DISCOVERY_CACHE_TTL_SECONDS` (Python default 300).
+    pub oidc_discovery_cache_ttl_seconds: i64,
     pub rate_limit_auth_per_minute: i64,
     pub rate_limit_window_seconds: i64,
     pub trusted_proxy_hosts: Vec<String>,
@@ -90,6 +111,11 @@ impl Default for Config {
             access_token_expire_minutes: 30,
             refresh_token_expire_days: 7,
             mfa_challenge_expire_minutes: 5,
+            mfa_encryption_key: None,
+            public_base_url: String::new(),
+            oidc_http_timeout_seconds: 15.0,
+            oidc_flow_expire_minutes: 10,
+            oidc_discovery_cache_ttl_seconds: 300,
             rate_limit_auth_per_minute: 20,
             rate_limit_window_seconds: 60,
             trusted_proxy_hosts: Vec::new(),
@@ -191,6 +217,15 @@ impl Config {
             access_token_expire_minutes: env_i64("ACCESS_TOKEN_EXPIRE_MINUTES", 30),
             refresh_token_expire_days: env_i64("REFRESH_TOKEN_EXPIRE_DAYS", 7),
             mfa_challenge_expire_minutes: env_i64("MFA_CHALLENGE_EXPIRE_MINUTES", 5),
+            mfa_encryption_key: env_str("MFA_ENCRYPTION_KEY"),
+            public_base_url: env_str("PUBLIC_BASE_URL").unwrap_or_default(),
+            oidc_http_timeout_seconds: std::env::var("OIDC_HTTP_TIMEOUT_SECONDS")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| *v >= 1.0)
+                .unwrap_or(15.0),
+            oidc_flow_expire_minutes: env_i64("OIDC_FLOW_EXPIRE_MINUTES", 10),
+            oidc_discovery_cache_ttl_seconds: env_i64("OIDC_DISCOVERY_CACHE_TTL_SECONDS", 300),
             rate_limit_auth_per_minute,
             rate_limit_window_seconds,
             trusted_proxy_hosts: env_list("TRUSTED_PROXY_HOSTS"),
@@ -224,6 +259,20 @@ impl Config {
                 }
                 _ => {}
             }
+            if self
+                .mfa_encryption_key
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            {
+                return Err(
+                    "MFA_ENCRYPTION_KEY is unset; set a Fernet key outside development \
+                     (generate with `python -c \"from cryptography.fernet import Fernet; \
+                     print(Fernet.generate_key().decode())\"`) — development and tests \
+                     derive one from SECRET_KEY instead"
+                        .into(),
+                );
+            }
             if self.cors_origins.iter().any(|o| o == "*") {
                 return Err("CORS_ORIGINS must not contain '*' outside development".into());
             }
@@ -240,6 +289,33 @@ impl Config {
                         );
                     }
                 }
+            }
+        }
+        // Eagerly validate a configured MFA key in every environment so a
+        // malformed value fails at startup, not on the first enrollment
+        // (mirrors Python `mfa_fernet_key`, called from the validator).
+        // Same padded base64url + exactly-32-bytes rule as `core::totp`.
+        if let Some(key) = self
+            .mfa_encryption_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            let decoded = base64::engine::general_purpose::URL_SAFE
+                .decode(key)
+                .map_err(|_| {
+                    "MFA_ENCRYPTION_KEY is not valid base64url; set a Fernet key \
+                 (generate with `python -c \"from cryptography.fernet import Fernet; \
+                 print(Fernet.generate_key().decode())\"`)"
+                        .to_string()
+                })?;
+            if decoded.len() != 32 {
+                return Err(
+                    "MFA_ENCRYPTION_KEY must decode to exactly 32 bytes; set a Fernet key \
+                     (generate with `python -c \"from cryptography.fernet import Fernet; \
+                     print(Fernet.generate_key().decode())\"`)"
+                        .into(),
+                );
             }
         }
         Ok(())
@@ -291,6 +367,9 @@ mod tests {
         assert!(cfg.validate().is_ok());
     }
 
+    /// Padded base64url of 32 bytes (0x07 repeated) — a valid Fernet key.
+    const VALID_MFA_KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+
     #[test]
     fn prod_rejects_weak_and_short_secrets() {
         for bad in [
@@ -302,6 +381,7 @@ mod tests {
             let cfg = Config {
                 environment: "production".into(),
                 secret_key: bad.clone(),
+                mfa_encryption_key: Some(VALID_MFA_KEY.into()),
                 ..Config::default()
             };
             assert!(cfg.validate().is_err(), "secret {bad:?} must be rejected");
@@ -309,6 +389,7 @@ mod tests {
         let cfg = Config {
             environment: "production".into(),
             secret_key: Some("a".repeat(32)),
+            mfa_encryption_key: Some(VALID_MFA_KEY.into()),
             ..Config::default()
         };
         assert!(cfg.validate().is_ok());
@@ -319,6 +400,7 @@ mod tests {
         let base = || Config {
             environment: "production".into(),
             secret_key: Some("a".repeat(32)),
+            mfa_encryption_key: Some(VALID_MFA_KEY.into()),
             ..Config::default()
         };
         assert!(Config {
@@ -345,5 +427,82 @@ mod tests {
         }
         .validate()
         .is_ok());
+    }
+
+    #[test]
+    fn prod_requires_mfa_encryption_key() {
+        let base = || Config {
+            environment: "production".into(),
+            secret_key: Some("a".repeat(32)),
+            ..Config::default()
+        };
+        assert!(base().validate().is_err(), "missing key must be rejected");
+        assert!(Config {
+            mfa_encryption_key: Some(String::new()),
+            ..base()
+        }
+        .validate()
+        .is_err());
+        assert!(Config {
+            mfa_encryption_key: Some("   ".into()),
+            ..base()
+        }
+        .validate()
+        .is_err());
+        assert!(Config {
+            mfa_encryption_key: Some(VALID_MFA_KEY.into()),
+            ..base()
+        }
+        .validate()
+        .is_ok());
+    }
+
+    #[test]
+    fn dev_allows_empty_mfa_encryption_key() {
+        let cfg = Config {
+            environment: "development".into(),
+            mfa_encryption_key: Some(String::new()),
+            ..Config::default()
+        };
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn malformed_mfa_encryption_key_rejected_in_all_environments() {
+        for env in ["development", "production"] {
+            let base = || Config {
+                environment: env.into(),
+                secret_key: Some("a".repeat(32)),
+                ..Config::default()
+            };
+            // Non-base64url characters.
+            assert!(Config {
+                mfa_encryption_key: Some("not!base64".into()),
+                ..base()
+            }
+            .validate()
+            .is_err());
+            // Valid base64url but decodes to 3 bytes, not 32.
+            assert!(Config {
+                mfa_encryption_key: Some("AQID".into()),
+                ..base()
+            }
+            .validate()
+            .is_err());
+            // Unpadded 32-byte encoding is rejected: the padded engine
+            // (like Python's urlsafe_b64decode) requires padding.
+            assert!(Config {
+                mfa_encryption_key: Some(VALID_MFA_KEY.trim_end_matches('=').into()),
+                ..base()
+            }
+            .validate()
+            .is_err());
+            assert!(Config {
+                mfa_encryption_key: Some(VALID_MFA_KEY.into()),
+                ..base()
+            }
+            .validate()
+            .is_ok());
+        }
     }
 }

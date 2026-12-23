@@ -19,7 +19,7 @@ use axum::{
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
-use crate::api::{api_keys, audit, auth, auth_me, health, orgs};
+use crate::api::{api_keys, audit, auth, auth_me, health, mfa, oidc, orgs};
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
 use crate::error::ApiError;
@@ -65,7 +65,45 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/api-keys/{key_id}",
             delete(api_keys::delete_api_key),
         )
+        .route("/api/v1/auth/mfa/verify", post(mfa::verify))
+        .route("/api/v1/auth/mfa/enroll", post(mfa::enroll))
+        .route("/api/v1/auth/mfa/confirm", post(mfa::confirm))
+        .route("/api/v1/auth/mfa/status", get(mfa::status))
+        .route("/api/v1/auth/mfa/disable", post(mfa::disable))
+        .route(
+            "/api/v1/auth/mfa/backup-codes/regenerate",
+            post(mfa::regenerate_backup_codes),
+        )
         .route("/api/v1/audit-logs", get(audit::list_audit_logs))
+        .route(
+            "/api/v1/oidc-providers",
+            get(oidc::list_providers).post(oidc::create_provider),
+        )
+        .route(
+            "/api/v1/oidc-providers/{provider_id}",
+            get(oidc::get_provider)
+                .patch(oidc::update_provider)
+                .delete(oidc::delete_provider),
+        )
+        .route(
+            "/api/v1/oidc-providers/{provider_id}/test",
+            post(oidc::test_provider),
+        )
+        .route(
+            "/api/v1/auth/oidc/providers",
+            get(oidc::list_public_providers),
+        )
+        .route(
+            "/api/v1/auth/oidc/{org_slug}/{provider_slug}/authorize",
+            get(oidc::authorize),
+        )
+        .route("/api/v1/auth/oidc/callback", post(oidc::callback))
+        .route("/api/v1/auth/oidc/link", post(oidc::link_identity))
+        .route("/api/v1/auth/oidc/links", get(oidc::list_my_links))
+        .route(
+            "/api/v1/auth/oidc/link/{provider_id}",
+            delete(oidc::unlink_identity),
+        )
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then
     // CORS outermost (last .layer() call wins the outside).
