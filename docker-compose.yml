@@ -173,6 +173,11 @@ services:
       TRUSTED_PROXY_HOSTS: ${TRUSTED_PROXY_HOSTS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
       RUST_BIND: ${RUST_BIND:-0.0.0.0:8100}
       RUST_API_PREFIXES: ${RUST_API_PREFIXES:-}
+      # Metrics gate (issue #94): normally from .env via env_file. The
+      # E2E harness exports E2E_METRICS_TOKEN instead of injecting into
+      # this service, so fall back to it when METRICS_TOKEN is unset —
+      # environment entries take precedence over env_file values.
+      METRICS_TOKEN: ${METRICS_TOKEN:-${E2E_METRICS_TOKEN:-}}
     depends_on:
       db:
         condition: service_healthy
