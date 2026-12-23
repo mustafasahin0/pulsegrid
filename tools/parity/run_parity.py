@@ -234,10 +234,9 @@ PASS_B_SCENARIOS: list[Scenario] = [
 
 
 async def run_python_scenarios(scenarios: list[Scenario]) -> dict[str, tuple[int, Any]]:
-    from httpx import ASGITransport, AsyncClient
-
     from app.core.database import init_db
     from app.main import app
+    from httpx import ASGITransport, AsyncClient
 
     # ASGITransport does not run the lifespan, so create the schema
     # explicitly (idempotent `create_all`, as in conftest.py).
