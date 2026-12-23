@@ -20,7 +20,8 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    api_keys, audit, auth, auth_me, health, mfa, monitor_revisions, monitors, oidc, orgs,
+    api_keys, audit, auth, auth_me, health, mfa, monitor_groups, monitor_revisions, monitors, oidc,
+    orgs,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -140,6 +141,26 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore/",
             post(monitor_revisions::restore_revision),
+        )
+        .route(
+            "/api/v1/monitor-groups",
+            get(monitor_groups::list_groups).post(monitor_groups::create_group),
+        )
+        .route(
+            "/api/v1/monitor-groups/",
+            get(monitor_groups::list_groups).post(monitor_groups::create_group),
+        )
+        .route(
+            "/api/v1/monitor-groups/{group_id}",
+            get(monitor_groups::get_group)
+                .patch(monitor_groups::update_group)
+                .delete(monitor_groups::delete_group),
+        )
+        .route(
+            "/api/v1/monitor-groups/{group_id}/",
+            get(monitor_groups::get_group)
+                .patch(monitor_groups::update_group)
+                .delete(monitor_groups::delete_group),
         )
         .route(
             "/api/v1/oidc-providers",
