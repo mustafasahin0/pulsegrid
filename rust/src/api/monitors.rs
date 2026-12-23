@@ -138,6 +138,22 @@ fn req_int(body: &Value, field: &str, ge: Option<i64>, le: Option<i64>) -> Resul
     int_bounded(value, field, ge, le)
 }
 
+/// Integer with a Pydantic `Field(default=...)`: omitted -> `default`;
+/// present (including explicit `null`) -> bounds-validated.
+fn def_int(
+    body: &Value,
+    field: &str,
+    default: i32,
+    ge: Option<i64>,
+    le: Option<i64>,
+) -> Result<i32, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Ok(default);
+    };
+    int_bounded(value, field, ge, le)
+}
+
 /// Optional integer: omitted/`null` -> `None`; bounds enforced when set.
 fn opt_int(
     body: &Value,
@@ -1224,9 +1240,9 @@ fn parse_create(body: &Value, ssrf: &SsrfConfig) -> Result<CreateInput, ApiError
     let name = req_string_len(body, "name", 1, 120)?;
     let url = req_string_len(body, "url", 8, 2048)?;
     let method = req_enum(body, "method", &METHODS, "GET")?;
-    let interval_seconds = req_int(body, "interval_seconds", Some(30), Some(86400))?;
-    let timeout_ms = req_int(body, "timeout_ms", Some(100), Some(60000))?;
-    let expected_status = req_int(body, "expected_status", Some(100), Some(599))?;
+    let interval_seconds = def_int(body, "interval_seconds", 60, Some(30), Some(86400))?;
+    let timeout_ms = def_int(body, "timeout_ms", 10000, Some(100), Some(60000))?;
+    let expected_status = def_int(body, "expected_status", 200, Some(100), Some(599))?;
     let keyword = opt_string(body, "keyword", Some(255))?;
     let monitor_type = req_enum(body, "monitor_type", &MONITOR_TYPES, "http")?;
     let mut dns_record_type = req_enum(
@@ -1248,7 +1264,7 @@ fn parse_create(body: &Value, ssrf: &SsrfConfig) -> Result<CreateInput, ApiError
     let degraded_threshold_ms = opt_int(body, "degraded_threshold_ms", Some(1), Some(300_000))?;
     let escalation_policy_id = opt_int(body, "escalation_policy_id", None, None)?;
     let probe_agent_id = opt_int(body, "probe_agent_id", None, None)?;
-    let failure_threshold = req_int(body, "failure_threshold", Some(1), Some(100))?;
+    let failure_threshold = def_int(body, "failure_threshold", 1, Some(1), Some(100))?;
     let group_id = opt_int(body, "group_id", None, None)?;
     let is_active = match as_object(body)?.get("is_active") {
         None => true,
