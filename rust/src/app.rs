@@ -20,8 +20,8 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    api_keys, audit, auth, auth_me, certificates, health, heartbeats, mfa, monitor_dependencies,
-    monitor_groups, monitor_revisions, monitors, oidc, orgs,
+    api_keys, audit, auth, auth_me, certificates, external_dependencies, health, heartbeats, mfa,
+    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -240,6 +240,52 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/certificates/{certificate_id}/record-check/",
             post(certificates::record_certificate_check),
+        )
+        .route(
+            "/api/v1/external-dependencies",
+            get(external_dependencies::list_dependencies)
+                .post(external_dependencies::create_dependency),
+        )
+        .route(
+            "/api/v1/external-dependencies/",
+            get(external_dependencies::list_dependencies)
+                .post(external_dependencies::create_dependency),
+        )
+        .route(
+            "/api/v1/external-dependencies/summary",
+            get(external_dependencies::dependency_summary),
+        )
+        .route(
+            "/api/v1/external-dependencies/summary/",
+            get(external_dependencies::dependency_summary),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}",
+            get(external_dependencies::get_dependency)
+                .patch(external_dependencies::update_dependency)
+                .delete(external_dependencies::delete_dependency),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/",
+            get(external_dependencies::get_dependency)
+                .patch(external_dependencies::update_dependency)
+                .delete(external_dependencies::delete_dependency),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/status",
+            post(external_dependencies::update_dependency_status),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/status/",
+            post(external_dependencies::update_dependency_status),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/events",
+            get(external_dependencies::list_dependency_events),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/events/",
+            get(external_dependencies::list_dependency_events),
         )
         .route(
             "/api/v1/oidc-providers",
