@@ -9,6 +9,7 @@
 //! confirmations, unsubscribe links) are hashed at rest as hex SHA-256
 //! digests, never plaintext.
 
+use chrono::{DateTime, TimeZone, Utc};
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,6 +57,20 @@ pub fn create_token(
     expires_delta_seconds: i64,
     jti: Option<String>,
 ) -> Result<String, jsonwebtoken::errors::Error> {
+    create_token_exp(secret, user_id, token_type, expires_delta_seconds, jti)
+        .map(|(token, _)| token)
+}
+
+/// Like [`create_token`] but also returns the `exp` as a `DateTime<Utc>`
+/// so callers can persist it (refresh-token / MFA-challenge rows must
+/// expire at the same instant as the JWT).
+pub fn create_token_exp(
+    secret: &str,
+    user_id: i64,
+    token_type: &str,
+    expires_delta_seconds: i64,
+    jti: Option<String>,
+) -> Result<(String, DateTime<Utc>), jsonwebtoken::errors::Error> {
     let now = now_unix();
     let claims = Claims {
         sub: user_id.to_string(),
@@ -64,11 +79,124 @@ pub fn create_token(
         exp: now + expires_delta_seconds,
         jti,
     };
-    encode(
+    let expires_at = Utc
+        .timestamp_opt(claims.exp, 0)
+        .single()
+        .unwrap_or_else(Utc::now);
+    let token = encode(
         &Header::new(Algorithm::HS256),
         &claims,
         &EncodingKey::from_secret(secret.as_bytes())?,
+    )?;
+    Ok((token, expires_at))
+}
+
+/// Access token, mirroring `create_access_token`.
+pub fn create_access_token(
+    secret: &str,
+    user_id: i64,
+    expire_minutes: i64,
+) -> Result<String, jsonwebtoken::errors::Error> {
+    create_token(secret, user_id, "access", expire_minutes * 60, None)
+}
+
+/// Refresh token with a required `jti`, mirroring `create_refresh_token`;
+/// returns the token and its `exp` for the `refresh_tokens` row.
+pub fn create_refresh_token(
+    secret: &str,
+    user_id: i64,
+    jti: &str,
+    expire_days: i64,
+) -> Result<(String, DateTime<Utc>), jsonwebtoken::errors::Error> {
+    create_token_exp(
+        secret,
+        user_id,
+        "refresh",
+        expire_days * 24 * 60 * 60,
+        Some(jti.to_string()),
     )
+}
+
+/// MFA challenge token, mirroring `create_mfa_challenge_token`.
+pub fn create_mfa_challenge_token(
+    secret: &str,
+    user_id: i64,
+    jti: &str,
+    expire_minutes: i64,
+) -> Result<(String, DateTime<Utc>), jsonwebtoken::errors::Error> {
+    create_token_exp(
+        secret,
+        user_id,
+        "mfa_challenge",
+        expire_minutes * 60,
+        Some(jti.to_string()),
+    )
+}
+
+const BASE64URL_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// URL-safe base64 without padding, mirroring Python's
+/// `secrets.token_urlsafe`.
+fn base64url_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(BASE64URL_ALPHABET[(n >> 18) as usize & 0x3F] as char);
+        out.push(BASE64URL_ALPHABET[(n >> 12) as usize & 0x3F] as char);
+        if chunk.len() > 1 {
+            out.push(BASE64URL_ALPHABET[(n >> 6) as usize & 0x3F] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(BASE64URL_ALPHABET[n as usize & 0x3F] as char);
+        }
+    }
+    out
+}
+
+/// Read `n` bytes from the OS CSPRNG (`/dev/urandom`). Falls back to a
+/// mixing of the clock and process id only if the device is unavailable
+/// (never expected on supported platforms); callers still hash at rest.
+pub fn random_bytes(n: usize) -> Vec<u8> {
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let mut buf = vec![0u8; n];
+        if file.read_exact(&mut buf).is_ok() {
+            return buf;
+        }
+    }
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15)
+        ^ ((std::process::id() as u64) << 32);
+    (0..n)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed & 0xFF) as u8
+        })
+        .collect()
+}
+
+/// `secrets.token_urlsafe(32)` equivalent: 32 random bytes, base64url.
+pub fn new_token_urlsafe32() -> String {
+    base64url_encode(&random_bytes(32))
+}
+
+/// API key, mirroring `generate_api_key` (`pg_live_` + `token_urlsafe(32)`).
+pub fn generate_api_key() -> String {
+    format!("pg_live_{}", new_token_urlsafe32())
+}
+
+/// Raw invite token, mirroring `generate_invite_token`
+/// (`secrets.token_urlsafe(32)`); only the SHA-256 digest is stored.
+pub fn generate_invite_token() -> String {
+    new_token_urlsafe32()
 }
 
 /// Verify a JWT signature and expiry. Returns the claims on success;
@@ -204,6 +332,40 @@ mod tests {
         ));
         assert!(!verify_metrics_token(None, Some("Bearer s3cret")));
         assert!(!verify_metrics_token(Some("s3cret"), None));
+    }
+
+    #[test]
+    fn token_exp_helpers_match_claims() {
+        let (refresh, expires_at) = create_refresh_token(SECRET, 7, "jti-1", 7).unwrap();
+        let claims = decode_token(SECRET, &refresh).unwrap();
+        assert_eq!(claims.kind, "refresh");
+        assert_eq!(claims.jti.as_deref(), Some("jti-1"));
+        assert_eq!(expires_at.timestamp(), claims.exp);
+        assert_eq!(claims.exp - claims.iat.unwrap(), 7 * 24 * 60 * 60);
+
+        let access = create_access_token(SECRET, 7, 30).unwrap();
+        let claims = decode_token(SECRET, &access).unwrap();
+        assert_eq!(claims.kind, "access");
+        assert!(claims.jti.is_none());
+        assert_eq!(claims.exp - claims.iat.unwrap(), 1800);
+
+        let (challenge, _) = create_mfa_challenge_token(SECRET, 7, "jti-2", 5).unwrap();
+        let claims = decode_token(SECRET, &challenge).unwrap();
+        assert_eq!(claims.kind, "mfa_challenge");
+        assert_eq!(claims.exp - claims.iat.unwrap(), 300);
+    }
+
+    #[test]
+    fn generated_tokens_have_expected_shape() {
+        let key = generate_api_key();
+        assert!(key.starts_with("pg_live_"));
+        assert_eq!(key.len(), "pg_live_".len() + 43);
+        assert_ne!(key, generate_api_key());
+        let invite = generate_invite_token();
+        assert_eq!(invite.len(), 43);
+        assert!(invite
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
     }
 
     #[test]

@@ -1,5 +1,11 @@
 //! Migrated HTTP handlers, one module per surface.
 
+pub mod api_keys;
+pub mod audit;
+pub mod auth;
+pub mod auth_common;
 pub mod auth_me;
 pub mod deps;
 pub mod health;
+pub mod orgs;
+pub mod validation;

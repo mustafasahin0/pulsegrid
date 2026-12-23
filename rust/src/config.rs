@@ -61,6 +61,9 @@ pub struct Config {
     pub metrics_token: Option<String>,
     pub access_token_expire_minutes: i64,
     pub refresh_token_expire_days: i64,
+    /// `MFA_CHALLENGE_EXPIRE_MINUTES` — TTL of `mfa_challenge` tokens and
+    /// their `MfaLoginChallenge` rows (Python default 5).
+    pub mfa_challenge_expire_minutes: i64,
     pub rate_limit_auth_per_minute: i64,
     pub rate_limit_window_seconds: i64,
     pub trusted_proxy_hosts: Vec<String>,
@@ -86,6 +89,7 @@ impl Default for Config {
             metrics_token: None,
             access_token_expire_minutes: 30,
             refresh_token_expire_days: 7,
+            mfa_challenge_expire_minutes: 5,
             rate_limit_auth_per_minute: 20,
             rate_limit_window_seconds: 60,
             trusted_proxy_hosts: Vec::new(),
@@ -186,6 +190,7 @@ impl Config {
             metrics_token: env_str("METRICS_TOKEN"),
             access_token_expire_minutes: env_i64("ACCESS_TOKEN_EXPIRE_MINUTES", 30),
             refresh_token_expire_days: env_i64("REFRESH_TOKEN_EXPIRE_DAYS", 7),
+            mfa_challenge_expire_minutes: env_i64("MFA_CHALLENGE_EXPIRE_MINUTES", 5),
             rate_limit_auth_per_minute,
             rate_limit_window_seconds,
             trusted_proxy_hosts: env_list("TRUSTED_PROXY_HOSTS"),

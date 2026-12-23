@@ -14,12 +14,12 @@ use axum::{
     http::{HeaderName, HeaderValue},
     middleware::{from_fn, from_fn_with_state, Next},
     response::Response,
-    routing::get,
+    routing::{delete, get, post},
     Router,
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
-use crate::api::{auth_me, health};
+use crate::api::{api_keys, audit, auth, auth_me, health, orgs};
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
 use crate::error::ApiError;
@@ -39,6 +39,33 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/metrics", get(health::metrics))
         .route("/api/v1/auth/me", get(auth_me::me))
         .route("/api/v1/auth/orgs", get(auth_me::orgs))
+        .route("/api/v1/auth/register", post(auth::register))
+        .route("/api/v1/auth/login", post(auth::login))
+        .route("/api/v1/auth/refresh", post(auth::refresh))
+        .route("/api/v1/auth/accept-invite", post(auth::accept_invite))
+        .route(
+            "/api/v1/orgs/current",
+            get(orgs::get_current).patch(orgs::update_current),
+        )
+        .route("/api/v1/orgs/members", get(orgs::list_members))
+        .route(
+            "/api/v1/orgs/members/{user_id}",
+            delete(orgs::remove_member),
+        )
+        .route("/api/v1/orgs/invites", post(orgs::create_invite))
+        .route(
+            "/api/v1/api-keys",
+            get(api_keys::list_api_keys).post(api_keys::create_api_key),
+        )
+        .route(
+            "/api/v1/api-keys/",
+            get(api_keys::list_api_keys).post(api_keys::create_api_key),
+        )
+        .route(
+            "/api/v1/api-keys/{key_id}",
+            delete(api_keys::delete_api_key),
+        )
+        .route("/api/v1/audit-logs", get(audit::list_audit_logs))
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then
     // CORS outermost (last .layer() call wins the outside).
