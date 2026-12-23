@@ -66,14 +66,18 @@ pub fn is_redacted(value: &str) -> bool {
     value == REDACTED_VALUE
 }
 
+/// Port of Python `redacted_value_keys`: the *names* whose value is
+/// exactly the `REDACTED_VALUE` sentinel, narrowed by `only`. A
+/// non-secret value that merely equals the sentinel is never reported
+/// when `only` excludes its key.
 pub fn redacted_value_keys(
     mapping: &BTreeMap<String, String>,
     only: Option<&[&str]>,
-) -> BTreeMap<String, String> {
+) -> Vec<String> {
     mapping
         .iter()
-        .filter(|(k, _)| only.is_none_or(|only| only.contains(&k.as_str())))
-        .map(|(k, _)| (k.clone(), REDACTED_VALUE.to_string()))
+        .filter(|(k, v)| is_redacted(v) && only.is_none_or(|only| only.contains(&k.as_str())))
+        .map(|(k, _)| k.clone())
         .collect()
 }
 
@@ -99,6 +103,14 @@ pub fn strip_urls(text: &str) -> String {
         let mut start = idx;
         while start > 0 && is_scheme_char(bytes[start - 1]) {
             start -= 1;
+        }
+        // Python's regex retries at every start position: a digit-prefixed
+        // run like `9http://...` matches starting at the first letter, so
+        // retry the run from the first alphabetic byte inside it.
+        if start < idx && !bytes[start].is_ascii_alphabetic() {
+            while start < idx && !bytes[start].is_ascii_alphabetic() {
+                start += 1;
+            }
         }
         if start < idx && bytes[start].is_ascii_alphabetic() {
             let mut begin = start;
@@ -287,18 +299,31 @@ mod tests {
     fn is_redacted_and_redacted_value_keys() {
         assert!(is_redacted(REDACTED_VALUE));
         assert!(!is_redacted("secret"));
-        let m = headers(&[("password", "x"), ("user", "bob"), ("token", "y")]);
+        // Only sentinel-valued keys are reported; real values are not.
+        let m = headers(&[
+            ("password", REDACTED_VALUE),
+            ("user", "bob"),
+            ("token", REDACTED_VALUE),
+            ("note", "Bearer ********x"),
+        ]);
         assert_eq!(
             redacted_value_keys(&m, None),
-            headers(&[
-                ("password", REDACTED_VALUE),
-                ("token", REDACTED_VALUE),
-                ("user", REDACTED_VALUE)
-            ])
+            vec!["password".to_string(), "token".to_string()]
+        );
+        // `only` narrows to the masked scope: a sentinel-valued
+        // non-secret key is left alone.
+        assert_eq!(
+            redacted_value_keys(&m, Some(&["token", "chat_id"])),
+            vec!["token".to_string()]
         );
         assert_eq!(
-            redacted_value_keys(&m, Some(&["token"])),
-            headers(&[("token", REDACTED_VALUE)])
+            redacted_value_keys(&m, Some(&["user"])),
+            Vec::<String>::new()
+        );
+        // Empty mapping yields no keys.
+        assert_eq!(
+            redacted_value_keys(&BTreeMap::new(), None),
+            Vec::<String>::new()
         );
     }
 
@@ -322,6 +347,12 @@ mod tests {
         assert_eq!(
             strip_urls(r#""https://status.example.com:99999/a'SUBSECRET""#),
             "[redacted-url]"
+        );
+        // Digit-prefixed run: the regex retries at the first letter.
+        assert_eq!(strip_urls("9http://example.com/SECRET"), "9[redacted-url]");
+        assert_eq!(
+            strip_urls("no scheme here :// nothing"),
+            "no scheme here :// nothing"
         );
         assert_eq!(strip_urls("plain text, no scheme"), "plain text, no scheme");
     }

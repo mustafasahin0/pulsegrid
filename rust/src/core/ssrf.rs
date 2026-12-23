@@ -42,7 +42,7 @@ impl SsrfConfig {
             .map(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
+                    "1" | "t" | "true" | "y" | "yes" | "on"
                 )
             })
             .unwrap_or(false);
@@ -177,6 +177,23 @@ fn ipv6_is_public(v6: Ipv6Addr) -> bool {
     if s[0] == 0x2001 && s[1] == 0x0DB8 {
         return false; // 2001:db8::/32 documentation
     }
+    if s[0] == 0x2001 {
+        // Empirically probed against Python `ipaddress.is_global`:
+        // Teredo /32, benchmarking /48, 2001:1:1::/48 carve-out, the
+        // 2001:4::/29 + 2001:10::/28 block, and 2001:40::/28.
+        if s[1] == 0 || s[1] == 0x0002 || (0x0004..=0x001F).contains(&s[1]) {
+            return false;
+        }
+        if s[1] == 0x0001 && s[2] != 0 {
+            return false;
+        }
+        if (0x0040..=0x01FF).contains(&s[1]) {
+            return false;
+        }
+    }
+    if s[0] == 0x3FFF && s[1] & 0xF000 == 0 {
+        return false; // 3fff::/20 documentation
+    }
     if s[0] == 0x0100 {
         return false; // 100::/64 discard-only
     }
@@ -215,6 +232,9 @@ fn is_numeric_part(part: &str) -> bool {
 }
 
 fn literal_ip(host: &str) -> Result<Option<IpAddr>, SsrfBlocked> {
+    // Url::host_str() keeps IPv6 brackets ("[2606:4700::1]"); Python's
+    // urlparse().hostname strips them. Unbracket before parsing.
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = IpAddr::from_str(host) {
         return Ok(Some(unwrap(ip)));
     }
@@ -626,6 +646,13 @@ mod tests {
         "http://0x7f000001/",
         "http://0177.0.0.1/",
         "http://127.1/",
+        "http://[2001::1]/",
+        "http://[2001:2::1]/",
+        "http://[2001:10::1]/",
+        "http://[2001:1:1::1]/",
+        "http://[2001:40::1]/",
+        "http://[3fff::1]/",
+        "http://[2001:db8::1]/",
         "ftp://example.com/file",
     ];
 
@@ -644,6 +671,23 @@ mod tests {
     fn accepts_public_target() {
         let r = stub(&[("example.com", &["93.184.215.14"])]);
         assert!(validate_http_url(&strict(), &r, "https://example.com/health").is_ok());
+    }
+
+    #[test]
+    fn accepts_public_ipv6_literals() {
+        // Public IPv6 controls for the non-global ranges above.
+        let r = StubResolver::default();
+        for url in [
+            "https://[2606:4700::1]/",
+            "https://[2001:20::1]/",
+            "https://[2001:1:0::1]/",
+            "https://[3fff:1000::1]/",
+        ] {
+            assert!(
+                validate_http_url(&strict(), &r, url).is_ok(),
+                "{url} should be allowed"
+            );
+        }
     }
 
     #[test]

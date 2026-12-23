@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build stage: pinned toolchain (rust-toolchain.toml) so the image
 # reproduces the exact toolchain used by CI and local gates.
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.100.1-bookworm AS builder
 WORKDIR /build
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY src ./src
