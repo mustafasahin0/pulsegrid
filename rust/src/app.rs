@@ -21,7 +21,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
     api_keys, audit, auth, auth_me, certificates, external_dependencies, health, heartbeats, mfa,
-    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs,
+    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs, services,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -286,6 +286,52 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/external-dependencies/{dependency_id}/events/",
             get(external_dependencies::list_dependency_events),
+        )
+        .route(
+            "/api/v1/services",
+            get(services::list_services).post(services::create_service),
+        )
+        .route(
+            "/api/v1/services/",
+            get(services::list_services).post(services::create_service),
+        )
+        .route("/api/v1/services/graph", get(services::get_service_graph))
+        .route("/api/v1/services/graph/", get(services::get_service_graph))
+        .route(
+            "/api/v1/services/{service_id}",
+            get(services::get_service)
+                .patch(services::update_service)
+                .delete(services::delete_service),
+        )
+        .route(
+            "/api/v1/services/{service_id}/",
+            get(services::get_service)
+                .patch(services::update_service)
+                .delete(services::delete_service),
+        )
+        .route(
+            "/api/v1/services/{service_id}/monitors/{monitor_id}",
+            post(services::link_monitor).delete(services::unlink_monitor),
+        )
+        .route(
+            "/api/v1/services/{service_id}/monitors/{monitor_id}/",
+            post(services::link_monitor).delete(services::unlink_monitor),
+        )
+        .route(
+            "/api/v1/services/{service_id}/dependencies",
+            post(services::create_dependency),
+        )
+        .route(
+            "/api/v1/services/{service_id}/dependencies/",
+            post(services::create_dependency),
+        )
+        .route(
+            "/api/v1/services/{service_id}/dependencies/{dep_id}",
+            delete(services::delete_dependency),
+        )
+        .route(
+            "/api/v1/services/{service_id}/dependencies/{dep_id}/",
+            delete(services::delete_dependency),
         )
         .route(
             "/api/v1/oidc-providers",

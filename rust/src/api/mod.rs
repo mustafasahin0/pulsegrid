@@ -17,4 +17,5 @@ pub mod monitor_revisions;
 pub mod monitors;
 pub mod oidc;
 pub mod orgs;
+pub mod services;
 pub mod validation;
