@@ -13,6 +13,7 @@
 use aes::Aes128;
 use base64::{engine::general_purpose::URL_SAFE as B64URL, Engine as _};
 use cbc::{Decryptor, Encryptor};
+use chrono::{DateTime, Utc};
 use cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use hmac::{Hmac, KeyInit as _, Mac};
 use sha1::Sha1;
@@ -171,7 +172,7 @@ fn step_for(unix_seconds: i64) -> i64 {
     unix_seconds.div_euclid(STEP_SECONDS)
 }
 
-fn totp_code_at(secret: &str, counter: i64) -> Option<String> {
+fn totp_code_counter(secret: &str, counter: i64) -> Option<String> {
     let key = base32_decode(secret)?;
     let mut mac = HmacSha1::new_from_slice(&key).ok()?;
     mac.update(&counter.to_be_bytes());
@@ -190,6 +191,16 @@ fn totp_code_at(secret: &str, counter: i64) -> Option<String> {
     ))
 }
 
+/// RFC 6238 code for `secret` at the current time step.
+pub fn totp_code(secret: &str) -> Option<String> {
+    totp_code_at(secret, Utc::now())
+}
+
+/// RFC 6238 code for `secret` at instant `at` (Python `totp_code(..., at=...)`).
+pub fn totp_code_at(secret: &str, at: DateTime<Utc>) -> Option<String> {
+    totp_code_counter(secret, step_for(at.timestamp()))
+}
+
 /// Verify a TOTP code, returning the matched time step or `None`.
 /// Current step +/- 1 window, replay guard rejects steps at or below
 /// `last_verified_step`. Non-6-digit input returns `None`.
@@ -206,7 +217,7 @@ pub fn verify_totp(secret: &str, code: &str, last_verified_step: Option<i64>) ->
         if last_verified_step.is_some_and(|last| candidate <= last) {
             continue;
         }
-        if let Some(expected) = totp_code_at(secret, candidate) {
+        if let Some(expected) = totp_code_counter(secret, candidate) {
             if expected.as_bytes().ct_eq(code.as_bytes()).unwrap_u8() == 1 {
                 return Some(candidate);
             }
@@ -288,11 +299,17 @@ mod tests {
         // RFC 6238 Appendix B, SHA-1, secret "12345678901234567890".
         let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"; // base32 of ASCII "12345678901234567890"
                                                          // RFC 6238 Appendix B: T=59 -> counter 1 -> 94287082 (6-digit tail).
-        assert_eq!(totp_code_at(secret, 1).as_deref(), Some("287082"));
+        assert_eq!(totp_code_counter(secret, 1).as_deref(), Some("287082"));
         // T=1111111109 -> counter 37037036 -> 07081804 (6-digit tail).
-        assert_eq!(totp_code_at(secret, 37037036).as_deref(), Some("081804"));
+        assert_eq!(
+            totp_code_counter(secret, 37037036).as_deref(),
+            Some("081804")
+        );
         // T=1111111111 -> counter 37037037 -> 050471.
-        assert_eq!(totp_code_at(secret, 37037037).as_deref(), Some("050471"));
+        assert_eq!(
+            totp_code_counter(secret, 37037037).as_deref(),
+            Some("050471")
+        );
     }
 
     #[test]
@@ -303,7 +320,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
-        let code = totp_code_at(&secret, step_for(now)).unwrap();
+        let code = totp_code_counter(&secret, step_for(now)).unwrap();
         let matched = verify_totp(&secret, &code, None);
         assert!(matched.is_some());
         // Replay at the matched step is rejected.
