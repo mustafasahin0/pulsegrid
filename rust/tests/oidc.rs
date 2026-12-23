@@ -142,9 +142,53 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 ";
 
+/// Connect to a per-test-binary database so `cargo test` running all
+/// integration binaries in parallel cannot TRUNCATE each other's tables.
+/// The database name is derived from the test binary's file stem
+/// (e.g. `mfa` -> `pulsegrid_test_mfa`) and created on first use; the
+/// database named by `TEST_DATABASE_URL` is left untouched.
+async fn per_binary_pool() -> Option<PgPool> {
+    let base = std::env::var("TEST_DATABASE_URL").ok()?;
+    let (head, tail) = base.rsplit_once('/')?;
+    let query = match tail.split_once('?') {
+        Some((_, q)) => format!("?{q}"),
+        None => String::new(),
+    };
+    let stem = std::env::current_exe()
+        .ok()?
+        .file_stem()?
+        .to_string_lossy()
+        .into_owned();
+    let safe: String = stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    let db_name = format!("pulsegrid_test_{safe}");
+    let admin = PgPool::connect(&format!("{head}/postgres{query}"))
+        .await
+        .ok()?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)")
+            .bind(&db_name)
+            .fetch_one(&admin)
+            .await
+            .unwrap_or(false);
+    if !exists {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{db_name}\""
+        )))
+        .execute(&admin)
+        .await
+        .ok()?;
+    }
+    drop(admin);
+    PgPool::connect(&format!("{head}/{db_name}{query}"))
+        .await
+        .ok()
+}
+
 async fn setup() -> Option<(PgPool, axum::Router)> {
-    let url = std::env::var("TEST_DATABASE_URL").ok()?;
-    let pool = PgPool::connect(&url).await.ok()?;
+    let pool = per_binary_pool().await?;
     sqlx::raw_sql(SCHEMA).execute(&pool).await.ok()?;
     sqlx::query(
         "TRUNCATE organizations, users, memberships, refresh_tokens, api_keys, \
