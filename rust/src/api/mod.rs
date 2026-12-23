@@ -8,6 +8,7 @@ pub mod auth_me;
 pub mod deps;
 pub mod health;
 pub mod mfa;
+pub mod monitor_revisions;
 pub mod monitors;
 pub mod oidc;
 pub mod orgs;

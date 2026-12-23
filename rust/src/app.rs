@@ -19,7 +19,9 @@ use axum::{
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
-use crate::api::{api_keys, audit, auth, auth_me, health, mfa, monitors, oidc, orgs};
+use crate::api::{
+    api_keys, audit, auth, auth_me, health, mfa, monitor_revisions, monitors, oidc, orgs,
+};
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
 use crate::error::ApiError;
@@ -106,6 +108,38 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/monitors/{monitor_id}/metrics",
             get(monitors::monitor_metrics),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/revisions",
+            get(monitor_revisions::list_revisions),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/revisions/",
+            get(monitor_revisions::list_revisions),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/revisions/diff",
+            get(monitor_revisions::diff_revisions),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/revisions/diff/",
+            get(monitor_revisions::diff_revisions),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/revisions/{revision_id}",
+            get(monitor_revisions::get_revision),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/revisions/{revision_id}/",
+            get(monitor_revisions::get_revision),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore",
+            post(monitor_revisions::restore_revision),
+        )
+        .route(
+            "/api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore/",
+            post(monitor_revisions::restore_revision),
         )
         .route(
             "/api/v1/oidc-providers",

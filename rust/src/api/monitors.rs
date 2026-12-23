@@ -12,8 +12,8 @@
 //!   (`validate_http_url` / `validate_tcp_target` / `validate_dns_hostname`),
 //!   re-validated against the *effective* row on PATCH, with agent-assigned
 //!   monitors exempt (V16.4).
-//! - Revision recording (`record_revision`) lands with the
-//!   `monitor_revisions` increment; create/update do not yet file revisions.
+//! - Revision recording (`record_revision`) files version 1 on create and
+//!   one revision per effective PATCH; see `crate::api::monitor_revisions`.
 //! - `check_now` persists per-region results and returns the worst-region
 //!   aggregate (issue #192); incident/alert/webhook/remediation side
 //!   effects stay worker-side in Phase 3a.
@@ -53,23 +53,25 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 const WRITER_ROLES: [&str; 2] = ["owner", "admin"];
-const METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
-const MONITOR_TYPES: [&str; 6] = ["http", "tcp", "dns", "grpc", "udp", "browser"];
-const DNS_RECORD_TYPES: [&str; 6] = ["A", "AAAA", "CNAME", "MX", "TXT", "NS"];
-const VALID_REGIONS: [&str; 3] = ["us-east", "eu-west", "ap-south"];
-const DNS_DEFAULT_RECORD_TYPE: &str = "A";
-const UDP_PAYLOAD_MASK: &str = "***";
-const FILL_VALUE_MASK: &str = "***";
-const MAX_BROWSER_STEPS: usize = 10;
-const CREDENTIAL_FIELDS: [&str; 3] = ["request_headers_json", "udp_payload", "browser_steps"];
-const NAME_TAKEN_DETAIL: &str = "A monitor with this name already exists in your organization";
-const MONITOR_NOT_FOUND: &str = "Monitor not found";
+pub(crate) const METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
+pub(crate) const MONITOR_TYPES: [&str; 6] = ["http", "tcp", "dns", "grpc", "udp", "browser"];
+pub(crate) const DNS_RECORD_TYPES: [&str; 6] = ["A", "AAAA", "CNAME", "MX", "TXT", "NS"];
+pub(crate) const VALID_REGIONS: [&str; 3] = ["us-east", "eu-west", "ap-south"];
+pub(crate) const DNS_DEFAULT_RECORD_TYPE: &str = "A";
+pub(crate) const UDP_PAYLOAD_MASK: &str = "***";
+pub(crate) const FILL_VALUE_MASK: &str = "***";
+pub(crate) const MAX_BROWSER_STEPS: usize = 10;
+pub(crate) const CREDENTIAL_FIELDS: [&str; 3] =
+    ["request_headers_json", "udp_payload", "browser_steps"];
+pub(crate) const NAME_TAKEN_DETAIL: &str =
+    "A monitor with this name already exists in your organization";
+pub(crate) const MONITOR_NOT_FOUND: &str = "Monitor not found";
 
 fn body_loc(field: &str) -> Vec<Value> {
     vec![json!("body"), json!(field)]
 }
 
-fn query_loc(field: &str) -> Vec<Value> {
+pub(crate) fn query_loc(field: &str) -> Vec<Value> {
     vec![json!("query"), json!(field)]
 }
 
@@ -105,13 +107,13 @@ fn enum_error(loc: Vec<Value>, _field: &str, allowed: &[&str]) -> ApiError {
 
 /// Cross-field / `model_validator` failures surface as a bare 422 detail
 /// string in Python (`HTTPException(422, detail=...)`).
-fn value_error(msg: impl Into<String>) -> ApiError {
+pub(crate) fn value_error(msg: impl Into<String>) -> ApiError {
     ApiError::unprocessable(msg.into())
 }
 
 /// An SSRF rejection is a bare 422 string detail in Python; the Rust
 /// `SsrfBlocked` Display already carries the reason.
-fn ssrf_error(err: SsrfBlocked) -> ApiError {
+pub(crate) fn ssrf_error(err: SsrfBlocked) -> ApiError {
     ApiError::unprocessable(err.to_string())
 }
 
@@ -217,7 +219,7 @@ fn req_enum(
 }
 
 /// Parse a query-string integer with FastAPI-style 422s.
-fn query_int(
+pub(crate) fn query_int(
     params: &HashMap<String, String>,
     field: &str,
     default: i32,
@@ -257,7 +259,7 @@ fn query_opt_int(params: &HashMap<String, String>, field: &str) -> Result<Option
 }
 
 /// Mirror of `schemas._valid_tcp_target` (strict `host:port`, no brackets).
-fn valid_tcp_target(target: &str) -> bool {
+pub(crate) fn valid_tcp_target(target: &str) -> bool {
     let Some((host, port)) = target.rsplit_once(':') else {
         return false;
     };
@@ -271,7 +273,7 @@ fn valid_tcp_target(target: &str) -> bool {
 }
 
 /// Mirror of `schemas._valid_host_port` (bracketed IPv6 allowed).
-fn valid_host_port(target: &str) -> bool {
+pub(crate) fn valid_host_port(target: &str) -> bool {
     let Some((host, port)) = target.rsplit_once(':') else {
         return false;
     };
@@ -289,7 +291,7 @@ fn valid_host_port(target: &str) -> bool {
 
 /// Mirror of `schemas._valid_grpc_method`: exactly one slash, both sides
 /// `[A-Za-z0-9_.\-]+`.
-fn valid_grpc_method(method: Option<&str>) -> bool {
+pub(crate) fn valid_grpc_method(method: Option<&str>) -> bool {
     let Some(method) = method else {
         return false;
     };
@@ -307,7 +309,7 @@ fn valid_grpc_method(method: Option<&str>) -> bool {
 
 /// Mirror of `schemas._valid_dns_hostname`: optional scheme, no port/path/
 /// userinfo/whitespace, valid labels, <=253 chars (trailing dot stripped).
-fn valid_dns_hostname(target: &str) -> bool {
+pub(crate) fn valid_dns_hostname(target: &str) -> bool {
     let mut host = target;
     if let Some((_, rest)) = host.split_once("://") {
         host = rest;
@@ -395,17 +397,17 @@ fn parse_string_array(raw: Option<&str>, fallback: Vec<String>) -> Vec<String> {
     }
 }
 
-fn parse_regions(raw: Option<&str>) -> Vec<String> {
+pub(crate) fn parse_regions(raw: Option<&str>) -> Vec<String> {
     parse_string_array(raw, vec!["us-east".to_string()])
 }
 
-fn parse_tags(raw: Option<&str>) -> Vec<String> {
+pub(crate) fn parse_tags(raw: Option<&str>) -> Vec<String> {
     parse_string_array(raw, Vec::new())
 }
 
 /// Mirror of the `Monitor.browser_steps` property: `None` when unset,
 /// `[]` on corrupt/empty, non-object entries dropped.
-fn parse_browser_steps(raw: Option<&str>) -> Option<Value> {
+pub(crate) fn parse_browser_steps(raw: Option<&str>) -> Option<Value> {
     let raw = raw?;
     match serde_json::from_str::<Value>(raw) {
         Ok(Value::Array(items)) => Some(Value::Array(
@@ -439,6 +441,195 @@ fn mask_browser_steps(steps: &Value) -> Value {
             })
             .collect(),
     )
+}
+
+/// The monitor fields a revision snapshot captures, in Python's
+/// `MONITOR_CONFIG_FIELDS` order — everything configurable, nothing the
+/// worker stamps at runtime.
+pub(crate) const MONITOR_CONFIG_FIELDS: &[&str] = &[
+    "name",
+    "url",
+    "method",
+    "interval_seconds",
+    "timeout_ms",
+    "expected_status",
+    "keyword",
+    "monitor_type",
+    "dns_record_type",
+    "dns_expected_value",
+    "grpc_method",
+    "grpc_use_tls",
+    "udp_payload",
+    "udp_expected_response",
+    "browser_steps",
+    "ssl_expiry_warn_days",
+    "request_headers_json",
+    "request_body",
+    "json_path_assertion",
+    "degraded_threshold_ms",
+    "escalation_policy_id",
+    "probe_agent_id",
+    "regions",
+    "failure_threshold",
+    "group_id",
+    "tags",
+    "is_active",
+];
+
+pub(crate) const REVISION_CONFLICT_DETAIL: &str =
+    "This monitor was changed at the same time; reload it and try again";
+
+/// The monitor's configurable fields as a JSON-safe snapshot dict.
+pub(crate) fn monitor_snapshot(row: &MonitorRow) -> Map<String, Value> {
+    let opt_str = |v: &Option<String>| v.clone().map_or(Value::Null, Value::String);
+    let opt_int = |v: Option<i32>| v.map_or(Value::Null, |n| Value::Number(n.into()));
+    let mut m = Map::new();
+    m.insert("name".into(), Value::String(row.name.clone()));
+    m.insert("url".into(), Value::String(row.url.clone()));
+    m.insert("method".into(), Value::String(row.method.clone()));
+    m.insert(
+        "interval_seconds".into(),
+        Value::Number(row.interval_seconds.into()),
+    );
+    m.insert("timeout_ms".into(), Value::Number(row.timeout_ms.into()));
+    m.insert(
+        "expected_status".into(),
+        Value::Number(row.expected_status.into()),
+    );
+    m.insert("keyword".into(), opt_str(&row.keyword));
+    m.insert(
+        "monitor_type".into(),
+        Value::String(row.monitor_type.clone()),
+    );
+    m.insert(
+        "dns_record_type".into(),
+        Value::String(row.dns_record_type.clone()),
+    );
+    m.insert(
+        "dns_expected_value".into(),
+        opt_str(&row.dns_expected_value),
+    );
+    m.insert("grpc_method".into(), opt_str(&row.grpc_method));
+    m.insert(
+        "grpc_use_tls".into(),
+        row.grpc_use_tls.map_or(Value::Null, Value::Bool),
+    );
+    m.insert("udp_payload".into(), opt_str(&row.udp_payload));
+    m.insert(
+        "udp_expected_response".into(),
+        opt_str(&row.udp_expected_response),
+    );
+    m.insert(
+        "browser_steps".into(),
+        parse_browser_steps(row.browser_steps_json.as_deref()).unwrap_or(Value::Null),
+    );
+    m.insert(
+        "ssl_expiry_warn_days".into(),
+        opt_int(row.ssl_expiry_warn_days),
+    );
+    m.insert(
+        "request_headers_json".into(),
+        opt_str(&row.request_headers_json),
+    );
+    m.insert("request_body".into(), opt_str(&row.request_body));
+    m.insert(
+        "json_path_assertion".into(),
+        opt_str(&row.json_path_assertion),
+    );
+    m.insert(
+        "degraded_threshold_ms".into(),
+        opt_int(row.degraded_threshold_ms),
+    );
+    m.insert(
+        "escalation_policy_id".into(),
+        opt_int(row.escalation_policy_id),
+    );
+    m.insert("probe_agent_id".into(), opt_int(row.probe_agent_id));
+    m.insert(
+        "regions".into(),
+        Value::Array(
+            parse_regions(row.regions_json.as_deref())
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    m.insert(
+        "failure_threshold".into(),
+        Value::Number(row.failure_threshold.into()),
+    );
+    m.insert("group_id".into(), opt_int(row.group_id));
+    m.insert(
+        "tags".into(),
+        Value::Array(
+            parse_tags(row.tags.as_deref())
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    m.insert("is_active".into(), Value::Bool(row.is_active));
+    m
+}
+
+/// Config fields whose values differ between two snapshots.
+pub(crate) fn changed_fields(
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> Vec<&'static str> {
+    MONITOR_CONFIG_FIELDS
+        .iter()
+        .copied()
+        .filter(|field| before.get(*field) != after.get(*field))
+        .collect()
+}
+
+pub(crate) fn update_change_summary(changed: &[&str]) -> String {
+    format!("Changed: {}", changed.join(", "))
+}
+
+pub(crate) enum RevisionInsertError {
+    UniqueViolation,
+    Internal,
+}
+
+/// Stage the monitor's next revision row (caller commits). Versions are
+/// 1-based per monitor; the `uq_monitor_revisions_monitor_version`
+/// unique index backstops the unlocked `MAX(version)` read.
+pub(crate) async fn record_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+    monitor_id: i32,
+    snapshot: &Map<String, Value>,
+    changed_by_id: Option<i32>,
+    change_summary: &str,
+) -> Result<i32, RevisionInsertError> {
+    let next_version: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(version), 0) + 1 FROM monitor_revisions WHERE monitor_id = $1",
+    )
+    .bind(monitor_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| RevisionInsertError::Internal)?;
+    let summary: String = change_summary.chars().take(500).collect();
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO monitor_revisions (org_id, monitor_id, version, snapshot,          changed_by_id, change_summary) VALUES ($1, $2, $3, $4, $5, $6) RETURNING version",
+    )
+    .bind(org_id)
+    .bind(monitor_id)
+    .bind(next_version)
+    .bind(serde_json::to_string(&Value::Object(snapshot.clone())).unwrap_or_default())
+    .bind(changed_by_id)
+    .bind(&summary)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|err| {
+        if is_unique_violation(&err) {
+            RevisionInsertError::UniqueViolation
+        } else {
+            RevisionInsertError::Internal
+        }
+    })
 }
 
 /// Parse a `regions`/`tags` JSON body field: must be an array of strings.
@@ -475,7 +666,7 @@ fn req_string_array(
         .collect()
 }
 
-const MONITOR_COLUMNS: &str = "id, org_id, name, url, method, interval_seconds, \
+pub(crate) const MONITOR_COLUMNS: &str = "id, org_id, name, url, method, interval_seconds, \
     timeout_ms, expected_status, keyword, request_headers_json, request_body, \
     json_path_assertion, degraded_threshold_ms, monitor_type, dns_record_type, \
     dns_expected_value, grpc_method, grpc_use_tls, udp_payload, \
@@ -485,47 +676,47 @@ const MONITOR_COLUMNS: &str = "id, org_id, name, url, method, interval_seconds, 
     created_at";
 
 #[derive(Debug, Clone, FromRow)]
-struct MonitorRow {
-    id: i32,
-    org_id: i32,
-    name: String,
-    url: String,
-    method: String,
-    interval_seconds: i32,
-    timeout_ms: i32,
-    expected_status: i32,
-    keyword: Option<String>,
-    request_headers_json: Option<String>,
-    request_body: Option<String>,
-    json_path_assertion: Option<String>,
-    degraded_threshold_ms: Option<i32>,
-    monitor_type: String,
-    dns_record_type: String,
-    dns_expected_value: Option<String>,
-    grpc_method: Option<String>,
-    grpc_use_tls: Option<bool>,
-    udp_payload: Option<String>,
-    udp_expected_response: Option<String>,
-    browser_steps_json: Option<String>,
-    ssl_expiry_warn_days: Option<i32>,
-    escalation_policy_id: Option<i32>,
-    probe_agent_id: Option<i32>,
-    regions_json: Option<String>,
-    failure_threshold: i32,
-    group_id: Option<i32>,
-    tags: Option<String>,
-    is_active: bool,
-    last_status: Option<String>,
-    last_latency_ms: Option<i32>,
-    last_checked_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
+pub(crate) struct MonitorRow {
+    pub(crate) id: i32,
+    pub(crate) org_id: i32,
+    pub(crate) name: String,
+    pub(crate) url: String,
+    pub(crate) method: String,
+    pub(crate) interval_seconds: i32,
+    pub(crate) timeout_ms: i32,
+    pub(crate) expected_status: i32,
+    pub(crate) keyword: Option<String>,
+    pub(crate) request_headers_json: Option<String>,
+    pub(crate) request_body: Option<String>,
+    pub(crate) json_path_assertion: Option<String>,
+    pub(crate) degraded_threshold_ms: Option<i32>,
+    pub(crate) monitor_type: String,
+    pub(crate) dns_record_type: String,
+    pub(crate) dns_expected_value: Option<String>,
+    pub(crate) grpc_method: Option<String>,
+    pub(crate) grpc_use_tls: Option<bool>,
+    pub(crate) udp_payload: Option<String>,
+    pub(crate) udp_expected_response: Option<String>,
+    pub(crate) browser_steps_json: Option<String>,
+    pub(crate) ssl_expiry_warn_days: Option<i32>,
+    pub(crate) escalation_policy_id: Option<i32>,
+    pub(crate) probe_agent_id: Option<i32>,
+    pub(crate) regions_json: Option<String>,
+    pub(crate) failure_threshold: i32,
+    pub(crate) group_id: Option<i32>,
+    pub(crate) tags: Option<String>,
+    pub(crate) is_active: bool,
+    pub(crate) last_status: Option<String>,
+    pub(crate) last_latency_ms: Option<i32>,
+    pub(crate) last_checked_at: Option<DateTime<Utc>>,
+    pub(crate) created_at: DateTime<Utc>,
 }
 
 /// Response-only extras stamped by `_attach_monitor_read_extras`.
 #[derive(Clone)]
-struct MonitorExtras {
-    ssl_expiry_days: Option<i32>,
-    probe_agent_name: Option<String>,
+pub(crate) struct MonitorExtras {
+    pub(crate) ssl_expiry_days: Option<i32>,
+    pub(crate) probe_agent_name: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -570,7 +761,10 @@ pub struct MonitorRead {
 /// Stamp `ssl_expiry_days` (from each monitor's latest check) and
 /// `probe_agent_name` onto the response in two org-agnostic queries
 /// (ids already belong to the caller's org).
-async fn attach_extras(pool: &PgPool, rows: &[MonitorRow]) -> Result<Vec<MonitorExtras>, ApiError> {
+pub(crate) async fn attach_extras(
+    pool: &PgPool,
+    rows: &[MonitorRow],
+) -> Result<Vec<MonitorExtras>, ApiError> {
     let mut extras: Vec<MonitorExtras> = vec![
         MonitorExtras {
             ssl_expiry_days: None,
@@ -619,7 +813,11 @@ async fn attach_extras(pool: &PgPool, rows: &[MonitorRow]) -> Result<Vec<Monitor
     Ok(extras)
 }
 
-fn monitor_read(row: &MonitorRow, extras: &MonitorExtras, reveal: &[&str]) -> MonitorRead {
+pub(crate) fn monitor_read(
+    row: &MonitorRow,
+    extras: &MonitorExtras,
+    reveal: &[&str],
+) -> MonitorRead {
     let mut read = MonitorRead {
         id: row.id,
         org_id: row.org_id,
@@ -699,7 +897,7 @@ fn write_reveal(
 }
 
 /// Org-scoped monitor lookup; 404 on missing or cross-tenant rows.
-async fn get_org_monitor(
+pub(crate) async fn get_org_monitor(
     pool: &PgPool,
     org_id: i32,
     monitor_id: i32,
@@ -716,7 +914,7 @@ async fn get_org_monitor(
         .ok_or_else(|| ApiError::not_found(MONITOR_NOT_FOUND))
 }
 
-async fn monitor_name_taken(
+pub(crate) async fn monitor_name_taken(
     executor: impl Executor<'_, Database = Postgres>,
     org_id: i32,
     name: &str,
@@ -740,7 +938,7 @@ async fn monitor_name_taken(
     Ok(exists.is_some())
 }
 
-async fn check_escalation_policy(
+pub(crate) async fn check_escalation_policy(
     executor: impl Executor<'_, Database = Postgres>,
     org_id: i32,
     policy_id: i32,
@@ -758,7 +956,7 @@ async fn check_escalation_policy(
     Ok(())
 }
 
-async fn check_monitor_group(
+pub(crate) async fn check_monitor_group(
     executor: impl Executor<'_, Database = Postgres>,
     org_id: i32,
     group_id: i32,
@@ -776,7 +974,7 @@ async fn check_monitor_group(
     Ok(())
 }
 
-async fn check_probe_agent(
+pub(crate) async fn check_probe_agent(
     executor: impl Executor<'_, Database = Postgres>,
     org_id: i32,
     agent_id: i32,
@@ -1546,11 +1744,11 @@ fn parse_update(body: &Value, ssrf: &SsrfConfig) -> Result<Map<String, Value>, A
     Ok(updates)
 }
 
-fn int_value(value: &Value) -> Option<i32> {
+pub(crate) fn int_value(value: &Value) -> Option<i32> {
     value.as_i64().and_then(|n| i32::try_from(n).ok())
 }
 
-async fn require_writer(membership: &CurrentMembership) -> Result<(), ApiError> {
+pub(crate) async fn require_writer(membership: &CurrentMembership) -> Result<(), ApiError> {
     require_role(&membership.membership, &WRITER_ROLES)
 }
 
@@ -1728,7 +1926,17 @@ pub async fn create_monitor(
         ip.as_deref(),
     )
     .await?;
-    // Revision recording lands with the monitor_revisions increment.
+    // V11.1: version 1 — the initial configuration snapshot.
+    record_revision(
+        &mut tx,
+        org.id,
+        row.id,
+        &monitor_snapshot(&row),
+        actor_id(&membership.principal),
+        "Initial configuration",
+    )
+    .await
+    .map_err(|_| ApiError::Internal)?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
 
     let extras = attach_extras(pool, std::slice::from_ref(&row)).await?;
@@ -2115,15 +2323,15 @@ pub async fn update_monitor(
     let mut tx = begin(pool).await?;
     let mut qb = QueryBuilder::<Postgres>::new("UPDATE monitors SET ");
     let mut first = true;
-    for (column, kind) in UPDATE_COLUMNS {
-        let Some(value) = updates.get(*column) else {
+    for (field, column, kind) in UPDATE_COLUMNS {
+        let Some(value) = updates.get(*field) else {
             continue;
         };
         if !first {
             qb.push(", ");
         }
         first = false;
-        qb.push(column).push(" = ");
+        qb.push(*column).push(" = ");
         push_update_value(&mut qb, *kind, value);
     }
     qb.push(" WHERE id = ").push_bind(monitor_id);
@@ -2144,7 +2352,40 @@ pub async fn update_monitor(
         tx.rollback().await.map_err(|_| ApiError::Internal)?;
         return Err(ApiError::not_found(MONITOR_NOT_FOUND));
     };
-    // Revision recording lands with the monitor_revisions increment.
+    let before = monitor_snapshot(&row);
+    let after = monitor_snapshot(&updated);
+    let changed = changed_fields(&before, &after);
+    if !changed.is_empty() {
+        let summary = update_change_summary(&changed);
+        match record_revision(
+            &mut tx,
+            org_id,
+            monitor_id,
+            &after,
+            actor_id(&membership.principal),
+            &summary,
+        )
+        .await
+        {
+            Ok(_) => {}
+            Err(RevisionInsertError::UniqueViolation) => {
+                tx.rollback().await.map_err(|_| ApiError::Internal)?;
+                if name_contested
+                    && monitor_name_taken(
+                        pool,
+                        org_id,
+                        updates["name"].as_str().unwrap_or_default(),
+                        Some(row.id),
+                    )
+                    .await?
+                {
+                    return Err(ApiError::conflict(NAME_TAKEN_DETAIL));
+                }
+                return Err(ApiError::conflict(REVISION_CONFLICT_DETAIL));
+            }
+            Err(RevisionInsertError::Internal) => return Err(ApiError::Internal),
+        }
+    }
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     let extras = attach_extras(pool, std::slice::from_ref(&updated)).await?;
     let submitted: HashSet<String> = as_object(&body)?.keys().cloned().collect();
@@ -2152,48 +2393,74 @@ pub async fn update_monitor(
     Ok(Json(monitor_read(&updated, &extras[0], &reveal)))
 }
 
-/// Columns writable via PATCH, with their bind kind. The JSON-text
-/// columns store serialized JSON; `regions`/`tags`/`browser_steps` are
-/// the API names of `regions_json`/`tags`/`browser_steps_json`.
-const UPDATE_COLUMNS: &[(&str, UpdateKind)] = &[
-    ("name", UpdateKind::Text),
-    ("url", UpdateKind::Text),
-    ("method", UpdateKind::Text),
-    ("interval_seconds", UpdateKind::Int),
-    ("timeout_ms", UpdateKind::Int),
-    ("expected_status", UpdateKind::Int),
-    ("keyword", UpdateKind::Text),
-    ("monitor_type", UpdateKind::Text),
-    ("dns_record_type", UpdateKind::Text),
-    ("dns_expected_value", UpdateKind::Text),
-    ("grpc_method", UpdateKind::Text),
-    ("grpc_use_tls", UpdateKind::Bool),
-    ("udp_payload", UpdateKind::Text),
-    ("udp_expected_response", UpdateKind::Text),
-    ("browser_steps", UpdateKind::JsonText),
-    ("ssl_expiry_warn_days", UpdateKind::Int),
-    ("request_headers_json", UpdateKind::Text),
-    ("request_body", UpdateKind::Text),
-    ("json_path_assertion", UpdateKind::Text),
-    ("degraded_threshold_ms", UpdateKind::Int),
-    ("escalation_policy_id", UpdateKind::Int),
-    ("probe_agent_id", UpdateKind::Int),
-    ("failure_threshold", UpdateKind::Int),
-    ("group_id", UpdateKind::Int),
-    ("is_active", UpdateKind::Bool),
-    ("regions", UpdateKind::JsonText),
-    ("tags", UpdateKind::JsonText),
+/// Columns writable via PATCH, with their bind kind. Each entry is
+/// (API field name, SQL column, bind kind): the JSON-text columns store
+/// serialized JSON, and `regions`/`browser_steps` are the API names of
+/// `regions_json`/`browser_steps_json` (the `tags` column is literally
+/// named `tags`).
+pub(crate) const UPDATE_COLUMNS: &[(&str, &str, UpdateKind)] = &[
+    ("name", "name", UpdateKind::Text),
+    ("url", "url", UpdateKind::Text),
+    ("method", "method", UpdateKind::Text),
+    ("interval_seconds", "interval_seconds", UpdateKind::Int),
+    ("timeout_ms", "timeout_ms", UpdateKind::Int),
+    ("expected_status", "expected_status", UpdateKind::Int),
+    ("keyword", "keyword", UpdateKind::Text),
+    ("monitor_type", "monitor_type", UpdateKind::Text),
+    ("dns_record_type", "dns_record_type", UpdateKind::Text),
+    ("dns_expected_value", "dns_expected_value", UpdateKind::Text),
+    ("grpc_method", "grpc_method", UpdateKind::Text),
+    ("grpc_use_tls", "grpc_use_tls", UpdateKind::Bool),
+    ("udp_payload", "udp_payload", UpdateKind::Text),
+    (
+        "udp_expected_response",
+        "udp_expected_response",
+        UpdateKind::Text,
+    ),
+    ("browser_steps", "browser_steps_json", UpdateKind::JsonText),
+    (
+        "ssl_expiry_warn_days",
+        "ssl_expiry_warn_days",
+        UpdateKind::Int,
+    ),
+    (
+        "request_headers_json",
+        "request_headers_json",
+        UpdateKind::Text,
+    ),
+    ("request_body", "request_body", UpdateKind::Text),
+    (
+        "json_path_assertion",
+        "json_path_assertion",
+        UpdateKind::Text,
+    ),
+    (
+        "degraded_threshold_ms",
+        "degraded_threshold_ms",
+        UpdateKind::Int,
+    ),
+    (
+        "escalation_policy_id",
+        "escalation_policy_id",
+        UpdateKind::Int,
+    ),
+    ("probe_agent_id", "probe_agent_id", UpdateKind::Int),
+    ("failure_threshold", "failure_threshold", UpdateKind::Int),
+    ("group_id", "group_id", UpdateKind::Int),
+    ("is_active", "is_active", UpdateKind::Bool),
+    ("regions", "regions_json", UpdateKind::JsonText),
+    ("tags", "tags", UpdateKind::JsonText),
 ];
 
 #[derive(Clone, Copy)]
-enum UpdateKind {
+pub(crate) enum UpdateKind {
     Text,
     Int,
     Bool,
     JsonText,
 }
 
-fn push_update_value(qb: &mut QueryBuilder<Postgres>, kind: UpdateKind, value: &Value) {
+pub(crate) fn push_update_value(qb: &mut QueryBuilder<Postgres>, kind: UpdateKind, value: &Value) {
     match (kind, value) {
         (UpdateKind::Text, Value::String(text)) => {
             qb.push_bind(text.clone());
