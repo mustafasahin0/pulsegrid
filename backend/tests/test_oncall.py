@@ -22,7 +22,12 @@ from app.core.database import AsyncSessionLocal
 from app.main import app
 from app.models import AuditLog, OnCallOverride, OnCallSchedule
 
-NOW = datetime.now(UTC)
+
+def _now() -> datetime:
+    # Evaluate "now" at call time: the suite can span a UTC midnight, and
+    # an import-time constant would go stale and flip rotation/override
+    # boundary expectations.
+    return datetime.now(UTC)
 
 PARTICIPANTS = [
     {"name": "Alice", "email": "alice@test.io"},
@@ -44,8 +49,8 @@ async def _create_override(auth_client, schedule_id: int, **overrides):
     payload = {
         "responder_name": "Dave",
         "responder_email": "dave@test.io",
-        "starts_at": (NOW - timedelta(hours=1)).isoformat(),
-        "ends_at": (NOW + timedelta(hours=1)).isoformat(),
+        "starts_at": (_now() - timedelta(hours=1)).isoformat(),
+        "ends_at": (_now() + timedelta(hours=1)).isoformat(),
     }
     payload.update(overrides)
     resp = await auth_client.post(
@@ -231,8 +236,8 @@ async def test_delete_schedule_cascades_overrides(auth_client):
         schedule["id"],
         responder_name="Eve",
         responder_email="eve@test.io",
-        starts_at=(NOW - timedelta(hours=3)).isoformat(),
-        ends_at=(NOW + timedelta(hours=3)).isoformat(),
+        starts_at=(_now() - timedelta(hours=3)).isoformat(),
+        ends_at=(_now() + timedelta(hours=3)).isoformat(),
     )
     assert (
         await auth_client.delete(f"/api/v1/oncall-schedules/{schedule['id']}")
@@ -250,12 +255,15 @@ async def test_delete_schedule_cascades_overrides(auth_client):
 
 # --- GET /current -----------------------------------------------------------------
 async def test_current_rotation_daily(auth_client):
+    # Evaluate "now" at test time, not import time: the suite can span a
+    # UTC midnight, and a stale import-time _now() flips the daily slot.
+    now = datetime.now(UTC)
     schedule = await _create_schedule(
         auth_client, rotation_type="daily", handoff_hour_utc=0
     )
     # Backdate creation 3 days: handoffs at 00:00 UTC daily => slot 2 of 3
     # (handoff #2 happened 2 days ago), next is tomorrow midnight.
-    await _seed_created_at(schedule["id"], NOW - timedelta(hours=72))
+    await _seed_created_at(schedule["id"], now - timedelta(hours=72))
     resp = await auth_client.get(
         f"/api/v1/oncall-schedules/{schedule['id']}/current"
     )
@@ -266,7 +274,7 @@ async def test_current_rotation_daily(auth_client):
     assert body["responder"] == PARTICIPANTS[2]
     assert body["active_override"] is None
     expected_next = datetime.combine(
-        (NOW + timedelta(days=1)).date(), time.min, tzinfo=UTC
+        (now + timedelta(days=1)).date(), time.min, tzinfo=UTC
     )
     assert datetime.fromisoformat(body["next_handoff_at"]) == expected_next
 
@@ -275,7 +283,7 @@ async def test_current_rotation_before_first_handoff(auth_client):
     schedule = await _create_schedule(auth_client, handoff_hour_utc=0)
     # Created yesterday (weekly default): the first handoff lands 6 days
     # out at 00:00 UTC, so slot 0 covers "now".
-    await _seed_created_at(schedule["id"], NOW - timedelta(hours=24))
+    await _seed_created_at(schedule["id"], _now() - timedelta(hours=24))
     body = (
         await auth_client.get(
             f"/api/v1/oncall-schedules/{schedule['id']}/current"
@@ -284,7 +292,7 @@ async def test_current_rotation_before_first_handoff(auth_client):
     assert body["source"] == "rotation"
     assert body["responder"] == PARTICIPANTS[0]
     expected_next = datetime.combine(
-        (NOW + timedelta(days=6)).date(), time.min, tzinfo=UTC
+        (_now() + timedelta(days=6)).date(), time.min, tzinfo=UTC
     )
     assert datetime.fromisoformat(body["next_handoff_at"]) == expected_next
 
@@ -362,16 +370,16 @@ async def test_latest_override_wins(auth_client):
         schedule["id"],
         responder_name="First",
         responder_email="first@test.io",
-        starts_at=(NOW - timedelta(hours=2)).isoformat(),
-        ends_at=(NOW + timedelta(hours=3)).isoformat(),
+        starts_at=(_now() - timedelta(hours=2)).isoformat(),
+        ends_at=(_now() + timedelta(hours=3)).isoformat(),
     )
     second = await _create_override(
         auth_client,
         schedule["id"],
         responder_name="Second",
         responder_email="second@test.io",
-        starts_at=(NOW - timedelta(hours=1)).isoformat(),
-        ends_at=(NOW + timedelta(hours=1)).isoformat(),
+        starts_at=(_now() - timedelta(hours=1)).isoformat(),
+        ends_at=(_now() + timedelta(hours=1)).isoformat(),
     )
     body = (
         await auth_client.get(
@@ -409,8 +417,8 @@ async def test_inactive_override_ignored(auth_client):
     await _create_override(
         auth_client,
         schedule["id"],
-        starts_at=(NOW - timedelta(hours=5)).isoformat(),
-        ends_at=(NOW - timedelta(hours=2)).isoformat(),
+        starts_at=(_now() - timedelta(hours=5)).isoformat(),
+        ends_at=(_now() - timedelta(hours=2)).isoformat(),
     )
     body = (
         await auth_client.get(
@@ -445,13 +453,14 @@ async def test_schedule_validation(auth_client):
 
 async def test_override_validation(auth_client):
     schedule = await _create_schedule(auth_client)
+    boundary = (_now() + timedelta(hours=1)).isoformat()
     resp = await auth_client.post(
         f"/api/v1/oncall-schedules/{schedule['id']}/overrides",
         json={
             "responder_name": "Dave",
             "responder_email": "dave@test.io",
-            "starts_at": (NOW + timedelta(hours=1)).isoformat(),
-            "ends_at": (NOW + timedelta(hours=1)).isoformat(),  # equal -> invalid
+            "starts_at": boundary,
+            "ends_at": boundary,  # equal -> invalid
         },
     )
     assert resp.status_code == 422
@@ -483,8 +492,8 @@ async def test_org_isolation(auth_client):
             json={
                 "responder_name": "X",
                 "responder_email": "x@x.io",
-                "starts_at": NOW.isoformat(),
-                "ends_at": (NOW + timedelta(hours=1)).isoformat(),
+                "starts_at": _now().isoformat(),
+                "ends_at": (_now() + timedelta(hours=1)).isoformat(),
             },
         )
         assert resp.status_code == 404
