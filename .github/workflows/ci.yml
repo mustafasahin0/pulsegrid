@@ -163,7 +163,7 @@ jobs:
       - name: Validate nginx config (nginx -t)
         # nginx/Dockerfile only COPYs nginx.conf, so a directive typo passes
         # every other check. nginx.conf's upstreams name the compose services
-        # (backend/frontend), which resolve only on the compose network; map
+        # (backend/frontend/rust), which resolve only on the compose network; map
         # them to loopback so `nginx -t` can parse the upstream blocks outside
         # the stack. `-t` never opens a connection to an upstream, so the dummy
         # IPs are irrelevant — this validates syntax and directive correctness.
@@ -171,6 +171,7 @@ jobs:
           docker run --rm \
             --add-host backend:127.0.0.1 \
             --add-host frontend:127.0.0.1 \
+            --add-host rust:127.0.0.1 \
             -v "$PWD/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
             --entrypoint nginx nginx:1.27-alpine -t
 
