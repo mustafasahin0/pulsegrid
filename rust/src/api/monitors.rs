@@ -3245,7 +3245,7 @@ pub async fn check_now(
     Ok(Json(aggregate))
 }
 
-fn status_rank(result: &&CheckResultRead) -> i32 {
+fn status_rank(result: &CheckResultRead) -> i32 {
     match result.status.as_str() {
         "down" => 2,
         "degraded" => 1,
@@ -3254,19 +3254,16 @@ fn status_rank(result: &&CheckResultRead) -> i32 {
 }
 
 /// First maximal element by rank — Python `max(..., key=...)` keeps the
-/// first on ties; `Iterator::max_by_key` keeps the last, so fold with a
-/// strict `>` comparison instead.
+/// first on ties. Fold with a strict `>` so a later result only replaces
+/// the current best when it is strictly worse; ties keep the first.
 fn worst_result(results: &[CheckResultRead]) -> Option<&CheckResultRead> {
-    results.iter().max_by(|a, b| {
-        let (ra, rb) = (status_rank(a), status_rank(b));
-        if ra < rb {
-            std::cmp::Ordering::Less
-        } else if ra > rb {
-            std::cmp::Ordering::Greater
-        } else {
-            std::cmp::Ordering::Less
+    let mut best: Option<&CheckResultRead> = None;
+    for result in results {
+        if best.is_none_or(|current| status_rank(result) > status_rank(current)) {
+            best = Some(result);
         }
-    })
+    }
+    best
 }
 
 fn aggregate_results(results: &[CheckResultRead]) -> CheckResultRead {
@@ -3495,7 +3492,9 @@ pub async fn monitor_metrics(
 
 #[cfg(test)]
 mod probe_tests {
-    use super::{dns_hostname, evaluate_json_assertion, parse_host_port};
+    use super::{
+        aggregate_results, dns_hostname, evaluate_json_assertion, parse_host_port, CheckResultRead,
+    };
 
     #[test]
     fn json_assertion_dot_paths_and_lists() {
@@ -3544,5 +3543,55 @@ mod probe_tests {
         assert!(parse_host_port("example.com").is_none());
         assert!(parse_host_port("example.com:0").is_none());
         assert!(parse_host_port(":80").is_none());
+    }
+
+    fn check_result(
+        id: i32,
+        region: &str,
+        status: &str,
+        latency: i32,
+        ssl: i32,
+        checked_at_secs: i64,
+    ) -> CheckResultRead {
+        CheckResultRead {
+            id,
+            monitor_id: 7,
+            status: status.to_string(),
+            region: region.to_string(),
+            latency_ms: Some(latency),
+            status_code: Some(200),
+            error_message: None,
+            assertion_error: None,
+            ssl_expiry_days: Some(ssl),
+            checked_at: chrono::DateTime::from_timestamp(checked_at_secs, 0).unwrap(),
+        }
+    }
+
+    #[test]
+    fn aggregate_ties_resolve_to_first_region() {
+        // Two degraded regions tie for worst; Python `max()` keeps the
+        // first (eu-west). Latency is the global max, ssl the global min,
+        // checked_at the global max.
+        let results = vec![
+            check_result(1, "eu-west", "degraded", 120, 30, 100),
+            check_result(2, "us-east", "degraded", 999, 5, 200),
+            check_result(3, "ap-south", "up", 50, 90, 300),
+        ];
+        let aggregate = aggregate_results(&results);
+        assert_eq!(aggregate.region, "eu-west");
+        assert_eq!(aggregate.id, 1);
+        assert_eq!(aggregate.status, "degraded");
+        assert_eq!(aggregate.latency_ms, Some(999));
+        assert_eq!(aggregate.ssl_expiry_days, Some(5));
+        assert_eq!(
+            aggregate.checked_at,
+            chrono::DateTime::from_timestamp(300, 0).unwrap()
+        );
+        // A strictly worse later result still wins.
+        let results = vec![
+            check_result(1, "eu-west", "degraded", 120, 30, 100),
+            check_result(2, "us-east", "down", 999, 5, 200),
+        ];
+        assert_eq!(aggregate_results(&results).region, "us-east");
     }
 }
