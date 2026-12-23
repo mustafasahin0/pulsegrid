@@ -142,6 +142,13 @@ fn find_ci(text: &str, needle: &str) -> Option<usize> {
     lower.find(needle).filter(|_| needle.is_ascii())
 }
 
+/// Python regex `\s` on `str` includes vertical tab (`\x0b`), which
+/// `u8::is_ascii_whitespace` omits. Match Python's set for the ASCII
+/// bytes these passes scan.
+fn is_py_whitespace(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || byte == 0x0B
+}
+
 /// Port of Python `scrub_log_message`: strip URLs first, then
 /// `Authorization: Bearer \S+` (case-insensitive), then
 /// `(password|secret|token)\s*[=:]\s*\S+` (case-insensitive).
@@ -155,7 +162,7 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
     while let Some(pos) = find_ci(rest, "authorization") {
         let after_key = &rest[pos + "authorization".len()..];
         let mut j = 0;
-        while j < after_key.len() && after_key.as_bytes()[j].is_ascii_whitespace() {
+        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
             j += 1;
         }
         let Some(&b':') = after_key.as_bytes().get(j) else {
@@ -164,7 +171,7 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
             continue;
         };
         j += 1;
-        while j < after_key.len() && after_key.as_bytes()[j].is_ascii_whitespace() {
+        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
             j += 1;
         }
         if !after_key[j..].to_ascii_lowercase().starts_with("bearer") {
@@ -174,7 +181,7 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
         }
         j += "bearer".len();
         let before_ws = j;
-        while j < after_key.len() && after_key.as_bytes()[j].is_ascii_whitespace() {
+        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
             j += 1;
         }
         // Python's regex is `bearer\s+\S+`: whitespace is required
@@ -208,7 +215,7 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
     {
         let after_key = &rest[pos + key_len..];
         let mut j = 0;
-        while j < after_key.len() && after_key.as_bytes()[j].is_ascii_whitespace() {
+        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
             j += 1;
         }
         if !matches!(after_key.as_bytes().get(j), Some(b'=') | Some(b':')) {
@@ -217,7 +224,7 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
             continue;
         }
         j += 1;
-        while j < after_key.len() && after_key.as_bytes()[j].is_ascii_whitespace() {
+        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
             j += 1;
         }
         // Python's regex requires a \S+ value; a bare "token=" is
@@ -421,6 +428,28 @@ mod tests {
         assert_eq!(
             scrub_log_message(Some("Authorization: Bearer\tabc123")),
             Some("Authorization: Bearer\t********".to_string())
+        );
+        // Python's \s includes vertical tab (\x0b); mask exactly like
+        // Python does in every separator position.
+        assert_eq!(
+            scrub_log_message(Some("token\x0b=abc")),
+            Some("token\x0b=********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("Authorization: Bearer\x0babc")),
+            Some("Authorization: Bearer\x0b********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("password\x0b: secret1")),
+            Some("password\x0b: ********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("Authorization:\x0bBearer abc")),
+            Some("Authorization:\x0bBearer ********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("token=\x0babc")),
+            Some("token=\x0b********".to_string())
         );
         assert_eq!(
             scrub_log_message(Some("secret = shh")),

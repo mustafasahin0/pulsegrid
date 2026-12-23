@@ -151,8 +151,11 @@ fn ipv4_is_public(v4: Ipv4Addr) -> bool {
     if o[0] == 192 && o[1] == 168 {
         return false; // 192.168.0.0/16 private
     }
-    if o[0] == 192 && o[1] == 0 && o[2] == 0 {
-        return false; // 192.0.0.0/24 only (192.0.1.0/24 and above are global)
+    if o[0] == 192 && o[1] == 0 && o[2] == 0 && o[3] != 9 && o[3] != 10 {
+        // 192.0.0.0/24 only (192.0.1.0/24 and above are global), except
+        // 192.0.0.9 and 192.0.0.10, which Python's is_global reports
+        // as global (IANA special-use addresses).
+        return false;
     }
     if o[0] == 192 && o[1] == 0 && o[2] == 2 {
         return false; // 192.0.2.0/24 TEST-NET-1
@@ -208,8 +211,8 @@ fn ipv6_is_public(v6: Ipv6Addr) -> bool {
     if s[0] == 0x0064 && s[1] == 0xFF9B && s[2] == 0x0001 {
         return false; // 64:ff9b:1::/48 local-use NAT64
     }
-    if s[0] == 0x0100 {
-        return false; // 100::/64 discard-only
+    if s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0 {
+        return false; // 100::/64 discard-only (not 100::/16)
     }
     true
 }
@@ -669,6 +672,7 @@ mod tests {
         "http://[2001:40::1]/",
         "http://[3fff::1]/",
         "http://[2001:db8::1]/",
+        "http://[100::1]/",
         "http://[2002::1]/",
         "http://[2002:0808::1]/",
         "http://[2002:7f00::1]/",
@@ -698,13 +702,17 @@ mod tests {
     #[test]
     fn ipv4_192_0_boundary_matches_python_is_global() {
         // Python `ipaddress.is_global` is False only for 192.0.0.0/24
-        // (and 192.0.2.0/24 TEST-NET-1); 192.0.1.0/24 and above are global.
+        // (and 192.0.2.0/24 TEST-NET-1); 192.0.1.0/24 and above are global,
+        // as are the 192.0.0.9 / 192.0.0.10 special-use carve-outs.
         let r = StubResolver::default();
         for url in [
+            "https://192.0.0.9/",
+            "https://192.0.0.10/",
             "https://192.0.1.1/",
             "https://192.0.1.255/",
             "https://192.0.255.255/",
             "https://192.1.0.1/",
+            "https://[::ffff:192.0.0.9]/",
         ] {
             assert!(
                 validate_http_url(&strict(), &r, url).is_ok(),
@@ -725,6 +733,9 @@ mod tests {
             "https://[3fff:1000::1]/",
             "https://[64:ff9b::a9fe:a9fe]/",
             "https://[64:ff9b:2::1]/",
+            // 100::/64 discard-only is exactly /64, not /16.
+            "https://[100:1::1]/",
+            "https://[100:0:0:1::1]/",
         ] {
             assert!(
                 validate_http_url(&strict(), &r, url).is_ok(),
