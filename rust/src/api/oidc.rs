@@ -546,7 +546,7 @@ pub async fn create_provider(
     }: CurrentMembership,
     peer: Option<Extension<axum::extract::ConnectInfo<SocketAddr>>>,
     body_bytes: Bytes,
-) -> Result<Json<OidcProviderCreateResponse>, ApiError> {
+) -> Result<(StatusCode, Json<OidcProviderCreateResponse>), ApiError> {
     admin_guard(&membership, &principal)?;
     let actor = human_actor(&membership)?;
     let body = parse_json_body(&body_bytes)?;
@@ -626,10 +626,13 @@ pub async fn create_provider(
     )
     .await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(OidcProviderCreateResponse {
-        read: provider_read(&row),
-        client_secret,
-    }))
+    Ok((
+        StatusCode::CREATED,
+        Json(OidcProviderCreateResponse {
+            read: provider_read(&row),
+            client_secret,
+        }),
+    ))
 }
 
 #[utoipa::path(
