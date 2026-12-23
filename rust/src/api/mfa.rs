@@ -321,17 +321,20 @@ pub async fn verify(
         }
     }
     if method.is_none() {
-        let attempts = challenge.failed_attempts + 1;
-        let consumed = attempts >= MAX_CHALLENGE_ATTEMPTS;
-        sqlx::query(
-            "UPDATE mfa_login_challenges SET failed_attempts = $1, consumed_at = CASE WHEN $2 THEN now() ELSE consumed_at END WHERE id = $3",
+        // Atomic increment + cap consume: concurrent bad attempts must
+        // each count, and a challenge consumed meanwhile accepts no more.
+        let bump = sqlx::query(
+            "UPDATE mfa_login_challenges SET failed_attempts = failed_attempts + 1, consumed_at = CASE WHEN failed_attempts + 1 >= $1 THEN now() ELSE consumed_at END WHERE id = $2 AND consumed_at IS NULL",
         )
-        .bind(attempts)
-        .bind(consumed)
+        .bind(MAX_CHALLENGE_ATTEMPTS)
         .bind(challenge.id)
         .execute(&mut *tx)
         .await
         .map_err(|_| ApiError::Internal)?;
+        if bump.rows_affected() != 1 {
+            let _ = tx.rollback().await;
+            return Err(invalid_code());
+        }
         if let Some(user) = &user {
             let audit_user = UserRow {
                 id: user.id,
@@ -354,11 +357,21 @@ pub async fn verify(
         return Err(invalid_code());
     }
     let user = user.ok_or_else(invalid_code)?;
-    sqlx::query("UPDATE mfa_login_challenges SET consumed_at = now() WHERE id = $1")
-        .bind(challenge.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
+    // Atomic consume: the pre-transaction read lets two concurrent
+    // requests with valid codes both pass, so only the first to mark
+    // `consumed_at` may issue a session. A loser rolls back (including
+    // any `last_verified_step` update) and gets the generic 401.
+    let consumed = sqlx::query(
+        "UPDATE mfa_login_challenges SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL",
+    )
+    .bind(challenge.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    if consumed.rows_affected() != 1 {
+        let _ = tx.rollback().await;
+        return Err(invalid_code());
+    }
     let audit_user = UserRow {
         id: user.id,
         email: user.email.clone(),

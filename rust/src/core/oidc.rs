@@ -479,13 +479,29 @@ pub async fn verify_id_token_for_discovery(
     let Some(key) = key else {
         return Err(OidcError::IdToken);
     };
+    verify_id_token_with_key(&key, token, client_id, expected_issuer, expected_nonce_hash)
+}
+
+/// Verify an RS256 id_token against an already-selected signing key:
+/// audience/issuer/required-claim checks, expiry with the OIDC leeway,
+/// and a constant-time nonce-digest comparison. Split out of
+/// `verify_id_token_for_discovery` so the signature/claim/nonce logic
+/// is unit-testable without a live JWKS endpoint (SSRF blocks a
+/// loopback mock IdP in this crate's test environment).
+fn verify_id_token_with_key(
+    key: &DecodingKey,
+    token: &str,
+    client_id: &str,
+    expected_issuer: &str,
+    expected_nonce_hash: &str,
+) -> Result<Value, OidcError> {
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_audience(&[client_id]);
     validation.set_issuer(&[expected_issuer]);
     validation.set_required_spec_claims(&["exp", "iat", "aud", "iss", "sub"]);
     validation.leeway = ID_TOKEN_LEEWAY_SECONDS;
     validation.validate_exp = true;
-    let data = decode::<Value>(token, &key, &validation).map_err(|_| OidcError::IdToken)?;
+    let data = decode::<Value>(token, key, &validation).map_err(|_| OidcError::IdToken)?;
     let nonce = data
         .claims
         .get("nonce")
@@ -645,5 +661,125 @@ mod tests {
         let config = test_config();
         assert!(!is_valid_issuer_url(&config, "http://idp.example"));
         assert!(!is_valid_issuer_url(&config, "not a url"));
+    }
+
+    // --- RS256 id_token verification (throwaway test keypair) -----------------
+    //
+    // Generated once with `openssl genrsa` (2048-bit). The private half is
+    // embedded as standard-base64 PKCS#1 DER for signing; the public half
+    // is embedded as a JWKS `n`/`e` pair. Not a production secret.
+
+    const TEST_PRIVATE_KEY_DER_B64: &str = "MIIEpAIBAAKCAQEA7D7xTpd6wqy5ZkHG1W2r44jipSsZzzwAVRQKCmLIrbuepGXVp9OPh+O7NL/H7+7TbFYNeMlG5GJe5m25qfyz0gCZqux4RvLxLsyWIThUT2qb963cUb4MDOS1dt+werbSvoGPYX9VU3BsicOpvJVcgJMzLCQlDv2mm1TeEVO6p045m54iodOSsaRAwi4wDizDrRl59Q3ubSTd3bxOk6AmSiN8uR7heIiQhuEOEsAC/cxpcHDmuY6/a1Lg2AvO+H9nEbjXeY1ijzsSrDhWi7Ni0G/fbI19MxP/DzN8Qez1hKeCt3Eq5Og97qYO6IyUWt7KNTobpwy3pqIWmGVdHMMACwIDAQABAoIBAHzx6SO8v8NYIJHxddyJLWCgk+Xw/qx4umBEwe6uQh6IXSXrae1h2cZv7iG+0FqYQB9K/8MDCMhfMnvCSnCZ4uzNPniEqjQz5tTuhPQ623RJGQYMYLqmva7QAx1EvwyXxqvUz+UruA/yJKVT42CGyi6CK41L7IGaK1R5tR0K4Gv80f1OVU8cpmftPdZP3gGyrsWH9mAHw3MmHfERhMg+85PGs4HTshxA1QG2DolkzSYLpafi+u/uIKbh34mDllMik+RyOBZRaslECdDO4JvZkXME6Oi6Vqv/+LVScf/S8oP1H7pkWTsVw8AbD+gorrQpmWrmP/bcEFt3PjILCaOqr9kCgYEA/eeH4thIyL58y+tvIh6bHvh4iPmqNWWxKeawj1c0yCJaMzZKDaCgQsGHz1TFDBl+HU2r0UUD+/rdaxOtvQCfl6B9xWeMfR1uV1XO4bHUH+gPKcJo05H1XVpQNOesTD9gJXHxha56WQJ8ZcN9hHHewuQ1mgiKgTCBkokufaZZV+UCgYEA7jIZ95Ki4KoS8p2F7DkF8chOdQh9sBIc53Ul5NirH58lgSMd8pdIK3tdRqJcu+M6oZQV+YIJFDA8N4BwavKDS5kKHQjIQtGFc1tAfdlYrpxgAElIoO0m5gfaA7f0+AL20R8mnpOyjdZU5bEtpdnT0BEcTAyK3CTIUwIQ3EREmS8CgYEAnE4haDPPss0ZlIuuUanXwtwhj+lqsA6XXv0mKkf8NUx4jNhaBEOjBRWQ3sEHwSgcbDu5j03WYxQPpPBrX1P362cgphrV8NviZp9riaNou++nDgUhdUWAcGS9xaPtfM7zCHo5vhsoNI2EOT18ksFq6j2FBftGELvkuGn9FdsHW0UCgYEAl2R0qKwkpdKzFE0Wb5uWsaP0aeIpsJzyjhIhMaCcsw590eQ2BpgsoKZaFKjhc/HqtAPhK6KAjrpRq50Q1oio9oWgre+FCSMORNF83gAko2Z0hfoOFWplzNK0uKRVKMUJhsTb0PJjDE9rykmgj8cxHw+hApz+LQmb4VZwzO7/ArUCgYAa0xUEE62F5tKQXnCdyYPA+jlInQF7J1JKCnBHTQHB2usWB/6EH8FNm6gF2M7ytwGdaR98jSD2b4/Uj3il9qlMi7caHJLbKIbY2C+KJLv1a4+XRafmVy+AycVFBdLJXCZfEubQLHNIA2qjMcuJ0m04UphpG/27rWtBFpMrcnsWJA==";
+    const TEST_JWK_N: &str = "7D7xTpd6wqy5ZkHG1W2r44jipSsZzzwAVRQKCmLIrbuepGXVp9OPh-O7NL_H7-7TbFYNeMlG5GJe5m25qfyz0gCZqux4RvLxLsyWIThUT2qb963cUb4MDOS1dt-werbSvoGPYX9VU3BsicOpvJVcgJMzLCQlDv2mm1TeEVO6p045m54iodOSsaRAwi4wDizDrRl59Q3ubSTd3bxOk6AmSiN8uR7heIiQhuEOEsAC_cxpcHDmuY6_a1Lg2AvO-H9nEbjXeY1ijzsSrDhWi7Ni0G_fbI19MxP_DzN8Qez1hKeCt3Eq5Og97qYO6IyUWt7KNTobpwy3pqIWmGVdHMMACw";
+    const TEST_JWK_KID: &str = "test-key";
+
+    fn test_jwks() -> Vec<Value> {
+        vec![serde_json::json!({
+            "kid": TEST_JWK_KID,
+            "kty": "RSA",
+            "alg": "RS256",
+            "use": "sig",
+            "n": TEST_JWK_N,
+            "e": "AQAB",
+        })]
+    }
+
+    fn sign_id_token(claims: &Value) -> String {
+        use base64::Engine as _;
+        use jsonwebtoken::{encode, EncodingKey, Header};
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(TEST_PRIVATE_KEY_DER_B64)
+            .unwrap();
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(TEST_JWK_KID.into());
+        encode(&header, claims, &EncodingKey::from_rsa_der(&der)).unwrap()
+    }
+
+    fn valid_claims(now: i64) -> Value {
+        serde_json::json!({
+            "iss": "https://idp.example",
+            "aud": "pulsegrid-client",
+            "sub": "user-123",
+            "exp": now + 600,
+            "iat": now - 10,
+            "email": "jane@example.com",
+            "email_verified": true,
+            "name": "Jane",
+            "nonce": "nonce-abc",
+        })
+    }
+
+    fn verify_with_test_key(token: &str, expected_nonce_hash: &str) -> Result<Value, OidcError> {
+        let key = key_for_kid(&test_jwks(), TEST_JWK_KID).expect("test JWKS must resolve");
+        verify_id_token_with_key(
+            &key,
+            token,
+            "pulsegrid-client",
+            "https://idp.example",
+            expected_nonce_hash,
+        )
+    }
+
+    #[test]
+    fn id_token_verifies_against_jwks_key() {
+        let now = chrono::Utc::now().timestamp();
+        let token = sign_id_token(&valid_claims(now));
+        let claims = verify_with_test_key(&token, &hash_token("nonce-abc")).unwrap();
+        assert_eq!(claims["sub"], Value::String("user-123".into()));
+        assert_eq!(claims["email"], Value::String("jane@example.com".into()));
+        assert_eq!(claims["email_verified"], Value::Bool(true));
+    }
+
+    #[test]
+    fn id_token_rejects_wrong_audience_and_issuer() {
+        let now = chrono::Utc::now().timestamp();
+        let mut claims = valid_claims(now);
+        claims["aud"] = Value::String("someone-else".into());
+        assert!(verify_with_test_key(&sign_id_token(&claims), &hash_token("nonce-abc")).is_err());
+        let mut claims = valid_claims(now);
+        claims["iss"] = Value::String("https://evil.example".into());
+        assert!(verify_with_test_key(&sign_id_token(&claims), &hash_token("nonce-abc")).is_err());
+    }
+
+    #[test]
+    fn id_token_rejects_expired_and_missing_claims() {
+        let now = chrono::Utc::now().timestamp();
+        let mut claims = valid_claims(now);
+        claims["exp"] = Value::Number(serde_json::Number::from(now - 3600));
+        assert!(verify_with_test_key(&sign_id_token(&claims), &hash_token("nonce-abc")).is_err());
+        let mut claims = valid_claims(now);
+        claims.as_object_mut().unwrap().remove("sub");
+        assert!(verify_with_test_key(&sign_id_token(&claims), &hash_token("nonce-abc")).is_err());
+    }
+
+    #[test]
+    fn id_token_rejects_bad_nonce_and_missing_nonce() {
+        let now = chrono::Utc::now().timestamp();
+        let token = sign_id_token(&valid_claims(now));
+        assert!(verify_with_test_key(&token, &hash_token("wrong-nonce")).is_err());
+        let mut claims = valid_claims(now);
+        claims.as_object_mut().unwrap().remove("nonce");
+        assert!(verify_with_test_key(&sign_id_token(&claims), &hash_token("nonce-abc")).is_err());
+    }
+
+    #[test]
+    fn id_token_rejects_tampered_payload() {
+        let now = chrono::Utc::now().timestamp();
+        let token = sign_id_token(&valid_claims(now));
+        let mut parts: Vec<&str> = token.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let mut payload: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+        payload["email"] = Value::String("mallory@example.com".into());
+        let forged_payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
+        parts[1] = &forged_payload;
+        let tampered = parts.join(".");
+        assert!(verify_with_test_key(&tampered, &hash_token("nonce-abc")).is_err());
+    }
+
+    #[test]
+    fn jwks_key_lookup_requires_matching_kid() {
+        assert!(key_for_kid(&test_jwks(), TEST_JWK_KID).is_some());
+        assert!(key_for_kid(&test_jwks(), "unknown-kid").is_none());
     }
 }
