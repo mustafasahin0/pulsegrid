@@ -1,0 +1,213 @@
+//! Router construction and middleware stack.
+//!
+//! Middleware order mirrors `backend/app/main.py`: request-id innermost,
+//! rate limiting in the middle (auth prefix only), CORS outermost — so
+//! 429s still carry CORS headers. Kept in the library crate (not
+//! `main.rs`) so integration tests can drive the full stack.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::{
+    extract::{Request, State},
+    http::{HeaderName, HeaderValue},
+    middleware::{from_fn, from_fn_with_state, Next},
+    response::Response,
+    routing::get,
+    Router,
+};
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+use crate::api::{auth_me, health};
+use crate::core::logging::is_credential_path;
+use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+/// Request-id header (neither `http` nor axum 0.8 defines a constant).
+const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
+
+/// Rate limiting covers the auth surface, mirroring Python's
+/// `AUTH_PATH_PREFIX` (all methods, including the read-only GETs).
+const AUTH_PATH_PREFIX: &str = "/api/v1/auth";
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let router = Router::new()
+        .route("/api/health", get(health::health))
+        .route("/api/ready", get(health::ready))
+        .route("/api/metrics", get(health::metrics))
+        .route("/api/v1/auth/me", get(auth_me::me))
+        .route("/api/v1/auth/orgs", get(auth_me::orgs))
+        .with_state(state.clone());
+    // Innermost first: request-id/logging, then rate limiting, then
+    // CORS outermost (last .layer() call wins the outside).
+    let router = router.layer(from_fn(request_log));
+    let router = router.layer(from_fn_with_state(state.clone(), rate_limit_middleware));
+    match cors_layer(&state) {
+        Some(layer) => router.layer(layer),
+        None => router,
+    }
+}
+
+/// CORS from `CORS_ORIGINS`, mirroring `CORSMiddleware` in Python:
+/// methods/headers `*`, credentials allowed only for an explicit
+/// origin list (never a wildcard).
+fn cors_layer(state: &AppState) -> Option<CorsLayer> {
+    let origins = &state.config.cors_origins;
+    if origins.is_empty() {
+        return None;
+    }
+    // `AllowOrigin::list` panics on `*`; a wildcard origin uses
+    // `AllowOrigin::any()` and never allows credentials (Python's
+    // CORSMiddleware rejects `allow_origins=["*"]` with credentials).
+    let wildcard = origins.iter().any(|o| o == "*");
+    // tower-http rejects wildcard methods/headers combined with
+    // credentials (it panics on first use). Python's CORSMiddleware
+    // with `allow_methods=["*"]` + credentials instead echoes the
+    // requested method/headers back, so mirror the request for
+    // explicit origins; only the credential-free wildcard path uses
+    // `Any`.
+    let layer = if wildcard {
+        CorsLayer::new()
+            .allow_methods(tower_http::cors::Any)
+            .allow_headers(tower_http::cors::Any)
+    } else {
+        CorsLayer::new()
+            .allow_methods(tower_http::cors::AllowMethods::mirror_request())
+            .allow_headers(tower_http::cors::AllowHeaders::mirror_request())
+    }
+    .allow_credentials(!wildcard);
+    if wildcard {
+        return Some(layer.allow_origin(AllowOrigin::any()));
+    }
+    let parsed: Vec<HeaderValue> = origins
+        .iter()
+        .filter_map(|origin| HeaderValue::from_str(origin).ok())
+        .collect();
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(layer.allow_origin(AllowOrigin::list(parsed)))
+    }
+}
+
+/// Assigns a request id (reusing a valid incoming `X-Request-ID`,
+/// else a fresh uuid hex), echoes it on the response, and logs
+/// method/path/status/duration — except for credential-bearing paths,
+/// which are never logged.
+async fn request_log(request: Request, next: Next) -> Response {
+    let request_id = request
+        .headers()
+        .get(X_REQUEST_ID)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| is_valid_request_id(v))
+        .map(ToString::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let started = Instant::now();
+    let mut response = next.run(request).await;
+    let duration_ms = started.elapsed().as_millis();
+    if !is_credential_path(&path) {
+        tracing::info!(
+            %method,
+            %path,
+            status = response.status().as_u16(),
+            duration_ms,
+            %request_id,
+            "request"
+        );
+    }
+    response.headers_mut().insert(
+        X_REQUEST_ID,
+        HeaderValue::from_str(&request_id).unwrap_or_else(|_| HeaderValue::from_static("")),
+    );
+    response
+}
+
+fn is_valid_request_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Fixed-window per-client-IP rate limiting for `/api/v1/auth*`,
+/// failing open on any Redis error (see `core::ratelimit`).
+///
+/// `ConnectInfo` is optional: `axum::serve(...into_make_service_with_connect_info...)`
+/// supplies it in production, but a router driven directly in tests has
+/// no socket peer — the limiter then buckets under `"unknown"` instead
+/// of failing every auth request.
+async fn rate_limit_middleware(
+    State(state): State<Arc<AppState>>, // middleware state is the Arc itself
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if !request.uri().path().starts_with(AUTH_PATH_PREFIX) {
+        return Ok(next.run(request).await);
+    }
+    // Read the peer from extensions instead of extracting
+    // `ConnectInfo<SocketAddr>`: `axum::serve(...into_make_service_with_connect_info...)`
+    // inserts it in production, but a router driven directly in tests
+    // has no socket peer — the limiter then buckets under `"unknown"`
+    // instead of failing every auth request. (`Option<ConnectInfo>`
+    // extraction does not work: ConnectInfo is not
+    // `OptionalFromRequestParts`.)
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|info| info.ip());
+    let forwarded_for = request
+        .headers()
+        .get("X-Forwarded-For")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let client_ip = resolve_client_ip(
+        peer,
+        forwarded_for.as_deref(),
+        &state.config.trusted_proxy_hosts,
+    );
+    let key = format!("auth:{client_ip}");
+    if let LimitDecision::Denied { retry_after } = state.rate_limiter.check(&key).await {
+        return Err(ApiError::RateLimited { retry_after });
+    }
+    Ok(next.run(request).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn request_id_validation() {
+        assert!(is_valid_request_id("abc-123_def.9"));
+        assert!(!is_valid_request_id(""));
+        assert!(!is_valid_request_id(&"a".repeat(65)));
+        assert!(!is_valid_request_id("has space"));
+        assert!(!is_valid_request_id("token?x=1"));
+    }
+
+    #[test]
+    fn cors_layer_wildcard_disables_credentials() {
+        let state = AppState::new(
+            Config {
+                cors_origins: vec!["*".into()],
+                ..Config::default()
+            },
+            None,
+        );
+        assert!(cors_layer(&state).is_some());
+        let state = AppState::new(
+            Config {
+                cors_origins: vec![],
+                ..Config::default()
+            },
+            None,
+        );
+        assert!(cors_layer(&state).is_none());
+    }
+}

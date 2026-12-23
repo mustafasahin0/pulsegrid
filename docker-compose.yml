@@ -88,6 +88,17 @@ services:
     # local Swagger/diagnostics (http://localhost:8000/docs).
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    # /api/health is static (no DB/Redis dependency), so this flips healthy
+    # as soon as uvicorn binds. The rust service waits on it: the E2E
+    # harness polls /api/ready (now served by Rust) and then probes the
+    # backend port directly, so Rust must not become ready before Python
+    # is actually bound.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/health >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
   # ---------------------------------------------------------------------------
   # Async synthetic monitor worker
@@ -149,21 +160,42 @@ services:
       - pulsegrid
 
   # ---------------------------------------------------------------------------
-  # Rust backend (Phase 0 parity harness)
+  # Rust backend (strangler-fig migration, Phase 1)
   # ---------------------------------------------------------------------------
-  # Present but NOT routed: no nginx location points at it and it
-  # publishes no host ports. It answers only /api/health and
-  # /api/ready until routes migrate behind nginx prefix cutover
-  # (RUST_API_PREFIXES gates that future routing). No fixed
-  # container_name, so isolated E2E projects do not collide.
+  # Coexists with the FastAPI backend against the same Postgres and
+  # Redis; nginx routes only the cut-over exact paths (/api/health,
+  # /api/ready, /api/metrics, /api/v1/auth/me, /api/v1/auth/orgs) to
+  # it, everything else stays on Python. The service never runs DDL
+  # (Alembic remains the sole migration author) and boots degraded
+  # rather than failing if the database is unreachable. RUST_API_
+  # PREFIXES is a deploy-time gate only (whether this service is
+  # started), not enforced by the binary. No fixed container_name,
+  # so isolated E2E projects do not collide.
   rust:
     build:
       context: ./rust
       dockerfile: Dockerfile
     env_file: .env
     environment:
+      # Shared with the Python stack; config normalizes the
+      # SQLAlchemy `postgresql+asyncpg://` scheme for SQLx.
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required - set a strong password in .env}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      TRUSTED_PROXY_HOSTS: ${TRUSTED_PROXY_HOSTS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
       RUST_BIND: ${RUST_BIND:-0.0.0.0:8100}
       RUST_API_PREFIXES: ${RUST_API_PREFIXES:-}
+      # Metrics gate (issue #94): normally from .env via env_file. The
+      # E2E harness exports E2E_METRICS_TOKEN instead of injecting into
+      # this service, so fall back to it when METRICS_TOKEN is unset —
+      # environment entries take precedence over env_file values.
+      METRICS_TOKEN: ${METRICS_TOKEN:-${E2E_METRICS_TOKEN:-}}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
     restart: unless-stopped
     networks:
       - pulsegrid
