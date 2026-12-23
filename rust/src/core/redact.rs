@@ -117,11 +117,7 @@ pub fn strip_urls(text: &str) -> String {
             if begin > 0 && matches!(bytes[begin - 1], b'"' | b'\'') {
                 begin -= 1;
             }
-            let end = idx
-                + 3
-                + text[idx + 3..]
-                    .find(char::is_whitespace)
-                    .unwrap_or(text[idx + 3..].len());
+            let end = find_py_whitespace(text, idx + 3).unwrap_or(text.len());
             out.push_str(&text[i..begin]);
             out.push_str(REDACTED_URL);
             i = end;
@@ -142,11 +138,50 @@ fn find_ci(text: &str, needle: &str) -> Option<usize> {
     lower.find(needle).filter(|_| needle.is_ascii())
 }
 
-/// Python regex `\s` on `str` includes vertical tab (`\x0b`), which
-/// `u8::is_ascii_whitespace` omits. Match Python's set for the ASCII
-/// bytes these passes scan.
-fn is_py_whitespace(byte: u8) -> bool {
-    byte.is_ascii_whitespace() || byte == 0x0B
+/// Python regex `\s` on `str` is exactly `str.isspace()`: ASCII
+/// whitespace (including vertical tab and the `\x1c`–`\x1f` file
+/// separators) plus the Unicode whitespace code points. Neither
+/// `char::is_whitespace` (it omits `\x1c`–`\x1f`) nor
+/// `u8::is_ascii_whitespace` covers the set, so list it explicitly.
+fn is_py_whitespace_char(c: char) -> bool {
+    matches!(
+        c,
+        '\t'
+            | '\n'
+            | '\x0b'
+            | '\x0c'
+            | '\r'
+            | ' '
+            | '\u{1c}'..='\u{1f}'
+            | '\u{85}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+    )
+}
+
+/// Advance a byte offset past Python `\s` in `s`.
+fn skip_py_whitespace(s: &str, mut j: usize) -> usize {
+    while let Some(c) = s[j..].chars().next() {
+        if !is_py_whitespace_char(c) {
+            break;
+        }
+        j += c.len_utf8();
+    }
+    j
+}
+
+/// Byte offset of the first Python `\s` at or after `from`, or `None`.
+fn find_py_whitespace(s: &str, from: usize) -> Option<usize> {
+    s[from..]
+        .char_indices()
+        .find(|(_, c)| is_py_whitespace_char(*c))
+        .map(|(i, _)| from + i)
 }
 
 /// Port of Python `scrub_log_message`: strip URLs first, then
@@ -162,18 +197,14 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
     while let Some(pos) = find_ci(rest, "authorization") {
         let after_key = &rest[pos + "authorization".len()..];
         let mut j = 0;
-        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
-            j += 1;
-        }
+        j = skip_py_whitespace(after_key, j);
         let Some(&b':') = after_key.as_bytes().get(j) else {
             out.push_str(&rest[..pos + 1]);
             rest = &rest[pos + 1..];
             continue;
         };
         j += 1;
-        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
-            j += 1;
-        }
+        j = skip_py_whitespace(after_key, j);
         if !after_key[j..].to_ascii_lowercase().starts_with("bearer") {
             out.push_str(&rest[..pos + 1]);
             rest = &rest[pos + 1..];
@@ -181,9 +212,7 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
         }
         j += "bearer".len();
         let before_ws = j;
-        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
-            j += 1;
-        }
+        j = skip_py_whitespace(after_key, j);
         // Python's regex is `bearer\s+\S+`: whitespace is required
         // between the scheme word and the token, and a value must
         // follow. "Bearerx" and a bare "Bearer" are left unchanged.
@@ -195,9 +224,7 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
         // Separator whitespace is part of the kept prefix (Python's
         // group 1 includes the trailing \s*), so capture after skipping.
         let value_start = j;
-        let end = j + after_key[j..]
-            .find(char::is_whitespace)
-            .unwrap_or(after_key[j..].len());
+        let end = find_py_whitespace(after_key, j).unwrap_or(after_key.len());
         out.push_str(&rest[..pos + "authorization".len() + value_start]);
         out.push_str(REDACTED_VALUE);
         rest = &after_key[end..];
@@ -215,18 +242,14 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
     {
         let after_key = &rest[pos + key_len..];
         let mut j = 0;
-        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
-            j += 1;
-        }
+        j = skip_py_whitespace(after_key, j);
         if !matches!(after_key.as_bytes().get(j), Some(b'=') | Some(b':')) {
             out.push_str(&rest[..pos + 1]);
             rest = &rest[pos + 1..];
             continue;
         }
         j += 1;
-        while j < after_key.len() && is_py_whitespace(after_key.as_bytes()[j]) {
-            j += 1;
-        }
+        j = skip_py_whitespace(after_key, j);
         // Python's regex requires a \S+ value; a bare "token=" is
         // left unchanged.
         if j >= after_key.len() {
@@ -234,9 +257,7 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
             rest = &rest[pos + 1..];
             continue;
         }
-        let end = j + after_key[j..]
-            .find(char::is_whitespace)
-            .unwrap_or(after_key[j..].len());
+        let end = find_py_whitespace(after_key, j).unwrap_or(after_key.len());
         out.push_str(&rest[..pos + key_len + j]);
         out.push_str(REDACTED_VALUE);
         rest = &after_key[end..];
@@ -450,6 +471,42 @@ mod tests {
         assert_eq!(
             scrub_log_message(Some("token=\x0babc")),
             Some("token=\x0b********".to_string())
+        );
+        // Python's \s is str.isspace(): also the \x1c-\x1f separators,
+        // NBSP, NEL, and Unicode spaces (U+2003 here). \x1c also ends
+        // a value, exactly like ASCII whitespace.
+        assert_eq!(
+            scrub_log_message(Some("token\x1c=abc")),
+            Some("token\x1c=********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("password\x1d: hunter")),
+            Some("password\x1d: ********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("Authorization: Bearer\x1fabc")),
+            Some("Authorization: Bearer\x1f********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("token\u{a0}=abc")),
+            Some("token\u{a0}=********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("token\u{85}=abc")),
+            Some("token\u{85}=********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("token\u{2003}=abc")),
+            Some("token\u{2003}=********".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("token\x1c=abc\x1cnext")),
+            Some("token\x1c=********\x1cnext".to_string())
+        );
+        // U+200B (zero-width space) is NOT Python whitespace.
+        assert_eq!(
+            scrub_log_message(Some("token\u{200b}=abc")),
+            Some("token\u{200b}=abc".to_string())
         );
         assert_eq!(
             scrub_log_message(Some("secret = shh")),

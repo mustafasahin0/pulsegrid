@@ -177,8 +177,8 @@ fn ipv6_is_public(v6: Ipv6Addr) -> bool {
     if v6.is_loopback() || v6.is_unspecified() || v6.is_unicast_link_local() {
         return false;
     }
-    if s[0] & 0xFFC0 == 0xFC00 {
-        return false; // fc00::/7 unique-local
+    if s[0] & 0xFE00 == 0xFC00 {
+        return false; // fc00::/7 unique-local (fc00..=fdff)
     }
     if s[0] == 0x2001 && s[1] == 0x0DB8 {
         return false; // 2001:db8::/32 documentation
@@ -679,6 +679,14 @@ mod tests {
         "http://[2001:1::3]/",
         "http://[2001:1:0:1::1]/",
         "http://[64:ff9b:1::a9fe:a9fe]/",
+        // fc00::/7 unique-local spans fc00..=fdff, not just fc00::/9.
+        "http://[fc00::1]/",
+        "http://[fc40::1]/",
+        "http://[fc80::1]/",
+        "http://[fd00::1]/",
+        "http://[fd3f::1]/",
+        "http://[fd40::1]/",
+        "http://[fdff:ffff:ffff::1]/",
         "ftp://example.com/file",
     ];
 
@@ -722,6 +730,31 @@ mod tests {
     }
 
     #[test]
+    fn fc00_unique_local_is_slash7_on_all_paths() {
+        // Python `ipaddress.is_global` is False for the whole fc00::/7
+        // (fc00..=fdff); a /9 mask would leak fc40::, fc80::, fd40::,
+        // and fdff:: on HTTP, TCP, and DNS-rebinding assessment paths.
+        let r = StubResolver::default();
+        for target in [
+            "[fc40::1]:443",
+            "[fc80::1]:443",
+            "[fd40::1]:443",
+            "[fdff::1]:443",
+        ] {
+            assert!(
+                validate_tcp_target(&strict(), &r, target).is_err(),
+                "{target} should be blocked"
+            );
+        }
+        for answer in ["fc40::1", "fdff::1"] {
+            assert!(
+                assess_dns_resolution(&strict(), "example.com", "AAAA", &[answer.into()]).is_err(),
+                "{answer} should be blocked"
+            );
+        }
+    }
+
+    #[test]
     fn accepts_public_ipv6_literals() {
         // Public IPv6 controls for the non-global ranges above.
         let r = StubResolver::default();
@@ -736,6 +769,8 @@ mod tests {
             // 100::/64 discard-only is exactly /64, not /16.
             "https://[100:1::1]/",
             "https://[100:0:0:1::1]/",
+            // fe00::1 sits just above fc00::/7 and is global.
+            "https://[fe00::1]/",
         ] {
             assert!(
                 validate_http_url(&strict(), &r, url).is_ok(),
