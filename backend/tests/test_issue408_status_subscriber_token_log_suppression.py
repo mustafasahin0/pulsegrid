@@ -508,7 +508,10 @@ NGINX_SIBLING_URIS = [
     "/api/v1/public/status/acme/maintenance",
     "/api/v1/public/status/acme/maintenance.ics",
     "/api/v1/public/status/acme/subscribe",
-    "/api/v1/monitors",
+    # Rust Phase 3a cut /api/v1/monitors* over to the Rust backend (except
+    # browser-runs, which stays on Python) — this Python-only sibling now
+    # plays the arbitrary non-status API control instead.
+    "/api/v1/monitors/7/browser-runs",
 ]
 
 
