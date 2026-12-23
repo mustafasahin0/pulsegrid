@@ -173,12 +173,14 @@ pub fn scrub_log_message(message: Option<&str>) -> Option<String> {
             continue;
         }
         j += "bearer".len();
+        let before_ws = j;
         while j < after_key.len() && after_key.as_bytes()[j].is_ascii_whitespace() {
             j += 1;
         }
-        // Python's regex requires a \S+ value; a bare "Bearer" (or
-        // trailing whitespace only) is left unchanged.
-        if j >= after_key.len() {
+        // Python's regex is `bearer\s+\S+`: whitespace is required
+        // between the scheme word and the token, and a value must
+        // follow. "Bearerx" and a bare "Bearer" are left unchanged.
+        if j == before_ws || j >= after_key.len() {
             out.push_str(&rest[..pos + 1]);
             rest = &rest[pos + 1..];
             continue;
@@ -402,6 +404,23 @@ mod tests {
         assert_eq!(
             scrub_log_message(Some("password: ")),
             Some("password: ".to_string())
+        );
+        // Python requires whitespace between "Bearer" and the token.
+        assert_eq!(
+            scrub_log_message(Some("Authorization: Bearerx")),
+            Some("Authorization: Bearerx".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("Authorization: Bearer-abc")),
+            Some("Authorization: Bearer-abc".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("Authorization: Bearers abc")),
+            Some("Authorization: Bearers abc".to_string())
+        );
+        assert_eq!(
+            scrub_log_message(Some("Authorization: Bearer\tabc123")),
+            Some("Authorization: Bearer\t********".to_string())
         );
         assert_eq!(
             scrub_log_message(Some("secret = shh")),
