@@ -86,6 +86,12 @@ pub struct Config {
     /// `OIDC_DISCOVERY_CACHE_TTL_SECONDS` (Python default 300).
     pub oidc_discovery_cache_ttl_seconds: i64,
     pub rate_limit_auth_per_minute: i64,
+    /// `RATE_LIMIT_INGEST_TOKEN_PER_MINUTE` — per-token ping budget
+    /// (Python default 120).
+    pub rate_limit_ingest_token_per_minute: i64,
+    /// `RATE_LIMIT_INGEST_IP_PER_MINUTE` — per-client-IP ping budget
+    /// (Python default 600).
+    pub rate_limit_ingest_ip_per_minute: i64,
     pub rate_limit_window_seconds: i64,
     pub trusted_proxy_hosts: Vec<String>,
     pub cors_origins: Vec<String>,
@@ -117,6 +123,8 @@ impl Default for Config {
             oidc_flow_expire_minutes: 10,
             oidc_discovery_cache_ttl_seconds: 300,
             rate_limit_auth_per_minute: 20,
+            rate_limit_ingest_token_per_minute: 120,
+            rate_limit_ingest_ip_per_minute: 600,
             rate_limit_window_seconds: 60,
             trusted_proxy_hosts: Vec::new(),
             cors_origins: vec!["http://localhost:3000".to_string()],
@@ -191,6 +199,14 @@ impl Config {
         if rate_limit_auth_per_minute <= 0 {
             return Err("RATE_LIMIT_AUTH_PER_MINUTE must be positive".into());
         }
+        let rate_limit_ingest_token_per_minute = env_i64("RATE_LIMIT_INGEST_TOKEN_PER_MINUTE", 120);
+        if rate_limit_ingest_token_per_minute <= 0 {
+            return Err("RATE_LIMIT_INGEST_TOKEN_PER_MINUTE must be positive".into());
+        }
+        let rate_limit_ingest_ip_per_minute = env_i64("RATE_LIMIT_INGEST_IP_PER_MINUTE", 600);
+        if rate_limit_ingest_ip_per_minute <= 0 {
+            return Err("RATE_LIMIT_INGEST_IP_PER_MINUTE must be positive".into());
+        }
         let rate_limit_window_seconds = env_i64("RATE_LIMIT_WINDOW_SECONDS", 60);
         if rate_limit_window_seconds <= 0 {
             return Err("RATE_LIMIT_WINDOW_SECONDS must be positive".into());
@@ -227,6 +243,8 @@ impl Config {
             oidc_flow_expire_minutes: env_i64("OIDC_FLOW_EXPIRE_MINUTES", 10),
             oidc_discovery_cache_ttl_seconds: env_i64("OIDC_DISCOVERY_CACHE_TTL_SECONDS", 300),
             rate_limit_auth_per_minute,
+            rate_limit_ingest_token_per_minute,
+            rate_limit_ingest_ip_per_minute,
             rate_limit_window_seconds,
             trusted_proxy_hosts: env_list("TRUSTED_PROXY_HOSTS"),
             cors_origins,

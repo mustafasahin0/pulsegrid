@@ -14,14 +14,14 @@ use axum::{
     http::{HeaderName, HeaderValue},
     middleware::{from_fn, from_fn_with_state, Next},
     response::Response,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    api_keys, audit, auth, auth_me, health, mfa, monitor_dependencies, monitor_groups,
-    monitor_revisions, monitors, oidc, orgs,
+    api_keys, audit, auth, auth_me, certificates, external_dependencies, health, heartbeats, mfa,
+    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs, services,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -32,8 +32,11 @@ use crate::state::AppState;
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
 /// Rate limiting covers the auth surface, mirroring Python's
-/// `AUTH_PATH_PREFIX` (all methods, including the read-only GETs).
+/// `AUTH_PATH_PREFIX` (all methods, including the read-only GETs), and
+/// the issue-#189 public ping surface (`/api/v1/ping/{token}`), which
+/// consumes a per-token bucket first, then a per-IP bucket.
 const AUTH_PATH_PREFIX: &str = "/api/v1/auth";
+const PING_PATH_PREFIX: &str = "/api/v1/ping";
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     let router = Router::new()
@@ -183,6 +186,154 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .delete(monitor_groups::delete_group),
         )
         .route(
+            "/api/v1/heartbeats",
+            get(heartbeats::list_heartbeats).post(heartbeats::create_heartbeat),
+        )
+        .route(
+            "/api/v1/heartbeats/",
+            get(heartbeats::list_heartbeats).post(heartbeats::create_heartbeat),
+        )
+        .route(
+            "/api/v1/heartbeats/{heartbeat_id}",
+            patch(heartbeats::update_heartbeat).delete(heartbeats::delete_heartbeat),
+        )
+        .route(
+            "/api/v1/heartbeats/{heartbeat_id}/",
+            patch(heartbeats::update_heartbeat).delete(heartbeats::delete_heartbeat),
+        )
+        .route(
+            "/api/v1/ping/{token}",
+            get(heartbeats::heartbeat_ping_get).post(heartbeats::heartbeat_ping_post),
+        )
+        .route(
+            "/api/v1/certificates",
+            get(certificates::list_certificates).post(certificates::create_certificate),
+        )
+        .route(
+            "/api/v1/certificates/",
+            get(certificates::list_certificates).post(certificates::create_certificate),
+        )
+        .route(
+            "/api/v1/certificates/expiring",
+            get(certificates::list_expiring_certificates),
+        )
+        .route(
+            "/api/v1/certificates/expiring/",
+            get(certificates::list_expiring_certificates),
+        )
+        .route(
+            "/api/v1/certificates/{certificate_id}",
+            get(certificates::get_certificate)
+                .patch(certificates::update_certificate)
+                .delete(certificates::delete_certificate),
+        )
+        .route(
+            "/api/v1/certificates/{certificate_id}/",
+            get(certificates::get_certificate)
+                .patch(certificates::update_certificate)
+                .delete(certificates::delete_certificate),
+        )
+        .route(
+            "/api/v1/certificates/{certificate_id}/record-check",
+            post(certificates::record_certificate_check),
+        )
+        .route(
+            "/api/v1/certificates/{certificate_id}/record-check/",
+            post(certificates::record_certificate_check),
+        )
+        .route(
+            "/api/v1/external-dependencies",
+            get(external_dependencies::list_dependencies)
+                .post(external_dependencies::create_dependency),
+        )
+        .route(
+            "/api/v1/external-dependencies/",
+            get(external_dependencies::list_dependencies)
+                .post(external_dependencies::create_dependency),
+        )
+        .route(
+            "/api/v1/external-dependencies/summary",
+            get(external_dependencies::dependency_summary),
+        )
+        .route(
+            "/api/v1/external-dependencies/summary/",
+            get(external_dependencies::dependency_summary),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}",
+            get(external_dependencies::get_dependency)
+                .patch(external_dependencies::update_dependency)
+                .delete(external_dependencies::delete_dependency),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/",
+            get(external_dependencies::get_dependency)
+                .patch(external_dependencies::update_dependency)
+                .delete(external_dependencies::delete_dependency),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/status",
+            post(external_dependencies::update_dependency_status),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/status/",
+            post(external_dependencies::update_dependency_status),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/events",
+            get(external_dependencies::list_dependency_events),
+        )
+        .route(
+            "/api/v1/external-dependencies/{dependency_id}/events/",
+            get(external_dependencies::list_dependency_events),
+        )
+        .route(
+            "/api/v1/services",
+            get(services::list_services).post(services::create_service),
+        )
+        .route(
+            "/api/v1/services/",
+            get(services::list_services).post(services::create_service),
+        )
+        .route("/api/v1/services/graph", get(services::get_service_graph))
+        .route("/api/v1/services/graph/", get(services::get_service_graph))
+        .route(
+            "/api/v1/services/{service_id}",
+            get(services::get_service)
+                .patch(services::update_service)
+                .delete(services::delete_service),
+        )
+        .route(
+            "/api/v1/services/{service_id}/",
+            get(services::get_service)
+                .patch(services::update_service)
+                .delete(services::delete_service),
+        )
+        .route(
+            "/api/v1/services/{service_id}/monitors/{monitor_id}",
+            post(services::link_monitor).delete(services::unlink_monitor),
+        )
+        .route(
+            "/api/v1/services/{service_id}/monitors/{monitor_id}/",
+            post(services::link_monitor).delete(services::unlink_monitor),
+        )
+        .route(
+            "/api/v1/services/{service_id}/dependencies",
+            post(services::create_dependency),
+        )
+        .route(
+            "/api/v1/services/{service_id}/dependencies/",
+            post(services::create_dependency),
+        )
+        .route(
+            "/api/v1/services/{service_id}/dependencies/{dep_id}",
+            delete(services::delete_dependency),
+        )
+        .route(
+            "/api/v1/services/{service_id}/dependencies/{dep_id}/",
+            delete(services::delete_dependency),
+        )
+        .route(
             "/api/v1/oidc-providers",
             get(oidc::list_providers).post(oidc::create_provider),
         )
@@ -318,7 +469,21 @@ async fn rate_limit_middleware(
     request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    if !request.uri().path().starts_with(AUTH_PATH_PREFIX) {
+    let path = request.uri().path().to_string();
+    let is_auth = path.starts_with(AUTH_PATH_PREFIX);
+    let ping_token =
+        if path == PING_PATH_PREFIX || path.starts_with(&format!("{PING_PATH_PREFIX}/")) {
+            path[PING_PATH_PREFIX.len()..]
+                .strip_prefix('/')
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        } else {
+            String::new()
+        };
+    if !is_auth && ping_token.is_empty() {
         return Ok(next.run(request).await);
     }
     // Read the peer from extensions instead of extracting
@@ -342,11 +507,42 @@ async fn rate_limit_middleware(
         forwarded_for.as_deref(),
         &state.config.trusted_proxy_hosts,
     );
-    let key = format!("auth:{client_ip}");
-    if let LimitDecision::Denied { retry_after } = state.rate_limiter.check(&key).await {
-        return Err(ApiError::RateLimited { retry_after });
+    if is_auth {
+        let key = format!("auth:{client_ip}");
+        if let LimitDecision::Denied { retry_after } = state.rate_limiter.check(&key).await {
+            return Err(ApiError::RateLimited { retry_after });
+        }
+    }
+    if !ping_token.is_empty() {
+        // Token bucket first (issue #189): a token denied by its own
+        // budget must not consume the shared per-IP budget. The bucket
+        // carries only a hash of the token, never the token itself.
+        let bucket = token_bucket(&ping_token);
+        let token_key = format!("ping:token:{bucket}");
+        if let LimitDecision::Denied { retry_after } = state
+            .rate_limiter
+            .check_with_limit(&token_key, state.config.rate_limit_ingest_token_per_minute)
+            .await
+        {
+            return Err(ApiError::RateLimited { retry_after });
+        }
+        let ip_key = format!("ping:ip:{client_ip}");
+        if let LimitDecision::Denied { retry_after } = state
+            .rate_limiter
+            .check_with_limit(&ip_key, state.config.rate_limit_ingest_ip_per_minute)
+            .await
+        {
+            return Err(ApiError::RateLimited { retry_after });
+        }
     }
     Ok(next.run(request).await)
+}
+
+/// Non-reversible bucket tag for a URL token: the first 32 hex chars of
+/// its SHA-256 (port of `_token_bucket` in `backend/app/core/ratelimit.py`).
+fn token_bucket(token: &str) -> String {
+    let digest = crate::core::security::hash_token(token);
+    digest.chars().take(32).collect()
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
 //! Redis-backed fixed-window rate limiting, ported from
 //! `backend/app/core/ratelimit.py`.
 //!
-//! Phase 1 covers only the auth surface (`/api/v1/auth*`, key
-//! `auth:{client_ip}`); the status/ping/ingest key families land with
-//! their routers. Every Redis error fails open — a Redis blip must never
+//! Covers the auth surface (`/api/v1/auth*`, key `auth:{client_ip}`)
+//! and the issue-#189 ping family (`ping:token:{sha256}` /
+//! `ping:ip:{client_ip}`, checked via `check_with_limit`); the
+//! status/ingest key families land with their routers. Every Redis error fails open — a Redis blip must never
 //! block authentication: while the 30s circuit breaker is open (or when
 //! no `REDIS_URL` is configured) checks return `Allowed` without
 //! incrementing, exactly like `RedisRateLimiter.hit` returning
@@ -122,6 +123,12 @@ impl RedisRateLimiter {
     }
 
     pub async fn check(&self, key: &str) -> LimitDecision {
+        self.check_with_limit(key, self.limit).await
+    }
+
+    /// Like [`Self::check`] but with an explicit per-key-family limit,
+    /// for the issue-#189 ping buckets (per-token vs per-IP policies).
+    pub async fn check_with_limit(&self, key: &str, limit: i64) -> LimitDecision {
         let Some(url) = &self.url else {
             // No Redis configured: fail open, never deny.
             return LimitDecision::Allowed;
@@ -139,7 +146,7 @@ impl RedisRateLimiter {
                 if count == 1 {
                     let _ = timeout(REDIS_TIMEOUT, self.expire(url, &redis_key)).await;
                 }
-                if count > self.limit {
+                if count > limit {
                     LimitDecision::Denied {
                         retry_after: retry_after(self.window_seconds, now),
                     }
