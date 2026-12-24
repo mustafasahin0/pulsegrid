@@ -20,10 +20,10 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    api_keys, audit, auth, auth_me, certificates, external_dependencies, health, heartbeats,
-    incident_comments, incident_recurrence, incident_roles, incident_templates, incidents, mfa,
-    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs, runbooks,
-    services,
+    action_items, api_keys, audit, auth, auth_me, certificates, external_dependencies, health,
+    heartbeats, incident_comments, incident_recurrence, incident_roles, incident_templates,
+    incidents, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs,
+    runbooks, services,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -529,6 +529,42 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/incident-templates/{template_id}/declare/",
             post(incident_templates::declare_incident_from_template),
+        )
+        .route(
+            "/api/v1/action-items",
+            get(action_items::list_action_items).post(action_items::create_action_item),
+        )
+        .route(
+            "/api/v1/action-items/",
+            get(action_items::list_action_items).post(action_items::create_action_item),
+        )
+        .route(
+            "/api/v1/action-items/summary",
+            get(action_items::action_item_summary),
+        )
+        .route(
+            "/api/v1/action-items/summary/",
+            get(action_items::action_item_summary),
+        )
+        .route(
+            "/api/v1/action-items/{item_id}",
+            get(action_items::get_action_item)
+                .patch(action_items::patch_action_item)
+                .delete(action_items::delete_action_item),
+        )
+        .route(
+            "/api/v1/action-items/{item_id}/",
+            get(action_items::get_action_item)
+                .patch(action_items::patch_action_item)
+                .delete(action_items::delete_action_item),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/action-items",
+            get(action_items::list_incident_action_items),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/action-items/",
+            get(action_items::list_incident_action_items),
         )
         .route(
             "/api/v1/incidents/{incident_id}/similar",
