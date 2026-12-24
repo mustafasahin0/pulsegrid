@@ -27,12 +27,31 @@ fn truncate_chars(value: &str, max: usize) -> String {
 /// Port of `normalize_tokens`: lowercase Unicode word runs
 /// (`[^\W_]+` — alphanumeric runs, underscore excluded), deduped and
 /// sorted.
+///
+/// Two parity details matter for cross-language fingerprint matching:
+///
+/// * The whole string is lowercased first (`str::to_lowercase`, like
+///   Python's `str.lower()`), so context-sensitive mappings such as
+///   Greek final sigma behave identically in both implementations.
+/// * Token characters are general-category `Letter` (L*) or `Number`
+///   (N*) only. `char::is_alphanumeric()` is broader than Python's
+///   `[^\W_]` — it accepts combining marks with the `Alphabetic`
+///   property (e.g. U+0307), so lowercasing `İ` would absorb the
+///   combining dot into one token here while Python splits it into
+///   `i` + `stanbul`. The category check keeps the token streams
+///   identical for every script.
 pub fn normalize_tokens(title: &str) -> Vec<String> {
+    use unicode_properties::general_category::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+    let lowered = title.to_lowercase();
     let mut tokens: BTreeSet<String> = BTreeSet::new();
     let mut current = String::new();
-    for ch in title.chars() {
-        if ch.is_alphanumeric() {
-            current.extend(ch.to_lowercase());
+    for ch in lowered.chars() {
+        if matches!(
+            ch.general_category_group(),
+            GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number
+        ) {
+            current.push(ch);
         } else if !current.is_empty() {
             tokens.insert(std::mem::take(&mut current));
         }
@@ -170,6 +189,36 @@ mod tests {
         assert_eq!(
             incident_fingerprint(None, None, "x"),
             incident_fingerprint(None, None, "x")
+        );
+    }
+
+    #[test]
+    fn tokenization_matches_python_on_combining_marks_and_scripts() {
+        // Python's `[^\W_]` splits the combining dot produced by
+        // lowercasing `İ` (U+0130); `char::is_alphanumeric` would
+        // absorb it. Lock the exact Python token stream and digests.
+        assert_eq!(
+            normalize_tokens("İSTANBUL down"),
+            vec!["down", "i", "stanbul"]
+        );
+        assert_eq!(
+            incident_fingerprint(None, None, "İSTANBUL down"),
+            "none:a30ef20e1f772c9f"
+        );
+        // Greek final sigma: whole-string lowercase maps `ΟΣ` -> `ος`.
+        assert_eq!(normalize_tokens("ΟΣ"), vec!["ος"]);
+        assert_eq!(
+            incident_fingerprint(None, None, "ΟΣ"),
+            "none:5bc46f57a32074be"
+        );
+        // Non-Latin scripts and large monitor ids (Python oracle).
+        assert_eq!(
+            incident_fingerprint(Some(123456), None, "Сервер упал"),
+            "m123456:83f3d0a6dca90987"
+        );
+        assert_eq!(
+            incident_fingerprint(None, None, "服务中断"),
+            "none:9c0662a79c685e5b"
         );
     }
 

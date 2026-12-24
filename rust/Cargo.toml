@@ -32,6 +32,7 @@ tower = "0.5.3"
 tower-http = { version = "0.7.1", features = ["cors", "trace", "request-id", "set-header", "sensitive-headers"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+unicode-properties = "0.1.5"
 url = "2.5.9"
 utoipa = { version = "6.0.0", features = ["axum_extras", "chrono"] }
 zeroize = "1.9"
