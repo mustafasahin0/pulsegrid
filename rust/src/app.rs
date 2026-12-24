@@ -21,8 +21,8 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
     api_keys, audit, auth, auth_me, certificates, external_dependencies, health, heartbeats,
-    incident_comments, incident_recurrence, incidents, mfa, monitor_dependencies, monitor_groups,
-    monitor_revisions, monitors, oidc, orgs, runbooks, services,
+    incident_comments, incident_recurrence, incident_roles, incidents, mfa, monitor_dependencies,
+    monitor_groups, monitor_revisions, monitors, oidc, orgs, runbooks, services,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -482,6 +482,22 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/incidents/{incident_id}/comments/{comment_id}/",
             patch(incident_comments::patch_incident_comment)
                 .delete(incident_comments::delete_incident_comment),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/roles",
+            get(incident_roles::list_incident_roles).post(incident_roles::assign_incident_role),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/roles/",
+            get(incident_roles::list_incident_roles).post(incident_roles::assign_incident_role),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/roles/{role_id}",
+            delete(incident_roles::remove_incident_role),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/roles/{role_id}/",
+            delete(incident_roles::remove_incident_role),
         )
         .route(
             "/api/v1/incidents/{incident_id}/similar",
