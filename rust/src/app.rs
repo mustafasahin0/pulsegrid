@@ -21,8 +21,8 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
     api_keys, audit, auth, auth_me, certificates, external_dependencies, health, heartbeats,
-    incident_comments, incidents, mfa, monitor_dependencies, monitor_groups, monitor_revisions,
-    monitors, oidc, orgs, runbooks, services,
+    incident_comments, incident_recurrence, incidents, mfa, monitor_dependencies, monitor_groups,
+    monitor_revisions, monitors, oidc, orgs, runbooks, services,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -482,6 +482,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/incidents/{incident_id}/comments/{comment_id}/",
             patch(incident_comments::patch_incident_comment)
                 .delete(incident_comments::delete_incident_comment),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/similar",
+            get(incident_recurrence::list_similar_incidents),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/similar/",
+            get(incident_recurrence::list_similar_incidents),
+        )
+        .route(
+            "/api/v1/incident-clusters",
+            get(incident_recurrence::list_incident_clusters),
+        )
+        .route(
+            "/api/v1/incident-clusters/",
+            get(incident_recurrence::list_incident_clusters),
+        )
+        .route(
+            "/api/v1/incident-clusters/{cluster_id}",
+            get(incident_recurrence::get_incident_cluster),
+        )
+        .route(
+            "/api/v1/incident-clusters/{cluster_id}/",
+            get(incident_recurrence::get_incident_cluster),
         )
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then
