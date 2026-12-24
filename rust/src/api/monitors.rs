@@ -261,7 +261,10 @@ pub(crate) fn query_int(
     Ok(n)
 }
 
-fn query_opt_int(params: &HashMap<String, String>, field: &str) -> Result<Option<i32>, ApiError> {
+pub(crate) fn query_opt_int(
+    params: &HashMap<String, String>,
+    field: &str,
+) -> Result<Option<i32>, ApiError> {
     let Some(raw) = params.get(field) else {
         return Ok(None);
     };
