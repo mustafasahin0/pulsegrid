@@ -53,7 +53,7 @@ const STATUSES: [&str; 4] = ["investigating", "identified", "monitoring", "resol
 const DEFAULT_ACK_TARGET_MINUTES: i32 = 15;
 const DEFAULT_RESOLVE_TARGET_MINUTES: i32 = 120;
 
-const INCIDENT_COLUMNS: &str = "id, org_id, monitor_id, heartbeat_id, title, severity, \
+pub(crate) const INCIDENT_COLUMNS: &str = "id, org_id, monitor_id, heartbeat_id, title, severity, \
      status, fingerprint, suppressed_by_dependency, started_at, resolved_at, \
      acknowledged_at, acknowledged_by, created_at";
 const UPDATE_COLUMNS: &str = "id, incident_id, message, is_public, status, created_at";
@@ -221,7 +221,7 @@ fn opt_bool(body: &Value, field: &str, default: bool) -> Result<bool, ApiError> 
     }
 }
 
-fn incident_read(row: &IncidentRow) -> IncidentRead {
+pub(crate) fn incident_read(row: &IncidentRow) -> IncidentRead {
     IncidentRead {
         id: row.id,
         org_id: row.org_id,
