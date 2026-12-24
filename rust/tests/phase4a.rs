@@ -444,9 +444,12 @@ async fn incident_lifecycle_ack_resolve_metrics_and_isolation() {
     let created = create_incident(&app, owner, monitor, "API down").await;
     let id = created["id"].as_i64().unwrap();
     assert_eq!(created["status"], serde_json::json!("investigating"));
+    // Fingerprint is `"<source>:<16 hex>"` (Python parity), so a
+    // monitor incident's prefix is `m<monitor_id>:`.
     assert!(created["fingerprint"]
         .as_str()
-        .is_some_and(|f| f.len() == 16));
+        .is_some_and(|f| f.starts_with(&format!("m{monitor}:"))
+            && f.len() == format!("m{monitor}:").len() + 16));
 
     // Cross-tenant read is 404.
     let (status, _) = get(&app, &format!("/api/v1/incidents/{id}"), bearer(outsider)).await;

@@ -22,7 +22,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{FromRow, Postgres, QueryBuilder, Transaction};
+use sqlx::{Acquire, FromRow, Postgres, QueryBuilder, Transaction};
 use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
@@ -453,31 +453,52 @@ pub(crate) async fn auto_attach_runbooks(
     let Some(monitor_id) = monitor_id else {
         return Ok(0);
     };
-    let runbook_ids: Vec<i32> = sqlx::query_scalar(
-        "SELECT id FROM runbooks WHERE org_id = $1 AND trigger_monitor_id = $2 \
-         AND auto_attach",
-    )
-    .bind(org_id)
-    .bind(monitor_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    let mut started = 0;
-    for runbook_id in runbook_ids {
-        let result = sqlx::query(
-            "INSERT INTO incident_runbook_runs (incident_id, runbook_id) \
-             VALUES ($1, $2) ON CONFLICT (incident_id, runbook_id) DO NOTHING",
+    // SAVEPOINT guard (mirroring Python's per-candidate savepoints):
+    // callers ignore this result, but a PostgreSQL error on the outer
+    // transaction would poison it and sink the caller's commit even
+    // though the incident already committed. Work on a nested
+    // transaction so a failure rolls back only the savepoint.
+    let mut nested = tx.begin().await.map_err(|_| ApiError::Internal)?;
+    let attached = async {
+        let runbook_ids: Vec<i32> = sqlx::query_scalar(
+            "SELECT id FROM runbooks WHERE org_id = $1 AND trigger_monitor_id = $2 \
+             AND auto_attach",
         )
-        .bind(incident_id)
-        .bind(runbook_id)
-        .execute(&mut **tx)
+        .bind(org_id)
+        .bind(monitor_id)
+        .fetch_all(&mut *nested)
         .await
         .map_err(|_| ApiError::Internal)?;
-        if result.rows_affected() > 0 {
-            started += 1;
+        let mut started = 0;
+        for runbook_id in runbook_ids {
+            let result = sqlx::query(
+                "INSERT INTO incident_runbook_runs (incident_id, runbook_id) \
+                 VALUES ($1, $2) ON CONFLICT (incident_id, runbook_id) DO NOTHING",
+            )
+            .bind(incident_id)
+            .bind(runbook_id)
+            .execute(&mut *nested)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+            if result.rows_affected() > 0 {
+                started += 1;
+            }
+        }
+        Ok(started)
+    }
+    .await;
+    match attached {
+        Ok(started) => {
+            nested.commit().await.map_err(|_| ApiError::Internal)?;
+            Ok(started)
+        }
+        Err(err) => {
+            // Roll back only the savepoint so the caller's transaction
+            // stays committable; callers ignore the returned error.
+            let _ = nested.rollback().await;
+            Err(err)
         }
     }
-    Ok(started)
 }
 
 pub(crate) async fn list_runbooks(

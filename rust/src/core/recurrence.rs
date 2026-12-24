@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 
 use sha1::{Digest, Sha1};
-use sqlx::{Postgres, Transaction};
+use sqlx::{Acquire, Postgres, Transaction};
 
 /// Truncate to at most `MAX` Unicode scalar values, mirroring Python's
 /// `title[:255]` slicing.
@@ -61,7 +61,7 @@ pub fn incident_fingerprint(
     hasher.update(payload.as_bytes());
     let digest = hasher.finalize();
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    hex.chars().take(16).collect()
+    format!("{source}:{}", hex.chars().take(16).collect::<String>())
 }
 
 /// Port of `title_similarity`: Jaccard similarity over normalized token
@@ -96,6 +96,18 @@ pub async fn record_incident_recurrence(
     title: &str,
 ) {
     let title = truncate_chars(title, 255);
+    // Run the upsert inside a SAVEPOINT (nested sqlx transaction): a
+    // PostgreSQL error aborts the enclosing transaction, so without the
+    // savepoint a fail-open `warn` would leave the caller's incident
+    // transaction poisoned and its commit would fail anyway. Rolling
+    // back the savepoint leaves the outer transaction usable.
+    let mut nested = match tx.begin().await {
+        Ok(nested) => nested,
+        Err(err) => {
+            tracing::warn!(error = %err, "incident recurrence savepoint failed; continuing");
+            return;
+        }
+    };
     let result = sqlx::query(
         "INSERT INTO incident_clusters (org_id, fingerprint, title, occurrence_count, \
          first_seen, last_seen) \
@@ -107,12 +119,21 @@ pub async fn record_incident_recurrence(
     .bind(org_id)
     .bind(fingerprint)
     .bind(&title)
-    .execute(&mut **tx)
+    .execute(&mut *nested)
     .await;
-    if let Err(err) = result {
-        // Fail-open, as in Python: the cluster is a derived index over
-        // incidents; its failure must not sink the incident creation.
-        tracing::warn!(error = %err, "incident recurrence upsert failed; continuing");
+    match result {
+        Ok(_) => {
+            if let Err(err) = nested.commit().await {
+                tracing::warn!(error = %err, "incident recurrence savepoint release failed");
+            }
+        }
+        Err(err) => {
+            // Fail-open, as in Python: the cluster is a derived index
+            // over incidents; its failure must not sink the incident
+            // creation. Roll back only the savepoint.
+            let _ = nested.rollback().await;
+            tracing::warn!(error = %err, "incident recurrence upsert failed; continuing");
+        }
     }
 }
 
@@ -135,7 +156,14 @@ mod tests {
         let a = incident_fingerprint(Some(7), None, "API server down");
         let b = incident_fingerprint(Some(7), None, "down, api SERVER!");
         assert_eq!(a, b);
-        assert_eq!(a.len(), 16);
+        // Python parity: `"<source>:<16 hex>"` — the prefix is load-bearing
+        // for cross-language cluster matching, so lock the exact vectors.
+        assert_eq!(a, "m7:9f5c7af246a17085");
+        assert_eq!(
+            incident_fingerprint(None, None, "x"),
+            "none:34977f569a94edc0"
+        );
+        assert!(incident_fingerprint(None, Some(7), "API server down").starts_with("h7:"));
         assert_ne!(a, incident_fingerprint(Some(8), None, "API server down"));
         assert_ne!(a, incident_fingerprint(None, Some(7), "API server down"));
         assert_ne!(a, incident_fingerprint(None, None, "API server down"));
