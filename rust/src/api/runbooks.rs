@@ -298,7 +298,7 @@ fn completed_steps_json(steps: &[i32]) -> String {
 
 /// Port of runbooks' `_slugify` (no empty fallback — the router 422s on
 /// an underivable slug).
-fn slugify(name: &str) -> String {
+pub(crate) fn slugify(name: &str) -> String {
     let mut out = String::new();
     let mut pending_dash = false;
     for ch in name.chars() {
@@ -316,7 +316,7 @@ fn slugify(name: &str) -> String {
 }
 
 /// Port of `_SLUG_RE`: `^[a-z0-9]+(?:-[a-z0-9]+)*$`.
-fn valid_slug(slug: &str) -> bool {
+pub(crate) fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.split('-').all(|segment| {
             !segment.is_empty()

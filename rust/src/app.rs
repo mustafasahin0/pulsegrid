@@ -21,8 +21,9 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
     api_keys, audit, auth, auth_me, certificates, external_dependencies, health, heartbeats,
-    incident_comments, incident_recurrence, incident_roles, incidents, mfa, monitor_dependencies,
-    monitor_groups, monitor_revisions, monitors, oidc, orgs, runbooks, services,
+    incident_comments, incident_recurrence, incident_roles, incident_templates, incidents, mfa,
+    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs, runbooks,
+    services,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -498,6 +499,36 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/incidents/{incident_id}/roles/{role_id}/",
             delete(incident_roles::remove_incident_role),
+        )
+        .route(
+            "/api/v1/incident-templates",
+            get(incident_templates::list_incident_templates)
+                .post(incident_templates::create_incident_template),
+        )
+        .route(
+            "/api/v1/incident-templates/",
+            get(incident_templates::list_incident_templates)
+                .post(incident_templates::create_incident_template),
+        )
+        .route(
+            "/api/v1/incident-templates/{template_id}",
+            get(incident_templates::get_incident_template)
+                .patch(incident_templates::update_incident_template)
+                .delete(incident_templates::delete_incident_template),
+        )
+        .route(
+            "/api/v1/incident-templates/{template_id}/",
+            get(incident_templates::get_incident_template)
+                .patch(incident_templates::update_incident_template)
+                .delete(incident_templates::delete_incident_template),
+        )
+        .route(
+            "/api/v1/incident-templates/{template_id}/declare",
+            post(incident_templates::declare_incident_from_template),
+        )
+        .route(
+            "/api/v1/incident-templates/{template_id}/declare/",
+            post(incident_templates::declare_incident_from_template),
         )
         .route(
             "/api/v1/incidents/{incident_id}/similar",
