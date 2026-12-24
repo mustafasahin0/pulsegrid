@@ -20,8 +20,9 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    api_keys, audit, auth, auth_me, certificates, external_dependencies, health, heartbeats, mfa,
-    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs, services,
+    api_keys, audit, auth, auth_me, certificates, external_dependencies, health, heartbeats,
+    incidents, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs,
+    runbooks, services,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -361,6 +362,106 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/auth/oidc/link/{provider_id}",
             delete(oidc::unlink_identity),
+        )
+        .route(
+            "/api/v1/runbooks",
+            get(runbooks::list_runbooks).post(runbooks::create_runbook),
+        )
+        .route(
+            "/api/v1/runbooks/",
+            get(runbooks::list_runbooks).post(runbooks::create_runbook),
+        )
+        .route(
+            "/api/v1/runbooks/{runbook_id}",
+            get(runbooks::get_runbook)
+                .patch(runbooks::update_runbook)
+                .delete(runbooks::delete_runbook),
+        )
+        .route(
+            "/api/v1/runbooks/{runbook_id}/",
+            get(runbooks::get_runbook)
+                .patch(runbooks::update_runbook)
+                .delete(runbooks::delete_runbook),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/runbooks",
+            get(runbooks::list_incident_runbooks),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/runbooks/",
+            get(runbooks::list_incident_runbooks),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/runbooks/{runbook_id}/attach",
+            post(runbooks::attach_incident_runbook),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/runbooks/{runbook_id}/attach/",
+            post(runbooks::attach_incident_runbook),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/runbooks/{run_id}",
+            patch(runbooks::update_incident_runbook_run),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/runbooks/{run_id}/",
+            patch(runbooks::update_incident_runbook_run),
+        )
+        .route(
+            "/api/v1/incidents",
+            get(incidents::list_incidents).post(incidents::create_incident),
+        )
+        .route(
+            "/api/v1/incidents/",
+            get(incidents::list_incidents).post(incidents::create_incident),
+        )
+        .route(
+            "/api/v1/incidents/metrics",
+            get(incidents::get_incident_metrics),
+        )
+        .route(
+            "/api/v1/incidents/metrics/",
+            get(incidents::get_incident_metrics),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}",
+            get(incidents::get_incident).patch(incidents::patch_incident),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/",
+            get(incidents::get_incident).patch(incidents::patch_incident),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/acknowledge",
+            post(incidents::acknowledge_incident),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/acknowledge/",
+            post(incidents::acknowledge_incident),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/updates",
+            get(incidents::list_incident_updates).post(incidents::add_incident_update),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/updates/",
+            get(incidents::list_incident_updates).post(incidents::add_incident_update),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/postmortem",
+            get(incidents::get_postmortem).put(incidents::put_postmortem),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/postmortem/",
+            get(incidents::get_postmortem).put(incidents::put_postmortem),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/postmortem.md",
+            get(incidents::get_postmortem_markdown),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/postmortem.md/",
+            get(incidents::get_postmortem_markdown),
         )
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then
