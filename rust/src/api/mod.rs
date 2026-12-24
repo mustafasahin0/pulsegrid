@@ -10,6 +10,7 @@ pub mod deps;
 pub mod external_dependencies;
 pub mod health;
 pub mod heartbeats;
+pub mod incident_comments;
 pub mod incidents;
 pub mod mfa;
 pub mod monitor_dependencies;
