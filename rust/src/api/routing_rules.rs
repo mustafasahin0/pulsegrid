@@ -421,13 +421,21 @@ pub(crate) async fn update_routing_rule(
     } else {
         None
     };
-    let match_severity = if field_present(&parsed, "match_severity") {
-        opt_string_len(&parsed, "match_severity", Some(1), Some(20))?
+    // Outer Option = field present; inner Option = value. An explicit
+    // null clears the filter (Python parity), which a plain
+    // `opt_string_len` result cannot distinguish from "absent".
+    let match_severity: Option<Option<String>> = if field_present(&parsed, "match_severity") {
+        Some(opt_string_len(
+            &parsed,
+            "match_severity",
+            Some(1),
+            Some(20),
+        )?)
     } else {
         None
     };
-    let match_tag = if field_present(&parsed, "match_tag") {
-        opt_string_len(&parsed, "match_tag", Some(1), Some(120))?
+    let match_tag: Option<Option<String>> = if field_present(&parsed, "match_tag") {
+        Some(opt_string_len(&parsed, "match_tag", Some(1), Some(120))?)
     } else {
         None
     };
@@ -473,9 +481,9 @@ pub(crate) async fn update_routing_rule(
     .bind(priority.is_some())
     .bind(priority)
     .bind(match_severity.is_some())
-    .bind(&match_severity)
+    .bind(match_severity.flatten())
     .bind(match_tag.is_some())
-    .bind(&match_tag)
+    .bind(match_tag.flatten())
     .bind(target_channel.is_some())
     .bind(&target_channel)
     .bind(target_config.is_some())

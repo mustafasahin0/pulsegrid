@@ -643,6 +643,22 @@ async fn routing_rules_crud_simulate_and_isolation() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Explicit null clears match_severity/match_tag (Python parity);
+    // a plain absent field leaves them untouched.
+    let (status, body) = patch(
+        &app,
+        &format!("/api/v1/routing-rules/{crit_id}"),
+        bearer(owner),
+        r#"{"match_severity": null, "match_tag": null}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cleared: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(cleared["match_severity"], serde_json::Value::Null);
+    assert_eq!(cleared["match_tag"], serde_json::Value::Null);
+    assert_eq!(cleared["priority"], serde_json::json!(10));
+
     let (status, _) = delete(
         &app,
         &format!("/api/v1/routing-rules/{crit_id}"),
