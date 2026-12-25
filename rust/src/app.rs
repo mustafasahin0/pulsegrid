@@ -20,12 +20,13 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, analytics, anomalies, api_keys, audit, auth, auth_me, certificates,
-    cost_profiles, dashboard, dashboards, deployments, escalation_policies, external_dependencies,
-    health, heartbeats, incident_comments, incident_recurrence, incident_roles, incident_templates,
-    incidents, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc,
-    oncall, orgs, reports, routing_rules, runbooks, scheduled_reports, scorecards, search,
-    services, silences, sla_policies, slos, status, status_subscribers, usage,
+    action_items, alert_channels, analytics, anomalies, api_keys, audit, auth, auth_me,
+    certificates, cost_profiles, dashboard, dashboards, deployments, escalation_policies,
+    external_dependencies, health, heartbeats, inbound, incident_comments, incident_recurrence,
+    incident_roles, incident_templates, incidents, mfa, monitor_dependencies, monitor_groups,
+    monitor_revisions, monitors, oidc, oncall, orgs, push_subscriptions, reports, routing_rules,
+    runbooks, scheduled_reports, scorecards, search, services, silences, sla_policies, slos,
+    status, status_subscribers, usage, webhooks,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -41,6 +42,7 @@ const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// consumes a per-token bucket first, then a per-IP bucket.
 const AUTH_PATH_PREFIX: &str = "/api/v1/auth";
 const PING_PATH_PREFIX: &str = "/api/v1/ping";
+const INGEST_PATH_PREFIX: &str = "/api/v1/ingest";
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     let router = Router::new()
@@ -209,6 +211,115 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/ping/{token}",
             get(heartbeats::heartbeat_ping_get).post(heartbeats::heartbeat_ping_post),
         )
+        .route(
+            "/api/v1/webhooks",
+            get(webhooks::list_webhooks).post(webhooks::create_webhook),
+        )
+        .route(
+            "/api/v1/webhooks/",
+            get(webhooks::list_webhooks).post(webhooks::create_webhook),
+        )
+        .route(
+            "/api/v1/webhooks/{webhook_id}",
+            patch(webhooks::update_webhook).delete(webhooks::delete_webhook),
+        )
+        .route(
+            "/api/v1/webhooks/{webhook_id}/",
+            patch(webhooks::update_webhook).delete(webhooks::delete_webhook),
+        )
+        .route(
+            "/api/v1/webhooks/{webhook_id}/secret",
+            get(webhooks::reveal_secret),
+        )
+        .route(
+            "/api/v1/webhooks/{webhook_id}/deliveries",
+            get(webhooks::list_deliveries),
+        )
+        .route(
+            "/api/v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay",
+            post(webhooks::retry_delivery),
+        )
+        .route(
+            "/api/v1/webhooks/{webhook_id}/deliveries/{delivery_id}/retry",
+            post(webhooks::retry_delivery),
+        )
+        .route(
+            "/api/v1/webhooks/{webhook_id}/test",
+            post(webhooks::test_webhook),
+        )
+        .route(
+            "/api/v1/alert-channels",
+            get(alert_channels::list_alert_channels).post(alert_channels::create_alert_channel),
+        )
+        .route(
+            "/api/v1/alert-channels/",
+            get(alert_channels::list_alert_channels).post(alert_channels::create_alert_channel),
+        )
+        .route(
+            "/api/v1/alert-channels/{channel_id}",
+            patch(alert_channels::update_alert_channel)
+                .delete(alert_channels::delete_alert_channel),
+        )
+        .route(
+            "/api/v1/alert-channels/{channel_id}/",
+            patch(alert_channels::update_alert_channel)
+                .delete(alert_channels::delete_alert_channel),
+        )
+        .route(
+            "/api/v1/alert-channels/{channel_id}/deliveries",
+            get(alert_channels::list_channel_deliveries),
+        )
+        .route(
+            "/api/v1/alert-channels/deliveries/{delivery_id}/retry",
+            post(alert_channels::retry_notification_delivery),
+        )
+        .route(
+            "/api/v1/alert-channels/{channel_id}/test",
+            post(alert_channels::test_alert_channel),
+        )
+        .route(
+            "/api/v1/push-subscriptions/vapid-public-key",
+            get(push_subscriptions::vapid_public_key),
+        )
+        .route(
+            "/api/v1/push-subscriptions",
+            get(push_subscriptions::list_push_subscriptions)
+                .post(push_subscriptions::create_push_subscription),
+        )
+        .route(
+            "/api/v1/push-subscriptions/",
+            get(push_subscriptions::list_push_subscriptions)
+                .post(push_subscriptions::create_push_subscription),
+        )
+        .route(
+            "/api/v1/push-subscriptions/{subscription_id}",
+            delete(push_subscriptions::delete_push_subscription),
+        )
+        .route(
+            "/api/v1/inbound-integrations",
+            get(inbound::list_inbound_integrations).post(inbound::create_inbound_integration),
+        )
+        .route(
+            "/api/v1/inbound-integrations/",
+            get(inbound::list_inbound_integrations).post(inbound::create_inbound_integration),
+        )
+        .route(
+            "/api/v1/inbound-integrations/{integration_id}",
+            get(inbound::get_inbound_integration)
+                .patch(inbound::patch_inbound_integration)
+                .delete(inbound::delete_inbound_integration),
+        )
+        .route(
+            "/api/v1/inbound-integrations/{integration_id}/",
+            get(inbound::get_inbound_integration)
+                .patch(inbound::patch_inbound_integration)
+                .delete(inbound::delete_inbound_integration),
+        )
+        .route(
+            "/api/v1/inbound-integrations/{integration_id}/events",
+            get(inbound::list_inbound_integration_events),
+        )
+        .route("/api/v1/ingest/{ingest_token}", post(inbound::ingest_alert))
         .route(
             "/api/v1/certificates",
             get(certificates::list_certificates).post(certificates::create_certificate),
@@ -1111,19 +1222,37 @@ async fn rate_limit_middleware(
 ) -> Result<Response, ApiError> {
     let path = request.uri().path().to_string();
     let is_auth = path.starts_with(AUTH_PATH_PREFIX);
-    let ping_token =
-        if path == PING_PATH_PREFIX || path.starts_with(&format!("{PING_PATH_PREFIX}/")) {
+    // Public ingestion surfaces (`/api/v1/ping/{token}` and
+    // `/api/v1/ingest/{token}`) each consume a per-token bucket first,
+    // then a per-IP bucket, mirroring Python's `_rate_limit_keys`.
+    let (ingest_kind, ingest_token) = if path == PING_PATH_PREFIX
+        || path.starts_with(&format!("{PING_PATH_PREFIX}/"))
+    {
+        (
+            "ping",
             path[PING_PATH_PREFIX.len()..]
                 .strip_prefix('/')
                 .unwrap_or("")
                 .split('/')
                 .next()
                 .unwrap_or("")
-                .to_string()
-        } else {
-            String::new()
-        };
-    if !is_auth && ping_token.is_empty() {
+                .to_string(),
+        )
+    } else if path == INGEST_PATH_PREFIX || path.starts_with(&format!("{INGEST_PATH_PREFIX}/")) {
+        (
+            "ingest",
+            path[INGEST_PATH_PREFIX.len()..]
+                .strip_prefix('/')
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_string(),
+        )
+    } else {
+        ("", String::new())
+    };
+    if !is_auth && ingest_token.is_empty() {
         return Ok(next.run(request).await);
     }
     // Read the peer from extensions instead of extracting
@@ -1153,12 +1282,12 @@ async fn rate_limit_middleware(
             return Err(ApiError::RateLimited { retry_after });
         }
     }
-    if !ping_token.is_empty() {
+    if !ingest_token.is_empty() {
         // Token bucket first (issue #189): a token denied by its own
         // budget must not consume the shared per-IP budget. The bucket
         // carries only a hash of the token, never the token itself.
-        let bucket = token_bucket(&ping_token);
-        let token_key = format!("ping:token:{bucket}");
+        let bucket = token_bucket(&ingest_token);
+        let token_key = format!("{ingest_kind}:token:{bucket}");
         if let LimitDecision::Denied { retry_after } = state
             .rate_limiter
             .check_with_limit(&token_key, state.config.rate_limit_ingest_token_per_minute)
@@ -1166,7 +1295,7 @@ async fn rate_limit_middleware(
         {
             return Err(ApiError::RateLimited { retry_after });
         }
-        let ip_key = format!("ping:ip:{client_ip}");
+        let ip_key = format!("{ingest_kind}:ip:{client_ip}");
         if let LimitDecision::Denied { retry_after } = state
             .rate_limiter
             .check_with_limit(&ip_key, state.config.rate_limit_ingest_ip_per_minute)

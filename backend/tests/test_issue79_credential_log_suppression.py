@@ -189,11 +189,11 @@ def test_nginx_ws_locations_disable_access_log():
 @requires_nginx_conf
 def test_nginx_ping_and_ingest_locations_disable_access_log():
     conf = NGINX_CONF.read_text()
-    # Ingest still proxies to FastAPI; ping moved to the Rust backend in
-    # Phase 3b but keeps the same credential log suppression.
+    # Ping moved to the Rust backend in Phase 3b and ingest in Phase 6a;
+    # both keep the same credential log suppression.
     for location, upstream in (
         ("/api/v1/ping/", "pulsegrid_rust"),
-        ("/api/v1/ingest/", "pulsegrid_backend"),
+        ("/api/v1/ingest/", "pulsegrid_rust"),
     ):
         block = _location_block(conf, location)
         _assert_access_log_off(block, location)
