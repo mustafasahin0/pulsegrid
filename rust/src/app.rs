@@ -20,11 +20,11 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, api_keys, audit, auth, auth_me, certificates, deployments, escalation_policies,
-    external_dependencies, health, heartbeats, incident_comments, incident_recurrence,
-    incident_roles, incident_templates, incidents, mfa, monitor_dependencies, monitor_groups,
-    monitor_revisions, monitors, oidc, orgs, routing_rules, runbooks, scorecards, services,
-    silences, sla_policies, slos,
+    action_items, anomalies, api_keys, audit, auth, auth_me, certificates, deployments,
+    escalation_policies, external_dependencies, health, heartbeats, incident_comments,
+    incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
+    monitor_groups, monitor_revisions, monitors, oidc, orgs, routing_rules, runbooks, scorecards,
+    services, silences, sla_policies, slos,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -652,6 +652,50 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/scorecards/export.csv/",
             get(scorecards::export_scorecards_csv),
+        )
+        .route(
+            "/api/v1/anomalies/rules",
+            get(anomalies::list_anomaly_rules).post(anomalies::create_anomaly_rule),
+        )
+        .route(
+            "/api/v1/anomalies/rules/",
+            get(anomalies::list_anomaly_rules).post(anomalies::create_anomaly_rule),
+        )
+        .route(
+            "/api/v1/anomalies/rules/{rule_id}",
+            get(anomalies::get_anomaly_rule)
+                .patch(anomalies::patch_anomaly_rule)
+                .delete(anomalies::delete_anomaly_rule),
+        )
+        .route(
+            "/api/v1/anomalies/rules/{rule_id}/",
+            get(anomalies::get_anomaly_rule)
+                .patch(anomalies::patch_anomaly_rule)
+                .delete(anomalies::delete_anomaly_rule),
+        )
+        .route(
+            "/api/v1/anomalies/evaluate/{monitor_id}",
+            post(anomalies::evaluate_monitor),
+        )
+        .route(
+            "/api/v1/anomalies/evaluate/{monitor_id}/",
+            post(anomalies::evaluate_monitor),
+        )
+        .route(
+            "/api/v1/anomalies/events",
+            get(anomalies::list_anomaly_events),
+        )
+        .route(
+            "/api/v1/anomalies/events/",
+            get(anomalies::list_anomaly_events),
+        )
+        .route(
+            "/api/v1/anomalies/events/{event_id}/ack",
+            post(anomalies::acknowledge_anomaly_event),
+        )
+        .route(
+            "/api/v1/anomalies/events/{event_id}/ack/",
+            post(anomalies::acknowledge_anomaly_event),
         )
         .route("/api/v1/slos", get(slos::list_slos).post(slos::create_slo))
         .route("/api/v1/slos/", get(slos::list_slos).post(slos::create_slo))
