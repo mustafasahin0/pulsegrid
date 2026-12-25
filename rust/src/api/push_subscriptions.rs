@@ -71,9 +71,9 @@ fn human_user_id(
     membership: &crate::api::deps::MembershipInfo,
 ) -> Result<i32, ApiError> {
     require_human(principal)?;
-    membership.user_id.ok_or_else(|| {
-        ApiError::unauthorized_detail("Authentication required")
-    })
+    membership
+        .user_id
+        .ok_or_else(|| ApiError::unauthorized_detail("Authentication required"))
 }
 
 #[utoipa::path(
@@ -117,9 +117,8 @@ fn validate_endpoint(state: &AppState, endpoint: &str) -> Result<(), ApiError> {
 }
 
 fn validate_p256dh(value: &str) -> Result<(), ApiError> {
-    let point = b64url_decode(value).map_err(|_| {
-        ApiError::unprocessable("p256dh must be base64url-encoded")
-    })?;
+    let point = b64url_decode(value)
+        .map_err(|_| ApiError::unprocessable("p256dh must be base64url-encoded"))?;
     if point.len() != 65 || point.first() != Some(&0x04) {
         return Err(ApiError::unprocessable(
             "p256dh must be a 65-byte uncompressed P-256 public key",
@@ -172,8 +171,8 @@ pub async fn create_push_subscription(
     validate_endpoint(&state, &endpoint)?;
     validate_p256dh(&p256dh)?;
     validate_auth(&auth)?;
-    let auth_encrypted = encrypt_channel_secret(&state.config, &auth)
-        .map_err(|_| ApiError::Internal)?;
+    let auth_encrypted =
+        encrypt_channel_secret(&state.config, &auth).map_err(|_| ApiError::Internal)?;
 
     let pool = state.require_pool()?;
     let existing = sqlx::query_as::<_, PushSubscriptionRow>(

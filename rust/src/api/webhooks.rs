@@ -245,10 +245,7 @@ pub async fn list_webhooks(
     .fetch_all(pool)
     .await
     .map_err(|_| ApiError::Internal)?;
-    let reveal = can_reveal_credentials(
-        Some(&membership.role),
-        principal.is_api_key(),
-    );
+    let reveal = can_reveal_credentials(Some(&membership.role), principal.is_api_key());
     Ok(Json(rows.iter().map(|h| to_read(h, reveal)).collect()))
 }
 
@@ -291,15 +288,16 @@ pub async fn create_webhook(
         None
     };
     let is_active = opt_bool(&body, "is_active")?.unwrap_or(true);
-    let max_attempts = if field_present(&body, "max_attempts") && obj.get("max_attempts").is_some_and(Value::is_null) {
+    let max_attempts = if field_present(&body, "max_attempts")
+        && obj.get("max_attempts").is_some_and(Value::is_null)
+    {
         return Err(validation_error(
             loc("max_attempts"),
             "Input should be a valid integer",
             "int_type",
         ));
     } else {
-        opt_int_range(&body, "max_attempts", Some(1), Some(10))?
-            .unwrap_or(5)
+        opt_int_range(&body, "max_attempts", Some(1), Some(10))?.unwrap_or(5)
     };
 
     let pool = state.require_pool()?;
@@ -394,9 +392,10 @@ pub async fn update_webhook(
         None
     };
     let is_active_update = if field_present(&body, "is_active") {
-        Some(opt_bool(&body, "is_active")?.ok_or_else(|| {
-            validation_error(loc("is_active"), "Field required", "missing")
-        })?)
+        Some(
+            opt_bool(&body, "is_active")?
+                .ok_or_else(|| validation_error(loc("is_active"), "Field required", "missing"))?,
+        )
     } else {
         None
     };
@@ -405,8 +404,11 @@ pub async fn update_webhook(
         if obj.get("max_attempts").is_some_and(Value::is_null) {
             None
         } else {
-            Some(opt_int_range(&body, "max_attempts", Some(1), Some(10))?
-                .ok_or_else(|| validation_error(loc("max_attempts"), "Field required", "missing"))?)
+            Some(
+                opt_int_range(&body, "max_attempts", Some(1), Some(10))?.ok_or_else(|| {
+                    validation_error(loc("max_attempts"), "Field required", "missing")
+                })?,
+            )
         }
     } else {
         None
@@ -427,8 +429,7 @@ pub async fn update_webhook(
     if field_present(&body, "is_active") {
         changed.push("is_active");
     }
-    if field_present(&body, "max_attempts")
-        && !obj.get("max_attempts").is_some_and(Value::is_null)
+    if field_present(&body, "max_attempts") && !obj.get("max_attempts").is_some_and(Value::is_null)
     {
         changed.push("max_attempts");
     }
@@ -487,10 +488,7 @@ pub async fn update_webhook(
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     // A PATCH need not carry a url, so only a human writer role sees a
     // pre-existing URL echoed back.
-    let reveal = can_reveal_credentials(
-        Some(&membership.role),
-        principal.is_api_key(),
-    );
+    let reveal = can_reveal_credentials(Some(&membership.role), principal.is_api_key());
     Ok(Json(to_read(&hook, reveal)))
 }
 
@@ -636,29 +634,25 @@ pub async fn list_deliveries(
     let pool = state.require_pool()?;
     get_org_webhook(pool, membership.org_id, webhook_id).await?;
     let rows = match &query.status {
-        Some(status) => {
-            sqlx::query_as::<_, WebhookDeliveryRow>(
-                "SELECT * FROM webhook_deliveries \
+        Some(status) => sqlx::query_as::<_, WebhookDeliveryRow>(
+            "SELECT * FROM webhook_deliveries \
                  WHERE endpoint_id = $1 AND status = $2 ORDER BY id DESC LIMIT $3",
-            )
-            .bind(webhook_id)
-            .bind(status)
-            .bind(limit)
-            .fetch_all(pool)
-            .await
-            .map_err(|_| ApiError::Internal)?
-        }
-        None => {
-            sqlx::query_as::<_, WebhookDeliveryRow>(
-                "SELECT * FROM webhook_deliveries \
+        )
+        .bind(webhook_id)
+        .bind(status)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| ApiError::Internal)?,
+        None => sqlx::query_as::<_, WebhookDeliveryRow>(
+            "SELECT * FROM webhook_deliveries \
                  WHERE endpoint_id = $1 ORDER BY id DESC LIMIT $2",
-            )
-            .bind(webhook_id)
-            .bind(limit)
-            .fetch_all(pool)
-            .await
-            .map_err(|_| ApiError::Internal)?
-        }
+        )
+        .bind(webhook_id)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| ApiError::Internal)?,
     };
     Ok(Json(rows.iter().map(to_delivery_read).collect()))
 }
@@ -687,13 +681,12 @@ pub async fn retry_delivery(
     require_role(&membership, &["owner", "admin"])?;
     let pool = state.require_pool()?;
     let hook = get_org_webhook(pool, membership.org_id, webhook_id).await?;
-    let delivery = sqlx::query_as::<_, WebhookDeliveryRow>(
-        "SELECT * FROM webhook_deliveries WHERE id = $1",
-    )
-    .bind(delivery_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| ApiError::Internal)?;
+    let delivery =
+        sqlx::query_as::<_, WebhookDeliveryRow>("SELECT * FROM webhook_deliveries WHERE id = $1")
+            .bind(delivery_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| ApiError::Internal)?;
     let Some(delivery) = delivery else {
         return Err(ApiError::not_found("Delivery not found"));
     };
