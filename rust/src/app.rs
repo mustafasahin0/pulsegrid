@@ -26,7 +26,7 @@ use crate::api::{
     incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
     monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, push_subscriptions, reports,
     retention, routing_rules, runbooks, scheduled_reports, scorecards, search, services, silences,
-    sla_policies, slos, status, status_subscribers, usage, webhooks,
+    sla_policies, slos, status, status_subscribers, usage, webhooks, workflows,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -353,6 +353,28 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/chaos-drills/{drill_id}/complete",
             post(chaos_drills::complete_drill),
+        )
+        .route(
+            "/api/v1/workflows",
+            get(workflows::list_workflows).post(workflows::create_workflow),
+        )
+        .route(
+            "/api/v1/workflows/",
+            get(workflows::list_workflows).post(workflows::create_workflow),
+        )
+        .route(
+            "/api/v1/workflows/{workflow_id}",
+            get(workflows::get_workflow)
+                .patch(workflows::update_workflow)
+                .delete(workflows::delete_workflow),
+        )
+        .route(
+            "/api/v1/workflows/{workflow_id}/run-now",
+            post(workflows::run_workflow_now),
+        )
+        .route(
+            "/api/v1/workflows/{workflow_id}/runs",
+            get(workflows::list_workflow_runs),
         )
         .route(
             "/api/v1/certificates",

@@ -51,3 +51,4 @@ pub mod status_subscribers;
 pub mod usage;
 pub mod validation;
 pub mod webhooks;
+pub mod workflows;
