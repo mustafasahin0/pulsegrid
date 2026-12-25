@@ -5,7 +5,7 @@
 //! and parse CRLF-delimited, 75-octet-folded lines. `dtstamp` is
 //! injectable so tests can pin the output.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Timelike, Utc};
 
 /// One VEVENT in a public calendar feed.
 ///
@@ -181,6 +181,228 @@ pub fn to_ics(
     out
 }
 
+// --- Recurrence expansion (V13.1) -----------------------------------------
+//
+// Port of the pure recurrence helpers in `backend/app/core/maintenance.py`
+// (the template row is occurrence #1 and is never returned; invalid rules
+// expand to `[]` rather than raising; `after` skips without counting
+// against `limit` — issue #160).
+
+pub const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+pub const RECURRING_RECURRENCES: [&str; 3] = ["daily", "weekly", "monthly"];
+
+pub const DEFAULT_HORIZON_DAYS: i64 = 90;
+pub const DEFAULT_LIMIT: usize = 100;
+
+fn weekday_order(name: &str) -> Option<usize> {
+    WEEKDAYS.iter().position(|d| *d == name)
+}
+
+/// Parse a weekday CSV (or sequence) into a normalized Mon-first tuple:
+/// lowercased, deduped, invalid/blank tokens dropped.
+pub fn normalize_weekdays(raw: Option<&str>) -> Vec<&'static str> {
+    let mut seen = [false; 7];
+    if let Some(raw) = raw {
+        for token in raw.split(',') {
+            let cleaned = token.trim().to_ascii_lowercase();
+            if let Some(idx) = WEEKDAYS.iter().position(|d| *d == cleaned) {
+                seen[idx] = true;
+            }
+        }
+    }
+    WEEKDAYS
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| seen[*i])
+        .map(|(_, d)| *d)
+        .collect()
+}
+
+/// Stored-CSV form of `normalize_weekdays` (`None` when empty).
+pub fn normalize_days_csv(raw: Option<&str>) -> Option<String> {
+    let days = normalize_weekdays(raw);
+    if days.is_empty() {
+        None
+    } else {
+        Some(days.join(","))
+    }
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+/// `start` advanced by `months` months, day clamped to month length,
+/// time-of-day preserved.
+pub fn month_add(start: DateTime<Utc>, months: i64) -> DateTime<Utc> {
+    let total = i64::from(start.year()) * 12 + i64::from(start.month() - 1) + months;
+    let year = total.div_euclid(12) as i32;
+    let month = total.rem_euclid(12) as u32 + 1;
+    let day = start.day().min(days_in_month(year, month));
+    use chrono::TimeZone;
+    Utc.with_ymd_and_hms(
+        year,
+        month,
+        day,
+        start.hour(),
+        start.minute(),
+        start.second(),
+    )
+    .single()
+    .map(|d| d + chrono::Duration::nanoseconds(start.timestamp_subsec_nanos() as i64))
+    .unwrap_or(start)
+}
+
+/// Later occurrences of a maintenance rule as `(start, end)` pairs.
+/// `until` defaults to now + 90 days; `recurrence_until` caps the cutoff
+/// inclusively; every start is strictly after `starts_at` and `<= cutoff`.
+#[allow(clippy::too_many_arguments)] // mirrors Python's 9-arg signature
+pub fn expand_occurrences(
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    recurrence: &str,
+    interval: i32,
+    days: Option<&str>,
+    recurrence_until: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+    limit: usize,
+    after: Option<DateTime<Utc>>,
+) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    if !RECURRING_RECURRENCES.contains(&recurrence) || interval < 1 || limit < 1 {
+        return Vec::new();
+    }
+    let duration = ends_at - starts_at;
+    if duration <= chrono::Duration::zero() {
+        return Vec::new();
+    }
+    let mut cutoff =
+        until.unwrap_or_else(|| Utc::now() + chrono::Duration::days(DEFAULT_HORIZON_DAYS));
+    if let Some(until) = recurrence_until {
+        cutoff = cutoff.min(until);
+    }
+    let mut occurrences: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+    // Returns false when the caller should stop scanning.
+    let mut emit = |candidate: DateTime<Utc>| -> bool {
+        if candidate <= starts_at {
+            return true;
+        }
+        if let Some(anchor) = after {
+            if candidate <= anchor {
+                return true;
+            }
+        }
+        if candidate > cutoff || occurrences.len() >= limit {
+            return false;
+        }
+        occurrences.push((candidate, candidate + duration));
+        occurrences.len() < limit
+    };
+
+    match recurrence {
+        "daily" => {
+            let step = chrono::Duration::days(i64::from(interval));
+            let mut candidate = starts_at;
+            loop {
+                candidate += step;
+                if !emit(candidate) {
+                    break;
+                }
+            }
+        }
+        "weekly" => {
+            let selected = normalize_weekdays(days);
+            if selected.is_empty() {
+                return Vec::new();
+            }
+            let offsets: Vec<u32> = selected
+                .iter()
+                .filter_map(|d| weekday_order(d))
+                .map(|i| i as u32)
+                .collect();
+            let week_start = starts_at
+                - chrono::Duration::days(i64::from(starts_at.weekday().num_days_from_monday()));
+            let mut week: i64 = 0;
+            loop {
+                let base = week_start + chrono::Duration::weeks(i64::from(interval) * week);
+                let mut stop = false;
+                for offset in &offsets {
+                    if !emit(base + chrono::Duration::days(i64::from(*offset))) {
+                        stop = true;
+                        break;
+                    }
+                }
+                if stop {
+                    break;
+                }
+                if base + chrono::Duration::weeks(i64::from(interval)) > cutoff {
+                    break;
+                }
+                week += 1;
+            }
+        }
+        "monthly" => {
+            let mut step: i64 = 0;
+            loop {
+                step += i64::from(interval);
+                if !emit(month_add(starts_at, step)) {
+                    break;
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+    occurrences
+}
+
+/// The next time this series runs at or after `now`: the template's own
+/// `starts_at` counts when still in the future, else the first expanded
+/// occurrence after `now` (400-day horizon).
+pub fn next_occurrence_at(
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    recurrence: &str,
+    interval: i32,
+    days: Option<&str>,
+    recurrence_until: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if !RECURRING_RECURRENCES.contains(&recurrence) {
+        return None;
+    }
+    if starts_at > now {
+        return Some(starts_at);
+    }
+    let horizon = now + chrono::Duration::days(400);
+    let span_days = (horizon - starts_at).num_days().max(0) as usize;
+    let occurrences = expand_occurrences(
+        starts_at,
+        ends_at,
+        recurrence,
+        interval,
+        days,
+        recurrence_until,
+        Some(horizon),
+        span_days + 10,
+        None,
+    );
+    occurrences
+        .into_iter()
+        .find(|(start, _)| *start > now)
+        .map(|(s, _)| s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +490,200 @@ mod tests {
             .collect::<Vec<_>>()
             .join("");
         assert!(unfolded.contains(&format!("SUMMARY:{}", "é".repeat(80))));
+    }
+
+    fn dt(y: i32, mo: u32, d: u32, h: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(y, mo, d, h, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn normalize_weekdays_dedupes_and_orders_mon_first() {
+        assert_eq!(
+            normalize_weekdays(Some("sun,MON, mon ,bogus,,")),
+            vec!["mon", "sun"]
+        );
+        assert_eq!(normalize_days_csv(Some("")), None);
+        assert_eq!(normalize_days_csv(None), None);
+        assert_eq!(
+            normalize_days_csv(Some("fri,mon")),
+            Some("mon,fri".to_string())
+        );
+    }
+
+    #[test]
+    fn daily_expansion_excludes_template_and_preserves_duration() {
+        let out = expand_occurrences(
+            dt(2026, 1, 1, 9),
+            dt(2026, 1, 1, 11),
+            "daily",
+            2,
+            None,
+            None,
+            Some(dt(2026, 1, 8, 0)),
+            10,
+            None,
+        );
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], (dt(2026, 1, 3, 9), dt(2026, 1, 3, 11)));
+        assert_eq!(out[2], (dt(2026, 1, 7, 9), dt(2026, 1, 7, 11)));
+    }
+
+    #[test]
+    fn after_anchor_does_not_count_against_limit() {
+        let out = expand_occurrences(
+            dt(2026, 1, 1, 9),
+            dt(2026, 1, 1, 10),
+            "daily",
+            1,
+            None,
+            None,
+            Some(dt(2026, 1, 20, 0)),
+            2,
+            Some(dt(2026, 1, 10, 9)),
+        );
+        assert_eq!(
+            out,
+            vec![
+                (dt(2026, 1, 11, 9), dt(2026, 1, 11, 10)),
+                (dt(2026, 1, 12, 9), dt(2026, 1, 12, 10))
+            ]
+        );
+    }
+
+    #[test]
+    fn weekly_expansion_chronological_within_stride_week() {
+        // 2026-01-05 is a Monday.
+        let out = expand_occurrences(
+            dt(2026, 1, 5, 9),
+            dt(2026, 1, 5, 10),
+            "weekly",
+            1,
+            Some("fri,mon"),
+            None,
+            Some(dt(2026, 1, 13, 0)),
+            10,
+            None,
+        );
+        assert_eq!(
+            out,
+            vec![
+                (dt(2026, 1, 9, 9), dt(2026, 1, 9, 10)),
+                (dt(2026, 1, 12, 9), dt(2026, 1, 12, 10))
+            ]
+        );
+        assert!(expand_occurrences(
+            dt(2026, 1, 5, 9),
+            dt(2026, 1, 5, 10),
+            "weekly",
+            1,
+            None,
+            None,
+            Some(dt(2026, 1, 13, 0)),
+            10,
+            None
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn monthly_clamps_day_of_month() {
+        let out = expand_occurrences(
+            dt(2026, 1, 31, 9),
+            dt(2026, 1, 31, 10),
+            "monthly",
+            1,
+            None,
+            None,
+            Some(dt(2026, 4, 1, 0)),
+            10,
+            None,
+        );
+        assert_eq!(
+            out,
+            vec![
+                (dt(2026, 2, 28, 9), dt(2026, 2, 28, 10)),
+                (dt(2026, 3, 31, 9), dt(2026, 3, 31, 10))
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_rules_expand_to_empty() {
+        assert!(expand_occurrences(
+            dt(2026, 1, 1, 9),
+            dt(2026, 1, 1, 10),
+            "none",
+            1,
+            None,
+            None,
+            Some(dt(2026, 2, 1, 0)),
+            10,
+            None
+        )
+        .is_empty());
+        assert!(expand_occurrences(
+            dt(2026, 1, 1, 9),
+            dt(2026, 1, 1, 10),
+            "daily",
+            0,
+            None,
+            None,
+            Some(dt(2026, 2, 1, 0)),
+            10,
+            None
+        )
+        .is_empty());
+        assert!(expand_occurrences(
+            dt(2026, 1, 1, 10),
+            dt(2026, 1, 1, 10),
+            "daily",
+            1,
+            None,
+            None,
+            Some(dt(2026, 2, 1, 0)),
+            10,
+            None
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn next_occurrence_prefers_future_template_then_expanded() {
+        assert_eq!(
+            next_occurrence_at(
+                dt(2026, 1, 10, 9),
+                dt(2026, 1, 10, 10),
+                "daily",
+                1,
+                None,
+                None,
+                dt(2026, 1, 1, 0)
+            ),
+            Some(dt(2026, 1, 10, 9))
+        );
+        assert_eq!(
+            next_occurrence_at(
+                dt(2026, 1, 1, 9),
+                dt(2026, 1, 1, 10),
+                "daily",
+                1,
+                None,
+                None,
+                dt(2026, 1, 3, 12)
+            ),
+            Some(dt(2026, 1, 4, 9))
+        );
+        assert_eq!(
+            next_occurrence_at(
+                dt(2026, 1, 1, 9),
+                dt(2026, 1, 1, 10),
+                "none",
+                1,
+                None,
+                None,
+                dt(2026, 1, 1, 0)
+            ),
+            None
+        );
     }
 }
