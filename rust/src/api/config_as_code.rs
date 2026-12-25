@@ -1957,7 +1957,10 @@ pub async fn import_config(
             .bind(org_id)
             .fetch_one(&mut *tx)
             .await
-            .map_err(|_| ApiError::Internal)?;
+            .map_err(|err| {
+                eprintln!("DEBUG count safety-net failed: {err}");
+                ApiError::Internal
+            })?;
         if staged > i64::from(max_monitors) {
             let _ = tx.rollback().await;
             return Err(ApiError::bad_request(format!(
@@ -2113,8 +2116,13 @@ pub async fn import_config(
             })),
             ip.as_deref(),
         )
-        .await?;
+        .await
+        .map_err(|err| {
+            eprintln!("DEBUG import record_audit failed: {err:?}");
+            err
+        })?;
         if let Err(err) = tx.commit().await {
+            eprintln!("DEBUG import commit failed: {err}");
             if is_unique_violation(&err) {
                 return Err(ApiError::conflict(REVISION_CONFLICT_DETAIL));
             }
