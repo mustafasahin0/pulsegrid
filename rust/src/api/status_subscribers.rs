@@ -62,15 +62,15 @@ const ALREADY_SUBSCRIBED_MESSAGE: &str =
 
 const SUBSCRIBER_COLUMNS: &str = "id, org_id, channel, endpoint, is_active, created_at";
 
-#[derive(Debug, FromRow)]
-struct OrgLite {
-    id: i32,
-    name: String,
-    slug: String,
+#[derive(Debug, Clone, FromRow)]
+pub(crate) struct OrgLite {
+    pub(crate) id: i32,
+    pub(crate) name: String,
+    pub(crate) slug: String,
 }
 
 #[derive(Debug, FromRow, Clone)]
-struct SubscriberRow {
+pub(crate) struct SubscriberRow {
     id: i32,
     org_id: i32,
     channel: String,
@@ -144,7 +144,7 @@ async fn get_public_org(pool: &PgPool, slug: &str) -> Result<OrgLite, ApiError> 
         .ok_or_else(|| ApiError::NotFound("Status page not found".to_string()))
 }
 
-async fn find_subscriber(
+pub(crate) async fn find_subscriber(
     pool: &PgPool,
     org_id: i32,
     channel: &str,
@@ -162,7 +162,11 @@ async fn find_subscriber(
     .map_err(|_| ApiError::Internal)
 }
 
-async fn send_subscription_confirmation(org: &OrgLite, sub: &SubscriberRow, confirm_token: &str) {
+pub(crate) async fn send_subscription_confirmation(
+    org: &OrgLite,
+    sub: &SubscriberRow,
+    confirm_token: &str,
+) {
     let confirm_url = format!(
         "/api/v1/status/{}/subscribe/confirm?token={confirm_token}",
         org.slug
@@ -191,7 +195,7 @@ async fn send_subscription_confirmation(org: &OrgLite, sub: &SubscriberRow, conf
 /// Returns `(status_code, response)`; the active branch answers 200,
 /// the pending-email and webhook-reactivation branches keep 201, matching
 /// Python's `Response` mutation.
-async fn apply_existing_subscription(
+pub(crate) async fn apply_existing_subscription(
     pool: &PgPool,
     org: &OrgLite,
     existing: &SubscriberRow,

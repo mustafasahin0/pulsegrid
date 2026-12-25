@@ -25,7 +25,7 @@ use crate::api::{
     heartbeats, incident_comments, incident_recurrence, incident_roles, incident_templates,
     incidents, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc,
     oncall, orgs, reports, routing_rules, runbooks, scheduled_reports, scorecards, search,
-    services, silences, sla_policies, slos, status_subscribers, usage,
+    services, silences, sla_policies, slos, status, status_subscribers, usage,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -881,6 +881,38 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/dashboards/{dashboard_id}/data",
             get(dashboards::get_dashboard_data),
+        )
+        .route("/api/v1/status/{slug}", get(status::public_status_page))
+        .route("/api/v1/status/{slug}/subscribe", post(status::subscribe))
+        .route(
+            "/api/v1/status/{slug}/subscribe/confirm",
+            get(status::confirm_subscription),
+        )
+        .route(
+            "/api/v1/status/{slug}/unsubscribe",
+            get(status::unsubscribe),
+        )
+        .route("/api/v1/status/{slug}/badge.svg", get(status::status_badge))
+        .route("/api/v1/status/{slug}/feed.xml", get(status::status_feed))
+        .route(
+            "/api/v1/status/{slug}/history.json",
+            get(status::status_history_json),
+        )
+        .route(
+            "/api/v1/public/status/{slug}/history",
+            get(status::public_status_history),
+        )
+        .route(
+            "/api/v1/public/status/{slug}/calendar",
+            get(status::public_status_calendar),
+        )
+        .route(
+            "/api/v1/public/status/{slug}/maintenance",
+            get(status::public_status_maintenance),
+        )
+        .route(
+            "/api/v1/public/status/{slug}/maintenance.ics",
+            get(status::public_status_maintenance_ics),
         )
         .route(
             "/api/v1/public/status/{org_slug}/subscribe",
