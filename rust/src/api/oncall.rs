@@ -847,13 +847,19 @@ pub(crate) async fn revoke_calendar_token(
 
 pub(crate) async fn public_oncall_calendar(
     State(state): State<Arc<AppState>>,
-    Path(token): Path<String>,
+    Path(raw): Path<String>,
 ) -> Result<Response, ApiError> {
+    // axum 0.8 has no `{token}.ics` suffix-param syntax, so the route
+    // captures the whole segment and the `.ics` suffix is enforced here
+    // (Python 404s on non-.ics paths the same way).
+    let Some(token) = raw.strip_suffix(".ics") else {
+        return Err(ApiError::not_found("Calendar feed not found"));
+    };
     let pool = state.require_pool()?;
     let schedule: Option<ScheduleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {SCHEDULE_COLUMNS} FROM oncall_schedules WHERE calendar_token = $1"
     )))
-    .bind(&token)
+    .bind(token)
     .fetch_optional(pool)
     .await
     .map_err(|_| ApiError::Internal)?;

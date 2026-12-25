@@ -746,7 +746,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(oncall::mint_calendar_token).delete(oncall::revoke_calendar_token),
         )
         .route(
-            "/api/v1/oncall/calendar/{token}.ics",
+            "/api/v1/oncall/calendar/{token}",
             get(oncall::public_oncall_calendar),
         )
         .route("/api/v1/slos", get(slos::list_slos).post(slos::create_slo))
