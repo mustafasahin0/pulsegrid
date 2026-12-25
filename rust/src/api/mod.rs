@@ -31,6 +31,7 @@ pub mod monitor_revisions;
 pub mod monitors;
 pub mod oidc;
 pub mod oncall;
+pub mod push_subscriptions;
 pub mod orgs;
 pub mod reports;
 pub mod routing_rules;
