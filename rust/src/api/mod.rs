@@ -40,5 +40,6 @@ pub mod services;
 pub mod silences;
 pub mod sla_policies;
 pub mod slos;
+pub mod status_subscribers;
 pub mod usage;
 pub mod validation;

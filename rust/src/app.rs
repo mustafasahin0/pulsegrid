@@ -25,7 +25,7 @@ use crate::api::{
     heartbeats, incident_comments, incident_recurrence, incident_roles, incident_templates,
     incidents, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc,
     oncall, orgs, reports, routing_rules, runbooks, scheduled_reports, scorecards, search,
-    services, silences, sla_policies, slos, usage,
+    services, silences, sla_policies, slos, status_subscribers, usage,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -881,6 +881,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/dashboards/{dashboard_id}/data",
             get(dashboards::get_dashboard_data),
+        )
+        .route(
+            "/api/v1/public/status/{org_slug}/subscribe",
+            post(status_subscribers::public_subscribe),
+        )
+        .route(
+            "/api/v1/public/status/{org_slug}/unsubscribe/{token}",
+            post(status_subscribers::public_unsubscribe),
+        )
+        .route(
+            "/api/v1/status-subscribers",
+            get(status_subscribers::list_subscribers),
+        )
+        .route(
+            "/api/v1/status-subscribers/",
+            get(status_subscribers::list_subscribers),
+        )
+        .route(
+            "/api/v1/status-subscribers/notifications",
+            get(status_subscribers::list_notifications),
+        )
+        .route(
+            "/api/v1/status-subscribers/{subscriber_id}",
+            delete(status_subscribers::delete_subscriber),
         )
         .route(
             "/api/v1/public/dashboards/{share_token}",
