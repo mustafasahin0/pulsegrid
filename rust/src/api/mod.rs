@@ -1,6 +1,7 @@
 //! Migrated HTTP handlers, one module per surface.
 
 pub mod action_items;
+pub mod analytics;
 pub mod anomalies;
 pub mod api_keys;
 pub mod audit;

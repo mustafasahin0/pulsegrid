@@ -20,9 +20,9 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, anomalies, api_keys, audit, auth, auth_me, certificates, cost_profiles,
-    dashboard, dashboards, deployments, escalation_policies, external_dependencies, health,
-    heartbeats, incident_comments, incident_recurrence, incident_roles, incident_templates,
+    action_items, analytics, anomalies, api_keys, audit, auth, auth_me, certificates,
+    cost_profiles, dashboard, dashboards, deployments, escalation_policies, external_dependencies,
+    health, heartbeats, incident_comments, incident_recurrence, incident_roles, incident_templates,
     incidents, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc,
     oncall, orgs, reports, routing_rules, runbooks, scheduled_reports, scorecards, search,
     services, silences, sla_policies, slos, status, status_subscribers, usage,
@@ -957,6 +957,26 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(search::get_saved_search)
                 .patch(search::update_saved_search)
                 .delete(search::delete_saved_search),
+        )
+        .route(
+            "/api/v1/analytics/alert-fatigue",
+            get(analytics::alert_fatigue),
+        )
+        .route(
+            "/api/v1/analytics/alert-fatigue/export.csv",
+            get(analytics::export_alert_fatigue_csv),
+        )
+        .route(
+            "/api/v1/analytics/delivery-health",
+            get(analytics::delivery_health),
+        )
+        .route(
+            "/api/v1/analytics/delivery-health/export.csv",
+            get(analytics::export_delivery_health_csv),
+        )
+        .route(
+            "/api/v1/analytics/deliveries/dead-letter",
+            get(analytics::dead_letter_deliveries),
         )
         .route(
             "/api/v1/scheduled-reports",
