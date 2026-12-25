@@ -215,6 +215,7 @@ fn monitor(id: i32, org_id: i32, failure_threshold: Option<i32>) -> WorkerMonito
         grpc_use_tls: false,
         udp_payload: None,
         udp_expected_response: None,
+        browser_steps_json: None,
         ssl_expiry_warn_days: Some(14),
         probe_agent_id: None,
         regions_json: Some("[\"us-east\"]".to_string()),

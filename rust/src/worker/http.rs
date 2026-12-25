@@ -605,6 +605,7 @@ mod tests {
             grpc_use_tls: false,
             udp_payload: None,
             udp_expected_response: None,
+            browser_steps_json: None,
             ssl_expiry_warn_days: Some(14),
             probe_agent_id: None,
             regions_json: None,

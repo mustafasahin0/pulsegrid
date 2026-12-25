@@ -46,6 +46,7 @@ fn monitor(url: &str, monitor_type: &str) -> WorkerMonitor {
         grpc_use_tls: false,
         udp_payload: None,
         udp_expected_response: None,
+        browser_steps_json: None,
         ssl_expiry_warn_days: None,
         probe_agent_id: None,
         regions_json: Some("[\"us-east\"]".to_string()),

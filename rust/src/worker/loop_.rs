@@ -20,8 +20,9 @@ use super::{run_monitor_checks, WorkerMonitor};
 const MONITOR_COLUMNS: &str = "id, org_id, name, url, method, interval_seconds, timeout_ms, \
     expected_status, keyword, request_headers_json, request_body, json_path_assertion, \
     degraded_threshold_ms, monitor_type, dns_record_type, dns_expected_value, grpc_method, \
-    grpc_use_tls, udp_payload, udp_expected_response, ssl_expiry_warn_days, probe_agent_id, \
-    regions_json, failure_threshold, is_active, last_status, last_latency_ms, last_checked_at, \
+    grpc_use_tls, udp_payload, udp_expected_response, browser_steps_json, ssl_expiry_warn_days, \
+    probe_agent_id, regions_json, failure_threshold, is_active, last_status, last_latency_ms, \
+    last_checked_at, \
     claim_token, claim_worker_id, claim_expires_at";
 
 #[derive(FromRow)]
@@ -151,7 +152,8 @@ pub async fn process_monitor(
         }
         return Ok(());
     }
-    let results = run_monitor_checks(ssrf, &monitor).await;
+    let browser = super::BrowserSettings::from_config(config);
+    let results = run_monitor_checks(ssrf, &monitor, &browser).await;
     let events =
         match incidents::apply_check_results(pool, &monitor, results, claim_token.as_deref()).await
         {

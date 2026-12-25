@@ -146,6 +146,24 @@ pub struct Config {
     pub worker_single_flight_enabled: bool,
     /// `WORKER_SINGLE_FLIGHT_LEASE_SECONDS` — sweep lease (60..=3600).
     pub worker_single_flight_lease_seconds: i64,
+    /// Stripe grace period (days) before a dunning org is downgraded.
+    pub stripe_grace_days: i64,
+    /// Billing dunning sweep cadence (seconds).
+    pub billing_dunning_interval_seconds: i64,
+    /// Retention purge kill switch (operator opt-out).
+    pub retention_enabled: bool,
+    /// Retention purge dry-run kill switch (count only, delete nothing).
+    pub retention_dry_run: bool,
+    /// Retention purge cadence (seconds).
+    pub retention_interval_seconds: i64,
+    /// Retention purge per-table batch size.
+    pub retention_batch_size: i64,
+    /// Retention purge per-org per-run row cap.
+    pub retention_max_rows_per_org_per_run: i64,
+    /// Internal browser-service base URL (Playwright checks).
+    pub browser_service_url: String,
+    /// Shared secret sent to the browser service (`X-Browser-Internal-Token`).
+    pub browser_internal_token: String,
 }
 
 impl Default for Config {
@@ -205,6 +223,15 @@ impl Default for Config {
             worker_claim_lease_seconds: 120,
             worker_single_flight_enabled: true,
             worker_single_flight_lease_seconds: 300,
+            stripe_grace_days: 7,
+            billing_dunning_interval_seconds: 3600,
+            retention_enabled: true,
+            retention_dry_run: false,
+            retention_interval_seconds: 3600,
+            retention_batch_size: 500,
+            retention_max_rows_per_org_per_run: 2000,
+            browser_service_url: "http://browser:9000".into(),
+            browser_internal_token: String::new(),
             ssrf: SsrfConfig::default(),
         }
     }
@@ -327,6 +354,29 @@ impl Config {
         if !(60..=3600).contains(&worker_single_flight_lease_seconds) {
             return Err("WORKER_SINGLE_FLIGHT_LEASE_SECONDS must be between 60 and 3600".into());
         }
+        let stripe_grace_days = env_i64("STRIPE_GRACE_DAYS", 7);
+        if !(1..=30).contains(&stripe_grace_days) {
+            return Err("STRIPE_GRACE_DAYS must be between 1 and 30".into());
+        }
+        let billing_dunning_interval_seconds = env_i64("BILLING_DUNNING_INTERVAL_SECONDS", 3600);
+        if !(300..=86400).contains(&billing_dunning_interval_seconds) {
+            return Err("BILLING_DUNNING_INTERVAL_SECONDS must be between 300 and 86400".into());
+        }
+        let retention_interval_seconds = env_i64("RETENTION_INTERVAL_SECONDS", 3600);
+        if !(300..=86400).contains(&retention_interval_seconds) {
+            return Err("RETENTION_INTERVAL_SECONDS must be between 300 and 86400".into());
+        }
+        let retention_batch_size = env_i64("RETENTION_BATCH_SIZE", 500);
+        if !(1..=5000).contains(&retention_batch_size) {
+            return Err("RETENTION_BATCH_SIZE must be between 1 and 5000".into());
+        }
+        let retention_max_rows_per_org_per_run =
+            env_i64("RETENTION_MAX_ROWS_PER_ORG_PER_RUN", 2000);
+        if !(retention_batch_size..=100000).contains(&retention_max_rows_per_org_per_run) {
+            return Err(
+                "RETENTION_MAX_ROWS_PER_ORG_PER_RUN must be at least RETENTION_BATCH_SIZE and at most 100000".into(),
+            );
+        }
         let cfg = Self {
             environment: env_str("ENVIRONMENT").unwrap_or_else(|| "development".into()),
             log_level: env_str("LOG_LEVEL").unwrap_or_else(|| "INFO".into()),
@@ -393,6 +443,16 @@ impl Config {
             worker_claim_lease_seconds,
             worker_single_flight_enabled: env_bool("WORKER_SINGLE_FLIGHT_ENABLED", true),
             worker_single_flight_lease_seconds,
+            stripe_grace_days,
+            billing_dunning_interval_seconds,
+            retention_enabled: env_bool("RETENTION_ENABLED", true),
+            retention_dry_run: env_bool("RETENTION_DRY_RUN", false),
+            retention_interval_seconds,
+            retention_batch_size,
+            retention_max_rows_per_org_per_run,
+            browser_service_url: env_str("BROWSER_SERVICE_URL")
+                .unwrap_or_else(|| "http://browser:9000".into()),
+            browser_internal_token: env_str("BROWSER_INTERNAL_TOKEN").unwrap_or_default(),
             ssrf: SsrfConfig::from_env(),
         };
         cfg.validate()?;

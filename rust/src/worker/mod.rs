@@ -13,11 +13,12 @@
 //! SSRF pinning and assertion semantics), with one deliberate
 //! deviation: TCP checks apply the degraded threshold like the other
 //! executors instead of Python `_tcp_check`'s unconditional `up`.
-//! `browser` monitors are the one deliberate 7a gap: the browser-service
-//! HTTP client is 7b scope, so they report `down` / "Browser check
-//! unavailable" exactly as the Python executor does when the service
-//! is unreachable.
+//! `browser` monitors delegate to the Python/Playwright browser
+//! service over HTTP ([`browser`]), which stays Python; any transport
+//! failure or non-200 maps to `down` / "Browser check unavailable",
+//! exactly as the Python executor does.
 
+pub mod browser;
 pub mod claims;
 pub mod delivery;
 pub mod dns;
@@ -59,6 +60,7 @@ pub struct WorkerMonitor {
     pub grpc_use_tls: bool,
     pub udp_payload: Option<String>,
     pub udp_expected_response: Option<String>,
+    pub browser_steps_json: Option<String>,
     pub ssl_expiry_warn_days: Option<i32>,
     pub probe_agent_id: Option<i32>,
     pub regions_json: Option<String>,
@@ -97,6 +99,18 @@ impl WorkerMonitor {
             vec!["us-east".to_string()]
         } else {
             regions
+        }
+    }
+
+    /// `browser_steps` property parity: parsed steps array from
+    /// `browser_steps_json`, or empty when NULL / invalid / non-list.
+    pub fn browser_steps(&self) -> Vec<Value> {
+        let Some(raw) = self.browser_steps_json.as_deref().filter(|t| !t.is_empty()) else {
+            return Vec::new();
+        };
+        match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Array(items)) => items,
+            _ => Vec::new(),
         }
     }
 
@@ -178,21 +192,35 @@ pub fn status_for_latency(monitor: &WorkerMonitor, latency_ms: i32) -> &'static 
     "up"
 }
 
+/// Browser-service connection settings passed to the browser executor.
+#[derive(Debug, Clone)]
+pub struct BrowserSettings {
+    pub service_url: String,
+    pub internal_token: String,
+}
+
+impl BrowserSettings {
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        BrowserSettings {
+            service_url: config.browser_service_url.clone(),
+            internal_token: config.browser_internal_token.clone(),
+        }
+    }
+}
+
 /// One check against a monitor; never raises. Dispatches on
 /// `monitor_type` exactly like `worker.execute_check`.
-pub async fn execute_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> CheckOutcome {
+pub async fn execute_check(
+    ssrf: &SsrfConfig,
+    monitor: &WorkerMonitor,
+    browser: &BrowserSettings,
+) -> CheckOutcome {
     match monitor.monitor_type.as_str() {
         "tcp" => tcp::check(ssrf, monitor).await,
         "dns" => dns::check(ssrf, monitor).await,
         "grpc" => grpc::check(ssrf, monitor).await,
         "udp" => udp::check(ssrf, monitor).await,
-        // Browser-service HTTP client is Phase 7b. Until then the Rust
-        // worker reports the same down outcome the Python executor
-        // produces when the service is unreachable.
-        "browser" => CheckOutcome::down(
-            Some(elapsed_ms(Instant::now())),
-            "Browser check unavailable",
-        ),
+        "browser" => browser::check(monitor, browser).await,
         _ => http::check(ssrf, monitor).await,
     }
 }
@@ -205,6 +233,7 @@ pub async fn execute_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> CheckO
 pub async fn run_monitor_checks(
     ssrf: &SsrfConfig,
     monitor: &WorkerMonitor,
+    browser: &BrowserSettings,
 ) -> Vec<(String, CheckOutcome, DateTime<Utc>)> {
     let regions = monitor.regions();
     let cycle_time = Utc::now();
@@ -212,9 +241,10 @@ pub async fn run_monitor_checks(
     for _ in &regions {
         let ssrf = ssrf.clone();
         let monitor = monitor.clone();
-        handles.push(tokio::spawn(
-            async move { execute_check(&ssrf, &monitor).await },
-        ));
+        let browser = browser.clone();
+        handles.push(tokio::spawn(async move {
+            execute_check(&ssrf, &monitor, &browser).await
+        }));
     }
     let mut results = Vec::with_capacity(regions.len());
     for (region, handle) in regions.into_iter().zip(handles) {
@@ -308,6 +338,7 @@ mod tests {
             grpc_use_tls: false,
             udp_payload: None,
             udp_expected_response: None,
+            browser_steps_json: None,
             ssl_expiry_warn_days: Some(14),
             probe_agent_id: None,
             regions_json: regions_json.map(str::to_string),
