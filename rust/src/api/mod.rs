@@ -31,6 +31,7 @@ pub mod orgs;
 pub mod reports;
 pub mod routing_rules;
 pub mod runbooks;
+pub mod scheduled_reports;
 pub mod scorecards;
 pub mod services;
 pub mod silences;

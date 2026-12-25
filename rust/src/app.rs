@@ -24,7 +24,7 @@ use crate::api::{
     escalation_policies, external_dependencies, health, heartbeats, incident_comments,
     incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
     monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, reports, routing_rules,
-    runbooks, scorecards, services, silences, sla_policies, slos, usage,
+    runbooks, scheduled_reports, scorecards, services, silences, sla_policies, slos, usage,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -845,6 +845,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/usage/quotas/", patch(usage::update_quotas))
         .route("/api/v1/reports/sla", get(reports::export_sla_report))
         .route("/api/v1/reports/sla/", get(reports::export_sla_report))
+        .route(
+            "/api/v1/scheduled-reports",
+            get(scheduled_reports::list_scheduled_reports)
+                .post(scheduled_reports::create_scheduled_report),
+        )
+        .route(
+            "/api/v1/scheduled-reports/",
+            get(scheduled_reports::list_scheduled_reports)
+                .post(scheduled_reports::create_scheduled_report),
+        )
+        .route(
+            "/api/v1/scheduled-reports/{report_id}",
+            get(scheduled_reports::get_scheduled_report)
+                .patch(scheduled_reports::patch_scheduled_report)
+                .delete(scheduled_reports::delete_scheduled_report),
+        )
+        .route(
+            "/api/v1/scheduled-reports/{report_id}/run",
+            post(scheduled_reports::run_scheduled_report),
+        )
+        .route(
+            "/api/v1/scheduled-reports/{report_id}/runs",
+            get(scheduled_reports::list_report_runs),
+        )
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then
     // CORS outermost (last .layer() call wins the outside).
