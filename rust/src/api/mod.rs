@@ -27,6 +27,7 @@ pub mod oidc;
 pub mod orgs;
 pub mod routing_rules;
 pub mod runbooks;
+pub mod scorecards;
 pub mod services;
 pub mod silences;
 pub mod sla_policies;
