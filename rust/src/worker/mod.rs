@@ -22,10 +22,12 @@ pub mod browser;
 pub mod claims;
 pub mod delivery;
 pub mod dns;
+pub mod escalation;
 pub mod grpc;
 pub mod http;
 pub mod incidents;
 pub mod loop_;
+pub mod sweeps;
 pub mod tcp;
 pub mod udp;
 

@@ -40,22 +40,35 @@ pub async fn deliver_webhooks(pool: &PgPool, config: &Config, org_id: i32, event
 /// The lowest-id active silence matching this alert, if any. Port of
 /// `is_alert_silenced`: org-wide silences match every monitor;
 /// heartbeat-style alerts (no monitor) match only org-wide ones.
-async fn silenced_silence_id(
-    pool: &PgPool,
+/// Placeholders are numbered dynamically so the severity filter binds
+/// `$3` when there is no monitor placeholder and `$4` when there is.
+pub(crate) async fn silenced_silence_id<'e, E>(
+    executor: E,
     org_id: i32,
     monitor_id: Option<i32>,
     severity: &str,
-) -> Option<i32> {
+) -> Option<i32>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let mut query = String::from(
         "SELECT id FROM alert_silences WHERE org_id = $1 AND is_active \
          AND starts_at <= $2 AND ends_at >= $2",
     );
+    let mut next_placeholder = 3usize;
     match monitor_id {
         None => query.push_str(" AND monitor_id IS NULL"),
-        Some(_) => query.push_str(" AND (monitor_id = $3 OR monitor_id IS NULL)"),
+        Some(_) => {
+            query.push_str(&format!(
+                " AND (monitor_id = ${next_placeholder} OR monitor_id IS NULL)"
+            ));
+            next_placeholder += 1;
+        }
     }
     if !severity.is_empty() {
-        query.push_str(" AND (match_severity = $4 OR match_severity IS NULL)");
+        query.push_str(&format!(
+            " AND (match_severity = ${next_placeholder} OR match_severity IS NULL)"
+        ));
     }
     query.push_str(" ORDER BY id LIMIT 1");
     let mut builder = sqlx::query(sqlx::AssertSqlSafe(query))
@@ -68,7 +81,7 @@ async fn silenced_silence_id(
         builder = builder.bind(severity);
     }
     builder
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
         .ok()
         .flatten()

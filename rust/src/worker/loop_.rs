@@ -14,6 +14,7 @@ use crate::core::ssrf::SsrfConfig;
 use super::claims;
 use super::delivery;
 use super::incidents;
+use super::sweeps::{self, SweepThrottles};
 use super::{run_monitor_checks, WorkerMonitor};
 
 /// Column list shared by the due scan and the per-monitor load.
@@ -177,13 +178,16 @@ pub async fn process_monitor(
 }
 
 /// One check cycle: due scan + one task per monitor, failures logged
-/// per monitor and never aborting the cycle.
+/// per monitor and never aborting the cycle, then the post-check
+/// sweeps (escalation today; heartbeats / retention / billing join
+/// in Python order as their modules land).
 pub async fn run_cycle(
     pool: &PgPool,
     config: &Config,
     ssrf: &SsrfConfig,
     worker_id: &str,
     semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    _throttles: &mut SweepThrottles,
 ) -> Result<usize, sqlx::Error> {
     let due = due_monitors(pool, Utc::now()).await?;
     let mut handles = Vec::with_capacity(due.len());
@@ -205,6 +209,8 @@ pub async fn run_cycle(
             Err(err) => tracing::warn!(%err, "monitor check task failed"),
         }
     }
+    // Post-check sweeps never fail the cycle: they log and skip.
+    sweeps::run_sweeps_after_checks(pool, config, worker_id).await;
     Ok(total)
 }
 
@@ -228,8 +234,18 @@ pub async fn worker_loop(pool: PgPool, config: Config) {
     );
     let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
     let ssrf = SsrfConfig::from_env();
+    let mut throttles = SweepThrottles::default();
     loop {
-        if let Err(err) = run_cycle(&pool, &config, &ssrf, &worker_id, &semaphore).await {
+        if let Err(err) = run_cycle(
+            &pool,
+            &config,
+            &ssrf,
+            &worker_id,
+            &semaphore,
+            &mut throttles,
+        )
+        .await
+        {
             tracing::error!(%err, "check cycle failed");
         }
         tokio::time::sleep(interval).await;
