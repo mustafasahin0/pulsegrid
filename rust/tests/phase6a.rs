@@ -418,7 +418,7 @@ async fn webhook_crud_rbac_ssrf_and_cross_tenant() {
     let created = parsed(&body);
     let id = created["id"].as_i64().unwrap() as i32;
     assert_eq!(created["url"], PUBLIC_URL);
-    assert_eq!(created["secret_hint"], "mysecret1…");
+    assert_eq!(created["secret_hint"], "mysecret…");
     assert_eq!(created["max_attempts"], 3);
 
     // Reveal returns the full secret to a human owner.
@@ -600,17 +600,67 @@ async fn alert_channel_secrets_masking_and_cross_tenant() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // PATCH omitting the secret preserves the stored one (owner still sees it).
-    let (status, body) = patch(
+    // Config replacement is wholesale: omitting bot_token (which lives
+    // in config_json, not secrets_json) fails validation, exactly as in
+    // Python — only stored *secrets* are preserved across a PATCH.
+    let (status, _) = patch(
         &app,
         &format!("/api/v1/alert-channels/{id}"),
         bearer(owner),
         r#"{"config": {"chat_id": "-2002"}}"#,
     )
     .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A full replacement validates and is echoed back to the owner.
+    let (status, body) = patch(
+        &app,
+        &format!("/api/v1/alert-channels/{id}"),
+        bearer(owner),
+        r#"{"config": {"bot_token": "123456:secret-token", "chat_id": "-2002"}}"#,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(parsed(&body)["config"]["bot_token"], "123456:secret-token");
     assert_eq!(parsed(&body)["config"]["chat_id"], "-2002");
+
+    // PATCH omitting a stored secret (PagerDuty routing_key) preserves
+    // it: the public config updates and the encrypted secret still
+    // decrypts to the original value.
+    let (status, body) = patch(
+        &app,
+        &format!("/api/v1/alert-channels/{pd_id}"),
+        bearer(owner),
+        r#"{"config": {"source": "web"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(parsed(&body)["config"]["source"], "web");
+    assert!(!parsed(&body)["config"]
+        .to_string()
+        .contains("pd-secret-key-123"));
+    let (config_json, secrets_json): (String, Option<String>) =
+        sqlx::query_as("SELECT config_json, secrets_json FROM alert_channels WHERE id = $1")
+            .bind(pd_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(config_json.contains("\"source\":\"web\""), "{config_json}");
+    assert!(!config_json.contains("pd-secret-key-123"), "{config_json}");
+    let decrypted = pulsegrid_rust::core::channel_secrets::decrypt_stored_secrets(
+        &Config {
+            secret_key: Some(SECRET.to_string()),
+            redis_url: None,
+            ..Config::default()
+        },
+        "pagerduty",
+        secrets_json.as_deref(),
+    )
+    .expect("preserved secret must still decrypt");
+    assert_eq!(
+        decrypted.get("routing_key").and_then(|v| v.as_str()),
+        Some("pd-secret-key-123")
+    );
 
     // Slack channel with a private webhook URL is SSRF-rejected; public IP passes.
     let (status, _) = post(

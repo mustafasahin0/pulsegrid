@@ -756,6 +756,14 @@ pub async fn ingest_alert(
                     .await
                     .map_err(|_| ApiError::Internal)?;
                 record_incident_recurrence(&mut tx, integration.org_id, &fingerprint, &title).await;
+                // Link this event to the new incident so a repeat
+                // `external_id` dedupes onto it via the JOIN below.
+                sqlx::query("UPDATE inbound_events SET incident_id = $1 WHERE id = $2")
+                    .bind(row.0)
+                    .bind(event_row.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| ApiError::Internal)?;
                 sqlx::query(
                     "INSERT INTO incident_updates (incident_id, message, is_public, status) \
                      VALUES ($1, $2, true, $3)",
