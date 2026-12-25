@@ -290,11 +290,13 @@ def test_nginx_oncall_calendar_locations_disable_access_log():
         conf, r'~ "^/status/oncall/(?<token>[^/]+)\.ics/?$"'
     )
     _assert_access_log_off(pretty, "status/oncall pretty URL")
-    # Direct API path — dedicated prefix location; proxying stays
-    # identical to /api/ (only logging is suppressed).
+    # Cut over to the Rust backend in Phase 4b, preserving the .ics
+    # rewrite to the /api/v1/oncall/calendar/ feed path.
+    assert "proxy_pass http://pulsegrid_rust/api/v1/oncall/calendar/$token.ics" in pretty
+    # Direct API path — dedicated prefix location (still log-suppressed).
     direct = _location_block(conf, "/api/v1/oncall/calendar/")
     _assert_access_log_off(direct, "/api/v1/oncall/calendar/")
-    assert "proxy_pass http://pulsegrid_backend;" in direct
+    assert "proxy_pass http://pulsegrid_rust;" in direct
 
 
 @requires_nginx_conf
