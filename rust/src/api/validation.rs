@@ -6,6 +6,7 @@
 //! matters for PATCH endpoints with clear sentinels. Error bodies match
 //! FastAPI's `{"detail": [{"loc": [...], "msg": ..., "type": ...}]}`.
 
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
 use crate::error::ApiError;
@@ -248,6 +249,300 @@ pub fn require_http_url(field: &str, value: &str) -> Result<String, ApiError> {
 /// Integer from a JSON value (rejects floats/strings), FastAPI-style.
 pub fn as_integer(value: &Value, field: &str) -> Result<i64, ApiError> {
     value.as_i64().ok_or_else(|| wrong_type(field, "integer"))
+}
+
+fn check_int_bounds(
+    field: &str,
+    value: i64,
+    ge: Option<i64>,
+    le: Option<i64>,
+) -> Result<(), ApiError> {
+    if let Some(min) = ge {
+        if value < min {
+            return Err(validation_error(
+                loc(field),
+                &format!("Input should be greater than or equal to {min}"),
+                "greater_than_or_equal",
+            ));
+        }
+    }
+    if let Some(max) = le {
+        if value > max {
+            return Err(validation_error(
+                loc(field),
+                &format!("Input should be less than or equal to {max}"),
+                "less_than_or_equal",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_float_bounds(
+    field: &str,
+    value: f64,
+    ge: Option<f64>,
+    gt: Option<f64>,
+    le: Option<f64>,
+) -> Result<(), ApiError> {
+    if let Some(min) = ge {
+        if value < min {
+            return Err(validation_error(
+                loc(field),
+                &format!("Input should be greater than or equal to {min}"),
+                "greater_than_or_equal",
+            ));
+        }
+    }
+    if let Some(min) = gt {
+        if value <= min {
+            return Err(validation_error(
+                loc(field),
+                &format!("Input should be greater than {min}"),
+                "greater_than",
+            ));
+        }
+    }
+    if let Some(max) = le {
+        if value > max {
+            return Err(validation_error(
+                loc(field),
+                &format!("Input should be less than or equal to {max}"),
+                "less_than_or_equal",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Required integer with optional `ge`/`le` bounds (Pydantic `Field`).
+pub fn req_int_range(
+    body: &Value,
+    field: &str,
+    ge: Option<i64>,
+    le: Option<i64>,
+) -> Result<i64, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Err(missing(field));
+    };
+    let number = as_integer(value, field)?;
+    check_int_bounds(field, number, ge, le)?;
+    Ok(number)
+}
+
+/// Optional integer with bounds: omitted or explicit `null` → `None`.
+pub fn opt_int_range(
+    body: &Value,
+    field: &str,
+    ge: Option<i64>,
+    le: Option<i64>,
+) -> Result<Option<i64>, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let number = as_integer(value, field)?;
+    check_int_bounds(field, number, ge, le)?;
+    Ok(Some(number))
+}
+
+/// Required float with optional `ge`/`gt`/`le` bounds. JSON integers
+/// are accepted, mirroring Pydantic's lax float parsing.
+pub fn req_float_range(
+    body: &Value,
+    field: &str,
+    ge: Option<f64>,
+    gt: Option<f64>,
+    le: Option<f64>,
+) -> Result<f64, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Err(missing(field));
+    };
+    let number = value.as_f64().ok_or_else(|| wrong_type(field, "number"))?;
+    check_float_bounds(field, number, ge, gt, le)?;
+    Ok(number)
+}
+
+/// Optional float with bounds: omitted or explicit `null` → `None`.
+pub fn opt_float_range(
+    body: &Value,
+    field: &str,
+    ge: Option<f64>,
+    gt: Option<f64>,
+    le: Option<f64>,
+) -> Result<Option<f64>, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let number = value.as_f64().ok_or_else(|| wrong_type(field, "number"))?;
+    check_float_bounds(field, number, ge, gt, le)?;
+    Ok(Some(number))
+}
+
+/// Optional boolean: omitted or explicit `null` → `None`.
+pub fn opt_bool(body: &Value, field: &str) -> Result<Option<bool>, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    value
+        .as_bool()
+        .map(Some)
+        .ok_or_else(|| wrong_type(field, "boolean"))
+}
+
+/// Optional string with min/max char bounds: omitted or explicit
+/// `null` → `None`.
+pub fn opt_string_len(
+    body: &Value,
+    field: &str,
+    min: Option<usize>,
+    max: Option<usize>,
+) -> Result<Option<String>, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(s) = value.as_str() else {
+        return Err(wrong_type(field, "string"));
+    };
+    check_length(field, s, min, max)?;
+    Ok(Some(s.to_string()))
+}
+
+/// Required string from a `Literal[...]`/`Enum` set.
+pub fn req_enum(body: &Value, field: &str, allowed: &[&str]) -> Result<String, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Err(missing(field));
+    };
+    match value {
+        Value::String(s) if allowed.contains(&s.as_str()) => Ok(s.clone()),
+        Value::String(_) => Err(validation_error(
+            loc(field),
+            &format!("Input should be one of: {}", allowed.join(", ")),
+            "enum",
+        )),
+        _ => Err(wrong_type(field, "string")),
+    }
+}
+
+/// Optional enum: omitted or explicit `null` → `None`.
+pub fn opt_enum(body: &Value, field: &str, allowed: &[&str]) -> Result<Option<String>, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    match value {
+        Value::String(s) if allowed.contains(&s.as_str()) => Ok(Some(s.clone())),
+        Value::String(_) => Err(validation_error(
+            loc(field),
+            &format!("Input should be one of: {}", allowed.join(", ")),
+            "enum",
+        )),
+        _ => Err(wrong_type(field, "string")),
+    }
+}
+
+/// Reject explicit `null` for the given fields when present — the
+/// Pydantic `model_validator(mode="after")` `"{field} cannot be null"`
+/// pattern used by the PATCH schemas (issues #133/#135/#156).
+pub fn reject_explicit_nulls(body: &Value, fields: &[&str]) -> Result<(), ApiError> {
+    let Ok(obj) = as_object(body) else {
+        return Ok(()); // as_object errors surface when fields are read
+    };
+    for field in fields {
+        if obj.get(*field).is_some_and(Value::is_null) {
+            return Err(validation_error(
+                vec![json!("body")],
+                &format!("Value error, {field} cannot be null"),
+                "value_error",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Cross-field model-validator failure, e.g. `ends_at must be after
+/// starts_at` (loc `["body"]`, `Value error, ...`, `value_error`).
+pub fn range_violation(msg: &str) -> ApiError {
+    validation_error(
+        vec![json!("body")],
+        &format!("Value error, {msg}"),
+        "value_error",
+    )
+}
+
+/// Parse a JSON value as a datetime. RFC 3339 (with offset or `Z`) is
+/// normalized to UTC; naive datetimes are treated as UTC, mirroring
+/// Python's `_utc` normalization (SQLite drops tzinfo on read).
+pub fn parse_datetime_value(field: &str, value: &Value) -> Result<DateTime<Utc>, ApiError> {
+    use chrono::NaiveDateTime;
+    let text = value.as_str().ok_or_else(|| {
+        validation_error(
+            loc(field),
+            "Input should be a valid datetime",
+            "datetime_type",
+        )
+    })?;
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(text) {
+        return Ok(parsed.with_timezone(&Utc));
+    }
+    for pattern in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d",
+    ] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(text, pattern) {
+            return Ok(DateTime::from_naive_utc_and_offset(naive, Utc));
+        }
+    }
+    Err(validation_error(
+        loc(field),
+        &format!("Input should be a valid datetime, got: {text:?}"),
+        "datetime_parsing",
+    ))
+}
+
+/// Required datetime field.
+pub fn req_datetime(body: &Value, field: &str) -> Result<DateTime<Utc>, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Err(missing(field));
+    };
+    parse_datetime_value(field, value)
+}
+
+/// Optional datetime: omitted or explicit `null` → `None`.
+pub fn opt_datetime(body: &Value, field: &str) -> Result<Option<DateTime<Utc>>, ApiError> {
+    let obj = as_object(body)?;
+    let Some(value) = obj.get(field) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    parse_datetime_value(field, value).map(Some)
 }
 
 #[cfg(test)]
