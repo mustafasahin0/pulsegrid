@@ -27,6 +27,7 @@ pub mod grpc;
 pub mod http;
 pub mod incidents;
 pub mod loop_;
+pub mod maintenance;
 pub mod sweeps;
 pub mod tcp;
 pub mod udp;

@@ -177,10 +177,9 @@ pub async fn process_monitor(
     Ok(())
 }
 
-/// One check cycle: due scan + one task per monitor, failures logged
-/// per monitor and never aborting the cycle, then the post-check
-/// sweeps (escalation today; heartbeats / retention / billing join
-/// in Python order as their modules land).
+/// One check cycle: pre-check sweeps, due scan + one task per monitor
+/// (failures logged per monitor and never aborting the cycle), then the
+/// post-check sweeps, in Python `run_cycle` order.
 pub async fn run_cycle(
     pool: &PgPool,
     config: &Config,
@@ -189,6 +188,7 @@ pub async fn run_cycle(
     semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
     _throttles: &mut SweepThrottles,
 ) -> Result<usize, sqlx::Error> {
+    sweeps::run_sweeps_before_checks(pool, config).await;
     let due = due_monitors(pool, Utc::now()).await?;
     let mut handles = Vec::with_capacity(due.len());
     for monitor in due {

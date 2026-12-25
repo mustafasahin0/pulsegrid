@@ -110,6 +110,16 @@ impl SweepThrottles {
     }
 }
 
+/// Pre-check sweeps, in Python `run_cycle` order: maintenance
+/// materialization, notice planning, due-notice delivery. Delivery
+/// retries and subscriber webhooks join in as their modules land.
+/// Each step is individually failure-tolerant (logs and continues).
+pub async fn run_sweeps_before_checks(pool: &PgPool, config: &Config) {
+    super::maintenance::materialize_occurrences(pool).await;
+    super::maintenance::plan_notices(pool).await;
+    super::maintenance::send_due_notices(pool, config).await;
+}
+
 /// Post-check sweeps, in Python `run_cycle` order: escalation now
 /// (single-flight `escalate_incidents`); heartbeats, retention, and
 /// billing dunning join in as their modules land.
