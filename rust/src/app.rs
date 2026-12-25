@@ -21,12 +21,12 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
     action_items, alert_channels, analytics, anomalies, api_keys, audit, auth, auth_me,
-    certificates, cost_profiles, dashboard, dashboards, deployments, escalation_policies,
-    external_dependencies, health, heartbeats, inbound, incident_comments, incident_recurrence,
-    incident_roles, incident_templates, incidents, mfa, monitor_dependencies, monitor_groups,
-    monitor_revisions, monitors, oidc, oncall, orgs, push_subscriptions, reports, routing_rules,
-    runbooks, scheduled_reports, scorecards, search, services, silences, sla_policies, slos,
-    status, status_subscribers, usage, webhooks,
+    certificates, chaos_drills, cost_profiles, dashboard, dashboards, deployments,
+    escalation_policies, external_dependencies, health, heartbeats, inbound, incident_comments,
+    incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
+    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, push_subscriptions, reports,
+    retention, routing_rules, runbooks, scheduled_reports, scorecards, search, services, silences,
+    sla_policies, slos, status, status_subscribers, usage, webhooks,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -320,6 +320,40 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(inbound::list_inbound_integration_events),
         )
         .route("/api/v1/ingest/{ingest_token}", post(inbound::ingest_alert))
+        .route(
+            "/api/v1/retention/settings",
+            get(retention::get_retention_settings).patch(retention::patch_retention_settings),
+        )
+        .route(
+            "/api/v1/retention/settings/",
+            get(retention::get_retention_settings).patch(retention::patch_retention_settings),
+        )
+        .route(
+            "/api/v1/chaos-drills/summary",
+            get(chaos_drills::drill_summary),
+        )
+        .route(
+            "/api/v1/chaos-drills",
+            get(chaos_drills::list_drills).post(chaos_drills::create_drill),
+        )
+        .route(
+            "/api/v1/chaos-drills/",
+            get(chaos_drills::list_drills).post(chaos_drills::create_drill),
+        )
+        .route(
+            "/api/v1/chaos-drills/{drill_id}",
+            get(chaos_drills::get_drill)
+                .patch(chaos_drills::update_drill)
+                .delete(chaos_drills::delete_drill),
+        )
+        .route(
+            "/api/v1/chaos-drills/{drill_id}/start",
+            post(chaos_drills::start_drill),
+        )
+        .route(
+            "/api/v1/chaos-drills/{drill_id}/complete",
+            post(chaos_drills::complete_drill),
+        )
         .route(
             "/api/v1/certificates",
             get(certificates::list_certificates).post(certificates::create_certificate),
