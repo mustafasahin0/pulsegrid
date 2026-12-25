@@ -20,11 +20,12 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, anomalies, api_keys, audit, auth, auth_me, certificates, dashboard, deployments,
-    escalation_policies, external_dependencies, health, heartbeats, incident_comments,
-    incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
-    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, reports, routing_rules,
-    runbooks, scheduled_reports, scorecards, services, silences, sla_policies, slos, usage,
+    action_items, anomalies, api_keys, audit, auth, auth_me, certificates, cost_profiles,
+    dashboard, deployments, escalation_policies, external_dependencies, health, heartbeats,
+    incident_comments, incident_recurrence, incident_roles, incident_templates, incidents, mfa,
+    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, reports,
+    routing_rules, runbooks, scheduled_reports, scorecards, services, silences, sla_policies, slos,
+    usage,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -845,6 +846,24 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/usage/quotas/", patch(usage::update_quotas))
         .route("/api/v1/reports/sla", get(reports::export_sla_report))
         .route("/api/v1/reports/sla/", get(reports::export_sla_report))
+        .route(
+            "/api/v1/cost-profiles",
+            get(cost_profiles::list_cost_profiles).post(cost_profiles::create_cost_profile),
+        )
+        .route(
+            "/api/v1/cost-profiles/",
+            get(cost_profiles::list_cost_profiles).post(cost_profiles::create_cost_profile),
+        )
+        .route(
+            "/api/v1/cost-profiles/impact",
+            get(cost_profiles::downtime_impact),
+        )
+        .route(
+            "/api/v1/cost-profiles/{profile_id}",
+            get(cost_profiles::get_cost_profile)
+                .patch(cost_profiles::update_cost_profile)
+                .delete(cost_profiles::delete_cost_profile),
+        )
         .route(
             "/api/v1/scheduled-reports",
             get(scheduled_reports::list_scheduled_reports)
