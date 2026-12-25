@@ -24,7 +24,7 @@ use crate::api::{
     external_dependencies, health, heartbeats, incident_comments, incident_recurrence,
     incident_roles, incident_templates, incidents, mfa, monitor_dependencies, monitor_groups,
     monitor_revisions, monitors, oidc, orgs, routing_rules, runbooks, services, silences,
-    sla_policies,
+    sla_policies, slos,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -642,6 +642,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(sla_policies::get_sla_policy)
                 .patch(sla_policies::patch_sla_policy)
                 .delete(sla_policies::delete_sla_policy),
+        )
+        .route("/api/v1/slos", get(slos::list_slos).post(slos::create_slo))
+        .route("/api/v1/slos/", get(slos::list_slos).post(slos::create_slo))
+        .route(
+            "/api/v1/slos/{slo_id}",
+            patch(slos::update_slo).delete(slos::delete_slo),
+        )
+        .route(
+            "/api/v1/slos/{slo_id}/",
+            patch(slos::update_slo).delete(slos::delete_slo),
         )
         .route(
             "/api/v1/escalation-policies",

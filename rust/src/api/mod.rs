@@ -30,4 +30,5 @@ pub mod runbooks;
 pub mod services;
 pub mod silences;
 pub mod sla_policies;
+pub mod slos;
 pub mod validation;
