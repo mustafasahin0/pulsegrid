@@ -20,7 +20,7 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, api_keys, audit, auth, auth_me, certificates, escalation_policies,
+    action_items, api_keys, audit, auth, auth_me, certificates, deployments, escalation_policies,
     external_dependencies, health, heartbeats, incident_comments, incident_recurrence,
     incident_roles, incident_templates, incidents, mfa, monitor_dependencies, monitor_groups,
     monitor_revisions, monitors, oidc, orgs, routing_rules, runbooks, services, silences,
@@ -672,6 +672,34 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/routing-rules/",
             get(routing_rules::list_routing_rules).post(routing_rules::create_routing_rule),
+        )
+        .route(
+            "/api/v1/deployments",
+            get(deployments::list_deployments).post(deployments::create_deployment),
+        )
+        .route(
+            "/api/v1/deployments/",
+            get(deployments::list_deployments).post(deployments::create_deployment),
+        )
+        .route(
+            "/api/v1/deployments/correlate/{incident_id}",
+            get(deployments::correlate_deployments),
+        )
+        .route(
+            "/api/v1/deployments/correlate/{incident_id}/",
+            get(deployments::correlate_deployments),
+        )
+        .route(
+            "/api/v1/deployments/{deployment_id}",
+            get(deployments::get_deployment)
+                .patch(deployments::update_deployment)
+                .delete(deployments::delete_deployment),
+        )
+        .route(
+            "/api/v1/deployments/{deployment_id}/",
+            get(deployments::get_deployment)
+                .patch(deployments::update_deployment)
+                .delete(deployments::delete_deployment),
         )
         .route(
             "/api/v1/routing-rules/simulate",
