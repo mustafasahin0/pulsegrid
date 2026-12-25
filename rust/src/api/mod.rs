@@ -25,4 +25,6 @@ pub mod oidc;
 pub mod orgs;
 pub mod runbooks;
 pub mod services;
+pub mod silences;
+pub mod sla_policies;
 pub mod validation;

@@ -23,7 +23,7 @@ use crate::api::{
     action_items, api_keys, audit, auth, auth_me, certificates, external_dependencies, health,
     heartbeats, incident_comments, incident_recurrence, incident_roles, incident_templates,
     incidents, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, orgs,
-    runbooks, services,
+    runbooks, services, silences, sla_policies,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -589,6 +589,58 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/incident-clusters/{cluster_id}/",
             get(incident_recurrence::get_incident_cluster),
+        )
+        .route(
+            "/api/v1/silences",
+            get(silences::list_silences).post(silences::create_silence),
+        )
+        .route(
+            "/api/v1/silences/",
+            get(silences::list_silences).post(silences::create_silence),
+        )
+        .route(
+            "/api/v1/silences/active",
+            get(silences::list_active_silences),
+        )
+        .route(
+            "/api/v1/silences/active/",
+            get(silences::list_active_silences),
+        )
+        .route(
+            "/api/v1/silences/{silence_id}",
+            patch(silences::update_silence).delete(silences::delete_silence),
+        )
+        .route(
+            "/api/v1/silences/{silence_id}/",
+            patch(silences::update_silence).delete(silences::delete_silence),
+        )
+        .route(
+            "/api/v1/silences/{silence_id}/expire",
+            post(silences::expire_silence),
+        )
+        .route(
+            "/api/v1/silences/{silence_id}/expire/",
+            post(silences::expire_silence),
+        )
+        .route(
+            "/api/v1/sla-policies",
+            get(sla_policies::list_sla_policies).post(sla_policies::create_sla_policy),
+        )
+        .route(
+            "/api/v1/sla-policies/",
+            get(sla_policies::list_sla_policies).post(sla_policies::create_sla_policy),
+        )
+        .route(
+            "/api/v1/sla-policies/{policy_id}",
+            get(sla_policies::get_sla_policy)
+                .patch(sla_policies::patch_sla_policy)
+                .delete(sla_policies::delete_sla_policy),
+        )
+        .route(
+            "/api/v1/sla-policies/{policy_id}/",
+            get(sla_policies::get_sla_policy)
+                .patch(sla_policies::patch_sla_policy)
+                .delete(sla_policies::delete_sla_policy),
         )
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then
