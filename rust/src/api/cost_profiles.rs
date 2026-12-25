@@ -51,7 +51,7 @@ struct CostProfileRow {
     name: String,
     cost_per_minute_usd: f64,
     sla_penalty_per_hour_usd: f64,
-    affected_users_estimate: i64,
+    affected_users_estimate: i32,
     created_at: DateTime<Utc>,
 }
 
@@ -77,7 +77,7 @@ pub struct ServiceCostProfileRead {
     pub name: String,
     pub cost_per_minute_usd: f64,
     pub sla_penalty_per_hour_usd: f64,
-    pub affected_users_estimate: i64,
+    pub affected_users_estimate: i32,
     pub created_at: DateTime<Utc>,
 }
 
@@ -289,7 +289,7 @@ pub async fn create_cost_profile(
         Some(0),
         Some(1_000_000_000),
     )?
-    .unwrap_or(0);
+    .unwrap_or(0) as i32;
 
     let pool = state.require_pool()?;
     validate_service(pool, org_id, service_id).await?;
@@ -543,7 +543,7 @@ pub async fn update_cost_profile(
     let mut new_service_id: Option<Option<i32>> = None;
     let mut new_cost: Option<f64> = None;
     let mut new_sla: Option<f64> = None;
-    let mut new_affected: Option<i64> = None;
+    let mut new_affected: Option<i32> = None;
     if field_present(&parsed, "name") {
         new_name = Some(req_string_len(&parsed, "name", 1, 120)?);
         changed.push("name");
@@ -578,7 +578,7 @@ pub async fn update_cost_profile(
             "affected_users_estimate",
             Some(0),
             Some(1_000_000_000),
-        )?);
+        )? as i32);
         changed.push("affected_users_estimate");
     }
     changed.sort_unstable();

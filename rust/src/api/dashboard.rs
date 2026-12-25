@@ -85,8 +85,8 @@ pub async fn dashboard_stats(
 
     let agg: IncidentAggRow = sqlx::query_as(
         "SELECT COUNT(*) FILTER (WHERE status <> 'resolved') AS open_incidents, \
-         AVG(EXTRACT(EPOCH FROM (acknowledged_at - started_at))) AS mtta_seconds, \
-         AVG(EXTRACT(EPOCH FROM (resolved_at - started_at))) AS mttr_seconds \
+         AVG(EXTRACT(EPOCH FROM (acknowledged_at - started_at)))::DOUBLE PRECISION AS mtta_seconds, \
+         AVG(EXTRACT(EPOCH FROM (resolved_at - started_at)))::DOUBLE PRECISION AS mttr_seconds \
          FROM incidents WHERE org_id = $1",
     )
     .bind(org_id)

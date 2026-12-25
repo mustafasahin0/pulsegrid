@@ -641,7 +641,7 @@ pub async fn public_status_page(
     let (resolved_rows, resolved_truncated) = capped_incidents(
         pool,
         org.id,
-        "i.status = 'resolved' AND i.resolved_at >= $3",
+        "i.status = 'resolved' AND i.resolved_at >= $2",
         Some(resolved_cutoff),
         STATUS_PAGE_RESOLVED_INCIDENT_LIMIT,
     )
