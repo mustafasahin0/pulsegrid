@@ -154,9 +154,7 @@ pub fn decrypt_stored_secrets(
         // Types with no declared secret keys have nothing to decrypt.
         return Some(Map::new());
     };
-    let Some(raw) = secrets_json.filter(|s| !s.is_empty()) else {
-        return None;
-    };
+    let raw: &str = secrets_json.filter(|s| !s.is_empty())?;
     let Value::Object(stored) = serde_json::from_str::<Value>(raw).ok()? else {
         return None;
     };

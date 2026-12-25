@@ -121,7 +121,10 @@ pub const BACKOFF_CAP_SECONDS: i64 = 3600;
 /// Exponential backoff after attempt *attempt* (1-based), capped.
 pub fn compute_backoff_seconds(attempt: i32) -> i64 {
     let exponent = attempt.max(1) - 1;
-    (BACKOFF_BASE_SECONDS * 2i64.pow(exponent as u32)).min(BACKOFF_CAP_SECONDS)
+    // Saturating: huge attempts must cap at 3600, not overflow
+    // (Python's `min(cap, base * 2**exp)` is unbounded-precision).
+    let scaled = BACKOFF_BASE_SECONDS.saturating_mul(2i64.saturating_pow(exponent as u32));
+    scaled.min(BACKOFF_CAP_SECONDS)
 }
 
 /// Transport errors (`None`), HTTP 429 and 5xx are retryable.
@@ -153,7 +156,7 @@ fn py_str(value: &Value) -> String {
 
 /// Python `str(obj.get(key, default))`: the default only when the key
 /// is absent; a present `null` renders as `"None"`.
-fn py_get_str<'a>(obj: &'a Map<String, Value>, key: &str, default: &str) -> String {
+fn py_get_str(obj: &Map<String, Value>, key: &str, default: &str) -> String {
     match obj.get(key) {
         Some(v) => py_str(v),
         None => default.to_string(),
@@ -191,7 +194,7 @@ fn as_int(value: &Value) -> Option<i64> {
     value.as_i64()
 }
 
-fn non_empty_str<'a>(value: Option<&'a Value>) -> Option<&'a str> {
+fn non_empty_str(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
@@ -218,7 +221,7 @@ fn extract_monitor(text: &str) -> String {
     for marker in ["monitor: ", "heartbeat: "] {
         if let Some(idx) = text.find(marker) {
             let rest = &text[idx + marker.len()..];
-            let end = rest.find(|c| c == ',' || c == ')').unwrap_or(rest.len());
+            let end = rest.find([',', ')']).unwrap_or(rest.len());
             return rest[..end].trim().to_string();
         }
     }
@@ -543,6 +546,7 @@ fn hex_encode(data: &[u8]) -> String {
 /// is sent verbatim (replay passes the stored `payload_json` so the
 /// recomputed signature covers identical bytes); callers serialise
 /// dict payloads compactly first.
+#[allow(clippy::too_many_arguments)]
 pub async fn deliver_webhook(
     pool: &PgPool,
     config: &Config,
