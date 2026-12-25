@@ -173,6 +173,20 @@ pub async fn process_monitor(
     }
     delivery::deliver_webhooks(pool, config, monitor.org_id, &events).await;
     delivery::dispatch_alerts(pool, config, monitor.org_id, &events).await;
+    // Remediation dispatch for Rust-claimed monitors (Python
+    // `run_remediation_from_events` at the same point in `_process_monitor`).
+    let webhook_events: Vec<(String, serde_json::Value)> = events
+        .webhook_events
+        .iter()
+        .map(|event| (event.name.to_string(), event.payload.clone()))
+        .collect();
+    crate::core::remediation::run_remediation_from_events(
+        pool,
+        ssrf,
+        monitor.org_id,
+        &webhook_events,
+    )
+    .await;
     delivery::publish_live_events(config, monitor.org_id, &events).await;
     Ok(())
 }
