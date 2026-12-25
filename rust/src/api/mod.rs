@@ -26,6 +26,7 @@ pub mod incident_recurrence;
 pub mod incident_roles;
 pub mod incident_templates;
 pub mod incidents;
+pub mod maintenance;
 pub mod mfa;
 pub mod monitor_dependencies;
 pub mod monitor_groups;

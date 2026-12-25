@@ -23,11 +23,11 @@ use crate::api::{
     action_items, alert_channels, analytics, anomalies, api_keys, audit, auth, auth_me,
     certificates, chaos_drills, cost_profiles, dashboard, dashboards, deployments,
     escalation_policies, external_dependencies, health, heartbeats, inbound, incident_comments,
-    incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
-    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, push_subscriptions,
-    remediation, reports, retention, routing_rules, runbooks, scheduled_reports, scorecards,
-    search, services, silences, sla_policies, slos, status, status_subscribers, usage, webhooks,
-    workflows,
+    incident_recurrence, incident_roles, incident_templates, incidents, maintenance, mfa,
+    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs,
+    push_subscriptions, remediation, reports, retention, routing_rules, runbooks,
+    scheduled_reports, scorecards, search, services, silences, sla_policies, slos, status,
+    status_subscribers, usage, webhooks, workflows,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -398,6 +398,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/remediation-actions/{action_id}/runs",
             get(remediation::list_remediation_action_runs),
+        )
+        .route(
+            "/api/v1/maintenance-windows",
+            get(maintenance::list_windows).post(maintenance::create_window),
+        )
+        .route(
+            "/api/v1/maintenance-windows/",
+            get(maintenance::list_windows).post(maintenance::create_window),
+        )
+        .route(
+            "/api/v1/maintenance-windows/notices",
+            get(maintenance::list_notices),
+        )
+        .route(
+            "/api/v1/maintenance-windows/calendar",
+            get(maintenance::calendar),
+        )
+        .route(
+            "/api/v1/maintenance-windows/{window_id}",
+            patch(maintenance::patch_window).delete(maintenance::delete_window),
+        )
+        .route(
+            "/api/v1/maintenance-windows/{window_id}/occurrences",
+            get(maintenance::preview_occurrences),
         )
         .route(
             "/api/v1/certificates",
