@@ -20,11 +20,11 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, anomalies, api_keys, audit, auth, auth_me, certificates, deployments,
+    action_items, anomalies, api_keys, audit, auth, auth_me, certificates, dashboard, deployments,
     escalation_policies, external_dependencies, health, heartbeats, incident_comments,
     incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
-    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, routing_rules, runbooks,
-    scorecards, services, silences, sla_policies, slos,
+    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, reports, routing_rules,
+    runbooks, scorecards, services, silences, sla_policies, slos, usage,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -837,6 +837,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .patch(routing_rules::update_routing_rule)
                 .delete(routing_rules::delete_routing_rule),
         )
+        .route("/api/v1/dashboard/stats", get(dashboard::dashboard_stats))
+        .route("/api/v1/dashboard/stats/", get(dashboard::dashboard_stats))
+        .route("/api/v1/usage/summary", get(usage::get_usage_summary))
+        .route("/api/v1/usage/summary/", get(usage::get_usage_summary))
+        .route("/api/v1/usage/quotas", patch(usage::update_quotas))
+        .route("/api/v1/usage/quotas/", patch(usage::update_quotas))
+        .route("/api/v1/reports/sla", get(reports::export_sla_report))
+        .route("/api/v1/reports/sla/", get(reports::export_sla_report))
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then
     // CORS outermost (last .layer() call wins the outside).

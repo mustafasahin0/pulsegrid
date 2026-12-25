@@ -9,6 +9,7 @@ pub mod oidc;
 pub mod ratelimit;
 pub mod recurrence;
 pub mod redact;
+pub mod reports;
 pub mod routing;
 pub mod security;
 pub mod ssrf;
