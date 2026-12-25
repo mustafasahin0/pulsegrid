@@ -98,6 +98,20 @@ pub struct Config {
     /// SSRF guard posture from `SSRF_ALLOW_PRIVATE_TARGETS` /
     /// `SSRF_ALLOWED_HOSTS`, mirroring `app.core.config`.
     pub ssrf: SsrfConfig,
+    /// `VAPID_PUBLIC_KEY` — Web Push VAPID public key (base64url).
+    pub vapid_public_key: String,
+    /// `VAPID_PRIVATE_KEY` — Web Push VAPID private key (base64url
+    /// scalar or PEM); server-side secret, never exposed.
+    pub vapid_private_key: String,
+    /// `VAPID_SUBJECT` — `sub` claim (`mailto:` / `https:` URI).
+    pub vapid_subject: String,
+    /// `SMTP_HOST` — empty degrades email alerts to the log-only dev
+    /// fallback, mirroring Python `send_email_alert`.
+    pub smtp_host: Option<String>,
+    pub smtp_port: i64,
+    pub smtp_user: Option<String>,
+    pub smtp_password: Option<String>,
+    pub smtp_from: String,
 }
 
 impl Default for Config {
@@ -128,6 +142,14 @@ impl Default for Config {
             rate_limit_window_seconds: 60,
             trusted_proxy_hosts: Vec::new(),
             cors_origins: vec!["http://localhost:3000".to_string()],
+            vapid_public_key: String::new(),
+            vapid_private_key: String::new(),
+            vapid_subject: String::new(),
+            smtp_host: None,
+            smtp_port: 587,
+            smtp_user: None,
+            smtp_password: None,
+            smtp_from: "alerts@pulsegrid.dev".to_string(),
             ssrf: SsrfConfig::default(),
         }
     }
@@ -248,6 +270,14 @@ impl Config {
             rate_limit_window_seconds,
             trusted_proxy_hosts: env_list("TRUSTED_PROXY_HOSTS"),
             cors_origins,
+            vapid_public_key: env_str("VAPID_PUBLIC_KEY").unwrap_or_default(),
+            vapid_private_key: env_str("VAPID_PRIVATE_KEY").unwrap_or_default(),
+            vapid_subject: env_str("VAPID_SUBJECT").unwrap_or_default(),
+            smtp_host: env_str("SMTP_HOST").filter(|v| !v.trim().is_empty()),
+            smtp_port: env_i64("SMTP_PORT", 587),
+            smtp_user: env_str("SMTP_USER"),
+            smtp_password: env_str("SMTP_PASSWORD"),
+            smtp_from: env_str("SMTP_FROM").unwrap_or_else(|| "alerts@pulsegrid.dev".into()),
             ssrf: SsrfConfig::from_env(),
         };
         cfg.validate()?;
