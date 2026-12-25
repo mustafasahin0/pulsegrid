@@ -1545,7 +1545,7 @@ async fn insert_monitor_row(
          udp_expected_response, browser_steps_json, ssl_expiry_warn_days, \
          regions_json, failure_threshold, tags, is_active) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
-         $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26) RETURNING {MONITOR_COLUMNS}"
+         $16, $17, $18, $19, $20, $21, $22, $23, $24, $25) RETURNING {MONITOR_COLUMNS}"
     )))
     .bind(org_id)
     .bind(str_f(values, "name"))

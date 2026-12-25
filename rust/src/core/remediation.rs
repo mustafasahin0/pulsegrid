@@ -539,7 +539,7 @@ pub async fn execute_remediation_action(
     incident_id: Option<i32>,
     monitor_name: Option<&str>,
 ) -> Result<RemediationRunRecord, ApiError> {
-    let run = insert_run(pool, action.id, incident_id, None, None).await?;
+    let run = insert_run(pool, action.id, incident_id, Some(RUN_PENDING), None).await?;
     fire_on_row(pool, ssrf, action, &run, monitor_name).await
 }
 

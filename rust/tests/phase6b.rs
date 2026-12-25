@@ -1128,16 +1128,18 @@ async fn maintenance_windows_recurrence_occurrences_calendar() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
 
-    // Cross-tenant isolation.
-    assert_eq!(
-        get(
-            &app,
-            &format!("/api/v1/maintenance-windows/{one_off_id}"),
-            bearer(outsider)
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
+    // Cross-tenant isolation: the outsider's listing must not include
+    // this org's windows (the API has no single-window GET, mirroring
+    // the Python router).
+    let (status, body) = get(&app, "/api/v1/maintenance-windows", bearer(outsider)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !parsed(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["id"] == one_off_id),
+        "{body}"
     );
 }
 
