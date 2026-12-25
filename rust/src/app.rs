@@ -23,8 +23,8 @@ use crate::api::{
     action_items, anomalies, api_keys, audit, auth, auth_me, certificates, deployments,
     escalation_policies, external_dependencies, health, heartbeats, incident_comments,
     incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
-    monitor_groups, monitor_revisions, monitors, oidc, orgs, routing_rules, runbooks, scorecards,
-    services, silences, sla_policies, slos,
+    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, routing_rules, runbooks,
+    scorecards, services, silences, sla_policies, slos,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -696,6 +696,58 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/anomalies/events/{event_id}/ack/",
             post(anomalies::acknowledge_anomaly_event),
+        )
+        .route(
+            "/api/v1/oncall-schedules",
+            get(oncall::list_schedules).post(oncall::create_schedule),
+        )
+        .route(
+            "/api/v1/oncall-schedules/",
+            get(oncall::list_schedules).post(oncall::create_schedule),
+        )
+        .route(
+            "/api/v1/oncall-schedules/{schedule_id}",
+            patch(oncall::update_schedule).delete(oncall::delete_schedule),
+        )
+        .route(
+            "/api/v1/oncall-schedules/{schedule_id}/",
+            patch(oncall::update_schedule).delete(oncall::delete_schedule),
+        )
+        .route(
+            "/api/v1/oncall-schedules/{schedule_id}/overrides",
+            get(oncall::list_overrides).post(oncall::create_override),
+        )
+        .route(
+            "/api/v1/oncall-schedules/{schedule_id}/overrides/",
+            get(oncall::list_overrides).post(oncall::create_override),
+        )
+        .route(
+            "/api/v1/oncall-schedules/{schedule_id}/overrides/{override_id}",
+            delete(oncall::delete_override),
+        )
+        .route(
+            "/api/v1/oncall-schedules/{schedule_id}/overrides/{override_id}/",
+            delete(oncall::delete_override),
+        )
+        .route(
+            "/api/v1/oncall-schedules/{schedule_id}/current",
+            get(oncall::get_current),
+        )
+        .route(
+            "/api/v1/oncall-schedules/{schedule_id}/current/",
+            get(oncall::get_current),
+        )
+        .route(
+            "/api/v1/oncall/schedules/{schedule_id}/calendar-token",
+            post(oncall::mint_calendar_token).delete(oncall::revoke_calendar_token),
+        )
+        .route(
+            "/api/v1/oncall/schedules/{schedule_id}/calendar-token/",
+            post(oncall::mint_calendar_token).delete(oncall::revoke_calendar_token),
+        )
+        .route(
+            "/api/v1/oncall/calendar/{token}.ics",
+            get(oncall::public_oncall_calendar),
         )
         .route("/api/v1/slos", get(slos::list_slos).post(slos::create_slo))
         .route("/api/v1/slos/", get(slos::list_slos).post(slos::create_slo))

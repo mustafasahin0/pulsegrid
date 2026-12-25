@@ -25,6 +25,7 @@ pub mod monitor_groups;
 pub mod monitor_revisions;
 pub mod monitors;
 pub mod oidc;
+pub mod oncall;
 pub mod orgs;
 pub mod routing_rules;
 pub mod runbooks;
