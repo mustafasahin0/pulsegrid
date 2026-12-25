@@ -14,7 +14,7 @@ aes-gcm = "0.10"
 getrandom = "0.3"
 rand_core = "0.6"
 p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["macros"] }
 base64 = "0.22.1"
 bcrypt = "0.19.3"
 cbc = { version = "0.1.2", features = ["alloc"] }

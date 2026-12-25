@@ -667,6 +667,7 @@ fn extract_fields(raw: &str, integration: &IntegrationRow) -> (String, String, O
         ("ingest_token" = String, Path, description = "Ingest token"),
     ),
 )]
+#[axum::debug_handler]
 pub async fn ingest_alert(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

@@ -744,6 +744,7 @@ pub async fn list_channel_deliveries(
         ("delivery_id" = i32, Path, description = "Delivery id"),
     ),
 )]
+#[axum::debug_handler]
 pub async fn retry_notification_delivery(
     State(state): State<Arc<AppState>>,
     CurrentMembership { membership, .. }: CurrentMembership,
@@ -876,6 +877,7 @@ pub async fn retry_notification_delivery(
         ("channel_id" = i32, Path, description = "Channel id"),
     ),
 )]
+#[axum::debug_handler]
 pub async fn test_alert_channel(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

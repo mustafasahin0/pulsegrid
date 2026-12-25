@@ -390,10 +390,15 @@ pub async fn post_form_pinned(
     basic_auth: Option<(&str, &str)>,
     label: &str,
 ) -> PostOutcome {
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    for (key, value) in form {
-        serializer.append_pair(key, value);
-    }
+    // Serialize before the first await: `form_urlencoded::Serializer`
+    // is not `Send`, and handlers must stay `Send` futures.
+    let encoded_form: String = {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in form {
+            serializer.append_pair(key, value);
+        }
+        serializer.finish()
+    };
     // Build the request with basic auth via a one-off pinned call.
     let (pinned_url, host_header, sni) = match pin_http_url(&config.ssrf, url).await {
         Ok(v) => v,
@@ -436,7 +441,7 @@ pub async fn post_form_pinned(
     let mut req = client
         .request(reqwest::Method::POST, &request_url)
         .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(serializer.finish());
+        .body(encoded_form);
     for (name, value) in headers {
         req = req.header(*name, *value);
     }
