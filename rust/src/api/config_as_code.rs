@@ -129,7 +129,10 @@ async fn lock_org_row(
         .bind(org_id)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|_| ApiError::Internal)?;
+        .map_err(|err| {
+            eprintln!("DEBUG lock_org_row failed: {err}");
+            ApiError::Internal
+        })?;
     Ok(())
 }
 
@@ -1574,7 +1577,10 @@ async fn insert_monitor_row(
     .bind(bool_f(values, "is_active"))
     .fetch_one(executor)
     .await
-    .map_err(|_| ApiError::Internal)
+    .map_err(|err| {
+        eprintln!("DEBUG insert_monitor_row failed: {err}");
+        ApiError::Internal
+    })
 }
 
 async fn update_monitor_row(
@@ -2027,7 +2033,10 @@ pub async fn import_config(
                         .bind(spec.burn_rate_threshold)
                         .fetch_one(&mut *tx)
                         .await
-                        .map_err(|_| ApiError::Internal)?,
+                        .map_err(|err| {
+                            eprintln!("DEBUG slo insert failed: {err}");
+                            ApiError::Internal
+                        })?,
                     )
                 };
                 pending_slos.insert(key, (new_values, row));
@@ -2082,7 +2091,10 @@ pub async fn import_config(
         .bind(actor)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|_| ApiError::Internal)?;
+        .map_err(|err| {
+            eprintln!("DEBUG snapshot insert failed: {err}");
+            ApiError::Internal
+        })?;
         snapshot_id = Some(inserted_id);
         record_audit(
             &mut *tx,
