@@ -23,7 +23,8 @@ use crate::api::{
     action_items, api_keys, audit, auth, auth_me, certificates, escalation_policies,
     external_dependencies, health, heartbeats, incident_comments, incident_recurrence,
     incident_roles, incident_templates, incidents, mfa, monitor_dependencies, monitor_groups,
-    monitor_revisions, monitors, oidc, orgs, runbooks, services, silences, sla_policies,
+    monitor_revisions, monitors, oidc, orgs, routing_rules, runbooks, services, silences,
+    sla_policies,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -663,6 +664,34 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(escalation_policies::get_escalation_policy)
                 .patch(escalation_policies::update_escalation_policy)
                 .delete(escalation_policies::delete_escalation_policy),
+        )
+        .route(
+            "/api/v1/routing-rules",
+            get(routing_rules::list_routing_rules).post(routing_rules::create_routing_rule),
+        )
+        .route(
+            "/api/v1/routing-rules/",
+            get(routing_rules::list_routing_rules).post(routing_rules::create_routing_rule),
+        )
+        .route(
+            "/api/v1/routing-rules/simulate",
+            post(routing_rules::simulate_routing),
+        )
+        .route(
+            "/api/v1/routing-rules/simulate/",
+            post(routing_rules::simulate_routing),
+        )
+        .route(
+            "/api/v1/routing-rules/{rule_id}",
+            get(routing_rules::get_routing_rule)
+                .patch(routing_rules::update_routing_rule)
+                .delete(routing_rules::delete_routing_rule),
+        )
+        .route(
+            "/api/v1/routing-rules/{rule_id}/",
+            get(routing_rules::get_routing_rule)
+                .patch(routing_rules::update_routing_rule)
+                .delete(routing_rules::delete_routing_rule),
         )
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then
