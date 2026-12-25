@@ -24,8 +24,8 @@ use crate::api::{
     dashboard, deployments, escalation_policies, external_dependencies, health, heartbeats,
     incident_comments, incident_recurrence, incident_roles, incident_templates, incidents, mfa,
     monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, reports,
-    routing_rules, runbooks, scheduled_reports, scorecards, services, silences, sla_policies, slos,
-    usage,
+    routing_rules, runbooks, scheduled_reports, scorecards, search, services, silences,
+    sla_policies, slos, usage,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -863,6 +863,22 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(cost_profiles::get_cost_profile)
                 .patch(cost_profiles::update_cost_profile)
                 .delete(cost_profiles::delete_cost_profile),
+        )
+        .route("/api/v1/search", get(search::global_search))
+        .route("/api/v1/search/", get(search::global_search))
+        .route(
+            "/api/v1/search/saved",
+            get(search::list_saved_searches).post(search::create_saved_search),
+        )
+        .route(
+            "/api/v1/search/saved/",
+            get(search::list_saved_searches).post(search::create_saved_search),
+        )
+        .route(
+            "/api/v1/search/saved/{saved_id}",
+            get(search::get_saved_search)
+                .patch(search::update_saved_search)
+                .delete(search::delete_saved_search),
         )
         .route(
             "/api/v1/scheduled-reports",

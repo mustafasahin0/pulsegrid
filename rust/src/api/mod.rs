@@ -34,6 +34,7 @@ pub mod routing_rules;
 pub mod runbooks;
 pub mod scheduled_reports;
 pub mod scorecards;
+pub mod search;
 pub mod services;
 pub mod silences;
 pub mod sla_policies;
