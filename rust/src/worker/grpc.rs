@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, Request};
+use http::{HeaderMap, Request};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
@@ -118,7 +118,7 @@ where
         let _ = connection.await;
     });
     let uri = format!("{scheme}://{authority}/{method}");
-    let Ok(mut request) = Request::builder()
+    let Ok(request) = Request::builder()
         .method("POST")
         .uri(&uri)
         .header("content-type", "application/grpc")
@@ -128,9 +128,9 @@ where
     else {
         return GrpcCall::Failed("could not build gRPC request".to_string());
     };
-    if let Ok(value) = HeaderValue::from_str(authority) {
-        request.headers_mut().insert(":authority", value);
-    }
+    // h2 derives the `:authority` pseudo-header from the request URI
+    // itself; inserting it manually panics in the `http` crate (`:` is
+    // not a valid header-name character).
     let (response_future, mut send_stream) = match send_request.send_request(request, false) {
         Ok(pair) => pair,
         Err(err) => return GrpcCall::Failed(format!("{err}")),
