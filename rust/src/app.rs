@@ -21,7 +21,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
     action_items, alert_channels, analytics, anomalies, api_keys, audit, auth, auth_me,
-    certificates, chaos_drills, cost_profiles, dashboard, dashboards, deployments,
+    certificates, chaos_drills, config_as_code, cost_profiles, dashboard, dashboards, deployments,
     escalation_policies, external_dependencies, health, heartbeats, inbound, incident_comments,
     incident_recurrence, incident_roles, incident_templates, incidents, maintenance, mfa,
     monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs,
@@ -422,6 +422,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/maintenance-windows/{window_id}/occurrences",
             get(maintenance::preview_occurrences),
+        )
+        .route("/api/v1/config/export", get(config_as_code::export_config))
+        .route("/api/v1/config/import", post(config_as_code::import_config))
+        .route(
+            "/api/v1/config/snapshots",
+            get(config_as_code::list_config_snapshots),
         )
         .route(
             "/api/v1/certificates",

@@ -11,6 +11,7 @@ pub mod auth_common;
 pub mod auth_me;
 pub mod certificates;
 pub mod chaos_drills;
+pub mod config_as_code;
 pub mod cost_profiles;
 pub mod dashboard;
 pub mod dashboards;
