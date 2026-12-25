@@ -129,10 +129,7 @@ async fn lock_org_row(
         .bind(org_id)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|err| {
-            eprintln!("DEBUG lock_org_row failed: {err}");
-            ApiError::Internal
-        })?;
+        .map_err(|_| ApiError::Internal)?;
     Ok(())
 }
 
@@ -1415,7 +1412,7 @@ pub async fn export_config(
     .await
     .map_err(|_| ApiError::Internal)?;
     let slo_rows: Vec<SloExportRow> = sqlx::query_as(
-        "SELECT m.name, s.id, s.org_id, s.monitor_id, s.name, s.target_pct, \
+        "SELECT m.name AS monitor_name, s.id, s.org_id, s.monitor_id, s.name, s.target_pct, \
          s.window_days, s.burn_rate_threshold FROM slo_targets s \
          LEFT JOIN monitors m ON m.id = s.monitor_id \
          WHERE s.org_id = $1 ORDER BY s.id",
@@ -1577,10 +1574,7 @@ async fn insert_monitor_row(
     .bind(bool_f(values, "is_active"))
     .fetch_one(executor)
     .await
-    .map_err(|err| {
-        eprintln!("DEBUG insert_monitor_row failed: {err}");
-        ApiError::Internal
-    })
+    .map_err(|_| ApiError::Internal)
 }
 
 async fn update_monitor_row(
@@ -1957,10 +1951,7 @@ pub async fn import_config(
             .bind(org_id)
             .fetch_one(&mut *tx)
             .await
-            .map_err(|err| {
-                eprintln!("DEBUG count safety-net failed: {err}");
-                ApiError::Internal
-            })?;
+            .map_err(|_| ApiError::Internal)?;
         if staged > i64::from(max_monitors) {
             let _ = tx.rollback().await;
             return Err(ApiError::bad_request(format!(
@@ -2036,10 +2027,7 @@ pub async fn import_config(
                         .bind(spec.burn_rate_threshold)
                         .fetch_one(&mut *tx)
                         .await
-                        .map_err(|err| {
-                            eprintln!("DEBUG slo insert failed: {err}");
-                            ApiError::Internal
-                        })?,
+                        .map_err(|_| ApiError::Internal)?,
                     )
                 };
                 pending_slos.insert(key, (new_values, row));
@@ -2094,10 +2082,7 @@ pub async fn import_config(
         .bind(actor)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|err| {
-            eprintln!("DEBUG snapshot insert failed: {err}");
-            ApiError::Internal
-        })?;
+        .map_err(|_| ApiError::Internal)?;
         snapshot_id = Some(inserted_id);
         record_audit(
             &mut *tx,
@@ -2116,13 +2101,8 @@ pub async fn import_config(
             })),
             ip.as_deref(),
         )
-        .await
-        .map_err(|err| {
-            eprintln!("DEBUG import record_audit failed: {err:?}");
-            err
-        })?;
+        .await?;
         if let Err(err) = tx.commit().await {
-            eprintln!("DEBUG import commit failed: {err}");
             if is_unique_violation(&err) {
                 return Err(ApiError::conflict(REVISION_CONFLICT_DETAIL));
             }

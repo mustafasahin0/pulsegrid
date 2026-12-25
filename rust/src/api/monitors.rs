@@ -643,7 +643,6 @@ pub(crate) async fn record_revision(
     .fetch_one(&mut **tx)
     .await
     .map_err(|err| {
-        eprintln!("DEBUG record_revision failed: {err}");
         if is_unique_violation(&err) {
             RevisionInsertError::UniqueViolation
         } else {
