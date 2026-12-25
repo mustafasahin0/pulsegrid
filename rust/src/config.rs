@@ -128,6 +128,24 @@ pub struct Config {
     pub retention_agent_investigations_days: i64,
     pub retention_monitor_revisions_days: i64,
     pub retention_browser_runs_days: i64,
+    /// `WORKER_CONCURRENCY` — check-execution semaphore size
+    /// (Python default 10).
+    pub worker_concurrency: i64,
+    /// `CHECK_INTERVAL_SECONDS` — cadence between check cycles
+    /// (Python default 30).
+    pub check_interval_seconds: i64,
+    /// `WORKER_ID` — identity stamped on monitor claims; empty means a
+    /// per-process uuid4 hex generated once in `worker_loop`.
+    pub worker_id: String,
+    /// `WORKER_CLAIM_ENABLED` — atomic per-monitor claims
+    /// (migration `0081`); false restores single-worker behaviour.
+    pub worker_claim_enabled: bool,
+    /// `WORKER_CLAIM_LEASE_SECONDS` — monitor claim lease (30..=1800).
+    pub worker_claim_lease_seconds: i64,
+    /// `WORKER_SINGLE_FLIGHT_ENABLED` — sweep single-flight leases.
+    pub worker_single_flight_enabled: bool,
+    /// `WORKER_SINGLE_FLIGHT_LEASE_SECONDS` — sweep lease (60..=3600).
+    pub worker_single_flight_lease_seconds: i64,
 }
 
 impl Default for Config {
@@ -180,6 +198,13 @@ impl Default for Config {
             retention_agent_investigations_days: 90,
             retention_monitor_revisions_days: 90,
             retention_browser_runs_days: 30,
+            worker_concurrency: 10,
+            check_interval_seconds: 30,
+            worker_id: String::new(),
+            worker_claim_enabled: true,
+            worker_claim_lease_seconds: 120,
+            worker_single_flight_enabled: true,
+            worker_single_flight_lease_seconds: 300,
             ssrf: SsrfConfig::default(),
         }
     }
@@ -203,6 +228,20 @@ fn normalize_database_url(raw: &str) -> String {
         }
     }
     raw.to_string()
+}
+
+fn env_bool(key: &str, default: bool) -> bool {
+    // Same accepted set as `SsrfConfig::from_env` and Python's
+    // pydantic bool parsing (`on`, `y`, `t` included).
+    std::env::var(key)
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "t" | "true" | "y" | "yes" | "on"
+            )
+        })
+        .unwrap_or(default)
 }
 
 fn env_i64(key: &str, default: i64) -> i64 {
@@ -272,6 +311,22 @@ impl Config {
                 .collect(),
             None => defaults.cors_origins,
         };
+        let worker_concurrency = env_i64("WORKER_CONCURRENCY", 10);
+        if worker_concurrency <= 0 {
+            return Err("WORKER_CONCURRENCY must be positive".into());
+        }
+        let check_interval_seconds = env_i64("CHECK_INTERVAL_SECONDS", 30);
+        if check_interval_seconds <= 0 {
+            return Err("CHECK_INTERVAL_SECONDS must be positive".into());
+        }
+        let worker_claim_lease_seconds = env_i64("WORKER_CLAIM_LEASE_SECONDS", 120);
+        if !(30..=1800).contains(&worker_claim_lease_seconds) {
+            return Err("WORKER_CLAIM_LEASE_SECONDS must be between 30 and 1800".into());
+        }
+        let worker_single_flight_lease_seconds = env_i64("WORKER_SINGLE_FLIGHT_LEASE_SECONDS", 300);
+        if !(60..=3600).contains(&worker_single_flight_lease_seconds) {
+            return Err("WORKER_SINGLE_FLIGHT_LEASE_SECONDS must be between 60 and 3600".into());
+        }
         let cfg = Self {
             environment: env_str("ENVIRONMENT").unwrap_or_else(|| "development".into()),
             log_level: env_str("LOG_LEVEL").unwrap_or_else(|| "INFO".into()),
@@ -331,6 +386,13 @@ impl Config {
             retention_agent_investigations_days: env_i64("RETENTION_AGENT_INVESTIGATIONS_DAYS", 90),
             retention_monitor_revisions_days: env_i64("RETENTION_MONITOR_REVISIONS_DAYS", 90),
             retention_browser_runs_days: env_i64("RETENTION_BROWSER_RUNS_DAYS", 30),
+            worker_concurrency,
+            check_interval_seconds,
+            worker_id: env_str("WORKER_ID").unwrap_or_default(),
+            worker_claim_enabled: env_bool("WORKER_CLAIM_ENABLED", true),
+            worker_claim_lease_seconds,
+            worker_single_flight_enabled: env_bool("WORKER_SINGLE_FLIGHT_ENABLED", true),
+            worker_single_flight_lease_seconds,
             ssrf: SsrfConfig::from_env(),
         };
         cfg.validate()?;
