@@ -35,6 +35,7 @@ pub mod oidc;
 pub mod oncall;
 pub mod orgs;
 pub mod push_subscriptions;
+pub mod remediation;
 pub mod reports;
 pub mod retention;
 pub mod routing_rules;

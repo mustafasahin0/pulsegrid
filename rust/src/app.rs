@@ -24,9 +24,10 @@ use crate::api::{
     certificates, chaos_drills, cost_profiles, dashboard, dashboards, deployments,
     escalation_policies, external_dependencies, health, heartbeats, inbound, incident_comments,
     incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
-    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, push_subscriptions, reports,
-    retention, routing_rules, runbooks, scheduled_reports, scorecards, search, services, silences,
-    sla_policies, slos, status, status_subscribers, usage, webhooks, workflows,
+    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, push_subscriptions,
+    remediation, reports, retention, routing_rules, runbooks, scheduled_reports, scorecards,
+    search, services, silences, sla_policies, slos, status, status_subscribers, usage, webhooks,
+    workflows,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -375,6 +376,28 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/workflows/{workflow_id}/runs",
             get(workflows::list_workflow_runs),
+        )
+        .route(
+            "/api/v1/remediation-actions",
+            get(remediation::list_remediation_actions).post(remediation::create_remediation_action),
+        )
+        .route(
+            "/api/v1/remediation-actions/",
+            get(remediation::list_remediation_actions).post(remediation::create_remediation_action),
+        )
+        .route(
+            "/api/v1/remediation-actions/{action_id}",
+            get(remediation::get_remediation_action)
+                .patch(remediation::update_remediation_action)
+                .delete(remediation::delete_remediation_action),
+        )
+        .route(
+            "/api/v1/remediation-actions/{action_id}/test",
+            post(remediation::test_remediation_action),
+        )
+        .route(
+            "/api/v1/remediation-actions/{action_id}/runs",
+            get(remediation::list_remediation_action_runs),
         )
         .route(
             "/api/v1/certificates",
