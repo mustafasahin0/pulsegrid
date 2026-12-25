@@ -29,16 +29,14 @@ use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::{require_role, CurrentMembership};
 use crate::api::validation::{
-    as_object, field_present, opt_bool, parse_json_body, reject_explicit_nulls,
-    validation_error,
+    as_object, field_present, opt_bool, parse_json_body, reject_explicit_nulls, validation_error,
 };
 use crate::core::channel_secrets::{
     decrypt_stored_secrets, encrypt_secrets, merge_patch_secrets, secret_keys_for,
     split_channel_config,
 };
 use crate::core::delivery::{
-    build_slack_payload, deliver_alert_notification, AlertChannelRow,
-    NotificationDeliveryRow,
+    build_slack_payload, deliver_alert_notification, AlertChannelRow, NotificationDeliveryRow,
 };
 use crate::core::redact::{can_reveal_credentials, REDACTED_VALUE};
 use crate::core::ssrf::{validate_http_url, SystemResolver};
@@ -179,7 +177,10 @@ async fn get_org_channel(
     channel.ok_or_else(|| ApiError::not_found("Alert channel not found"))
 }
 
-fn reject_masked_config(config: &Map<String, Value>, channel_type: Option<&str>) -> Result<(), ApiError> {
+fn reject_masked_config(
+    config: &Map<String, Value>,
+    channel_type: Option<&str>,
+) -> Result<(), ApiError> {
     let mut keys: Vec<&str> = SECRET_CONFIG_KEYS.to_vec();
     if let Some(keys_for_type) = channel_type.and_then(secret_keys_for) {
         keys.extend_from_slice(keys_for_type);
@@ -187,9 +188,9 @@ fn reject_masked_config(config: &Map<String, Value>, channel_type: Option<&str>)
     let masked: Vec<&str> = keys
         .iter()
         .copied()
-        .filter(|key| {
-            matches!(config.get(*key), Some(Value::String(value)) if value == REDACTED_VALUE)
-        })
+        .filter(
+            |key| matches!(config.get(*key), Some(Value::String(value)) if value == REDACTED_VALUE),
+        )
         .collect();
     if !masked.is_empty() {
         return Err(ApiError::unprocessable(format!(
@@ -259,7 +260,10 @@ fn is_e164(value: &str) -> bool {
     let digits = value.strip_prefix('+').unwrap_or("");
     digits.len() >= 8
         && digits.len() <= 15
-        && digits.bytes().next().is_some_and(|b| b.is_ascii_digit() && b != b'0')
+        && digits
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_digit() && b != b'0')
         && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -313,7 +317,7 @@ fn validate_sms_config(config: &Map<String, Value>) -> Result<Map<String, Value>
             if c == '{' {
                 let mut token = String::new();
                 let mut closed = false;
-                while let Some(next) = chars.next() {
+                for next in chars.by_ref() {
                     if next == '}' {
                         closed = true;
                         break;
@@ -409,10 +413,9 @@ fn validate_alert_channel_config(
             };
             for email in &emails {
                 let Some(addr) = email.as_str() else { continue };
-                if addr
-                    .chars()
-                    .any(|c| c.is_whitespace() || c == ',' || (c as u32) < 0x20 || (c as u32) == 0x7f)
-                {
+                if addr.chars().any(|c| {
+                    c.is_whitespace() || c == ',' || (c as u32) < 0x20 || (c as u32) == 0x7f
+                }) {
                     return Err(unprocessable(
                         "Email channel recipients must not contain whitespace, commas, or control characters",
                     ));
@@ -436,7 +439,8 @@ fn validate_alert_channel_config(
                 }
             }
             if let Some(priority) = config.get("priority") {
-                if !matches!(priority, Value::String(p) if ["P1", "P2", "P3", "P4", "P5"].contains(&p.as_str())) {
+                if !matches!(priority, Value::String(p) if ["P1", "P2", "P3", "P4", "P5"].contains(&p.as_str()))
+                {
                     return Err(unprocessable(
                         "Opsgenie channel config.priority must be one of P1–P5",
                     ));
@@ -454,7 +458,9 @@ fn validate_alert_channel_config(
             }
             Ok(Map::new())
         }
-        other => Err(unprocessable(format!("Unknown alert channel type {other:?}"))),
+        other => Err(unprocessable(format!(
+            "Unknown alert channel type {other:?}"
+        ))),
     }
 }
 
@@ -487,7 +493,9 @@ fn validate_active_hours(value: &Value) -> Result<Option<Value>, ApiError> {
     let mut normalized = Vec::with_capacity(windows.len());
     for (i, window) in windows.iter().enumerate() {
         let Value::Object(window) = window else {
-            return Err(unprocessable(format!("active_hours[{i}] must be an object")));
+            return Err(unprocessable(format!(
+                "active_hours[{i}] must be an object"
+            )));
         };
         let days = match window.get("days") {
             Some(Value::Array(days))
@@ -632,8 +640,8 @@ pub async fn create_alert_channel(
     };
 
     let (public_config, secret_config) = split_channel_config(&channel_type, &config);
-    let secrets_json = encrypt_secrets(&state.config, &secret_config)
-        .map_err(|_| ApiError::Internal)?;
+    let secrets_json =
+        encrypt_secrets(&state.config, &secret_config).map_err(|_| ApiError::Internal)?;
     let active_hours_json = active_hours
         .as_ref()
         .and_then(|v| serde_json::to_string(v).ok());
@@ -787,7 +795,9 @@ pub async fn retry_notification_delivery(
     let group_id = delivery.group_id.clone();
 
     // Dead-letter helper: insert a fresh `dead` attempt row, no send.
-    let dead_letter = async |error_message: &str, channel_id: Option<i32>| -> Result<NotificationDeliveryRow, ApiError> {
+    let dead_letter = async |error_message: &str,
+                             channel_id: Option<i32>|
+           -> Result<NotificationDeliveryRow, ApiError> {
         let row = sqlx::query_as::<_, NotificationDeliveryRow>(
             "INSERT INTO notification_deliveries \
              (org_id, channel_id, incident_id, channel_type, event_type, \
@@ -827,8 +837,8 @@ pub async fn retry_notification_delivery(
             &dead_letter("channel inactive", Some(channel.id)).await?,
         )));
     }
-    let stored: Value = serde_json::from_str(&delivery.payload_json)
-        .unwrap_or(Value::Object(Map::new()));
+    let stored: Value =
+        serde_json::from_str(&delivery.payload_json).unwrap_or(Value::Object(Map::new()));
     let stored = stored.as_object().cloned().unwrap_or_default();
     let result = deliver_alert_notification(
         pool,
@@ -934,13 +944,12 @@ pub async fn test_alert_channel(
         })),
         None => {
             if channel.channel_type == "webpush" {
-                let count: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM push_subscriptions WHERE org_id = $1",
-                )
-                .bind(membership.org_id)
-                .fetch_one(pool)
-                .await
-                .map_err(|_| ApiError::Internal)?;
+                let count: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM push_subscriptions WHERE org_id = $1")
+                        .bind(membership.org_id)
+                        .fetch_one(pool)
+                        .await
+                        .map_err(|_| ApiError::Internal)?;
                 if count == 0 {
                     return Ok(Json(AlertChannelTestResult {
                         delivered: false,
@@ -1000,9 +1009,10 @@ pub async fn update_alert_channel(
     changed.sort_unstable();
 
     let is_active_update = if field_present(&body, "is_active") {
-        Some(opt_bool(&body, "is_active")?.ok_or_else(|| {
-            validation_error(loc("is_active"), "Field required", "missing")
-        })?)
+        Some(
+            opt_bool(&body, "is_active")?
+                .ok_or_else(|| validation_error(loc("is_active"), "Field required", "missing"))?,
+        )
     } else {
         None
     };
@@ -1098,10 +1108,7 @@ pub async fn update_alert_channel(
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     // A PATCH need not carry a config, so only a human writer role
     // sees a pre-existing config echoed back.
-    let reveal = can_reveal_credentials(
-        Some(&membership.role),
-        principal.is_api_key(),
-    );
+    let reveal = can_reveal_credentials(Some(&membership.role), principal.is_api_key());
     Ok(Json(to_read(&channel, reveal)))
 }
 
@@ -1239,8 +1246,18 @@ mod tests {
     fn channel_config_rejects_unknown_types_and_bad_email() {
         let state_config = test_config();
         let state = Arc::new(crate::state::AppState::new(state_config, None));
-        assert!(validate_alert_channel_config(&state, "pagerduty", &map(&[("routing_key", json!("pd-key-123"))])).is_ok());
-        assert!(validate_alert_channel_config(&state, "email", &map(&[("emails", json!(["a@example.com, b@example.com"]))])).is_err());
+        assert!(validate_alert_channel_config(
+            &state,
+            "pagerduty",
+            &map(&[("routing_key", json!("pd-key-123"))])
+        )
+        .is_ok());
+        assert!(validate_alert_channel_config(
+            &state,
+            "email",
+            &map(&[("emails", json!(["a@example.com, b@example.com"]))])
+        )
+        .is_err());
         assert!(validate_alert_channel_config(&state, "unknown", &Map::new()).is_err());
     }
 
