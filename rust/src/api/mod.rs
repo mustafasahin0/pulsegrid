@@ -10,6 +10,7 @@ pub mod auth_me;
 pub mod certificates;
 pub mod cost_profiles;
 pub mod dashboard;
+pub mod dashboards;
 pub mod deployments;
 pub mod deps;
 pub mod escalation_policies;

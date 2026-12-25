@@ -188,7 +188,7 @@ struct StatusCountRow {
 /// Pure port of `compute_slo_metrics` from `slos.py` (unit-testable).
 /// `counts` tallies CheckResult rows; `down_cycles` is the number of
 /// distinct DOWN check cycles.
-fn compute_slo_metrics(
+pub(crate) fn compute_slo_metrics(
     target_pct: f64,
     window_days: i32,
     burn_rate_threshold: f64,
