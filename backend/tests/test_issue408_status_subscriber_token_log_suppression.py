@@ -546,7 +546,7 @@ def test_nginx_token_uris_resolve_to_a_regex_location_with_access_log_off(uri):
     assert re.search(r"(?m)^[ \t]*access_log[ \t]+off[ \t]*;", body), (
         f"location {params!r} serves {uri} but does not turn access_log off"
     )
-    assert "proxy_pass http://pulsegrid_backend;" in body, params
+    assert "proxy_pass http://pulsegrid_rust;" in body, params
     assert "proxy_buffering off;" in body, params
     assert "proxy_cache off;" in body, params
 
@@ -570,23 +570,66 @@ def test_nginx_token_uris_would_otherwise_have_hit_the_generic_api_location(uri)
     resolved = _pick_location(without_new, uri)
     assert resolved is not None, f"no location matches {uri} without the new blocks"
     params, _body = resolved
-    assert params.strip() == "/api/", (
+    # Phase 5 cut the /api/v1/status/ and /api/v1/public/status/ surfaces
+    # over to the Rust backend via dedicated prefix locations, so the
+    # counterfactual fallback is now that prefix (still a plain prefix
+    # match, never a regex) rather than the generic /api/.
+    expected_fallback = {
+        "/api/v1/status/acme/subscribe/confirm": "/api/v1/status/",
+        "/api/v1/status/acme/unsubscribe": "/api/v1/status/",
+        "/api/v1/status/acme/unsubscribe/": "/api/v1/status/",
+        "/api/v1/public/status/acme/unsubscribe/UNStok99notarealsecret": (
+            "/api/v1/public/status/"
+        ),
+        "/api/v1/public/status/acme/unsubscribe/UNStok99notarealsecret/": (
+            "/api/v1/public/status/"
+        ),
+    }
+    assert params.strip() == expected_fallback[uri], (
         f"{uri} resolved to {params!r} once the #408 locations were subtracted, "
-        "expected /api/ — this control no longer demonstrates an override"
+        f"expected {expected_fallback[uri]!r} — this control no longer "
+        "demonstrates a regex override of a prefix match"
     )
 
 
 @requires_nginx_conf
 @pytest.mark.parametrize("uri", NGINX_SIBLING_URIS)
-def test_nginx_sibling_uris_still_resolve_to_the_generic_api_location(uri):
-    """The nginx-side over-suppression guard: no new location may take a
-    public-status or member-subscriber route away from ``/api/``."""
+def test_nginx_sibling_uris_do_not_resolve_to_a_token_regex_location(uri):
+    """The nginx-side over-suppression guard: no #408 token regex location
+    may take a public-status or member-subscriber route — siblings keep
+    their normal (logging) location.
+
+    Phase 5 cut these surfaces over to the Rust backend via dedicated
+    prefix locations, so the expected winner is that prefix (or the
+    generic ``/api/`` for the browser-runs control) — never a ``~`` regex
+    block and never a block that silences the access log.
+    """
+    expected = {
+        "/api/v1/status/acme": "/api/v1/status/",
+        "/api/v1/status/acme/badge.svg": "/api/v1/status/",
+        "/api/v1/status/acme/feed.xml": "/api/v1/status/",
+        "/api/v1/status/acme/history.json": "/api/v1/status/",
+        "/api/v1/status/acme/subscribe": "/api/v1/status/",
+        "/api/v1/status-subscribers": "= /api/v1/status-subscribers",
+        "/api/v1/status-subscribers/notifications": "/api/v1/status-subscribers/",
+        "/api/v1/status-subscribers/7": "/api/v1/status-subscribers/",
+        "/api/v1/public/status/acme/history": "/api/v1/public/status/",
+        "/api/v1/public/status/acme/calendar": "/api/v1/public/status/",
+        "/api/v1/public/status/acme/maintenance": "/api/v1/public/status/",
+        "/api/v1/public/status/acme/maintenance.ics": "/api/v1/public/status/",
+        "/api/v1/public/status/acme/subscribe": "/api/v1/public/status/",
+        "/api/v1/monitors/7/browser-runs": "/api/",
+    }
     resolved = _pick_location(_nginx_locations(), uri)
     assert resolved is not None, f"no location matches {uri}"
-    params, _body = resolved
-    assert params.strip() == "/api/", (
-        f"{uri} resolved to {params!r} instead of /api/ — a new #408 location "
-        "is over-matching the public status surface"
+    params, body = resolved
+    assert params.strip() == expected[uri], (
+        f"{uri} resolved to {params!r} instead of {expected[uri]!r} — a #408 "
+        "location is over-matching the public status surface"
+    )
+    assert not params.startswith("~"), f"{uri} resolved to regex {params!r}"
+    assert "access_log off;" not in body, (
+        f"location {params!r} serves sibling {uri} but silences the access log"
     )
 
 

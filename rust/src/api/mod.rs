@@ -1,6 +1,7 @@
 //! Migrated HTTP handlers, one module per surface.
 
 pub mod action_items;
+pub mod analytics;
 pub mod anomalies;
 pub mod api_keys;
 pub mod audit;
@@ -8,6 +9,9 @@ pub mod auth;
 pub mod auth_common;
 pub mod auth_me;
 pub mod certificates;
+pub mod cost_profiles;
+pub mod dashboard;
+pub mod dashboards;
 pub mod deployments;
 pub mod deps;
 pub mod escalation_policies;
@@ -27,11 +31,17 @@ pub mod monitors;
 pub mod oidc;
 pub mod oncall;
 pub mod orgs;
+pub mod reports;
 pub mod routing_rules;
 pub mod runbooks;
+pub mod scheduled_reports;
 pub mod scorecards;
+pub mod search;
 pub mod services;
 pub mod silences;
 pub mod sla_policies;
 pub mod slos;
+pub mod status;
+pub mod status_subscribers;
+pub mod usage;
 pub mod validation;

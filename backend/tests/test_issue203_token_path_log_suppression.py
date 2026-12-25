@@ -303,10 +303,11 @@ def test_nginx_oncall_calendar_locations_disable_access_log():
 def test_nginx_public_dashboards_locations_disable_access_log():
     conf = NGINX_CONF.read_text()
     # Data XHR /api/v1/public/dashboards/{share_token} — dedicated prefix
-    # location; proxying stays identical to /api/.
+    # location; cut over to the Rust backend in Phase 5 (no URI component,
+    # so the original request URI passes through unchanged).
     api = _location_block(conf, "/api/v1/public/dashboards/")
     _assert_access_log_off(api, "/api/v1/public/dashboards/")
-    assert "proxy_pass http://pulsegrid_backend;" in api
+    assert "proxy_pass http://pulsegrid_rust;" in api
     # Share page view /d/{token} — proxying stays identical to the /
     # catch-all (frontend upstream, original URI passed through).
     page = _location_block(conf, r'~ "^/d/[^/]+/?$"')

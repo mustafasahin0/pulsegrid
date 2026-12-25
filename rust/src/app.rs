@@ -20,11 +20,12 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, anomalies, api_keys, audit, auth, auth_me, certificates, deployments,
-    escalation_policies, external_dependencies, health, heartbeats, incident_comments,
-    incident_recurrence, incident_roles, incident_templates, incidents, mfa, monitor_dependencies,
-    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, routing_rules, runbooks,
-    scorecards, services, silences, sla_policies, slos,
+    action_items, analytics, anomalies, api_keys, audit, auth, auth_me, certificates,
+    cost_profiles, dashboard, dashboards, deployments, escalation_policies, external_dependencies,
+    health, heartbeats, incident_comments, incident_recurrence, incident_roles, incident_templates,
+    incidents, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc,
+    oncall, orgs, reports, routing_rules, runbooks, scheduled_reports, scorecards, search,
+    services, silences, sla_policies, slos, status, status_subscribers, usage,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -836,6 +837,170 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(routing_rules::get_routing_rule)
                 .patch(routing_rules::update_routing_rule)
                 .delete(routing_rules::delete_routing_rule),
+        )
+        .route("/api/v1/dashboard/stats", get(dashboard::dashboard_stats))
+        .route("/api/v1/dashboard/stats/", get(dashboard::dashboard_stats))
+        .route("/api/v1/usage/summary", get(usage::get_usage_summary))
+        .route("/api/v1/usage/summary/", get(usage::get_usage_summary))
+        .route("/api/v1/usage/quotas", patch(usage::update_quotas))
+        .route("/api/v1/usage/quotas/", patch(usage::update_quotas))
+        .route("/api/v1/reports/sla", get(reports::export_sla_report))
+        .route("/api/v1/reports/sla/", get(reports::export_sla_report))
+        .route(
+            "/api/v1/cost-profiles",
+            get(cost_profiles::list_cost_profiles).post(cost_profiles::create_cost_profile),
+        )
+        .route(
+            "/api/v1/cost-profiles/",
+            get(cost_profiles::list_cost_profiles).post(cost_profiles::create_cost_profile),
+        )
+        .route(
+            "/api/v1/cost-profiles/impact",
+            get(cost_profiles::downtime_impact),
+        )
+        .route(
+            "/api/v1/cost-profiles/{profile_id}",
+            get(cost_profiles::get_cost_profile)
+                .patch(cost_profiles::update_cost_profile)
+                .delete(cost_profiles::delete_cost_profile),
+        )
+        .route(
+            "/api/v1/dashboards",
+            get(dashboards::list_dashboards).post(dashboards::create_dashboard),
+        )
+        .route(
+            "/api/v1/dashboards/",
+            get(dashboards::list_dashboards).post(dashboards::create_dashboard),
+        )
+        .route(
+            "/api/v1/dashboards/{dashboard_id}",
+            get(dashboards::get_dashboard)
+                .patch(dashboards::update_dashboard)
+                .delete(dashboards::delete_dashboard),
+        )
+        .route(
+            "/api/v1/dashboards/{dashboard_id}/data",
+            get(dashboards::get_dashboard_data),
+        )
+        .route("/api/v1/status/{slug}", get(status::public_status_page))
+        .route("/api/v1/status/{slug}/subscribe", post(status::subscribe))
+        .route(
+            "/api/v1/status/{slug}/subscribe/confirm",
+            get(status::confirm_subscription),
+        )
+        .route(
+            "/api/v1/status/{slug}/unsubscribe",
+            get(status::unsubscribe),
+        )
+        .route("/api/v1/status/{slug}/badge.svg", get(status::status_badge))
+        .route("/api/v1/status/{slug}/feed.xml", get(status::status_feed))
+        .route(
+            "/api/v1/status/{slug}/history.json",
+            get(status::status_history_json),
+        )
+        .route(
+            "/api/v1/public/status/{slug}/history",
+            get(status::public_status_history),
+        )
+        .route(
+            "/api/v1/public/status/{slug}/calendar",
+            get(status::public_status_calendar),
+        )
+        .route(
+            "/api/v1/public/status/{slug}/maintenance",
+            get(status::public_status_maintenance),
+        )
+        .route(
+            "/api/v1/public/status/{slug}/maintenance.ics",
+            get(status::public_status_maintenance_ics),
+        )
+        .route(
+            "/api/v1/public/status/{org_slug}/subscribe",
+            post(status_subscribers::public_subscribe),
+        )
+        .route(
+            "/api/v1/public/status/{org_slug}/unsubscribe/{token}",
+            post(status_subscribers::public_unsubscribe),
+        )
+        .route(
+            "/api/v1/status-subscribers",
+            get(status_subscribers::list_subscribers),
+        )
+        .route(
+            "/api/v1/status-subscribers/",
+            get(status_subscribers::list_subscribers),
+        )
+        .route(
+            "/api/v1/status-subscribers/notifications",
+            get(status_subscribers::list_notifications),
+        )
+        .route(
+            "/api/v1/status-subscribers/{subscriber_id}",
+            delete(status_subscribers::delete_subscriber),
+        )
+        .route(
+            "/api/v1/public/dashboards/{share_token}",
+            get(dashboards::get_public_dashboard),
+        )
+        .route("/api/v1/search", get(search::global_search))
+        .route("/api/v1/search/", get(search::global_search))
+        .route(
+            "/api/v1/search/saved",
+            get(search::list_saved_searches).post(search::create_saved_search),
+        )
+        .route(
+            "/api/v1/search/saved/",
+            get(search::list_saved_searches).post(search::create_saved_search),
+        )
+        .route(
+            "/api/v1/search/saved/{saved_id}",
+            get(search::get_saved_search)
+                .patch(search::update_saved_search)
+                .delete(search::delete_saved_search),
+        )
+        .route(
+            "/api/v1/analytics/alert-fatigue",
+            get(analytics::alert_fatigue),
+        )
+        .route(
+            "/api/v1/analytics/alert-fatigue/export.csv",
+            get(analytics::export_alert_fatigue_csv),
+        )
+        .route(
+            "/api/v1/analytics/delivery-health",
+            get(analytics::delivery_health),
+        )
+        .route(
+            "/api/v1/analytics/delivery-health/export.csv",
+            get(analytics::export_delivery_health_csv),
+        )
+        .route(
+            "/api/v1/analytics/deliveries/dead-letter",
+            get(analytics::dead_letter_deliveries),
+        )
+        .route(
+            "/api/v1/scheduled-reports",
+            get(scheduled_reports::list_scheduled_reports)
+                .post(scheduled_reports::create_scheduled_report),
+        )
+        .route(
+            "/api/v1/scheduled-reports/",
+            get(scheduled_reports::list_scheduled_reports)
+                .post(scheduled_reports::create_scheduled_report),
+        )
+        .route(
+            "/api/v1/scheduled-reports/{report_id}",
+            get(scheduled_reports::get_scheduled_report)
+                .patch(scheduled_reports::patch_scheduled_report)
+                .delete(scheduled_reports::delete_scheduled_report),
+        )
+        .route(
+            "/api/v1/scheduled-reports/{report_id}/run",
+            post(scheduled_reports::run_scheduled_report),
+        )
+        .route(
+            "/api/v1/scheduled-reports/{report_id}/runs",
+            get(scheduled_reports::list_report_runs),
         )
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then
