@@ -28,6 +28,8 @@ pub mod http;
 pub mod incidents;
 pub mod loop_;
 pub mod maintenance;
+pub mod retries;
+pub mod subscriber_webhooks;
 pub mod sweeps;
 pub mod tcp;
 pub mod udp;
