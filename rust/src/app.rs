@@ -21,12 +21,13 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
     action_items, alert_channels, analytics, anomalies, api_keys, audit, auth, auth_me,
-    certificates, cost_profiles, dashboard, dashboards, deployments, escalation_policies,
-    external_dependencies, health, heartbeats, inbound, incident_comments, incident_recurrence,
-    incident_roles, incident_templates, incidents, mfa, monitor_dependencies, monitor_groups,
-    monitor_revisions, monitors, oidc, oncall, orgs, push_subscriptions, reports, routing_rules,
-    runbooks, scheduled_reports, scorecards, search, services, silences, sla_policies, slos,
-    status, status_subscribers, usage, webhooks,
+    certificates, chaos_drills, config_as_code, cost_profiles, dashboard, dashboards, deployments,
+    escalation_policies, external_dependencies, health, heartbeats, inbound, incident_comments,
+    incident_recurrence, incident_roles, incident_templates, incidents, maintenance, mfa,
+    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs,
+    push_subscriptions, remediation, reports, retention, routing_rules, runbooks,
+    scheduled_reports, scorecards, search, services, silences, sla_policies, slos, status,
+    status_subscribers, usage, webhooks, workflows,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -320,6 +321,114 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(inbound::list_inbound_integration_events),
         )
         .route("/api/v1/ingest/{ingest_token}", post(inbound::ingest_alert))
+        .route(
+            "/api/v1/retention/settings",
+            get(retention::get_retention_settings).patch(retention::patch_retention_settings),
+        )
+        .route(
+            "/api/v1/retention/settings/",
+            get(retention::get_retention_settings).patch(retention::patch_retention_settings),
+        )
+        .route(
+            "/api/v1/chaos-drills/summary",
+            get(chaos_drills::drill_summary),
+        )
+        .route(
+            "/api/v1/chaos-drills",
+            get(chaos_drills::list_drills).post(chaos_drills::create_drill),
+        )
+        .route(
+            "/api/v1/chaos-drills/",
+            get(chaos_drills::list_drills).post(chaos_drills::create_drill),
+        )
+        .route(
+            "/api/v1/chaos-drills/{drill_id}",
+            get(chaos_drills::get_drill)
+                .patch(chaos_drills::update_drill)
+                .delete(chaos_drills::delete_drill),
+        )
+        .route(
+            "/api/v1/chaos-drills/{drill_id}/start",
+            post(chaos_drills::start_drill),
+        )
+        .route(
+            "/api/v1/chaos-drills/{drill_id}/complete",
+            post(chaos_drills::complete_drill),
+        )
+        .route(
+            "/api/v1/workflows",
+            get(workflows::list_workflows).post(workflows::create_workflow),
+        )
+        .route(
+            "/api/v1/workflows/",
+            get(workflows::list_workflows).post(workflows::create_workflow),
+        )
+        .route(
+            "/api/v1/workflows/{workflow_id}",
+            get(workflows::get_workflow)
+                .patch(workflows::update_workflow)
+                .delete(workflows::delete_workflow),
+        )
+        .route(
+            "/api/v1/workflows/{workflow_id}/run-now",
+            post(workflows::run_workflow_now),
+        )
+        .route(
+            "/api/v1/workflows/{workflow_id}/runs",
+            get(workflows::list_workflow_runs),
+        )
+        .route(
+            "/api/v1/remediation-actions",
+            get(remediation::list_remediation_actions).post(remediation::create_remediation_action),
+        )
+        .route(
+            "/api/v1/remediation-actions/",
+            get(remediation::list_remediation_actions).post(remediation::create_remediation_action),
+        )
+        .route(
+            "/api/v1/remediation-actions/{action_id}",
+            get(remediation::get_remediation_action)
+                .patch(remediation::update_remediation_action)
+                .delete(remediation::delete_remediation_action),
+        )
+        .route(
+            "/api/v1/remediation-actions/{action_id}/test",
+            post(remediation::test_remediation_action),
+        )
+        .route(
+            "/api/v1/remediation-actions/{action_id}/runs",
+            get(remediation::list_remediation_action_runs),
+        )
+        .route(
+            "/api/v1/maintenance-windows",
+            get(maintenance::list_windows).post(maintenance::create_window),
+        )
+        .route(
+            "/api/v1/maintenance-windows/",
+            get(maintenance::list_windows).post(maintenance::create_window),
+        )
+        .route(
+            "/api/v1/maintenance-windows/notices",
+            get(maintenance::list_notices),
+        )
+        .route(
+            "/api/v1/maintenance-windows/calendar",
+            get(maintenance::calendar),
+        )
+        .route(
+            "/api/v1/maintenance-windows/{window_id}",
+            patch(maintenance::patch_window).delete(maintenance::delete_window),
+        )
+        .route(
+            "/api/v1/maintenance-windows/{window_id}/occurrences",
+            get(maintenance::preview_occurrences),
+        )
+        .route("/api/v1/config/export", get(config_as_code::export_config))
+        .route("/api/v1/config/import", post(config_as_code::import_config))
+        .route(
+            "/api/v1/config/snapshots",
+            get(config_as_code::list_config_snapshots),
+        )
         .route(
             "/api/v1/certificates",
             get(certificates::list_certificates).post(certificates::create_certificate),

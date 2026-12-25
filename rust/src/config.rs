@@ -112,6 +112,22 @@ pub struct Config {
     pub smtp_user: Option<String>,
     pub smtp_password: Option<String>,
     pub smtp_from: String,
+    /// `RETENTION_*_DAYS` global retention windows, mirroring
+    /// `app/core/config.py` (Phase 6b retention API).
+    pub retention_check_results_days: i64,
+    pub retention_synthetic_runs_days: i64,
+    pub retention_webhook_deliveries_days: i64,
+    pub retention_notification_deliveries_days: i64,
+    pub retention_subscriber_notifications_days: i64,
+    pub retention_anomaly_events_days: i64,
+    pub retention_audit_logs_days: i64,
+    pub retention_report_runs_days: i64,
+    pub retention_inbound_events_days: i64,
+    pub retention_external_dependency_events_days: i64,
+    pub retention_remediation_runs_days: i64,
+    pub retention_agent_investigations_days: i64,
+    pub retention_monitor_revisions_days: i64,
+    pub retention_browser_runs_days: i64,
 }
 
 impl Default for Config {
@@ -150,6 +166,20 @@ impl Default for Config {
             smtp_user: None,
             smtp_password: None,
             smtp_from: "alerts@pulsegrid.dev".to_string(),
+            retention_check_results_days: 90,
+            retention_synthetic_runs_days: 90,
+            retention_webhook_deliveries_days: 90,
+            retention_notification_deliveries_days: 90,
+            retention_subscriber_notifications_days: 90,
+            retention_anomaly_events_days: 90,
+            retention_audit_logs_days: 365,
+            retention_report_runs_days: 180,
+            retention_inbound_events_days: 90,
+            retention_external_dependency_events_days: 90,
+            retention_remediation_runs_days: 180,
+            retention_agent_investigations_days: 90,
+            retention_monitor_revisions_days: 90,
+            retention_browser_runs_days: 30,
             ssrf: SsrfConfig::default(),
         }
     }
@@ -278,6 +308,29 @@ impl Config {
             smtp_user: env_str("SMTP_USER"),
             smtp_password: env_str("SMTP_PASSWORD"),
             smtp_from: env_str("SMTP_FROM").unwrap_or_else(|| "alerts@pulsegrid.dev".into()),
+            retention_check_results_days: env_i64("RETENTION_CHECK_RESULTS_DAYS", 90),
+            retention_synthetic_runs_days: env_i64("RETENTION_SYNTHETIC_RUNS_DAYS", 90),
+            retention_webhook_deliveries_days: env_i64("RETENTION_WEBHOOK_DELIVERIES_DAYS", 90),
+            retention_notification_deliveries_days: env_i64(
+                "RETENTION_NOTIFICATION_DELIVERIES_DAYS",
+                90,
+            ),
+            retention_subscriber_notifications_days: env_i64(
+                "RETENTION_SUBSCRIBER_NOTIFICATIONS_DAYS",
+                90,
+            ),
+            retention_anomaly_events_days: env_i64("RETENTION_ANOMALY_EVENTS_DAYS", 90),
+            retention_audit_logs_days: env_i64("RETENTION_AUDIT_LOGS_DAYS", 365),
+            retention_report_runs_days: env_i64("RETENTION_REPORT_RUNS_DAYS", 180),
+            retention_inbound_events_days: env_i64("RETENTION_INBOUND_EVENTS_DAYS", 90),
+            retention_external_dependency_events_days: env_i64(
+                "RETENTION_EXTERNAL_DEPENDENCY_EVENTS_DAYS",
+                90,
+            ),
+            retention_remediation_runs_days: env_i64("RETENTION_REMEDIATION_RUNS_DAYS", 180),
+            retention_agent_investigations_days: env_i64("RETENTION_AGENT_INVESTIGATIONS_DAYS", 90),
+            retention_monitor_revisions_days: env_i64("RETENTION_MONITOR_REVISIONS_DAYS", 90),
+            retention_browser_runs_days: env_i64("RETENTION_BROWSER_RUNS_DAYS", 30),
             ssrf: SsrfConfig::from_env(),
         };
         cfg.validate()?;
@@ -343,6 +396,98 @@ impl Config {
         // malformed value fails at startup, not on the first enrollment
         // (mirrors Python `mfa_fernet_key`, called from the validator).
         // Same padded base64url + exactly-32-bytes rule as `core::totp`.
+        // Retention windows mirror Python's config validators and
+        // `core::retention::WINDOWS` bounds (+ browser 30..=365).
+        for (name, value, min, max) in [
+            (
+                "RETENTION_CHECK_RESULTS_DAYS",
+                self.retention_check_results_days,
+                30,
+                365,
+            ),
+            (
+                "RETENTION_SYNTHETIC_RUNS_DAYS",
+                self.retention_synthetic_runs_days,
+                30,
+                365,
+            ),
+            (
+                "RETENTION_WEBHOOK_DELIVERIES_DAYS",
+                self.retention_webhook_deliveries_days,
+                30,
+                365,
+            ),
+            (
+                "RETENTION_NOTIFICATION_DELIVERIES_DAYS",
+                self.retention_notification_deliveries_days,
+                30,
+                365,
+            ),
+            (
+                "RETENTION_SUBSCRIBER_NOTIFICATIONS_DAYS",
+                self.retention_subscriber_notifications_days,
+                30,
+                365,
+            ),
+            (
+                "RETENTION_ANOMALY_EVENTS_DAYS",
+                self.retention_anomaly_events_days,
+                30,
+                365,
+            ),
+            (
+                "RETENTION_AUDIT_LOGS_DAYS",
+                self.retention_audit_logs_days,
+                90,
+                1825,
+            ),
+            (
+                "RETENTION_REPORT_RUNS_DAYS",
+                self.retention_report_runs_days,
+                30,
+                730,
+            ),
+            (
+                "RETENTION_INBOUND_EVENTS_DAYS",
+                self.retention_inbound_events_days,
+                30,
+                365,
+            ),
+            (
+                "RETENTION_EXTERNAL_DEPENDENCY_EVENTS_DAYS",
+                self.retention_external_dependency_events_days,
+                30,
+                365,
+            ),
+            (
+                "RETENTION_REMEDIATION_RUNS_DAYS",
+                self.retention_remediation_runs_days,
+                30,
+                730,
+            ),
+            (
+                "RETENTION_AGENT_INVESTIGATIONS_DAYS",
+                self.retention_agent_investigations_days,
+                30,
+                365,
+            ),
+            (
+                "RETENTION_MONITOR_REVISIONS_DAYS",
+                self.retention_monitor_revisions_days,
+                7,
+                365,
+            ),
+            (
+                "RETENTION_BROWSER_RUNS_DAYS",
+                self.retention_browser_runs_days,
+                30,
+                365,
+            ),
+        ] {
+            if !(min..=max).contains(&value) {
+                return Err(format!("{name} must be between {min} and {max} days"));
+            }
+        }
         if let Some(key) = self
             .mfa_encryption_key
             .as_deref()
