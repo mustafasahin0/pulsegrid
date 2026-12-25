@@ -231,9 +231,16 @@ fn normalize_database_url(raw: &str) -> String {
 }
 
 fn env_bool(key: &str, default: bool) -> bool {
+    // Same accepted set as `SsrfConfig::from_env` and Python's
+    // pydantic bool parsing (`on`, `y`, `t` included).
     std::env::var(key)
         .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "t" | "true" | "y" | "yes" | "on"
+            )
+        })
         .unwrap_or(default)
 }
 

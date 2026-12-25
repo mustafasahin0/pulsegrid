@@ -46,7 +46,10 @@ fn exchange(
         return Err(std::io::Error::other(format!("invalid IP address: {host}")));
     };
     let addr = SocketAddr::new(ip, port);
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+    // Bind in the destination's address family: a v4 socket cannot
+    // send to a validated IPv6 target.
+    let bind_addr = if ip.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let socket = std::net::UdpSocket::bind(bind_addr)?;
     socket.set_read_timeout(Some(timeout))?;
     socket.send_to(payload, addr)?;
     let mut buf = vec![0u8; 65_535];

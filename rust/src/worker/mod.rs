@@ -10,10 +10,13 @@
 //!
 //! Porting notes: the executors mirror `backend/app/worker.py`
 //! behaviour-for-behaviour (same error strings, degraded thresholds,
-//! SSRF pinning and assertion semantics). `browser` monitors are the
-//! one deliberate 7a gap: the browser-service HTTP client is 7b scope,
-//! so they report `down` / "Browser check unavailable" exactly as the
-//! Python executor does when the service is unreachable.
+//! SSRF pinning and assertion semantics), with one deliberate
+//! deviation: TCP checks apply the degraded threshold like the other
+//! executors instead of Python `_tcp_check`'s unconditional `up`.
+//! `browser` monitors are the one deliberate 7a gap: the browser-service
+//! HTTP client is 7b scope, so they report `down` / "Browser check
+//! unavailable" exactly as the Python executor does when the service
+//! is unreachable.
 
 pub mod claims;
 pub mod delivery;

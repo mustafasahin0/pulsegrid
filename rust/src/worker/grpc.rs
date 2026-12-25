@@ -5,7 +5,7 @@
 //! on `h2` rather than tonic so authority and SNI can be pinned
 //! independently of the dial address. Never raises.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -198,8 +198,11 @@ fn format_timeout(timeout: f64) -> String {
 async fn run_grpc(host: &str, port: u16, pinned_ip: &str, method: &str, use_tls: bool) -> GrpcCall {
     let scheme = if use_tls { "https" } else { "http" };
     let authority = authority_for(host);
-    let target: std::net::SocketAddr = match format!("{pinned_ip}:{port}").parse() {
-        Ok(addr) => addr,
+    // Build from the parsed address directly: formatting an IPv6
+    // address as "{ip}:{port}" (e.g. "::1:50051") fails SocketAddr
+    // parsing, so every IPv6 gRPC check would die at dial time.
+    let target: std::net::SocketAddr = match pinned_ip.parse::<IpAddr>() {
+        Ok(ip) => SocketAddr::new(ip, port),
         Err(err) => {
             return GrpcCall::Failed(format!("SSRFBlocked: invalid pinned address ({err})"))
         }

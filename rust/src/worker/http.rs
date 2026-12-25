@@ -256,8 +256,6 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
     let mut current_method = monitor.method.clone();
     let mut current_content: Option<String> = monitor.request_body.clone();
 
-    let ssrf_blocked = false;
-
     for hop in 0..=MAX_REDIRECTS {
         let (pinned_url, host_header, _sni) = match pin_http_url(ssrf, &current_url).await {
             Ok(pinned) => pinned,
@@ -279,7 +277,7 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
                         Some(elapsed_ms(started)),
                         "SSRFBlocked: invalid pinned URL",
                     ),
-                    ssrf_blocked,
+                    false,
                 );
             };
             let Some(pinned_ip) = parsed_pinned
@@ -291,7 +289,7 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
                         Some(elapsed_ms(started)),
                         "SSRFBlocked: pinned target is not an IP address",
                     ),
-                    ssrf_blocked,
+                    false,
                 );
             };
             let Ok(parsed_current) = Url::parse(&current_url) else {
@@ -300,7 +298,7 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
                         Some(elapsed_ms(started)),
                         "SSRFBlocked: invalid monitor URL",
                     ),
-                    ssrf_blocked,
+                    false,
                 );
             };
             let (Some(domain), Some(port)) = (
@@ -312,7 +310,7 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
                         Some(elapsed_ms(started)),
                         "SSRFBlocked: monitor URL has no host",
                     ),
-                    ssrf_blocked,
+                    false,
                 );
             };
             builder = builder.resolve(domain, SocketAddr::new(pinned_ip, port));
@@ -322,7 +320,7 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
             Err(err) => {
                 return (
                     CheckOutcome::down(None, format!("HTTP client error: {err}")),
-                    ssrf_blocked,
+                    false,
                 );
             }
         };
@@ -343,7 +341,7 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
             Err(err) => {
                 return (
                     CheckOutcome::down(Some(elapsed_ms(started)), format!("RequestError: {err}")),
-                    ssrf_blocked,
+                    false,
                 );
             }
         };
@@ -372,7 +370,7 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
                                 assertion_error: None,
                                 ssl_expiry_days: None,
                             },
-                            ssrf_blocked,
+                            false,
                         );
                     }
                 };
@@ -394,7 +392,7 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
                 else {
                     return (
                         CheckOutcome::down(Some(elapsed_ms(started)), "Invalid redirect target"),
-                        ssrf_blocked,
+                        false,
                     );
                 };
                 let cross_host = !current_parsed
@@ -413,14 +411,14 @@ async fn http_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> (CheckOutcome
             }
         }
         let outcome = evaluate_final(monitor, started, timeout, &mut response, status_code).await;
-        return (outcome, ssrf_blocked);
+        return (outcome, false);
     }
     (
         CheckOutcome::down(
             Some(elapsed_ms(started)),
             format!("Exceeded {MAX_REDIRECTS} redirects"),
         ),
-        ssrf_blocked,
+        false,
     )
 }
 

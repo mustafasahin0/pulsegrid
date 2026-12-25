@@ -126,6 +126,11 @@ fn encode_question(hostname: &str) -> Vec<u8> {
 fn read_name(packet: &[u8], mut offset: usize) -> Result<(String, usize), String> {
     let mut labels: Vec<String> = Vec::new();
     let mut next_offset = None;
+    // Bound pointer hops independently of label count: following a
+    // pointer adds no label, so a self-referencing or cyclic pointer
+    // would otherwise spin forever (dnspython guards this the same
+    // way). 128 hops is far beyond any legitimate name chain.
+    let mut pointer_hops = 0usize;
     loop {
         let Some(&tag) = packet.get(offset) else {
             return Err("truncated DNS name".to_string());
@@ -141,7 +146,8 @@ fn read_name(packet: &[u8], mut offset: usize) -> Result<(String, usize), String
             let target = ((tag & 0x3F) as usize) << 8 | low as usize;
             next_offset.get_or_insert(offset + 2);
             offset = target;
-            if labels.len() > 128 {
+            pointer_hops += 1;
+            if pointer_hops > 128 {
                 return Err("DNS compression pointer loop".to_string());
             }
         } else {
@@ -266,7 +272,14 @@ fn resolve(hostname: &str, record_type: &str, timeout: Duration) -> Result<Vec<S
     packet.extend_from_slice(&qtype.to_be_bytes());
     packet.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
 
-    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|err| DnsError::Dns(err.to_string()))?;
+    // Bind in the nameserver's address family: a v4 socket cannot
+    // send to a validated IPv6 nameserver.
+    let bind_addr = if first_nameserver().is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let socket = UdpSocket::bind(bind_addr).map_err(|err| DnsError::Dns(err.to_string()))?;
     socket
         .set_read_timeout(Some(timeout))
         .map_err(|err| DnsError::Dns(err.to_string()))?;
@@ -437,6 +450,34 @@ mod tests {
             parse_answers(&response_with_a_record(), 0x42),
             Ok(vec!["93.184.216.34".to_string()])
         );
+    }
+
+    #[test]
+    fn self_referencing_pointer_terminates() {
+        // Header (12 bytes) + question section (13-byte name + 4
+        // bytes of QTYPE/QCLASS = 17), then an answer whose NAME is a
+        // compression pointer to its own offset (29). The pointer
+        // adds no label, so only the hop bound stops it.
+        let mut packet = Vec::new();
+        packet.extend_from_slice(&0x42u16.to_be_bytes());
+        packet.extend_from_slice(&0x8180u16.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+        packet.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT
+        packet.extend_from_slice(&0u16.to_be_bytes());
+        packet.extend_from_slice(&0u16.to_be_bytes());
+        packet.extend_from_slice(&encode_question("example.com"));
+        packet.extend_from_slice(&1u16.to_be_bytes()); // QTYPE A
+        packet.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
+        packet.extend_from_slice(&[0xC0, 0x1D]); // NAME pointer to offset 29 (itself)
+        packet.extend_from_slice(&1u16.to_be_bytes()); // TYPE A
+        packet.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+        packet.extend_from_slice(&60u32.to_be_bytes());
+        packet.extend_from_slice(&4u16.to_be_bytes());
+        packet.extend_from_slice(&[93, 184, 216, 34]);
+        assert!(matches!(
+            parse_answers(&packet, 0x42),
+            Err(DnsError::Dns(ref msg)) if msg == "DNS compression pointer loop"
+        ));
     }
 
     #[test]

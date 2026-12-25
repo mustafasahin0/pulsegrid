@@ -121,12 +121,24 @@ pub async fn process_monitor(
         }
         claim_token = Some(token);
     }
-    let monitor = sqlx::query_as::<_, WorkerMonitor>(sqlx::AssertSqlSafe(format!(
+    // Release the claim on a load error too: propagating `?` without
+    // releasing would strand the lease until expiry (Python releases
+    // in its `try/except` around the same load).
+    let monitor = match sqlx::query_as::<_, WorkerMonitor>(sqlx::AssertSqlSafe(format!(
         "SELECT {MONITOR_COLUMNS} FROM monitors WHERE id = $1"
     )))
     .bind(monitor_id)
     .fetch_optional(pool)
-    .await?;
+    .await
+    {
+        Ok(monitor) => monitor,
+        Err(err) => {
+            if let Some(token) = &claim_token {
+                let _ = claims::release_monitor_claim(pool, monitor_id, token).await;
+            }
+            return Err(err);
+        }
+    };
     let Some(monitor) = monitor else {
         if let Some(token) = &claim_token {
             let _ = claims::release_monitor_claim(pool, monitor_id, token).await;
