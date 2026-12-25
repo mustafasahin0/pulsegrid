@@ -201,6 +201,38 @@ services:
       - pulsegrid
 
   # ---------------------------------------------------------------------------
+  # Rust check-engine worker (Phase 7a, dual-run)
+  # ---------------------------------------------------------------------------
+  # Runs alongside the Python `worker` service against the same Postgres
+  # and Redis. The migration 0081 monitor claim leases make the two
+  # workers safe to run concurrently (exactly one claims a monitor).
+  # It executes cloud checks only (HTTP/TCP/DNS/gRPC/UDP/TLS) and
+  # applies incident/delivery transitions; sweeps, browser checks and
+  # remediation stay with the Python worker until Phase 7b flips the
+  # `worker` service. Worker cadence/concurrency/claim settings come
+  # from .env (WORKER_* / CHECK_INTERVAL_SECONDS). No fixed
+  # container_name, so isolated E2E projects do not collide.
+  rust-worker:
+    build:
+      context: ./rust
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required - set a strong password in .env}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    command: ["/app/pulsegrid-worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - pulsegrid
+
+  # ---------------------------------------------------------------------------
   # Nginx reverse proxy (single entrypoint)
   # ---------------------------------------------------------------------------
   nginx:
