@@ -167,6 +167,14 @@ pub async fn run_sweeps_after_checks(
         super::delivery::publish_live_events(config, *org_id, events).await;
     }
 
+    if let Some(_guard) = acquire_single_flight(pool, config, worker_id, "run_due_workflows").await
+    {
+        super::workflows::run_due_workflows(pool, &config.ssrf).await;
+    }
+    if let Some(_guard) = acquire_single_flight(pool, config, worker_id, "run_due_reports").await {
+        super::reports::run_due_reports(pool, config, Utc::now()).await;
+    }
+
     let now = Utc::now();
     if throttles.retention_due(now, config.retention_interval_seconds) {
         super::retention::purge_all(pool, config, now).await;

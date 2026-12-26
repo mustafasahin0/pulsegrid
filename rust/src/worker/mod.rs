@@ -30,12 +30,14 @@ pub mod http;
 pub mod incidents;
 pub mod loop_;
 pub mod maintenance;
+pub mod reports;
 pub mod retention;
 pub mod retries;
 pub mod subscriber_webhooks;
 pub mod sweeps;
 pub mod tcp;
 pub mod udp;
+pub mod workflows;
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
