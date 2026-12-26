@@ -102,7 +102,10 @@ pub fn canonical_request_string(
 pub fn sign_request(secret: &str, canonical: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key");
     mac.update(canonical.as_bytes());
-    format!("{SIGNATURE_PREFIX}{}", hex_encode(&mac.finalize().into_bytes()))
+    format!(
+        "{SIGNATURE_PREFIX}{}",
+        hex_encode(&mac.finalize().into_bytes())
+    )
 }
 
 /// Constant-time check of a presented signature; `false` on any
@@ -117,10 +120,7 @@ pub fn verify_request_signature(secret: &str, canonical: &str, presented: &str) 
     if expected.len() != presented_hex.len() {
         return false;
     }
-    expected
-        .as_bytes()
-        .ct_eq(presented_hex.as_bytes())
-        .into()
+    expected.as_bytes().ct_eq(presented_hex.as_bytes()).into()
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -142,9 +142,10 @@ mod tests {
     use super::*;
 
     fn test_config() -> Config {
-        let mut config = Config::default();
-        config.secret_key = Some("test-secret-key-at-least-32-chars-long".to_string());
-        config
+        Config {
+            secret_key: Some("test-secret-key-at-least-32-chars-long".to_string()),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -168,7 +169,8 @@ mod tests {
     #[test]
     fn sign_and_verify_round_trip() {
         let secret = generate_signing_secret();
-        let canonical = canonical_request_string("GET", "/api/v1/probe-agents/me/jobs", "1", "n", b"");
+        let canonical =
+            canonical_request_string("GET", "/api/v1/probe-agents/me/jobs", "1", "n", b"");
         let sig = sign_request(&secret, &canonical);
         assert!(sig.starts_with(SIGNATURE_PREFIX));
         assert_eq!(sig.len(), SIGNATURE_PREFIX.len() + 64);
@@ -180,12 +182,24 @@ mod tests {
         let secret = "s3cr3t";
         let canonical = canonical_request_string("GET", "/x", "1", "n", b"");
         let sig = sign_request(secret, &canonical);
-        assert!(!verify_request_signature(secret, &canonical, &sig[..sig.len() - 2]));
-        assert!(!verify_request_signature(secret, &canonical, &sig.replace("hmac-sha256=", "sha256=")));
+        assert!(!verify_request_signature(
+            secret,
+            &canonical,
+            &sig[..sig.len() - 2]
+        ));
+        assert!(!verify_request_signature(
+            secret,
+            &canonical,
+            &sig.replace("hmac-sha256=", "sha256=")
+        ));
         assert!(!verify_request_signature("other", &canonical, &sig));
         let other = canonical_request_string("GET", "/y", "1", "n", b"");
         assert!(!verify_request_signature(secret, &other, &sig));
-        assert!(!verify_request_signature(secret, &canonical, "hmac-sha256=zz"));
+        assert!(!verify_request_signature(
+            secret,
+            &canonical,
+            "hmac-sha256=zz"
+        ));
         assert!(!verify_request_signature(secret, &canonical, ""));
     }
 
@@ -214,7 +228,10 @@ mod tests {
         let config = test_config();
         let encrypted = encrypt_signing_secret(&config, "top-secret").unwrap();
         assert_ne!(encrypted, "top-secret");
-        assert_eq!(decrypt_signing_secret(&config, &encrypted).unwrap(), "top-secret");
+        assert_eq!(
+            decrypt_signing_secret(&config, &encrypted).unwrap(),
+            "top-secret"
+        );
         assert!(decrypt_signing_secret(&config, "not-a-fernet-token").is_err());
     }
 }

@@ -5,6 +5,7 @@
 #[allow(clippy::result_unit_err)]
 pub mod agent_signing;
 pub mod billing;
+#[allow(clippy::result_unit_err)]
 pub mod channel_secrets;
 pub mod csv_sanitize;
 pub mod database;

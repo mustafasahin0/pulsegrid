@@ -9,6 +9,7 @@ pub mod audit;
 pub mod auth;
 pub mod auth_common;
 pub mod auth_me;
+pub mod billing;
 pub mod certificates;
 pub mod chaos_drills;
 pub mod config_as_code;

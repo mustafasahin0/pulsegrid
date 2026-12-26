@@ -434,9 +434,7 @@ impl Config {
         let probe_agent_signature_max_skew_seconds =
             env_i64("PROBE_AGENT_SIGNATURE_MAX_SKEW_SECONDS", 300);
         if !(60..=900).contains(&probe_agent_signature_max_skew_seconds) {
-            return Err(
-                "PROBE_AGENT_SIGNATURE_MAX_SKEW_SECONDS must be between 60 and 900".into(),
-            );
+            return Err("PROBE_AGENT_SIGNATURE_MAX_SKEW_SECONDS must be between 60 and 900".into());
         }
         let probe_agent_enrollment_ttl_hours = env_i64("PROBE_AGENT_ENROLLMENT_TTL_HOURS", 24);
         if !(1..=168).contains(&probe_agent_enrollment_ttl_hours) {

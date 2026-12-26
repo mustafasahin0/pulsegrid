@@ -209,11 +209,13 @@ pub fn parse_subscription(payload: &Value) -> ParsedSubscription {
         return ParsedSubscription::default();
     }
     let item = first_item(payload);
-    let price_id = item.get("price").and_then(Value::as_object).and_then(|p| {
-        p.get("id").and_then(Value::as_str).map(str::to_string)
-    });
-    let current_period_end = epoch_to_datetime(payload.get("current_period_end").unwrap_or(&Value::Null))
-        .or_else(|| epoch_to_datetime(item.get("current_period_end").unwrap_or(&Value::Null)));
+    let price_id = item
+        .get("price")
+        .and_then(Value::as_object)
+        .and_then(|p| p.get("id").and_then(Value::as_str).map(str::to_string));
+    let current_period_end =
+        epoch_to_datetime(payload.get("current_period_end").unwrap_or(&Value::Null))
+            .or_else(|| epoch_to_datetime(item.get("current_period_end").unwrap_or(&Value::Null)));
     let mut metadata = std::collections::BTreeMap::new();
     if let Some(Value::Object(map)) = payload.get("metadata") {
         for (k, v) in map {
@@ -279,7 +281,9 @@ fn apply_grace_transition(
             }
             row.trial_reminder_sent_at = None;
         }
-        Some(status) if GRANT_STATUSES.contains(&status) || DOWNGRADE_STATUSES.contains(&status) => {
+        Some(status)
+            if GRANT_STATUSES.contains(&status) || DOWNGRADE_STATUSES.contains(&status) =>
+        {
             row.grace_until = None;
             row.grace_reminder_sent_at = None;
             if status == "trialing" {
@@ -406,7 +410,10 @@ pub async fn apply_subscription_state(
                     granted_plan = Some(plan);
                 }
                 None => {
-                    warn!(org_id, "billing: subscription has unknown price; leaving plan unchanged");
+                    warn!(
+                        org_id,
+                        "billing: subscription has unknown price; leaving plan unchanged"
+                    );
                     if let Some(customer_id) = &parsed.customer_id {
                         row.stripe_customer_id = Some(customer_id.clone());
                     }
@@ -574,11 +581,7 @@ pub async fn count_members(pool: &PgPool, org_id: i32) -> Result<i32, sqlx::Erro
 /// Returns `true` only when Stripe accepted the new quantity and the
 /// local row was updated. Every guard returns `false` without raising
 /// on Stripe errors; the webhook remains authoritative.
-pub async fn sync_seat_quantity(
-    pool: &PgPool,
-    org_id: i32,
-    config: &Config,
-) -> bool {
+pub async fn sync_seat_quantity(pool: &PgPool, org_id: i32, config: &Config) -> bool {
     if !is_stripe_configured(config) {
         return false;
     }
@@ -660,14 +663,15 @@ mod tests {
     use super::*;
 
     fn config_with_prices() -> Config {
-        let mut config = Config::default();
-        config.stripe_secret_key = "sk_test".into();
-        config.stripe_webhook_secret = "whsec".into();
-        config.stripe_price_pro_monthly = "price_pro_flat".into();
-        config.stripe_price_enterprise_monthly = "price_ent_flat".into();
-        config.stripe_price_pro_per_seat_monthly = "price_pro_seat".into();
-        config.stripe_price_enterprise_per_seat_monthly = "price_ent_seat".into();
-        config
+        Config {
+            stripe_secret_key: "sk_test".into(),
+            stripe_webhook_secret: "whsec".into(),
+            stripe_price_pro_monthly: "price_pro_flat".into(),
+            stripe_price_enterprise_monthly: "price_ent_flat".into(),
+            stripe_price_pro_per_seat_monthly: "price_pro_seat".into(),
+            stripe_price_enterprise_per_seat_monthly: "price_ent_seat".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -679,7 +683,10 @@ mod tests {
         assert!(is_seat_price(&config, Some("price_pro_seat")));
         assert!(!is_seat_price(&config, Some("price_pro_flat")));
         assert!(!is_seat_price(&config, None));
-        assert_eq!(plan_for_price_id(&config, Some("price_ent_flat")), Some("enterprise"));
+        assert_eq!(
+            plan_for_price_id(&config, Some("price_ent_flat")),
+            Some("enterprise")
+        );
         assert_eq!(plan_for_price_id(&config, Some("nope")), None);
     }
 
@@ -717,7 +724,10 @@ mod tests {
 
     #[test]
     fn parse_subscription_never_panics_on_drift() {
-        assert_eq!(parse_subscription(&Value::Null), ParsedSubscription::default());
+        assert_eq!(
+            parse_subscription(&Value::Null),
+            ParsedSubscription::default()
+        );
         let parsed = parse_subscription(&serde_json::json!({"status": 42, "items": "nope"}));
         assert!(parsed.status.is_none());
         assert!(parsed.price_id.is_none());

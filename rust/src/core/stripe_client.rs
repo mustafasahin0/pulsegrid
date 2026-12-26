@@ -216,9 +216,11 @@ impl StripeClient {
             );
             return Err(StripeApiError::status(status.as_u16()));
         }
-        let body = response.text().await.map_err(|_| StripeApiError::transport())?;
-        let parsed: Value =
-            serde_json::from_str(&body).map_err(|_| StripeApiError::transport())?;
+        let body = response
+            .text()
+            .await
+            .map_err(|_| StripeApiError::transport())?;
+        let parsed: Value = serde_json::from_str(&body).map_err(|_| StripeApiError::transport())?;
         if !parsed.is_object() {
             return Err(StripeApiError::transport());
         }
@@ -239,8 +241,13 @@ impl StripeClient {
         for (key, value) in metadata {
             pairs.push((format!("metadata[{key}]"), (*value).to_string()));
         }
-        self.request(reqwest::Method::POST, "/v1/customers", Some(form_body(&pairs)), None)
-            .await
+        self.request(
+            reqwest::Method::POST,
+            "/v1/customers",
+            Some(form_body(&pairs)),
+            None,
+        )
+        .await
     }
 
     /// `POST /v1/checkout/sessions` for a subscription checkout.
@@ -265,14 +272,20 @@ impl StripeClient {
             ("success_url".into(), success_url.into()),
             ("cancel_url".into(), cancel_url.into()),
             ("metadata[org_id]".into(), org_id.to_string()),
-            ("subscription_data[metadata][org_id]".into(), org_id.to_string()),
+            (
+                "subscription_data[metadata][org_id]".into(),
+                org_id.to_string(),
+            ),
             (
                 "subscription_data[metadata][plan_id]".into(),
                 plan_id.to_string(),
             ),
         ];
         if let Some(days) = trial_period_days {
-            pairs.push(("subscription_data[trial_period_days]".into(), days.to_string()));
+            pairs.push((
+                "subscription_data[trial_period_days]".into(),
+                days.to_string(),
+            ));
         }
         self.request(
             reqwest::Method::POST,
@@ -304,7 +317,10 @@ impl StripeClient {
     }
 
     /// `GET /v1/subscriptions/{id}`.
-    pub async fn retrieve_subscription(&self, subscription_id: &str) -> Result<Value, StripeApiError> {
+    pub async fn retrieve_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Value, StripeApiError> {
         self.request(
             reqwest::Method::GET,
             &format!("/v1/subscriptions/{subscription_id}"),
@@ -358,7 +374,13 @@ mod tests {
     fn valid_signature_accepted() {
         let payload = br#"{"id":"evt_1","type":"checkout.session.completed"}"#;
         let header = format!("t={NOW},v1={}", sign(SECRET, NOW, payload));
-        assert!(verify_webhook_signature(payload, Some(&header), SECRET, Some(NOW), 300));
+        assert!(verify_webhook_signature(
+            payload,
+            Some(&header),
+            SECRET,
+            Some(NOW),
+            300
+        ));
     }
 
     #[test]
@@ -376,9 +398,27 @@ mod tests {
     #[test]
     fn missing_or_malformed_header_rejected() {
         let payload = b"{}";
-        assert!(!verify_webhook_signature(payload, None, SECRET, Some(NOW), 300));
-        assert!(!verify_webhook_signature(payload, Some(""), SECRET, Some(NOW), 300));
-        assert!(!verify_webhook_signature(payload, Some("t=abc,v1=00"), SECRET, Some(NOW), 300));
+        assert!(!verify_webhook_signature(
+            payload,
+            None,
+            SECRET,
+            Some(NOW),
+            300
+        ));
+        assert!(!verify_webhook_signature(
+            payload,
+            Some(""),
+            SECRET,
+            Some(NOW),
+            300
+        ));
+        assert!(!verify_webhook_signature(
+            payload,
+            Some("t=abc,v1=00"),
+            SECRET,
+            Some(NOW),
+            300
+        ));
         // Non-ASCII digit timestamp rejected.
         assert!(!verify_webhook_signature(
             payload,
@@ -387,8 +427,20 @@ mod tests {
             Some(NOW),
             300
         ));
-        assert!(!verify_webhook_signature(payload, Some("v1=00"), SECRET, Some(NOW), 300));
-        assert!(!verify_webhook_signature(payload, Some("t=1700000000"), SECRET, Some(NOW), 300));
+        assert!(!verify_webhook_signature(
+            payload,
+            Some("v1=00"),
+            SECRET,
+            Some(NOW),
+            300
+        ));
+        assert!(!verify_webhook_signature(
+            payload,
+            Some("t=1700000000"),
+            SECRET,
+            Some(NOW),
+            300
+        ));
         assert!(!verify_webhook_signature(
             payload,
             Some("t=1700000000,v1="),
@@ -402,10 +454,34 @@ mod tests {
     fn stale_timestamp_rejected_and_tolerance_boundary() {
         let payload = b"{}";
         let header = format!("t={NOW},v1={}", sign(SECRET, NOW, payload));
-        assert!(!verify_webhook_signature(payload, Some(&header), SECRET, Some(NOW - 301), 300));
-        assert!(verify_webhook_signature(payload, Some(&header), SECRET, Some(NOW - 300), 300));
-        assert!(verify_webhook_signature(payload, Some(&header), SECRET, Some(NOW + 300), 300));
-        assert!(!verify_webhook_signature(payload, Some(&header), SECRET, Some(NOW + 301), 300));
+        assert!(!verify_webhook_signature(
+            payload,
+            Some(&header),
+            SECRET,
+            Some(NOW - 301),
+            300
+        ));
+        assert!(verify_webhook_signature(
+            payload,
+            Some(&header),
+            SECRET,
+            Some(NOW - 300),
+            300
+        ));
+        assert!(verify_webhook_signature(
+            payload,
+            Some(&header),
+            SECRET,
+            Some(NOW + 300),
+            300
+        ));
+        assert!(!verify_webhook_signature(
+            payload,
+            Some(&header),
+            SECRET,
+            Some(NOW + 301),
+            300
+        ));
     }
 
     #[test]
@@ -413,7 +489,13 @@ mod tests {
         let payload = b"hello";
         let good = sign(SECRET, NOW, payload);
         let header = format!("t={NOW},v1=deadbeef,v1={good}");
-        assert!(verify_webhook_signature(payload, Some(&header), SECRET, Some(NOW), 300));
+        assert!(verify_webhook_signature(
+            payload,
+            Some(&header),
+            SECRET,
+            Some(NOW),
+            300
+        ));
         assert!(!verify_webhook_signature(
             payload,
             Some(&header),
