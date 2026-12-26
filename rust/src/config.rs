@@ -164,6 +164,21 @@ pub struct Config {
     pub browser_service_url: String,
     /// Shared secret sent to the browser service (`X-Browser-Internal-Token`).
     pub browser_internal_token: String,
+    /// Self-alerting kill switch: alert operators when the worker's own
+    /// cycles degrade sustainedly (off by default).
+    pub self_alert_enabled: bool,
+    /// Comma-separated operator addresses for self-alerts.
+    pub self_alert_emails: String,
+    /// Self-alert dry-run kill switch: log decisions, send nothing.
+    pub self_alert_dry_run: bool,
+    /// Consecutive bad cycles before a degraded alert (1..=20).
+    pub self_alert_consecutive_failures: i64,
+    /// Minimum gap between self-alerts (seconds, 60..=86400).
+    pub self_alert_cooldown_seconds: i64,
+    /// Cycle longer than this (seconds) is bad; 0 disables (0..=3600).
+    pub self_alert_max_cycle_seconds: i64,
+    /// Due-monitors above this count is a backlog; 0 disables (0..=100000).
+    pub self_alert_due_backlog_threshold: i64,
 }
 
 impl Default for Config {
@@ -232,6 +247,13 @@ impl Default for Config {
             retention_max_rows_per_org_per_run: 2000,
             browser_service_url: "http://browser:9000".into(),
             browser_internal_token: String::new(),
+            self_alert_enabled: false,
+            self_alert_emails: String::new(),
+            self_alert_dry_run: true,
+            self_alert_consecutive_failures: 3,
+            self_alert_cooldown_seconds: 1800,
+            self_alert_max_cycle_seconds: 0,
+            self_alert_due_backlog_threshold: 0,
             ssrf: SsrfConfig::default(),
         }
     }
@@ -377,6 +399,22 @@ impl Config {
                 "RETENTION_MAX_ROWS_PER_ORG_PER_RUN must be at least RETENTION_BATCH_SIZE and at most 100000".into(),
             );
         }
+        let self_alert_consecutive_failures = env_i64("SELF_ALERT_CONSECUTIVE_FAILURES", 3);
+        if !(1..=20).contains(&self_alert_consecutive_failures) {
+            return Err("SELF_ALERT_CONSECUTIVE_FAILURES must be between 1 and 20".into());
+        }
+        let self_alert_cooldown_seconds = env_i64("SELF_ALERT_COOLDOWN_SECONDS", 1800);
+        if !(60..=86400).contains(&self_alert_cooldown_seconds) {
+            return Err("SELF_ALERT_COOLDOWN_SECONDS must be between 60 and 86400".into());
+        }
+        let self_alert_max_cycle_seconds = env_i64("SELF_ALERT_MAX_CYCLE_SECONDS", 0);
+        if !(0..=3600).contains(&self_alert_max_cycle_seconds) {
+            return Err("SELF_ALERT_MAX_CYCLE_SECONDS must be between 0 and 3600".into());
+        }
+        let self_alert_due_backlog_threshold = env_i64("SELF_ALERT_DUE_BACKLOG_THRESHOLD", 0);
+        if !(0..=100000).contains(&self_alert_due_backlog_threshold) {
+            return Err("SELF_ALERT_DUE_BACKLOG_THRESHOLD must be between 0 and 100000".into());
+        }
         let cfg = Self {
             environment: env_str("ENVIRONMENT").unwrap_or_else(|| "development".into()),
             log_level: env_str("LOG_LEVEL").unwrap_or_else(|| "INFO".into()),
@@ -453,6 +491,13 @@ impl Config {
             browser_service_url: env_str("BROWSER_SERVICE_URL")
                 .unwrap_or_else(|| "http://browser:9000".into()),
             browser_internal_token: env_str("BROWSER_INTERNAL_TOKEN").unwrap_or_default(),
+            self_alert_enabled: env_bool("SELF_ALERT_ENABLED", false),
+            self_alert_emails: env_str("SELF_ALERT_EMAILS").unwrap_or_default(),
+            self_alert_dry_run: env_bool("SELF_ALERT_DRY_RUN", true),
+            self_alert_consecutive_failures,
+            self_alert_cooldown_seconds,
+            self_alert_max_cycle_seconds,
+            self_alert_due_backlog_threshold,
             ssrf: SsrfConfig::from_env(),
         };
         cfg.validate()?;

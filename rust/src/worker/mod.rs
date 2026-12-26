@@ -2,11 +2,11 @@
 //! incident/delivery transitions on check results, and the
 //! `worker_loop` cadence.
 //!
-//! Runs as a separate `rust-worker` Compose service alongside the
-//! Python `worker` until Phase 7b dual-run proof flips the compose
-//! `worker` service. The atomic monitor claims in [`claims`] are what
-//! make dual-running safe: Python and Rust replicas compete for the
-//! same `monitors.claim_*` lease columns (migration `0081`).
+//! Runs as the Compose `worker` service (Phase 7b flip; the former
+//! dual-run `rust-worker` service was consolidated into it). The
+//! atomic monitor claims in [`claims`] keep replicas from duplicating
+//! checks: Python and Rust replicas compete for the same
+//! `monitors.claim_*` lease columns (migration `0081`).
 //!
 //! Porting notes: the executors mirror `backend/app/worker.py`
 //! behaviour-for-behaviour (same error strings, degraded thresholds,
@@ -33,6 +33,7 @@ pub mod maintenance;
 pub mod reports;
 pub mod retention;
 pub mod retries;
+pub mod self_alert;
 pub mod subscriber_webhooks;
 pub mod sweeps;
 pub mod tcp;

@@ -1,7 +1,8 @@
 //! Check-engine loop. Port of `backend/app/worker.py` `_due_cloud_monitors`,
-//! `_process_monitor`, `run_cycle`, and `worker_loop` — check engine
-//! only: maintenance materialization, sweeps, and notification retries
-//! are Phase 7b and intentionally absent.
+//! `_process_monitor`, `run_cycle`, and `worker_loop` — check engine plus
+//! the Phase 7b sweeps (maintenance, escalation, workflows, reports,
+//! retention, billing dunning, heartbeats, retries) and self-alerting,
+//! in Python `run_cycle` order.
 
 use std::time::Duration;
 
@@ -249,8 +250,12 @@ pub async fn worker_loop(pool: PgPool, config: Config) {
     let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
     let ssrf = SsrfConfig::from_env();
     let mut throttles = SweepThrottles::default();
+    let mut detector = crate::core::self_alerting::DetectorState::default();
     loop {
-        if let Err(err) = run_cycle(
+        let started = std::time::Instant::now();
+        let mut failed = false;
+        let mut due_count: Option<i32> = None;
+        match run_cycle(
             &pool,
             &config,
             &ssrf,
@@ -260,8 +265,23 @@ pub async fn worker_loop(pool: PgPool, config: Config) {
         )
         .await
         {
-            tracing::error!(%err, "check cycle failed");
+            Ok(total) => due_count = Some(total as i32),
+            Err(err) => {
+                failed = true;
+                tracing::error!(%err, "check cycle failed");
+            }
         }
+        let duration_seconds = started.elapsed().as_secs_f64();
+        // Detector in its own guard: a detector bug must not interrupt
+        // the sleep cadence or the loop (Python `worker_loop` finally).
+        super::self_alert::maybe_self_alert(
+            &config,
+            &mut detector,
+            failed,
+            duration_seconds,
+            due_count,
+        )
+        .await;
         tokio::time::sleep(interval).await;
     }
 }
