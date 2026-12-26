@@ -18,16 +18,19 @@
 //! failure or non-200 maps to `down` / "Browser check unavailable",
 //! exactly as the Python executor does.
 
+pub mod billing;
 pub mod browser;
 pub mod claims;
 pub mod delivery;
 pub mod dns;
 pub mod escalation;
 pub mod grpc;
+pub mod heartbeats;
 pub mod http;
 pub mod incidents;
 pub mod loop_;
 pub mod maintenance;
+pub mod retention;
 pub mod retries;
 pub mod subscriber_webhooks;
 pub mod sweeps;

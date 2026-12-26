@@ -200,7 +200,7 @@ pub async fn run_cycle(
     ssrf: &SsrfConfig,
     worker_id: &str,
     semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
-    _throttles: &mut SweepThrottles,
+    throttles: &mut SweepThrottles,
 ) -> Result<usize, sqlx::Error> {
     sweeps::run_sweeps_before_checks(pool, config).await;
     let due = due_monitors(pool, Utc::now()).await?;
@@ -224,7 +224,7 @@ pub async fn run_cycle(
         }
     }
     // Post-check sweeps never fail the cycle: they log and skip.
-    sweeps::run_sweeps_after_checks(pool, config, worker_id).await;
+    sweeps::run_sweeps_after_checks(pool, config, worker_id, throttles).await;
     Ok(total)
 }
 

@@ -123,22 +123,67 @@ pub async fn run_sweeps_before_checks(pool: &PgPool, config: &Config) {
     super::subscriber_webhooks::deliver_subscriber_webhooks(pool, config).await;
 }
 
-/// Post-check sweeps, in Python `run_cycle` order: escalation now
-/// (single-flight `escalate_incidents`); heartbeats, retention, and
-/// billing dunning join in as their modules land.
-pub async fn run_sweeps_after_checks(pool: &PgPool, config: &Config, worker_id: &str) {
+/// Post-check sweeps, in Python `run_cycle` order: heartbeats,
+/// escalation (single-flight `escalate_incidents`), then the throttled
+/// retention purge and billing dunning sweeps. Each step is
+/// individually guarded, so one failing step never blocks the next
+/// (and a peer holding the escalation lease does not suppress the
+/// throttled sweeps).
+pub async fn run_sweeps_after_checks(
+    pool: &PgPool,
+    config: &Config,
+    worker_id: &str,
+    throttles: &mut SweepThrottles,
+) {
+    // Heartbeat scan runs before the escalation sweep in `run_cycle`
+    // and dispatches its own events (Python `_process_monitor` shape).
+    if let Ok(results) = super::heartbeats::check_heartbeats(pool).await {
+        for (org_id, events) in &results {
+            super::delivery::deliver_webhooks(pool, config, *org_id, events).await;
+            super::delivery::dispatch_alerts(pool, config, *org_id, events).await;
+            let webhook_events: Vec<(String, serde_json::Value)> = events
+                .webhook_events
+                .iter()
+                .map(|event| (event.name.to_string(), event.payload.clone()))
+                .collect();
+            crate::core::remediation::run_remediation_from_events(
+                pool,
+                &config.ssrf,
+                *org_id,
+                &webhook_events,
+            )
+            .await;
+            super::delivery::publish_live_events(config, *org_id, events).await;
+        }
+    }
     // V4.2 escalation sweep: the step's channel is notified inside the
     // sweep, so only live events need dispatching here.
-    let results = {
-        let Some(_guard) =
-            acquire_single_flight(pool, config, worker_id, "escalate_incidents").await
-        else {
-            return;
-        };
-        super::escalation::escalate_incidents(pool, config).await
-    };
+    let mut results = Vec::new();
+    if let Some(_guard) = acquire_single_flight(pool, config, worker_id, "escalate_incidents").await
+    {
+        results = super::escalation::escalate_incidents(pool, config).await;
+    }
     for (org_id, events) in &results {
         super::delivery::publish_live_events(config, *org_id, events).await;
+    }
+
+    let now = Utc::now();
+    if throttles.retention_due(now, config.retention_interval_seconds) {
+        super::retention::purge_all(pool, config, now).await;
+        // `purge_all` never raises (per-org errors are caught inside),
+        // so the throttle stamps on every attempt, matching Python's
+        // `else` after `purge_all` returns.
+        throttles.retention = Some(now);
+    }
+    if throttles.billing_dunning_due(now, config.billing_dunning_interval_seconds) {
+        // The billing sweep (downgrade -> grace reminders -> trial
+        // reminders) stamps only when all three steps succeed.
+        if super::billing::run_billing_dunning(pool, config, now)
+            .await
+            .is_ok()
+        {
+            throttles.billing_dunning = Some(now);
+        }
     }
 }
 
