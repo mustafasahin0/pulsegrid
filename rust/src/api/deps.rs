@@ -13,8 +13,9 @@
 use std::sync::Arc;
 
 use axum::{
+    body::Bytes,
     extract::{FromRef, FromRequestParts, State},
-    http::{header, request::Parts, HeaderMap, Method},
+    http::{header, request::Parts, HeaderMap, Method, Uri},
 };
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
@@ -331,6 +332,231 @@ pub fn require_role(membership: &MembershipInfo, roles: &[&str]) -> Result<(), A
             roles.join(", ")
         )))
     }
+}
+
+/// A `probe_agents` row, as resolved by agent authentication.
+#[derive(Debug, Clone, FromRow)]
+pub struct ProbeAgentRow {
+    pub id: i32,
+    pub org_id: i32,
+    pub name: String,
+    pub token_prefix: String,
+    pub hashed_token: String,
+    pub auth_mode: String,
+    pub key_id: Option<String>,
+    pub signing_secret_encrypted: Option<String>,
+    pub signing_secret_prefix: Option<String>,
+    pub previous_key_id: Option<String>,
+    pub previous_signing_secret_encrypted: Option<String>,
+    pub previous_key_expires_at: Option<DateTime<Utc>>,
+    pub enrollment_token_hash: Option<String>,
+    pub enrollment_expires_at: Option<DateTime<Utc>>,
+    pub enrollment_used_at: Option<DateTime<Utc>>,
+    pub is_active: bool,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub created_by_user_id: Option<i32>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub const PROBE_AGENT_COLUMNS: &str = "id, org_id, name, token_prefix, hashed_token, \
+    auth_mode, key_id, signing_secret_encrypted, signing_secret_prefix, previous_key_id, \
+    previous_signing_secret_encrypted, previous_key_expires_at, enrollment_token_hash, \
+    enrollment_expires_at, enrollment_used_at, is_active, last_seen_at, \
+    created_by_user_id, created_at";
+
+impl ProbeAgentRow {
+    /// `is_online` mirrors the Python model property: active and seen
+    /// within the last 120 seconds.
+    pub fn is_online(&self) -> bool {
+        self.is_active
+            && self
+                .last_seen_at
+                .is_some_and(|seen| (Utc::now() - seen).num_seconds().abs() <= 120)
+    }
+}
+
+/// Signing headers for signed probe agents. Any one present selects
+/// the signed path — an incomplete signing header set is a 401, never
+/// a fall-back (Python `_SIGNING_HEADERS`).
+const SIGNING_HEADERS: [&str; 5] = [
+    "x-agent-id",
+    "x-agent-key-id",
+    "x-agent-timestamp",
+    "x-agent-nonce",
+    "x-agent-signature",
+];
+
+const MIN_NONCE_LENGTH: usize = 22;
+
+fn signing_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+}
+
+async fn stamp_agent_last_seen(pool: &sqlx::PgPool, agent_id: i32) {
+    // Best-effort: never block the request on a presence stamp.
+    let _ = sqlx::query("UPDATE probe_agents SET last_seen_at = now() WHERE id = $1")
+        .bind(agent_id)
+        .execute(pool)
+        .await;
+}
+
+async fn verify_signed_agent(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+    body: &Bytes,
+) -> Result<ProbeAgentRow, ApiError> {
+    // Verification order mirrors Python: parse headers, resolve a
+    // signed+active agent, select the secret by key id, check the
+    // timestamp window, verify the signature, and only *then* record
+    // the nonce (so an attacker without the secret cannot burn
+    // nonces). Replay -> 409; every other failure -> 401.
+    let agent_id_header =
+        signing_header(headers, "x-agent-id").ok_or_else(ApiError::unauthorized)?;
+    let key_id = signing_header(headers, "x-agent-key-id").ok_or_else(ApiError::unauthorized)?;
+    let timestamp_header =
+        signing_header(headers, "x-agent-timestamp").ok_or_else(ApiError::unauthorized)?;
+    let nonce = signing_header(headers, "x-agent-nonce").ok_or_else(ApiError::unauthorized)?;
+    let signature =
+        signing_header(headers, "x-agent-signature").ok_or_else(ApiError::unauthorized)?;
+    let agent_id = agent_id_header
+        .parse::<i32>()
+        .map_err(|_| ApiError::unauthorized())?;
+    let timestamp = timestamp_header
+        .parse::<i64>()
+        .map_err(|_| ApiError::unauthorized())?;
+    if agent_id <= 0 || nonce.chars().count() < MIN_NONCE_LENGTH {
+        return Err(ApiError::unauthorized());
+    }
+    let pool = state.require_pool()?;
+    let agent = sqlx::query_as::<_, ProbeAgentRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {PROBE_AGENT_COLUMNS} FROM probe_agents WHERE id = $1"
+    )))
+    .bind(agent_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?
+    .ok_or_else(ApiError::unauthorized)?;
+    if !agent.is_active || agent.auth_mode != "signed" {
+        return Err(ApiError::unauthorized());
+    }
+    let now = Utc::now();
+    let ciphertext: Option<String> = if Some(key_id) == agent.key_id.as_deref() {
+        agent.signing_secret_encrypted.clone()
+    } else if Some(key_id) == agent.previous_key_id.as_deref()
+        && agent.previous_key_id.is_some()
+        && agent.previous_signing_secret_encrypted.is_some()
+        && agent
+            .previous_key_expires_at
+            .is_some_and(|expires_at| now < expires_at)
+    {
+        agent.previous_signing_secret_encrypted.clone()
+    } else {
+        None
+    };
+    let Some(ciphertext) = ciphertext.filter(|value| !value.is_empty()) else {
+        return Err(ApiError::unauthorized());
+    };
+    let secret = crate::core::agent_signing::decrypt_signing_secret(&state.config, &ciphertext)
+        .map_err(|_| ApiError::unauthorized())?;
+    let skew = state.config.probe_agent_signature_max_skew_seconds;
+    if (now.timestamp() - timestamp).unsigned_abs() as i64 > skew {
+        return Err(ApiError::unauthorized());
+    }
+    let target = match uri.query() {
+        Some(query) => format!("{}?{query}", uri.path()),
+        None => uri.path().to_string(),
+    };
+    let canonical = crate::core::agent_signing::canonical_request_string(
+        method.as_str(),
+        &target,
+        timestamp_header,
+        nonce,
+        body,
+    );
+    if !crate::core::agent_signing::verify_request_signature(&secret, &canonical, signature) {
+        return Err(ApiError::unauthorized());
+    }
+    // Only after the signature verifies: record the nonce and commit
+    // so replay protection survives even if the handler later rejects
+    // (404/422/409 ingest outcomes); the unique constraint is the
+    // race-safe guard.
+    let expires_at = DateTime::from_timestamp(timestamp + skew + 60, 0).unwrap_or_else(Utc::now);
+    let mut tx = pool.begin().await.map_err(|_| ApiError::Internal)?;
+    sqlx::query("DELETE FROM probe_agent_nonces WHERE agent_id = $1 AND expires_at < $2")
+        .bind(agent.id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let insert = sqlx::query(
+        "INSERT INTO probe_agent_nonces (agent_id, nonce_hash, expires_at) VALUES ($1, $2, $3)",
+    )
+    .bind(agent.id)
+    .bind(crate::core::agent_signing::hash_nonce(nonce))
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await;
+    if let Err(err) = insert {
+        let _ = tx.rollback().await;
+        if matches!(err, sqlx::Error::Database(db_err) if db_err.is_unique_violation()) {
+            return Err(ApiError::conflict(
+                "Duplicate nonce: this signed request was already received",
+            ));
+        }
+        return Err(ApiError::Internal);
+    }
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    stamp_agent_last_seen(pool, agent.id).await;
+    Ok(agent)
+}
+
+/// Resolve an agent credential to its probe agent (Python
+/// `get_current_probe_agent`). Signed requests (any `X-Agent-*`
+/// signing header) verify via HMAC over the raw request; incomplete
+/// signing headers are a 401, never a fall-back. Otherwise the legacy
+/// `X-Agent-Token` SHA-256 hash lookup applies — a signed agent's
+/// vestigial token is rejected (401).
+///
+/// Handler-called (not an extractor) because signed verification needs
+/// the raw body bytes, which `FromRequestParts` cannot see.
+pub async fn authenticate_probe_agent(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+    body: &Bytes,
+) -> Result<ProbeAgentRow, ApiError> {
+    // Presence (even empty) selects the signed path — Python checks
+    // `request.headers.get(name)`, so an empty signing header is an
+    // incomplete signed request (401), never a legacy fall-back.
+    if SIGNING_HEADERS
+        .iter()
+        .any(|name| headers.get(*name).is_some())
+    {
+        return verify_signed_agent(state, headers, method, uri, body).await;
+    }
+    let Some(token) = signing_header(headers, "X-Agent-Token") else {
+        return Err(ApiError::unauthorized());
+    };
+    let pool = state.require_pool()?;
+    let agent = sqlx::query_as::<_, ProbeAgentRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {PROBE_AGENT_COLUMNS} FROM probe_agents WHERE hashed_token = $1"
+    )))
+    .bind(hash_token(token))
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?
+    .ok_or_else(ApiError::unauthorized)?;
+    if !agent.is_active || agent.auth_mode == "signed" {
+        return Err(ApiError::unauthorized());
+    }
+    stamp_agent_last_seen(pool, agent.id).await;
+    Ok(agent)
 }
 
 /// Fetch an organization by id, 404 `Organization not found` on a miss

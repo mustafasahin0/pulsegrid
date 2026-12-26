@@ -27,6 +27,7 @@ use sqlx::{FromRow, PgPool, Transaction};
 
 use crate::core::recurrence::{incident_fingerprint, record_incident_recurrence};
 
+use super::loop_::MONITOR_COLUMNS;
 use super::{
     aggregate_results, monitor_payload, CheckEvent, CheckEvents, CheckOutcome, WorkerMonitor,
 };
@@ -358,6 +359,23 @@ pub async fn apply_check_results(
         .execute(&mut *tx)
         .await?;
     }
+    let (events, _) = apply_locked(&mut tx, monitor, results, None).await?;
+    tx.commit().await?;
+    Ok(events)
+}
+
+/// Post-lock apply: persists `results`, updates the monitor's last
+/// status/latency/checked-at, and runs the incident transitions. The
+/// caller owns the transaction (lock, claim handling, commit). Returns
+/// the emitted events and the `check_results` row ids in insert order.
+/// `probe_agent_id` is stamped on every inserted row (probe-agent
+/// ingestion) or `None` for cloud-worker applies.
+async fn apply_locked(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    monitor: &WorkerMonitor,
+    results: Vec<(String, CheckOutcome, DateTime<Utc>)>,
+    probe_agent_id: Option<i32>,
+) -> Result<(CheckEvents, Vec<i32>), sqlx::Error> {
     let previous_status = monitor.last_status.clone();
     let refs: Vec<(String, &CheckOutcome, DateTime<Utc>)> = results
         .iter()
@@ -377,13 +395,14 @@ pub async fn apply_check_results(
     .bind(aggregate.status)
     .bind(aggregate.latency_ms)
     .bind(checked_at)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
+    let mut inserted_ids = Vec::with_capacity(results.len());
     for (region, outcome, checked_at) in &results {
-        sqlx::query(
+        let inserted_id: i32 = sqlx::query_scalar(
             "INSERT INTO check_results (monitor_id, status, region, latency_ms, status_code, \
-             error_message, assertion_error, ssl_expiry_days, checked_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             error_message, assertion_error, ssl_expiry_days, checked_at, probe_agent_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
         )
         .bind(monitor.id)
         .bind(outcome.status)
@@ -399,8 +418,10 @@ pub async fn apply_check_results(
         )
         .bind(outcome.ssl_expiry_days)
         .bind(*checked_at)
-        .execute(&mut *tx)
+        .bind(probe_agent_id)
+        .fetch_one(&mut **tx)
         .await?;
+        inserted_ids.push(inserted_id);
     }
     let mut events = CheckEvents::default();
     events.live_events.push(CheckEvent {
@@ -416,9 +437,8 @@ pub async fn apply_check_results(
             "timestamp": timestamp(checked_at),
         }),
     });
-    if maintenance_suppresses(&mut tx, monitor, checked_at).await? {
-        tx.commit().await?;
-        return Ok(events);
+    if maintenance_suppresses(tx, monitor, checked_at).await? {
+        return Ok((events, inserted_ids));
     }
     match aggregate.status {
         "down" => {
@@ -429,12 +449,12 @@ pub async fn apply_check_results(
             )
             .bind(monitor.id)
             .bind(SSL_INCIDENT_KIND)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             if open_exists.is_none() {
-                let failures = consecutive_down_cycles(&mut tx, monitor.id).await?;
+                let failures = consecutive_down_cycles(tx, monitor.id).await?;
                 if failures >= threshold as i64 {
-                    let dependencies = down_dependencies(&mut tx, monitor).await?;
+                    let dependencies = down_dependencies(tx, monitor).await?;
                     let suppressed_by_dependency = if dependencies.is_empty() {
                         None
                     } else {
@@ -442,7 +462,7 @@ pub async fn apply_check_results(
                     };
                     let title = format!("{} is down", monitor.name);
                     let incident_id = insert_incident(
-                        &mut tx,
+                        tx,
                         monitor,
                         &title,
                         MONITOR_DOWN_INCIDENT_KIND,
@@ -458,7 +478,7 @@ pub async fn apply_check_results(
                     .bind(monitor.id)
                     .bind(incident_id)
                     .bind(SSL_INCIDENT_KIND)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await?;
                     if competitor.is_none() {
                         let mut message = format!(
@@ -481,8 +501,7 @@ pub async fn apply_check_results(
                                 sorted.join(", ")
                             ));
                         }
-                        finalize_open_incident(&mut tx, monitor, incident_id, &title, &message)
-                            .await?;
+                        finalize_open_incident(tx, monitor, incident_id, &title, &message).await?;
                         if suppressed_by_dependency != Some(true) {
                             events.webhook_events.push(CheckEvent {
                                 name: "check.status_changed",
@@ -523,7 +542,7 @@ pub async fn apply_check_results(
                     } else {
                         sqlx::query("DELETE FROM incidents WHERE id = $1")
                             .bind(incident_id)
-                            .execute(&mut *tx)
+                            .execute(&mut **tx)
                             .await?;
                     }
                 }
@@ -545,14 +564,14 @@ pub async fn apply_check_results(
             }
             let open = sqlx::query_as::<_, OpenIncidentRow>(sqlx::AssertSqlSafe(query))
                 .bind(monitor.id)
-                .fetch_all(&mut *tx)
+                .fetch_all(&mut **tx)
                 .await?;
             let suppressed_resolve = open
                 .iter()
                 .any(|incident| incident.suppressed_by_dependency == Some(true));
             for incident in &open {
                 resolve_incident(
-                    &mut tx,
+                    tx,
                     incident,
                     "Monitor recovered; incident auto-resolved.",
                     checked_at,
@@ -590,7 +609,78 @@ pub async fn apply_check_results(
         }
         _ => {}
     }
-    apply_ssl_warning(&mut tx, monitor, &aggregate, checked_at, &mut events).await?;
+    apply_ssl_warning(tx, monitor, &aggregate, checked_at, &mut events).await?;
+    Ok((events, inserted_ids))
+}
+
+/// Outcome of a probe-agent single-result apply (Phase 8b). Mirrors the
+/// Python `POST /me/results` contract: window rejection, the #183
+/// monotonicity guard, and the idempotent exact-retry no-op.
+pub enum ProbeAgentResultOutcome {
+    Applied { result_id: i32, events: CheckEvents },
+    Duplicate { result_id: i32, status: String },
+    Stale,
+    OutOfWindow,
+    NotFound,
+}
+
+/// Apply one probe-agent result through the shared incident machinery.
+/// Row-locks and re-reads the monitor, enforces the 24h/5min freshness
+/// window and the #183 monotonicity guard (older than last-applied ->
+/// `Stale`; exact retry of the last applied row for this agent ->
+/// `Duplicate`), then delegates to `apply_locked` with the agent region
+/// and `probe_agent_id` stamped on the inserted row.
+pub async fn apply_probe_agent_result(
+    pool: &PgPool,
+    monitor_id: i32,
+    outcome: CheckOutcome,
+    checked_at: DateTime<Utc>,
+    probe_agent_id: i32,
+) -> Result<ProbeAgentResultOutcome, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let monitor = sqlx::query_as::<_, WorkerMonitor>(sqlx::AssertSqlSafe(format!(
+        "SELECT {MONITOR_COLUMNS} FROM monitors WHERE id = $1 FOR UPDATE"
+    )))
+    .bind(monitor_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(monitor) = monitor else {
+        tx.rollback().await?;
+        return Ok(ProbeAgentResultOutcome::NotFound);
+    };
+    let now = Utc::now();
+    if checked_at < now - chrono::Duration::hours(24)
+        || checked_at > now + chrono::Duration::minutes(5)
+    {
+        tx.rollback().await?;
+        return Ok(ProbeAgentResultOutcome::OutOfWindow);
+    }
+    if let Some(last_applied) = monitor.last_checked_at {
+        if checked_at < last_applied {
+            tx.rollback().await?;
+            return Ok(ProbeAgentResultOutcome::Stale);
+        }
+        if checked_at == last_applied {
+            let latest = sqlx::query_as::<_, (i32, String, DateTime<Utc>)>(
+                "SELECT id, status, checked_at FROM check_results \
+                 WHERE monitor_id = $1 AND probe_agent_id = $2 ORDER BY id DESC LIMIT 1",
+            )
+            .bind(monitor.id)
+            .bind(probe_agent_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some((result_id, status, latest_checked_at)) = latest {
+                if latest_checked_at == checked_at {
+                    tx.rollback().await?;
+                    return Ok(ProbeAgentResultOutcome::Duplicate { result_id, status });
+                }
+            }
+        }
+    }
+    let results = vec![(format!("agent:{probe_agent_id}"), outcome, checked_at)];
+    let (events, inserted_ids) =
+        apply_locked(&mut tx, &monitor, results, Some(probe_agent_id)).await?;
     tx.commit().await?;
-    Ok(events)
+    let result_id = inserted_ids.into_iter().next().unwrap_or(0);
+    Ok(ProbeAgentResultOutcome::Applied { result_id, events })
 }

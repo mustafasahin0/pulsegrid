@@ -20,12 +20,12 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, alert_channels, analytics, anomalies, api_keys, audit, auth, auth_me,
+    action_items, alert_channels, analytics, anomalies, api_keys, audit, auth, auth_me, billing,
     certificates, chaos_drills, config_as_code, cost_profiles, dashboard, dashboards, deployments,
     escalation_policies, external_dependencies, health, heartbeats, inbound, incident_comments,
     incident_recurrence, incident_roles, incident_templates, incidents, maintenance, mfa,
     monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs,
-    push_subscriptions, remediation, reports, retention, routing_rules, runbooks,
+    probe_agents, push_subscriptions, remediation, reports, retention, routing_rules, runbooks,
     scheduled_reports, scorecards, search, services, silences, sla_policies, slos, status,
     status_subscribers, usage, webhooks, workflows, ws,
 };
@@ -296,6 +296,84 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/push-subscriptions/{subscription_id}",
             delete(push_subscriptions::delete_push_subscription),
+        )
+        .route("/api/v1/billing/plans", get(billing::list_plans))
+        .route("/api/v1/billing/plans/", get(billing::list_plans))
+        .route(
+            "/api/v1/billing/subscription",
+            get(billing::get_subscription),
+        )
+        .route(
+            "/api/v1/billing/subscription/",
+            get(billing::get_subscription),
+        )
+        .route("/api/v1/billing/checkout", post(billing::create_checkout))
+        .route("/api/v1/billing/checkout/", post(billing::create_checkout))
+        .route(
+            "/api/v1/billing/portal",
+            post(billing::create_portal_session),
+        )
+        .route(
+            "/api/v1/billing/portal/",
+            post(billing::create_portal_session),
+        )
+        .route("/api/v1/billing/webhook", post(billing::stripe_webhook))
+        .route("/api/v1/billing/webhook/", post(billing::stripe_webhook))
+        .route(
+            "/api/v1/probe-agents/me/heartbeat",
+            post(probe_agents::probe_agent_heartbeat),
+        )
+        .route(
+            "/api/v1/probe-agents/me/heartbeat/",
+            post(probe_agents::probe_agent_heartbeat),
+        )
+        .route(
+            "/api/v1/probe-agents/me/jobs",
+            get(probe_agents::list_probe_agent_jobs),
+        )
+        .route(
+            "/api/v1/probe-agents/me/jobs/",
+            get(probe_agents::list_probe_agent_jobs),
+        )
+        .route(
+            "/api/v1/probe-agents/me/results",
+            post(probe_agents::post_probe_agent_result),
+        )
+        .route(
+            "/api/v1/probe-agents/me/results/",
+            post(probe_agents::post_probe_agent_result),
+        )
+        .route(
+            "/api/v1/probe-agents",
+            get(probe_agents::list_probe_agents).post(probe_agents::create_probe_agent),
+        )
+        .route(
+            "/api/v1/probe-agents/",
+            get(probe_agents::list_probe_agents).post(probe_agents::create_probe_agent),
+        )
+        .route(
+            "/api/v1/probe-agents/enroll",
+            post(probe_agents::enroll_probe_agent),
+        )
+        .route(
+            "/api/v1/probe-agents/enroll/",
+            post(probe_agents::enroll_probe_agent),
+        )
+        .route(
+            "/api/v1/probe-agents/{agent_id}",
+            patch(probe_agents::update_probe_agent).delete(probe_agents::delete_probe_agent),
+        )
+        .route(
+            "/api/v1/probe-agents/{agent_id}/",
+            patch(probe_agents::update_probe_agent).delete(probe_agents::delete_probe_agent),
+        )
+        .route(
+            "/api/v1/probe-agents/{agent_id}/rotate-signing-key",
+            post(probe_agents::rotate_probe_agent_signing_key),
+        )
+        .route(
+            "/api/v1/probe-agents/{agent_id}/rotate-signing-key/",
+            post(probe_agents::rotate_probe_agent_signing_key),
         )
         .route(
             "/api/v1/inbound-integrations",

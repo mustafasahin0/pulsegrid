@@ -19,7 +19,8 @@ use super::sweeps::{self, SweepThrottles};
 use super::{run_monitor_checks, WorkerMonitor};
 
 /// Column list shared by the due scan and the per-monitor load.
-const MONITOR_COLUMNS: &str = "id, org_id, name, url, method, interval_seconds, timeout_ms, \
+pub(crate) const MONITOR_COLUMNS: &str =
+    "id, org_id, name, url, method, interval_seconds, timeout_ms, \
     expected_status, keyword, request_headers_json, request_body, json_path_assertion, \
     degraded_threshold_ms, monitor_type, dns_record_type, dns_expected_value, grpc_method, \
     grpc_use_tls, udp_payload, udp_expected_response, browser_steps_json, ssl_expiry_warn_days, \
