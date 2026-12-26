@@ -50,10 +50,12 @@ const CLOSE_NORMAL: u16 = 1000;
 const REDIS_SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 async fn close_with(socket: &mut WebSocket, code: u16) {
-    let _ = socket.send(Message::Close(Some(CloseFrame {
-        code,
-        reason: Utf8Bytes::from_static(""),
-    })));
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: Utf8Bytes::from_static(""),
+        })))
+        .await;
     // Give the close frame a brief chance to flush before the socket
     // drops, mirroring Python's explicit `await ws.close(...)` return.
     sleep(Duration::from_millis(10)).await;
@@ -192,8 +194,9 @@ async fn run_stream(
     let mut revalidate = tokio::time::interval(Duration::from_secs_f64(
         state.config.ws_revalidate_interval_seconds.max(0.01),
     ));
-    revalidate.reset();
     // Skip the immediate first tick: the credential was just resolved.
+    // (No `reset()` — that would defer the first tick by a full
+    // interval instead of consuming the immediate one.)
     let _ = revalidate.tick().await;
 
     loop {

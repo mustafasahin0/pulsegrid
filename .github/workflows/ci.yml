@@ -204,6 +204,7 @@ jobs:
     # Postgres for the integration tests (rust/tests/*) that drive the
     # full router against real tables; without TEST_DATABASE_URL they
     # skip, so the service + env below are what actually exercise them.
+    # Redis is for the /api/ws pub/sub integration tests (rust/tests/ws.rs).
     services:
       postgres:
         image: postgres:16-alpine
@@ -218,8 +219,18 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       TEST_DATABASE_URL: postgres://pulsegrid:ci-only-password@127.0.0.1:5432/pulsegrid_test
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
     defaults:
       run:
         working-directory: rust

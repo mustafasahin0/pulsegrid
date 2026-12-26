@@ -168,7 +168,7 @@ mod tests {
             "sec-websocket-protocol",
             HeaderValue::from_str(value).unwrap(),
         );
-        return headers;
+        headers
     }
 
     #[test]
