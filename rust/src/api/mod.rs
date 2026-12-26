@@ -55,3 +55,4 @@ pub mod usage;
 pub mod validation;
 pub mod webhooks;
 pub mod workflows;
+pub mod ws;

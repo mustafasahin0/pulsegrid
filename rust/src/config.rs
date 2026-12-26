@@ -93,6 +93,9 @@ pub struct Config {
     /// (Python default 600).
     pub rate_limit_ingest_ip_per_minute: i64,
     pub rate_limit_window_seconds: i64,
+    /// `WS_REVALIDATE_INTERVAL_SECONDS` — how often an open `/api/ws`
+    /// stream re-checks membership (Python's `_REVALIDATE_INTERVAL_SECONDS`).
+    pub ws_revalidate_interval_seconds: f64,
     pub trusted_proxy_hosts: Vec<String>,
     pub cors_origins: Vec<String>,
     /// SSRF guard posture from `SSRF_ALLOW_PRIVATE_TARGETS` /
@@ -207,6 +210,7 @@ impl Default for Config {
             rate_limit_ingest_token_per_minute: 120,
             rate_limit_ingest_ip_per_minute: 600,
             rate_limit_window_seconds: 60,
+            ws_revalidate_interval_seconds: crate::ws::DEFAULT_REVALIDATE_INTERVAL_SECONDS,
             trusted_proxy_hosts: Vec::new(),
             cors_origins: vec!["http://localhost:3000".to_string()],
             vapid_public_key: String::new(),
@@ -441,6 +445,11 @@ impl Config {
             rate_limit_ingest_token_per_minute,
             rate_limit_ingest_ip_per_minute,
             rate_limit_window_seconds,
+            ws_revalidate_interval_seconds: std::env::var("WS_REVALIDATE_INTERVAL_SECONDS")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| *v > 0.0)
+                .unwrap_or(crate::ws::DEFAULT_REVALIDATE_INTERVAL_SECONDS),
             trusted_proxy_hosts: env_list("TRUSTED_PROXY_HOSTS"),
             cors_origins,
             vapid_public_key: env_str("VAPID_PUBLIC_KEY").unwrap_or_default(),

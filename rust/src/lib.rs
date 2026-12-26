@@ -19,3 +19,4 @@ pub mod error;
 pub mod openapi;
 pub mod state;
 pub mod worker;
+pub mod ws;
