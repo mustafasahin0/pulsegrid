@@ -3,6 +3,8 @@
 // Python `ValueError` parity: these ports signal bad input with
 // `Result<_, ()>` by design (callers map it to 422 / fail-closed).
 #[allow(clippy::result_unit_err)]
+pub mod agent_signing;
+pub mod billing;
 pub mod channel_secrets;
 pub mod csv_sanitize;
 pub mod database;

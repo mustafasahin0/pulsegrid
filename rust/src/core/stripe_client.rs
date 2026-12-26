@@ -119,8 +119,8 @@ pub fn verify_webhook_signature(
     let expected = hex_encode(&mac.finalize().into_bytes());
     signatures.iter().any(|sig| {
         sig.is_ascii() && {
-            let mut left = expected.as_bytes();
-            let mut right = sig.as_bytes();
+            let left = expected.as_bytes();
+            let right = sig.as_bytes();
             if left.len() != right.len() {
                 return false;
             }
