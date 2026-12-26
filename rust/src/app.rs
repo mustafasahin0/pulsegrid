@@ -27,7 +27,7 @@ use crate::api::{
     monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs,
     push_subscriptions, remediation, reports, retention, routing_rules, runbooks,
     scheduled_reports, scorecards, search, services, silences, sla_policies, slos, status,
-    status_subscribers, usage, webhooks, workflows,
+    status_subscribers, usage, webhooks, workflows, ws,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -47,6 +47,7 @@ const INGEST_PATH_PREFIX: &str = "/api/v1/ingest";
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     let router = Router::new()
+        .route("/api/ws", axum::routing::any(ws::org_events_ws))
         .route("/api/health", get(health::health))
         .route("/api/ready", get(health::ready))
         .route("/api/metrics", get(health::metrics))
