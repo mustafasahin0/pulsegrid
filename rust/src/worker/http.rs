@@ -602,7 +602,7 @@ mod tests {
             dns_record_type: "A".into(),
             dns_expected_value: None,
             grpc_method: None,
-            grpc_use_tls: false,
+            grpc_use_tls: Some(false),
             udp_payload: None,
             udp_expected_response: None,
             browser_steps_json: None,
