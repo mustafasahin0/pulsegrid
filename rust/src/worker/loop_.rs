@@ -56,8 +56,8 @@ pub async fn due_monitors(
     for index in 0..intervals.len() {
         clause.push_str(&format!(
             " OR (interval_seconds = ${} AND last_checked_at <= ${})",
-            index + 1,
-            index + 2
+            index * 2 + 1,
+            index * 2 + 2
         ));
     }
     clause.push(')');
