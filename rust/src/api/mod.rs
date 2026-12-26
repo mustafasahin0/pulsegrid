@@ -37,6 +37,7 @@ pub mod monitors;
 pub mod oidc;
 pub mod oncall;
 pub mod orgs;
+pub mod probe_agents;
 pub mod push_subscriptions;
 pub mod remediation;
 pub mod reports;
