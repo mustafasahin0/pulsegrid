@@ -1,7 +1,8 @@
 //! Check-engine loop. Port of `backend/app/worker.py` `_due_cloud_monitors`,
-//! `_process_monitor`, `run_cycle`, and `worker_loop` — check engine
-//! only: maintenance materialization, sweeps, and notification retries
-//! are Phase 7b and intentionally absent.
+//! `_process_monitor`, `run_cycle`, and `worker_loop` — check engine plus
+//! the Phase 7b sweeps (maintenance, escalation, workflows, reports,
+//! retention, billing dunning, heartbeats, retries) and self-alerting,
+//! in Python `run_cycle` order.
 
 use std::time::Duration;
 
@@ -14,14 +15,16 @@ use crate::core::ssrf::SsrfConfig;
 use super::claims;
 use super::delivery;
 use super::incidents;
+use super::sweeps::{self, SweepThrottles};
 use super::{run_monitor_checks, WorkerMonitor};
 
 /// Column list shared by the due scan and the per-monitor load.
 const MONITOR_COLUMNS: &str = "id, org_id, name, url, method, interval_seconds, timeout_ms, \
     expected_status, keyword, request_headers_json, request_body, json_path_assertion, \
     degraded_threshold_ms, monitor_type, dns_record_type, dns_expected_value, grpc_method, \
-    grpc_use_tls, udp_payload, udp_expected_response, ssl_expiry_warn_days, probe_agent_id, \
-    regions_json, failure_threshold, is_active, last_status, last_latency_ms, last_checked_at, \
+    grpc_use_tls, udp_payload, udp_expected_response, browser_steps_json, ssl_expiry_warn_days, \
+    probe_agent_id, regions_json, failure_threshold, is_active, last_status, last_latency_ms, \
+    last_checked_at, \
     claim_token, claim_worker_id, claim_expires_at";
 
 #[derive(FromRow)]
@@ -53,8 +56,8 @@ pub async fn due_monitors(
     for index in 0..intervals.len() {
         clause.push_str(&format!(
             " OR (interval_seconds = ${} AND last_checked_at <= ${})",
-            index + 1,
-            index + 2
+            index * 2 + 1,
+            index * 2 + 2
         ));
     }
     clause.push(')');
@@ -151,7 +154,8 @@ pub async fn process_monitor(
         }
         return Ok(());
     }
-    let results = run_monitor_checks(ssrf, &monitor).await;
+    let browser = super::BrowserSettings::from_config(config);
+    let results = run_monitor_checks(ssrf, &monitor, &browser).await;
     let events =
         match incidents::apply_check_results(pool, &monitor, results, claim_token.as_deref()).await
         {
@@ -170,19 +174,36 @@ pub async fn process_monitor(
     }
     delivery::deliver_webhooks(pool, config, monitor.org_id, &events).await;
     delivery::dispatch_alerts(pool, config, monitor.org_id, &events).await;
+    // Remediation dispatch for Rust-claimed monitors (Python
+    // `run_remediation_from_events` at the same point in `_process_monitor`).
+    let webhook_events: Vec<(String, serde_json::Value)> = events
+        .webhook_events
+        .iter()
+        .map(|event| (event.name.to_string(), event.payload.clone()))
+        .collect();
+    crate::core::remediation::run_remediation_from_events(
+        pool,
+        ssrf,
+        monitor.org_id,
+        &webhook_events,
+    )
+    .await;
     delivery::publish_live_events(config, monitor.org_id, &events).await;
     Ok(())
 }
 
-/// One check cycle: due scan + one task per monitor, failures logged
-/// per monitor and never aborting the cycle.
+/// One check cycle: pre-check sweeps, due scan + one task per monitor
+/// (failures logged per monitor and never aborting the cycle), then the
+/// post-check sweeps, in Python `run_cycle` order.
 pub async fn run_cycle(
     pool: &PgPool,
     config: &Config,
     ssrf: &SsrfConfig,
     worker_id: &str,
     semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    throttles: &mut SweepThrottles,
 ) -> Result<usize, sqlx::Error> {
+    sweeps::run_sweeps_before_checks(pool, config).await;
     let due = due_monitors(pool, Utc::now()).await?;
     let mut handles = Vec::with_capacity(due.len());
     for monitor in due {
@@ -203,6 +224,8 @@ pub async fn run_cycle(
             Err(err) => tracing::warn!(%err, "monitor check task failed"),
         }
     }
+    // Post-check sweeps never fail the cycle: they log and skip.
+    sweeps::run_sweeps_after_checks(pool, config, worker_id, throttles).await;
     Ok(total)
 }
 
@@ -226,10 +249,39 @@ pub async fn worker_loop(pool: PgPool, config: Config) {
     );
     let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
     let ssrf = SsrfConfig::from_env();
+    let mut throttles = SweepThrottles::default();
+    let mut detector = crate::core::self_alerting::DetectorState::default();
     loop {
-        if let Err(err) = run_cycle(&pool, &config, &ssrf, &worker_id, &semaphore).await {
-            tracing::error!(%err, "check cycle failed");
+        let started = std::time::Instant::now();
+        let mut failed = false;
+        let mut due_count: Option<i32> = None;
+        match run_cycle(
+            &pool,
+            &config,
+            &ssrf,
+            &worker_id,
+            &semaphore,
+            &mut throttles,
+        )
+        .await
+        {
+            Ok(total) => due_count = Some(total as i32),
+            Err(err) => {
+                failed = true;
+                tracing::error!(%err, "check cycle failed");
+            }
         }
+        let duration_seconds = started.elapsed().as_secs_f64();
+        // Detector in its own guard: a detector bug must not interrupt
+        // the sleep cadence or the loop (Python `worker_loop` finally).
+        super::self_alert::maybe_self_alert(
+            &config,
+            &mut detector,
+            failed,
+            duration_seconds,
+            due_count,
+        )
+        .await;
         tokio::time::sleep(interval).await;
     }
 }

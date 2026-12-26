@@ -365,6 +365,44 @@ pub async fn post_json_pinned(
     )
 }
 
+/// Pinned JSON POST outcome keeping the SSRF/transport distinction that
+/// `PostOutcome` collapses. The subscriber-webhook sweep needs it: an
+/// SSRF-blocked endpoint is terminal (retrying would re-aim at the
+/// blocked target), while a transport error is retryable. Messages are
+/// URL-stripped, mirroring Python's `deliver_subscriber_webhooks`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinnedPostOutcome {
+    Status(u16),
+    SsrfBlocked(String),
+    Transport(String),
+}
+
+pub async fn post_json_pinned_detailed(
+    config: &Config,
+    url: &str,
+    headers: &[(&str, &str)],
+    payload: &Value,
+    label: &str,
+) -> PinnedPostOutcome {
+    let body = serde_json::to_string(payload).unwrap_or_default();
+    match pinned_post(
+        config,
+        url,
+        headers,
+        body.into_bytes(),
+        "application/json",
+        label,
+    )
+    .await
+    {
+        Ok(code) => PinnedPostOutcome::Status(code),
+        Err(PinnedFailure::Ssrf(err)) => {
+            PinnedPostOutcome::SsrfBlocked(format!("SSRFBlocked: {}", strip_urls(&err.to_string())))
+        }
+        Err(PinnedFailure::Transport(msg)) => PinnedPostOutcome::Transport(msg),
+    }
+}
+
 /// Binary POST (Web Push). `headers` are caller-supplied (Content-
 /// Encoding, TTL, Urgency, Authorization); the caller sets the
 /// content type implicitly through `Content-Encoding` — Python's

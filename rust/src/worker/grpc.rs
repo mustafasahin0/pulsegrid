@@ -258,7 +258,7 @@ pub async fn check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> CheckOutcome {
         Ok(pinned) => pinned,
         Err(err) => return CheckOutcome::down(None, format!("SSRFBlocked: {err}")),
     };
-    let use_tls = monitor.grpc_use_tls;
+    let use_tls = monitor.grpc_use_tls.unwrap_or(false);
     let call = tokio::time::timeout(
         std::time::Duration::from_secs_f64(timeout),
         run_grpc(&host, port, &pinned, &method, use_tls),

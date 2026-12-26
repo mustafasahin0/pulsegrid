@@ -146,6 +146,39 @@ pub struct Config {
     pub worker_single_flight_enabled: bool,
     /// `WORKER_SINGLE_FLIGHT_LEASE_SECONDS` — sweep lease (60..=3600).
     pub worker_single_flight_lease_seconds: i64,
+    /// Stripe grace period (days) before a dunning org is downgraded.
+    pub stripe_grace_days: i64,
+    /// Billing dunning sweep cadence (seconds).
+    pub billing_dunning_interval_seconds: i64,
+    /// Retention purge kill switch (operator opt-out).
+    pub retention_enabled: bool,
+    /// Retention purge dry-run kill switch (count only, delete nothing).
+    pub retention_dry_run: bool,
+    /// Retention purge cadence (seconds).
+    pub retention_interval_seconds: i64,
+    /// Retention purge per-table batch size.
+    pub retention_batch_size: i64,
+    /// Retention purge per-org per-run row cap.
+    pub retention_max_rows_per_org_per_run: i64,
+    /// Internal browser-service base URL (Playwright checks).
+    pub browser_service_url: String,
+    /// Shared secret sent to the browser service (`X-Browser-Internal-Token`).
+    pub browser_internal_token: String,
+    /// Self-alerting kill switch: alert operators when the worker's own
+    /// cycles degrade sustainedly (off by default).
+    pub self_alert_enabled: bool,
+    /// Comma-separated operator addresses for self-alerts.
+    pub self_alert_emails: String,
+    /// Self-alert dry-run kill switch: log decisions, send nothing.
+    pub self_alert_dry_run: bool,
+    /// Consecutive bad cycles before a degraded alert (1..=20).
+    pub self_alert_consecutive_failures: i64,
+    /// Minimum gap between self-alerts (seconds, 60..=86400).
+    pub self_alert_cooldown_seconds: i64,
+    /// Cycle longer than this (seconds) is bad; 0 disables (0..=3600).
+    pub self_alert_max_cycle_seconds: i64,
+    /// Due-monitors above this count is a backlog; 0 disables (0..=100000).
+    pub self_alert_due_backlog_threshold: i64,
 }
 
 impl Default for Config {
@@ -205,6 +238,22 @@ impl Default for Config {
             worker_claim_lease_seconds: 120,
             worker_single_flight_enabled: true,
             worker_single_flight_lease_seconds: 300,
+            stripe_grace_days: 7,
+            billing_dunning_interval_seconds: 3600,
+            retention_enabled: true,
+            retention_dry_run: false,
+            retention_interval_seconds: 3600,
+            retention_batch_size: 500,
+            retention_max_rows_per_org_per_run: 2000,
+            browser_service_url: "http://browser:9000".into(),
+            browser_internal_token: String::new(),
+            self_alert_enabled: false,
+            self_alert_emails: String::new(),
+            self_alert_dry_run: true,
+            self_alert_consecutive_failures: 3,
+            self_alert_cooldown_seconds: 1800,
+            self_alert_max_cycle_seconds: 0,
+            self_alert_due_backlog_threshold: 0,
             ssrf: SsrfConfig::default(),
         }
     }
@@ -327,6 +376,45 @@ impl Config {
         if !(60..=3600).contains(&worker_single_flight_lease_seconds) {
             return Err("WORKER_SINGLE_FLIGHT_LEASE_SECONDS must be between 60 and 3600".into());
         }
+        let stripe_grace_days = env_i64("STRIPE_GRACE_DAYS", 7);
+        if !(1..=30).contains(&stripe_grace_days) {
+            return Err("STRIPE_GRACE_DAYS must be between 1 and 30".into());
+        }
+        let billing_dunning_interval_seconds = env_i64("BILLING_DUNNING_INTERVAL_SECONDS", 3600);
+        if !(300..=86400).contains(&billing_dunning_interval_seconds) {
+            return Err("BILLING_DUNNING_INTERVAL_SECONDS must be between 300 and 86400".into());
+        }
+        let retention_interval_seconds = env_i64("RETENTION_INTERVAL_SECONDS", 3600);
+        if !(300..=86400).contains(&retention_interval_seconds) {
+            return Err("RETENTION_INTERVAL_SECONDS must be between 300 and 86400".into());
+        }
+        let retention_batch_size = env_i64("RETENTION_BATCH_SIZE", 500);
+        if !(1..=5000).contains(&retention_batch_size) {
+            return Err("RETENTION_BATCH_SIZE must be between 1 and 5000".into());
+        }
+        let retention_max_rows_per_org_per_run =
+            env_i64("RETENTION_MAX_ROWS_PER_ORG_PER_RUN", 2000);
+        if !(retention_batch_size..=100000).contains(&retention_max_rows_per_org_per_run) {
+            return Err(
+                "RETENTION_MAX_ROWS_PER_ORG_PER_RUN must be at least RETENTION_BATCH_SIZE and at most 100000".into(),
+            );
+        }
+        let self_alert_consecutive_failures = env_i64("SELF_ALERT_CONSECUTIVE_FAILURES", 3);
+        if !(1..=20).contains(&self_alert_consecutive_failures) {
+            return Err("SELF_ALERT_CONSECUTIVE_FAILURES must be between 1 and 20".into());
+        }
+        let self_alert_cooldown_seconds = env_i64("SELF_ALERT_COOLDOWN_SECONDS", 1800);
+        if !(60..=86400).contains(&self_alert_cooldown_seconds) {
+            return Err("SELF_ALERT_COOLDOWN_SECONDS must be between 60 and 86400".into());
+        }
+        let self_alert_max_cycle_seconds = env_i64("SELF_ALERT_MAX_CYCLE_SECONDS", 0);
+        if !(0..=3600).contains(&self_alert_max_cycle_seconds) {
+            return Err("SELF_ALERT_MAX_CYCLE_SECONDS must be between 0 and 3600".into());
+        }
+        let self_alert_due_backlog_threshold = env_i64("SELF_ALERT_DUE_BACKLOG_THRESHOLD", 0);
+        if !(0..=100000).contains(&self_alert_due_backlog_threshold) {
+            return Err("SELF_ALERT_DUE_BACKLOG_THRESHOLD must be between 0 and 100000".into());
+        }
         let cfg = Self {
             environment: env_str("ENVIRONMENT").unwrap_or_else(|| "development".into()),
             log_level: env_str("LOG_LEVEL").unwrap_or_else(|| "INFO".into()),
@@ -393,6 +481,23 @@ impl Config {
             worker_claim_lease_seconds,
             worker_single_flight_enabled: env_bool("WORKER_SINGLE_FLIGHT_ENABLED", true),
             worker_single_flight_lease_seconds,
+            stripe_grace_days,
+            billing_dunning_interval_seconds,
+            retention_enabled: env_bool("RETENTION_ENABLED", true),
+            retention_dry_run: env_bool("RETENTION_DRY_RUN", false),
+            retention_interval_seconds,
+            retention_batch_size,
+            retention_max_rows_per_org_per_run,
+            browser_service_url: env_str("BROWSER_SERVICE_URL")
+                .unwrap_or_else(|| "http://browser:9000".into()),
+            browser_internal_token: env_str("BROWSER_INTERNAL_TOKEN").unwrap_or_default(),
+            self_alert_enabled: env_bool("SELF_ALERT_ENABLED", false),
+            self_alert_emails: env_str("SELF_ALERT_EMAILS").unwrap_or_default(),
+            self_alert_dry_run: env_bool("SELF_ALERT_DRY_RUN", true),
+            self_alert_consecutive_failures,
+            self_alert_cooldown_seconds,
+            self_alert_max_cycle_seconds,
+            self_alert_due_backlog_threshold,
             ssrf: SsrfConfig::from_env(),
         };
         cfg.validate()?;

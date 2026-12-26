@@ -19,6 +19,7 @@ pub mod reports;
 pub mod retention;
 pub mod routing;
 pub mod security;
+pub mod self_alerting;
 pub mod ssrf;
 pub mod totp;
 #[allow(clippy::result_unit_err)]

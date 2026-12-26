@@ -101,15 +101,39 @@ services:
       start_period: 10s
 
   # ---------------------------------------------------------------------------
-  # Async synthetic monitor worker
+  # Check + sweep worker (Rust, Phase 7b)
   # ---------------------------------------------------------------------------
   # Scalable: no container_name (Compose forbids it on scaled services) —
   # run multiple replicas with `docker compose up -d --scale worker=2`.
-  # Worker claims + single-flight leases keep replicas from duplicating
-  # checks or sweeps.
+  # Monitor claim leases + single-flight sweep leases keep replicas from
+  # duplicating checks or sweeps. The browser service stays Python; the
+  # Rust worker calls it over HTTP (BROWSER_SERVICE_URL). The former
+  # dual-run `rust-worker` service is consolidated into this one.
+  # Worker cadence/concurrency/claim settings come from .env (WORKER_* /
+  # CHECK_INTERVAL_SECONDS). The backend health gate keeps startup order
+  # deterministic (the E2E harness probes the backend port after Rust is
+  # ready).
   worker:
-    <<: *backend-common
-    command: python -m app.worker
+    build:
+      context: ./rust
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required - set a strong password in .env}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      BROWSER_SERVICE_URL: ${BROWSER_SERVICE_URL:-http://browser:9000}
+      BROWSER_INTERNAL_TOKEN: ${BROWSER_INTERNAL_TOKEN:-}
+    command: ["/app/pulsegrid-worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - pulsegrid
 
   # ---------------------------------------------------------------------------
   # Internal browser service (Synthetics Phase 2a) — no host port, no
@@ -189,38 +213,6 @@ services:
       # this service, so fall back to it when METRICS_TOKEN is unset —
       # environment entries take precedence over env_file values.
       METRICS_TOKEN: ${METRICS_TOKEN:-${E2E_METRICS_TOKEN:-}}
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      backend:
-        condition: service_healthy
-    restart: unless-stopped
-    networks:
-      - pulsegrid
-
-  # ---------------------------------------------------------------------------
-  # Rust check-engine worker (Phase 7a, dual-run)
-  # ---------------------------------------------------------------------------
-  # Runs alongside the Python `worker` service against the same Postgres
-  # and Redis. The migration 0081 monitor claim leases make the two
-  # workers safe to run concurrently (exactly one claims a monitor).
-  # It executes cloud checks only (HTTP/TCP/DNS/gRPC/UDP/TLS) and
-  # applies incident/delivery transitions; sweeps, browser checks and
-  # remediation stay with the Python worker until Phase 7b flips the
-  # `worker` service. Worker cadence/concurrency/claim settings come
-  # from .env (WORKER_* / CHECK_INTERVAL_SECONDS). No fixed
-  # container_name, so isolated E2E projects do not collide.
-  rust-worker:
-    build:
-      context: ./rust
-      dockerfile: Dockerfile
-    env_file: .env
-    environment:
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required - set a strong password in .env}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-    command: ["/app/pulsegrid-worker"]
     depends_on:
       db:
         condition: service_healthy

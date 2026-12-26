@@ -229,10 +229,16 @@ async fn sweep_single_flight_insert_update_and_release() {
             .await
             .unwrap()
     );
-    // Owning release expires the lease immediately.
+    // Owning release expires the lease immediately. `release_sweep`
+    // stamps `expires_at = Utc::now()` at release time (parity with
+    // Python), so the reclaim must use a fresh `now` — the captured
+    // one predates the release stamp and would correctly fail the
+    // `expires_at <= now` predicate. Production callers
+    // (`sweeps::acquire_single_flight`) pass a fresh `Utc::now()` on
+    // every claim.
     release_sweep(&pool, "retention", "sweep-a").await.unwrap();
     assert!(
-        claim_sweep(&pool, "retention", "worker-b", "sweep-b", 300, now)
+        claim_sweep(&pool, "retention", "worker-b", "sweep-b", 300, Utc::now())
             .await
             .unwrap(),
         "released lease is reclaimable via the UPDATE path"

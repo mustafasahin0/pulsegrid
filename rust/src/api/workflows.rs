@@ -114,7 +114,7 @@ async fn get_org_workflow(
 /// Parse stored steps defensively: corrupt JSON / non-list / non-object
 /// entries read back as `[]` / skipped, mirroring the ORM `steps`
 /// property's tolerance.
-fn stored_steps(steps_json: &str) -> Vec<Value> {
+pub(crate) fn stored_steps(steps_json: &str) -> Vec<Value> {
     match serde_json::from_str::<Value>(steps_json) {
         Ok(Value::Array(items)) => items.into_iter().filter(|v| v.is_object()).collect(),
         _ => Vec::new(),
@@ -494,7 +494,7 @@ fn parse_update(body: &Value, ssrf: &SsrfConfig) -> Result<Map<String, Value>, A
     Ok(updates)
 }
 
-fn steps_json_of(steps: &[Value]) -> String {
+pub(crate) fn steps_json_of(steps: &[Value]) -> String {
     serde_json::to_string(&Value::Array(steps.to_vec())).unwrap_or_else(|_| "[]".to_string())
 }
 
@@ -1102,7 +1102,7 @@ async fn run_workflow_step(
     result
 }
 
-async fn run_synthetic_workflow(
+pub(crate) async fn run_synthetic_workflow(
     ssrf: &SsrfConfig,
     steps: &[Value],
 ) -> (String, i32, Vec<Value>, Option<String>, DateTime<Utc>) {

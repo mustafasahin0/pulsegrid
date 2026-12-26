@@ -2,31 +2,43 @@
 //! incident/delivery transitions on check results, and the
 //! `worker_loop` cadence.
 //!
-//! Runs as a separate `rust-worker` Compose service alongside the
-//! Python `worker` until Phase 7b dual-run proof flips the compose
-//! `worker` service. The atomic monitor claims in [`claims`] are what
-//! make dual-running safe: Python and Rust replicas compete for the
-//! same `monitors.claim_*` lease columns (migration `0081`).
+//! Runs as the Compose `worker` service (Phase 7b flip; the former
+//! dual-run `rust-worker` service was consolidated into it). The
+//! atomic monitor claims in [`claims`] keep replicas from duplicating
+//! checks: Python and Rust replicas compete for the same
+//! `monitors.claim_*` lease columns (migration `0081`).
 //!
 //! Porting notes: the executors mirror `backend/app/worker.py`
 //! behaviour-for-behaviour (same error strings, degraded thresholds,
 //! SSRF pinning and assertion semantics), with one deliberate
 //! deviation: TCP checks apply the degraded threshold like the other
 //! executors instead of Python `_tcp_check`'s unconditional `up`.
-//! `browser` monitors are the one deliberate 7a gap: the browser-service
-//! HTTP client is 7b scope, so they report `down` / "Browser check
-//! unavailable" exactly as the Python executor does when the service
-//! is unreachable.
+//! `browser` monitors delegate to the Python/Playwright browser
+//! service over HTTP ([`browser`]), which stays Python; any transport
+//! failure or non-200 maps to `down` / "Browser check unavailable",
+//! exactly as the Python executor does.
 
+pub mod billing;
+pub mod browser;
 pub mod claims;
 pub mod delivery;
 pub mod dns;
+pub mod escalation;
 pub mod grpc;
+pub mod heartbeats;
 pub mod http;
 pub mod incidents;
 pub mod loop_;
+pub mod maintenance;
+pub mod reports;
+pub mod retention;
+pub mod retries;
+pub mod self_alert;
+pub mod subscriber_webhooks;
+pub mod sweeps;
 pub mod tcp;
 pub mod udp;
+pub mod workflows;
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
@@ -56,9 +68,10 @@ pub struct WorkerMonitor {
     pub dns_record_type: String,
     pub dns_expected_value: Option<String>,
     pub grpc_method: Option<String>,
-    pub grpc_use_tls: bool,
+    pub grpc_use_tls: Option<bool>,
     pub udp_payload: Option<String>,
     pub udp_expected_response: Option<String>,
+    pub browser_steps_json: Option<String>,
     pub ssl_expiry_warn_days: Option<i32>,
     pub probe_agent_id: Option<i32>,
     pub regions_json: Option<String>,
@@ -97,6 +110,18 @@ impl WorkerMonitor {
             vec!["us-east".to_string()]
         } else {
             regions
+        }
+    }
+
+    /// `browser_steps` property parity: parsed steps array from
+    /// `browser_steps_json`, or empty when NULL / invalid / non-list.
+    pub fn browser_steps(&self) -> Vec<Value> {
+        let Some(raw) = self.browser_steps_json.as_deref().filter(|t| !t.is_empty()) else {
+            return Vec::new();
+        };
+        match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Array(items)) => items,
+            _ => Vec::new(),
         }
     }
 
@@ -178,21 +203,35 @@ pub fn status_for_latency(monitor: &WorkerMonitor, latency_ms: i32) -> &'static 
     "up"
 }
 
+/// Browser-service connection settings passed to the browser executor.
+#[derive(Debug, Clone)]
+pub struct BrowserSettings {
+    pub service_url: String,
+    pub internal_token: String,
+}
+
+impl BrowserSettings {
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        BrowserSettings {
+            service_url: config.browser_service_url.clone(),
+            internal_token: config.browser_internal_token.clone(),
+        }
+    }
+}
+
 /// One check against a monitor; never raises. Dispatches on
 /// `monitor_type` exactly like `worker.execute_check`.
-pub async fn execute_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> CheckOutcome {
+pub async fn execute_check(
+    ssrf: &SsrfConfig,
+    monitor: &WorkerMonitor,
+    browser: &BrowserSettings,
+) -> CheckOutcome {
     match monitor.monitor_type.as_str() {
         "tcp" => tcp::check(ssrf, monitor).await,
         "dns" => dns::check(ssrf, monitor).await,
         "grpc" => grpc::check(ssrf, monitor).await,
         "udp" => udp::check(ssrf, monitor).await,
-        // Browser-service HTTP client is Phase 7b. Until then the Rust
-        // worker reports the same down outcome the Python executor
-        // produces when the service is unreachable.
-        "browser" => CheckOutcome::down(
-            Some(elapsed_ms(Instant::now())),
-            "Browser check unavailable",
-        ),
+        "browser" => browser::check(monitor, browser).await,
         _ => http::check(ssrf, monitor).await,
     }
 }
@@ -205,6 +244,7 @@ pub async fn execute_check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> CheckO
 pub async fn run_monitor_checks(
     ssrf: &SsrfConfig,
     monitor: &WorkerMonitor,
+    browser: &BrowserSettings,
 ) -> Vec<(String, CheckOutcome, DateTime<Utc>)> {
     let regions = monitor.regions();
     let cycle_time = Utc::now();
@@ -212,9 +252,10 @@ pub async fn run_monitor_checks(
     for _ in &regions {
         let ssrf = ssrf.clone();
         let monitor = monitor.clone();
-        handles.push(tokio::spawn(
-            async move { execute_check(&ssrf, &monitor).await },
-        ));
+        let browser = browser.clone();
+        handles.push(tokio::spawn(async move {
+            execute_check(&ssrf, &monitor, &browser).await
+        }));
     }
     let mut results = Vec::with_capacity(regions.len());
     for (region, handle) in regions.into_iter().zip(handles) {
@@ -305,9 +346,10 @@ mod tests {
             dns_record_type: "A".into(),
             dns_expected_value: None,
             grpc_method: None,
-            grpc_use_tls: false,
+            grpc_use_tls: Some(false),
             udp_payload: None,
             udp_expected_response: None,
+            browser_steps_json: None,
             ssl_expiry_warn_days: Some(14),
             probe_agent_id: None,
             regions_json: regions_json.map(str::to_string),
