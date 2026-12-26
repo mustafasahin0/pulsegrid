@@ -153,6 +153,34 @@ pub struct Config {
     pub stripe_grace_days: i64,
     /// Billing dunning sweep cadence (seconds).
     pub billing_dunning_interval_seconds: i64,
+    /// `STRIPE_SECRET_KEY` — Stripe REST secret; empty means billing is
+    /// unconfigured (mirrors Python `is_stripe_configured`).
+    pub stripe_secret_key: String,
+    /// `STRIPE_WEBHOOK_SECRET` — HMAC secret for webhook verification;
+    /// empty means webhooks are unconfigured (503).
+    pub stripe_webhook_secret: String,
+    /// `STRIPE_API_VERSION` (Python default `2026-12-16.endive`).
+    pub stripe_api_version: String,
+    /// `STRIPE_PRICE_PRO_MONTHLY` / `STRIPE_PRICE_ENTERPRISE_MONTHLY`
+    /// — flat (non-seat) price IDs.
+    pub stripe_price_pro_monthly: String,
+    pub stripe_price_enterprise_monthly: String,
+    /// `STRIPE_PRICE_PRO_PER_SEAT_MONTHLY` /
+    /// `STRIPE_PRICE_ENTERPRISE_PER_SEAT_MONTHLY` — per-seat price IDs;
+    /// a seat price wins over the flat price when both are set.
+    pub stripe_price_pro_per_seat_monthly: String,
+    pub stripe_price_enterprise_per_seat_monthly: String,
+    /// `STRIPE_TRIAL_DAYS` (Python default 0 = no trial).
+    pub stripe_trial_days: i64,
+    /// `PROBE_AGENT_SIGNATURE_MAX_SKEW_SECONDS` — signed-request
+    /// timestamp tolerance (Python default 300, 60..=900).
+    pub probe_agent_signature_max_skew_seconds: i64,
+    /// `PROBE_AGENT_ENROLLMENT_TTL_HOURS` — enrollment token lifetime
+    /// (Python default 24, 1..=168).
+    pub probe_agent_enrollment_ttl_hours: i64,
+    /// `PROBE_AGENT_KEY_GRACE_HOURS` — previous signing key validity
+    /// after rotation (Python default 24, 1..=168).
+    pub probe_agent_key_grace_hours: i64,
     /// Retention purge kill switch (operator opt-out).
     pub retention_enabled: bool,
     /// Retention purge dry-run kill switch (count only, delete nothing).
@@ -244,6 +272,17 @@ impl Default for Config {
             worker_single_flight_lease_seconds: 300,
             stripe_grace_days: 7,
             billing_dunning_interval_seconds: 3600,
+            stripe_secret_key: String::new(),
+            stripe_webhook_secret: String::new(),
+            stripe_api_version: "2026-12-16.endive".into(),
+            stripe_price_pro_monthly: String::new(),
+            stripe_price_enterprise_monthly: String::new(),
+            stripe_price_pro_per_seat_monthly: String::new(),
+            stripe_price_enterprise_per_seat_monthly: String::new(),
+            stripe_trial_days: 0,
+            probe_agent_signature_max_skew_seconds: 300,
+            probe_agent_enrollment_ttl_hours: 24,
+            probe_agent_key_grace_hours: 24,
             retention_enabled: true,
             retention_dry_run: false,
             retention_interval_seconds: 3600,
@@ -388,6 +427,25 @@ impl Config {
         if !(300..=86400).contains(&billing_dunning_interval_seconds) {
             return Err("BILLING_DUNNING_INTERVAL_SECONDS must be between 300 and 86400".into());
         }
+        let stripe_trial_days = env_i64("STRIPE_TRIAL_DAYS", 0);
+        if stripe_trial_days < 0 {
+            return Err("STRIPE_TRIAL_DAYS must not be negative".into());
+        }
+        let probe_agent_signature_max_skew_seconds =
+            env_i64("PROBE_AGENT_SIGNATURE_MAX_SKEW_SECONDS", 300);
+        if !(60..=900).contains(&probe_agent_signature_max_skew_seconds) {
+            return Err(
+                "PROBE_AGENT_SIGNATURE_MAX_SKEW_SECONDS must be between 60 and 900".into(),
+            );
+        }
+        let probe_agent_enrollment_ttl_hours = env_i64("PROBE_AGENT_ENROLLMENT_TTL_HOURS", 24);
+        if !(1..=168).contains(&probe_agent_enrollment_ttl_hours) {
+            return Err("PROBE_AGENT_ENROLLMENT_TTL_HOURS must be between 1 and 168".into());
+        }
+        let probe_agent_key_grace_hours = env_i64("PROBE_AGENT_KEY_GRACE_HOURS", 24);
+        if !(1..=168).contains(&probe_agent_key_grace_hours) {
+            return Err("PROBE_AGENT_KEY_GRACE_HOURS must be between 1 and 168".into());
+        }
         let retention_interval_seconds = env_i64("RETENTION_INTERVAL_SECONDS", 3600);
         if !(300..=86400).contains(&retention_interval_seconds) {
             return Err("RETENTION_INTERVAL_SECONDS must be between 300 and 86400".into());
@@ -492,6 +550,23 @@ impl Config {
             worker_single_flight_lease_seconds,
             stripe_grace_days,
             billing_dunning_interval_seconds,
+            stripe_secret_key: env_str("STRIPE_SECRET_KEY").unwrap_or_default(),
+            stripe_webhook_secret: env_str("STRIPE_WEBHOOK_SECRET").unwrap_or_default(),
+            stripe_api_version: env_str("STRIPE_API_VERSION")
+                .unwrap_or_else(|| "2026-12-16.endive".into()),
+            stripe_price_pro_monthly: env_str("STRIPE_PRICE_PRO_MONTHLY").unwrap_or_default(),
+            stripe_price_enterprise_monthly: env_str("STRIPE_PRICE_ENTERPRISE_MONTHLY")
+                .unwrap_or_default(),
+            stripe_price_pro_per_seat_monthly: env_str("STRIPE_PRICE_PRO_PER_SEAT_MONTHLY")
+                .unwrap_or_default(),
+            stripe_price_enterprise_per_seat_monthly: env_str(
+                "STRIPE_PRICE_ENTERPRISE_PER_SEAT_MONTHLY",
+            )
+            .unwrap_or_default(),
+            stripe_trial_days,
+            probe_agent_signature_max_skew_seconds,
+            probe_agent_enrollment_ttl_hours,
+            probe_agent_key_grace_hours,
             retention_enabled: env_bool("RETENTION_ENABLED", true),
             retention_dry_run: env_bool("RETENTION_DRY_RUN", false),
             retention_interval_seconds,

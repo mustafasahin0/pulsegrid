@@ -21,6 +21,7 @@ pub mod routing;
 pub mod security;
 pub mod self_alerting;
 pub mod ssrf;
+pub mod stripe_client;
 pub mod totp;
 #[allow(clippy::result_unit_err)]
 pub mod webpush;
