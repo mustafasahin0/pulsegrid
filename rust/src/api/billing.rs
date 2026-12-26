@@ -179,6 +179,89 @@ pub struct PortalSessionResponse {
     pub url: String,
 }
 
+pub async fn list_plans(
+    State(state): State<Arc<AppState>>,
+    CurrentMembership { membership, .. }: CurrentMembership,
+) -> Result<Json<Vec<BillingPlanRead>>, ApiError> {
+    // Any authenticated org member may read the catalog (Python parity);
+    // the catalog itself is config-defined and org-independent.
+    let _ = membership.org_id;
+    let trial_days = if state.config.stripe_trial_days > 0 {
+        Some(state.config.stripe_trial_days)
+    } else {
+        None
+    };
+    Ok(Json(
+        plan_catalog()
+            .iter()
+            .map(|(plan_id, plan_def)| BillingPlanRead {
+                plan_id: (*plan_id).to_string(),
+                label: crate::core::billing::plan_label(plan_id)
+                    .unwrap_or(plan_id)
+                    .to_string(),
+                max_monitors: plan_def.max_monitors,
+                seat_limit: None,
+                available: *plan_id == "free" || plan_price(&state.config, plan_id).is_some(),
+                trial_days,
+            })
+            .collect(),
+    ))
+}
+
+pub async fn get_subscription(
+    State(state): State<Arc<AppState>>,
+    CurrentMembership { membership, .. }: CurrentMembership,
+) -> Result<Json<BillingSubscriptionRead>, ApiError> {
+    let org_id = membership.org_id;
+    let org = crate::api::deps::fetch_org(&state, org_id).await?;
+    let pool = state.require_pool()?;
+    let member_count = count_members(pool, org_id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let row = sqlx::query_as::<_, BillingRow>(
+        "SELECT id, org_id, stripe_customer_id, stripe_subscription_id, status, \
+         price_id, plan_tier, current_period_end, trial_end, cancel_at_period_end, \
+         seat_limit, quantity, last_event_created, grace_until, grace_reminder_sent_at, \
+         trial_reminder_sent_at FROM org_billing WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    Ok(Json(match row {
+        None => BillingSubscriptionRead {
+            org_id,
+            plan: org.plan.clone(),
+            max_monitors: org.max_monitors,
+            status: "none".to_string(),
+            plan_tier: Some(org.plan.clone()),
+            price_id: None,
+            current_period_end: None,
+            trial_end: None,
+            grace_until: None,
+            cancel_at_period_end: false,
+            seat_limit: None,
+            quantity: None,
+            member_count,
+        },
+        Some(row) => BillingSubscriptionRead {
+            org_id,
+            plan: org.plan.clone(),
+            max_monitors: org.max_monitors,
+            status: row.status.clone().unwrap_or_else(|| "none".to_string()),
+            plan_tier: row.plan_tier.clone().or_else(|| Some(org.plan.clone())),
+            price_id: row.price_id.clone(),
+            current_period_end: row.current_period_end,
+            trial_end: row.trial_end,
+            grace_until: row.grace_until,
+            cancel_at_period_end: row.cancel_at_period_end,
+            seat_limit: row.seat_limit,
+            quantity: row.quantity,
+            member_count,
+        },
+    }))
+}
+
 pub async fn create_checkout(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
