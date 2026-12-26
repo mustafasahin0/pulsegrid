@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS monitors (
     json_path_assertion TEXT,
     degraded_threshold_ms INTEGER,
     monitor_type TEXT NOT NULL DEFAULT 'http',
-    dns_record_type TEXT,
+    dns_record_type VARCHAR(8) NOT NULL DEFAULT 'A',
     dns_expected_value TEXT,
     grpc_method TEXT,
     grpc_use_tls BOOLEAN NOT NULL DEFAULT FALSE,
@@ -126,7 +126,9 @@ CREATE TABLE IF NOT EXISTS monitors (
     last_status TEXT,
     last_latency_ms INTEGER,
     last_checked_at TIMESTAMPTZ,
-    claim_token TEXT
+    claim_token TEXT,
+    claim_worker_id TEXT,
+    claim_expires_at TIMESTAMPTZ
 );
 CREATE TABLE IF NOT EXISTS check_results (
     id SERIAL PRIMARY KEY,
@@ -329,6 +331,12 @@ async fn per_binary_pool() -> Option<PgPool> {
 async fn setup() -> Option<(PgPool, axum::Router)> {
     let _guard = LOCK.lock().await;
     let pool = per_binary_pool().await?;
+    // Reset the schema so reruns against a persistent test database do
+    // not keep stale tables from earlier harness revisions.
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        .execute(&pool)
+        .await
+        .ok()?;
     sqlx::raw_sql(SCHEMA).execute(&pool).await.ok()?;
     sqlx::query(
         "TRUNCATE probe_agent_nonces, probe_agents, check_results, incidents, \
