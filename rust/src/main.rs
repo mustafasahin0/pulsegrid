@@ -1,23 +1,30 @@
-//! PulseGrid Rust backend (Phase 1).
+//! PulseGrid Rust backend.
 //!
-//! Migrated routes: `/api/health`, `/api/ready`, `/api/metrics`,
-//! `/api/v1/auth/me`, `/api/v1/auth/orgs`. Everything else stays on the
-//! Python service until its phase lands. The router and middleware
-//! stack live in `app.rs`; this binary only wires configuration,
-//! logging, and the Postgres pool, then serves. The Rust service
-//! never runs DDL and never seeds data.
+//! The router and middleware stack live in `app.rs`; this binary only
+//! wires configuration, logging, and the Postgres pool, then serves.
+//! The server never runs DDL and never seeds data: schema changes are
+//! applied beforehand by the `migrate` subcommand (`sqlx::migrate!`
+//! over the embedded `rust/migrations/` baseline), run by Compose and
+//! `make up` before the stack starts — the same safe order Alembic
+//! used until Phase 9a froze it at head 0081.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use pulsegrid_rust::app::build_router;
-use pulsegrid_rust::config::Config;
+use pulsegrid_rust::config::{normalize_database_url, Config};
 use pulsegrid_rust::core::database::connect_pool;
 use pulsegrid_rust::core::logging::init_logging;
 use pulsegrid_rust::state::AppState;
 
 #[tokio::main]
 async fn main() {
+    // `pulsegrid-rust migrate` applies the embedded sqlx migrations and
+    // exits; anything else serves HTTP. Compose runs this as a one-off
+    // container before `up -d` so startup can never collide with DDL.
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        std::process::exit(run_migrations().await);
+    }
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(message) => {
@@ -45,4 +52,40 @@ async fn main() {
     )
     .await
     .unwrap_or_else(|e| panic!("server error: {e}"));
+}
+
+/// Apply the embedded sqlx migrations (`rust/migrations/`) to
+/// `DATABASE_URL`. Unlike the server's degraded boot, this fails
+/// loudly on a missing or non-Postgres URL or any migration error:
+/// the deploy order depends on it having actually applied the schema.
+async fn run_migrations() -> i32 {
+    let raw = match std::env::var("DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("migrate: DATABASE_URL is not set");
+            return 1;
+        }
+    };
+    let url = normalize_database_url(&raw);
+    if !url.starts_with("postgres://") && !url.starts_with("postgresql://") {
+        eprintln!("migrate: DATABASE_URL is not a Postgres URL");
+        return 1;
+    }
+    let pool = match sqlx::PgPool::connect(&url).await {
+        Ok(pool) => pool,
+        Err(error) => {
+            eprintln!("migrate: cannot connect to Postgres: {error}");
+            return 1;
+        }
+    };
+    match sqlx::migrate!("./migrations").run(&pool).await {
+        Ok(_) => {
+            println!("migrate: sqlx migrations applied");
+            0
+        }
+        Err(error) => {
+            eprintln!("migrate: sqlx migration failed: {error}");
+            1
+        }
+    }
 }

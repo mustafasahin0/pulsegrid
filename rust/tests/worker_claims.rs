@@ -4,7 +4,7 @@
 //! leases follow the same rules.
 //!
 //! Postgres-gated: tests no-op unless `TEST_DATABASE_URL` is set, using
-//! a per-binary isolated database (see `per_binary_pool`).
+//! a per-test isolated database (see `per_binary_pool`).
 
 use chrono::{Duration, Utc};
 use pulsegrid_rust::worker::claims::{
@@ -70,7 +70,13 @@ CREATE TABLE IF NOT EXISTS worker_leases (
 );
 ";
 
-async fn per_binary_pool() -> Option<PgPool> {
+// Per-test isolated database: the four tests in this binary all call
+// `setup()`, which TRUNCATEs the shared tables, so sharing one
+// per-binary database made parallel runs race (one test's setup wiped
+// another's fixture mid-assertion). Each test gets its own database
+// via `suffix` (its name), which is what makes `cargo test` parallel
+// runs deterministic.
+async fn per_binary_pool(suffix: &str) -> Option<PgPool> {
     let base = std::env::var("TEST_DATABASE_URL").ok()?;
     let (head, tail) = base.rsplit_once('/')?;
     let query = match tail.split_once('?') {
@@ -86,7 +92,7 @@ async fn per_binary_pool() -> Option<PgPool> {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    let db_name = format!("pulsegrid_test_{safe}");
+    let db_name = format!("pulsegrid_test_{safe}_{suffix}");
     let admin = PgPool::connect(&format!("{head}/postgres{query}"))
         .await
         .ok()?;
@@ -110,8 +116,8 @@ async fn per_binary_pool() -> Option<PgPool> {
         .ok()
 }
 
-async fn setup() -> Option<PgPool> {
-    let pool = per_binary_pool().await?;
+async fn setup(suffix: &str) -> Option<PgPool> {
+    let pool = per_binary_pool(suffix).await?;
     sqlx::raw_sql(SCHEMA).execute(&pool).await.ok()?;
     sqlx::query("TRUNCATE monitors, worker_leases, organizations RESTART IDENTITY CASCADE")
         .execute(&pool)
@@ -144,7 +150,9 @@ async fn claim_state(pool: &PgPool) -> Option<(Option<String>, Option<String>)> 
 
 #[tokio::test]
 async fn two_workers_only_one_claims() {
-    let Some(pool) = setup().await else { return };
+    let Some(pool) = setup("two_workers_only_one_claims").await else {
+        return;
+    };
     let now = Utc::now();
     assert!(claim_monitor(&pool, 1, "worker-a", "token-a", 120, now)
         .await
@@ -163,7 +171,9 @@ async fn two_workers_only_one_claims() {
 
 #[tokio::test]
 async fn expired_lease_can_be_taken_over() {
-    let Some(pool) = setup().await else { return };
+    let Some(pool) = setup("expired_lease_can_be_taken_over").await else {
+        return;
+    };
     let now = Utc::now();
     assert!(claim_monitor(&pool, 1, "worker-a", "token-a", 120, now)
         .await
@@ -185,7 +195,9 @@ async fn expired_lease_can_be_taken_over() {
 
 #[tokio::test]
 async fn release_is_token_guarded() {
-    let Some(pool) = setup().await else { return };
+    let Some(pool) = setup("release_is_token_guarded").await else {
+        return;
+    };
     let now = Utc::now();
     assert!(claim_monitor(&pool, 1, "worker-a", "token-a", 120, now)
         .await
@@ -208,7 +220,9 @@ async fn release_is_token_guarded() {
 
 #[tokio::test]
 async fn sweep_single_flight_insert_update_and_release() {
-    let Some(pool) = setup().await else { return };
+    let Some(pool) = setup("sweep_single_flight_insert_update_and_release").await else {
+        return;
+    };
     let now = Utc::now();
     assert!(
         claim_sweep(&pool, "retention", "worker-a", "sweep-a", 300, now)

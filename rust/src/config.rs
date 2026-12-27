@@ -326,7 +326,7 @@ fn env_str(key: &str) -> Option<String> {
 /// Python stack) becomes `postgresql://...` for SQLx. Non-Postgres
 /// URLs (e.g. the SQLite URL the parity harness sets) pass through
 /// unchanged so `connect_pool` still degrades on them.
-fn normalize_database_url(raw: &str) -> String {
+pub fn normalize_database_url(raw: &str) -> String {
     if let Some((scheme, rest)) = raw.split_once("://") {
         if let Some(base) = scheme.split_once('+').map(|(b, _)| b) {
             if base == "postgres" || base == "postgresql" {
