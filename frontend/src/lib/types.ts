@@ -2153,6 +2153,71 @@ export interface AiRun {
   created_at: string;
 }
 
+// --- AI Copilot command bar (M2) ---------------------------------------------
+
+/** Monitor draft produced by a copilot command. Mirrors the closed
+ *  schema validated server-side before persistence. */
+export interface CopilotMonitorDraft {
+  name: string;
+  url: string;
+  method?: string;
+  interval_seconds?: number;
+  timeout_ms?: number;
+  expected_status?: number;
+  keyword?: string | null;
+  monitor_type?: string;
+  dns_record_type?: string;
+  dns_expected_value?: string | null;
+  grpc_method?: string | null;
+  grpc_use_tls?: boolean;
+  udp_payload?: string | null;
+  udp_expected_response?: string | null;
+  ssl_expiry_warn_days?: number;
+  degraded_threshold_ms?: number;
+  regions?: string[];
+  failure_threshold?: number;
+  tags?: string[];
+  is_active?: boolean;
+}
+
+export interface CopilotSearchDraft {
+  query: string;
+}
+
+export interface CopilotNavigateDraft {
+  route: string;
+}
+
+export type CopilotDraft = CopilotMonitorDraft | CopilotSearchDraft | CopilotNavigateDraft;
+
+/** POST /copilot/commands — a persisted draft only; never executed
+ *  until confirmed. `fallback: true` means the LLM was unconfigured or
+ *  unavailable and the draft was built heuristically. */
+export interface CopilotCommand {
+  id: string;
+  org_id: number;
+  created_by: number | null;
+  kind: "monitor" | "search" | "navigate";
+  prompt: string;
+  draft: CopilotDraft;
+  status: "draft" | "confirmed" | "discarded";
+  fallback: boolean;
+  fallback_reason: string | null;
+  hint: string | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** POST /copilot/commands/{id}/confirm — the created monitor for a
+ *  monitor draft, or the search query / route for other kinds. */
+export interface CopilotConfirmResponse {
+  kind: "monitor" | "search" | "navigate";
+  monitor: Monitor | null;
+  query: string | null;
+  route: string | null;
+}
+
 // --- Billing (Stripe Checkout, Phase 1) -------------------------------------
 
 /** GET /billing/plans — config-defined plan catalog entry. ``available``

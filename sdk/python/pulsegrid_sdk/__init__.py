@@ -32,6 +32,7 @@ __all__ = [
     "CrateApiCertificatesApi",
     "CrateApiChaosDrillsApi",
     "CrateApiConfigAsCodeApi",
+    "CrateApiCopilotApi",
     "CrateApiCostProfilesApi",
     "CrateApiDashboardApi",
     "CrateApiDashboardsApi",
@@ -107,6 +108,8 @@ __all__ = [
     "Components",
     "ConfigSnapshotListResponse",
     "ConfigSnapshotRead",
+    "CopilotCommandRead",
+    "CopilotConfirmResponse",
     "CustomDashboardRead",
     "DashboardDataResponse",
     "DashboardStats",
@@ -251,6 +254,7 @@ from pulsegrid_sdk.api.crate_api_billing_api import CrateApiBillingApi as CrateA
 from pulsegrid_sdk.api.crate_api_certificates_api import CrateApiCertificatesApi as CrateApiCertificatesApi
 from pulsegrid_sdk.api.crate_api_chaos_drills_api import CrateApiChaosDrillsApi as CrateApiChaosDrillsApi
 from pulsegrid_sdk.api.crate_api_config_as_code_api import CrateApiConfigAsCodeApi as CrateApiConfigAsCodeApi
+from pulsegrid_sdk.api.crate_api_copilot_api import CrateApiCopilotApi as CrateApiCopilotApi
 from pulsegrid_sdk.api.crate_api_cost_profiles_api import CrateApiCostProfilesApi as CrateApiCostProfilesApi
 from pulsegrid_sdk.api.crate_api_dashboard_api import CrateApiDashboardApi as CrateApiDashboardApi
 from pulsegrid_sdk.api.crate_api_dashboards_api import CrateApiDashboardsApi as CrateApiDashboardsApi
@@ -330,6 +334,8 @@ from pulsegrid_sdk.models.checkout_response import CheckoutResponse as CheckoutR
 from pulsegrid_sdk.models.components import Components as Components
 from pulsegrid_sdk.models.config_snapshot_list_response import ConfigSnapshotListResponse as ConfigSnapshotListResponse
 from pulsegrid_sdk.models.config_snapshot_read import ConfigSnapshotRead as ConfigSnapshotRead
+from pulsegrid_sdk.models.copilot_command_read import CopilotCommandRead as CopilotCommandRead
+from pulsegrid_sdk.models.copilot_confirm_response import CopilotConfirmResponse as CopilotConfirmResponse
 from pulsegrid_sdk.models.custom_dashboard_read import CustomDashboardRead as CustomDashboardRead
 from pulsegrid_sdk.models.dashboard_data_response import DashboardDataResponse as DashboardDataResponse
 from pulsegrid_sdk.models.dashboard_stats import DashboardStats as DashboardStats

@@ -173,23 +173,26 @@ fn clean_llm_text(value: &Value) -> String {
     }
 }
 
-/// Validate a provider reply against the closed triage schema.
-/// Confidence is clamped to 0..=100; missing/empty/non-numeric
-/// confidence or empty summary/hypothesis is `invalid_llm_payload`.
-pub fn parse_llm_response(data: &Value) -> LlmOutcome {
-    if !data.is_object() {
-        return LlmOutcome::failed("unparseable_response");
-    }
-    let content = data
-        .get("choices")
+/// Extract the assistant message content from a provider reply envelope.
+fn llm_content(data: &Value) -> Option<&str> {
+    data.get("choices")
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
         .and_then(|choice| choice.get("message"))
         .and_then(|message| message.get("content"))
-        .and_then(Value::as_str);
-    let Some(content) = content else {
-        return LlmOutcome::failed("unparseable_response");
-    };
+        .and_then(Value::as_str)
+}
+
+/// Validate assistant content against the closed triage schema.
+/// Confidence is clamped to 0..=100; missing/empty/non-numeric
+/// confidence or empty summary/hypothesis is `invalid_llm_payload`.
+fn outcome_from_content(
+    content: &str,
+    model: Option<String>,
+    prompt_tokens: Option<i64>,
+    completion_tokens: Option<i64>,
+    total_tokens: Option<i64>,
+) -> LlmOutcome {
     let Some(parsed) = first_json_object(content) else {
         return LlmOutcome::failed("unparseable_response");
     };
@@ -205,8 +208,6 @@ pub fn parse_llm_response(data: &Value) -> LlmOutcome {
     if summary.is_empty() || hypothesis.is_empty() || !valid_confidence {
         return LlmOutcome::failed("invalid_llm_payload");
     }
-    let usage = data.get("usage");
-    let token = |key: &str| usage.and_then(|u| u.get(key)).and_then(Value::as_i64);
     LlmOutcome {
         ok: true,
         summary: clip(&summary, 4000),
@@ -216,15 +217,68 @@ pub fn parse_llm_response(data: &Value) -> LlmOutcome {
             .unwrap_or(0.0)
             .trunc()
             .clamp(0.0, 100.0) as i32,
-        model: data
-            .get("model")
+        model,
+        reason: String::new(),
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+    }
+}
+
+/// Validate a provider reply against the closed triage schema.
+pub fn parse_llm_response(data: &Value) -> LlmOutcome {
+    if !data.is_object() {
+        return LlmOutcome::failed("unparseable_response");
+    }
+    let Some(content) = llm_content(data) else {
+        return LlmOutcome::failed("unparseable_response");
+    };
+    let usage = data.get("usage");
+    let token = |key: &str| usage.and_then(|u| u.get(key)).and_then(Value::as_i64);
+    outcome_from_content(
+        content,
+        data.get("model")
             .and_then(Value::as_str)
             .map(|m| clip(m, LLM_MODEL_MAX_LENGTH)),
-        reason: String::new(),
-        prompt_tokens: token("prompt_tokens"),
-        completion_tokens: token("completion_tokens"),
-        total_tokens: token("total_tokens"),
+        token("prompt_tokens"),
+        token("completion_tokens"),
+        token("total_tokens"),
+    )
+}
+
+/// A copilot draft as parsed from a provider reply, before closed-schema
+/// field validation (which lives in `api::copilot` next to the monitor
+/// constants). `kind` is one of `monitor`, `search`, `navigate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopilotParsed {
+    pub kind: String,
+    pub draft: Value,
+}
+
+/// Extract and shallow-validate a copilot reply: the assistant content
+/// must contain a JSON object whose `kind` is one of the three draft
+/// kinds and whose `draft` is a JSON object. Deeper field validation
+/// (enums, ranges, route allowlist) is the caller's job — a reply that
+/// fails it falls back deterministically.
+pub fn parse_copilot_response(data: &Value) -> Result<CopilotParsed, String> {
+    if !data.is_object() {
+        return Err("unparseable_response".to_string());
     }
+    let content = llm_content(data).ok_or_else(|| "unparseable_response".to_string())?;
+    let parsed = first_json_object(content).ok_or_else(|| "unparseable_response".to_string())?;
+    let kind = parsed
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !matches!(kind.as_str(), "monitor" | "search" | "navigate") {
+        return Err("invalid_llm_payload".to_string());
+    }
+    let draft = parsed.get("draft").cloned().unwrap_or(Value::Null);
+    if !draft.is_object() {
+        return Err("invalid_llm_payload".to_string());
+    }
+    Ok(CopilotParsed { kind, draft })
 }
 
 /// (input, output) price per 1M tokens, USD. Only models with a
@@ -270,23 +324,57 @@ fn host_from_header(host_header: &str) -> String {
     }
 }
 
-/// Call an OpenAI-compatible chat-completions endpoint. Never raises:
-/// every failure mode returns `ok: false` with a sanitized reason so
-/// the caller can fall back deterministically.
-pub async fn call_llm(config: &LlmConfig, system_prompt: &str, user_prompt: &str) -> LlmOutcome {
+/// Raw result of one LLM chat-completions call, before any schema
+/// validation: the assistant content plus provider usage. On failure
+/// `ok` is false and `reason` carries only a fixed string / exception
+/// type name, suitable for persistence and audit.
+#[derive(Debug, Clone)]
+pub struct RawLlmReply {
+    pub ok: bool,
+    pub reason: String,
+    pub content: Option<String>,
+    pub model: Option<String>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub total_tokens: Option<i64>,
+}
+
+impl RawLlmReply {
+    pub fn failed(reason: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            reason: reason.into(),
+            content: None,
+            model: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            total_tokens: None,
+        }
+    }
+}
+
+/// Call an OpenAI-compatible chat-completions endpoint and return the
+/// raw assistant content. Never raises: every failure mode returns
+/// `ok: false` with a sanitized reason so the caller can fall back
+/// deterministically.
+pub async fn call_llm_raw(
+    config: &LlmConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> RawLlmReply {
     let url = config.api_url.trim();
     let key = config.api_key.trim();
     if url.is_empty() || key.is_empty() {
-        return LlmOutcome::failed("not_configured");
+        return RawLlmReply::failed("not_configured");
     }
     let (pinned_url, host_header, sni_hostname) =
         match validate_http_url(&config.ssrf, &SystemResolver, url) {
             Ok(()) => match pin_http_url(&config.ssrf, url).await {
                 Ok(pinned) => pinned,
-                Err(_) => return LlmOutcome::failed("ssrf_blocked"),
+                Err(_) => return RawLlmReply::failed("ssrf_blocked"),
             },
             Err(_) => {
-                return LlmOutcome::failed(if url::Url::parse(url).is_err() {
+                return RawLlmReply::failed(if url::Url::parse(url).is_err() {
                     "invalid_url"
                 } else {
                     "ssrf_blocked"
@@ -334,7 +422,7 @@ pub async fn call_llm(config: &LlmConfig, system_prompt: &str, user_prompt: &str
     }
     let client = match builder.build() {
         Ok(client) => client,
-        Err(_) => return LlmOutcome::failed("TransportError"),
+        Err(_) => return RawLlmReply::failed("TransportError"),
     };
     let mut request = client.post(&effective_url);
     request = request
@@ -349,20 +437,20 @@ pub async fn call_llm(config: &LlmConfig, system_prompt: &str, user_prompt: &str
     // Content-Type header set above instead.
     let mut response = match request.body(payload.to_string()).send().await {
         Ok(response) => response,
-        Err(_) => return LlmOutcome::failed("TransportError"),
+        Err(_) => return RawLlmReply::failed("TransportError"),
     };
     if response.status().as_u16() != 200 {
-        return LlmOutcome::failed(format!("http_error:{}", response.status().as_u16()));
+        return RawLlmReply::failed(format!("http_error:{}", response.status().as_u16()));
     }
     let mut chunks: Vec<bytes::Bytes> = Vec::new();
     let mut total = 0usize;
     while let Some(chunk) = match response.chunk().await {
         Ok(chunk) => chunk,
-        Err(_) => return LlmOutcome::failed("TransportError"),
+        Err(_) => return RawLlmReply::failed("TransportError"),
     } {
         total += chunk.len();
         if total > LLM_RESPONSE_MAX_BYTES {
-            return LlmOutcome::failed("response_too_large");
+            return RawLlmReply::failed("response_too_large");
         }
         chunks.push(chunk);
     }
@@ -372,9 +460,42 @@ pub async fn call_llm(config: &LlmConfig, system_prompt: &str, user_prompt: &str
     }
     let data: Value = match serde_json::from_slice(&raw) {
         Ok(data) => data,
-        Err(_) => return LlmOutcome::failed("unparseable_response"),
+        Err(_) => return RawLlmReply::failed("unparseable_response"),
     };
-    parse_llm_response(&data)
+    let Some(content) = llm_content(&data) else {
+        return RawLlmReply::failed("unparseable_response");
+    };
+    let usage = data.get("usage");
+    let token = |key: &str| usage.and_then(|u| u.get(key)).and_then(Value::as_i64);
+    RawLlmReply {
+        ok: true,
+        reason: String::new(),
+        content: Some(content.to_string()),
+        model: data
+            .get("model")
+            .and_then(Value::as_str)
+            .map(|m| clip(m, LLM_MODEL_MAX_LENGTH)),
+        prompt_tokens: token("prompt_tokens"),
+        completion_tokens: token("completion_tokens"),
+        total_tokens: token("total_tokens"),
+    }
+}
+
+/// Call the LLM and validate the reply against the closed triage
+/// schema. Never raises: every failure mode returns `ok: false` with a
+/// sanitized reason so the caller can fall back deterministically.
+pub async fn call_llm(config: &LlmConfig, system_prompt: &str, user_prompt: &str) -> LlmOutcome {
+    let raw = call_llm_raw(config, system_prompt, user_prompt).await;
+    if !raw.ok {
+        return LlmOutcome::failed(raw.reason);
+    }
+    outcome_from_content(
+        raw.content.as_deref().unwrap_or(""),
+        raw.model,
+        raw.prompt_tokens,
+        raw.completion_tokens,
+        raw.total_tokens,
+    )
 }
 
 #[cfg(test)]
@@ -420,6 +541,38 @@ mod tests {
         assert_eq!(
             parse_llm_response(&bool_confidence).reason,
             "invalid_llm_payload"
+        );
+    }
+
+    #[test]
+    fn parse_copilot_response_validates_kind_and_draft_object() {
+        let ok = json!({
+            "choices": [{"message": {"content": "{\"kind\": \"monitor\", \"draft\": {\"name\": \"x\", \"url\": \"https://example.com\"}}"}}]
+        });
+        let parsed = parse_copilot_response(&ok).expect("valid");
+        assert_eq!(parsed.kind, "monitor");
+        assert_eq!(parsed.draft["url"], "https://example.com");
+
+        let bad_kind = json!({
+            "choices": [{"message": {"content": "{\"kind\": \"delete_all\", \"draft\": {}}"}}]
+        });
+        assert_eq!(
+            parse_copilot_response(&bad_kind).unwrap_err(),
+            "invalid_llm_payload"
+        );
+
+        let not_object_draft = json!({
+            "choices": [{"message": {"content": "{\"kind\": \"search\", \"draft\": \"q\"}}"}}]
+        });
+        assert_eq!(
+            parse_copilot_response(&not_object_draft).unwrap_err(),
+            "invalid_llm_payload"
+        );
+
+        let prose = json!({"choices": [{"message": {"content": "no json here"}}]});
+        assert_eq!(
+            parse_copilot_response(&prose).unwrap_err(),
+            "unparseable_response"
         );
     }
 

@@ -121,6 +121,9 @@ All URIs are relative to *http://localhost*
 *CrateApiConfigAsCodeApi* | [**exportConfig**](docs/CrateApiConfigAsCodeApi.md#exportconfig) | **GET** /api/v1/config/export | 
 *CrateApiConfigAsCodeApi* | [**importConfig**](docs/CrateApiConfigAsCodeApi.md#importconfig) | **POST** /api/v1/config/import | 
 *CrateApiConfigAsCodeApi* | [**listConfigSnapshots**](docs/CrateApiConfigAsCodeApi.md#listconfigsnapshots) | **GET** /api/v1/config/snapshots | 
+*CrateApiCopilotApi* | [**confirmCopilotCommand**](docs/CrateApiCopilotApi.md#confirmcopilotcommand) | **POST** /api/v1/copilot/commands/{id}/confirm | 
+*CrateApiCopilotApi* | [**createCopilotCommand**](docs/CrateApiCopilotApi.md#createcopilotcommand) | **POST** /api/v1/copilot/commands | 
+*CrateApiCopilotApi* | [**discardCopilotCommand**](docs/CrateApiCopilotApi.md#discardcopilotcommand) | **POST** /api/v1/copilot/commands/{id}/discard | 
 *CrateApiCostProfilesApi* | [**createCostProfile**](docs/CrateApiCostProfilesApi.md#createcostprofile) | **POST** /api/v1/cost-profiles | 
 *CrateApiCostProfilesApi* | [**deleteCostProfile**](docs/CrateApiCostProfilesApi.md#deletecostprofile) | **DELETE** /api/v1/cost-profiles/{profile_id} | 
 *CrateApiCostProfilesApi* | [**downtimeImpact**](docs/CrateApiCostProfilesApi.md#downtimeimpact) | **GET** /api/v1/cost-profiles/impact | 
@@ -401,6 +404,8 @@ All URIs are relative to *http://localhost*
 - [Components](docs/Components.md)
 - [ConfigSnapshotListResponse](docs/ConfigSnapshotListResponse.md)
 - [ConfigSnapshotRead](docs/ConfigSnapshotRead.md)
+- [CopilotCommandRead](docs/CopilotCommandRead.md)
+- [CopilotConfirmResponse](docs/CopilotConfirmResponse.md)
 - [CustomDashboardRead](docs/CustomDashboardRead.md)
 - [DashboardDataResponse](docs/DashboardDataResponse.md)
 - [DashboardStats](docs/DashboardStats.md)

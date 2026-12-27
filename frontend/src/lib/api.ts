@@ -28,6 +28,9 @@ import type {
   AnomalyMetric,
   AnomalyRule,
   ApiKey,
+  CopilotCommand,
+  CopilotConfirmResponse,
+  CopilotDraft,
   ApiKeyCreated,
   AuditLogListResponse,
   CertificateStatus,
@@ -2028,6 +2031,28 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<AiRun[]>(`/usage/ai/runs${suffix}`);
   },
+  /** Create a copilot draft from a natural-language prompt. Draft
+   *  only — nothing is executed until confirmed. Falls back
+   *  deterministically (fallback: true) when the LLM is unconfigured. */
+  createCopilotCommand: (prompt: string) =>
+    request<CopilotCommand>("/copilot/commands", {
+      method: "POST",
+      body: JSON.stringify({ prompt }),
+    }),
+  /** Confirm a copilot draft, optionally with edited fields. Monitor
+   *  drafts execute through normal monitor validation (SSRF/quota). */
+  confirmCopilotCommand: (id: string, draft?: CopilotDraft) =>
+    request<CopilotConfirmResponse>(`/copilot/commands/${encodeURIComponent(id)}/confirm`, {
+      method: "POST",
+      body: JSON.stringify(draft ? { draft } : {}),
+    }),
+  /** Discard a pending copilot draft. */
+  discardCopilotCommand: (id: string) =>
+    request<CopilotCommand>(`/copilot/commands/${encodeURIComponent(id)}/discard`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
   /** Adjust the informational metering limits — owner/admin only,
    *  audit-logged. The plan tier and monitors limit are billing-owned
    *  (#93) and rejected by the API if sent. */

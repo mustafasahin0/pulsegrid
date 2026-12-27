@@ -37,7 +37,9 @@ use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, is_unique_violation, request_client_ip};
-use crate::api::deps::{fetch_org, require_role, CurrentMembership, MembershipInfo, Principal};
+use crate::api::deps::{
+    fetch_org, require_role, CurrentMembership, MembershipInfo, OrgRow, Principal,
+};
 use crate::api::validation::{
     as_integer, as_object, opt_string, parse_json_body, req_string, req_string_len,
     validation_error,
@@ -900,7 +902,7 @@ fn read_reveal(principal: &Principal, membership: &MembershipInfo) -> Vec<&'stat
 
 /// Write responses (#227): only fields the request actually carried,
 /// and only for principals allowed to reveal credentials.
-fn write_reveal(
+pub(crate) fn write_reveal(
     principal: &Principal,
     membership: &MembershipInfo,
     submitted: &HashSet<String>,
@@ -1209,7 +1211,7 @@ fn validate_browser_step_dicts(
 
 /// Normalized create input after schema-level validation (clearing
 /// conventions + SSRF already applied, mirroring `MonitorCreateRequest`).
-struct CreateInput {
+pub(crate) struct CreateInput {
     name: String,
     url: String,
     method: String,
@@ -1239,7 +1241,7 @@ struct CreateInput {
     is_active: bool,
 }
 
-fn parse_create(body: &Value, ssrf: &SsrfConfig) -> Result<CreateInput, ApiError> {
+pub(crate) fn parse_create(body: &Value, ssrf: &SsrfConfig) -> Result<CreateInput, ApiError> {
     let name = req_string_len(body, "name", 1, 120)?;
     let url = req_string_len(body, "url", 8, 2048)?;
     let method = req_enum(body, "method", &METHODS, "GET")?;
@@ -1852,31 +1854,77 @@ pub async fn create_monitor(
     let org = fetch_org(&state, membership.membership.org_id).await?;
     let pool = state.require_pool()?;
     let mut tx = begin(pool).await?;
+    let row = match insert_monitor_in_tx(
+        &mut tx,
+        pool,
+        &org,
+        &input,
+        &membership,
+        &headers,
+        Some(peer),
+        &state.config.trusted_proxy_hosts,
+    )
+    .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            tx.rollback().await.map_err(|_| ApiError::Internal)?;
+            return Err(err);
+        }
+    };
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
 
-    lock_org_row(&mut tx, org.id).await?;
-    let count = monitor_count(&mut *tx, org.id).await?;
+    let extras = attach_extras(pool, std::slice::from_ref(&row)).await?;
+    let submitted: HashSet<String> = as_object(&body)?.keys().cloned().collect();
+    let reveal = write_reveal(&membership.principal, &membership.membership, &submitted);
+    Ok((
+        StatusCode::CREATED,
+        Json(monitor_read(&row, &extras[0], &reveal)),
+    ))
+}
+
+/// Insert one monitor inside an open transaction, applying the exact
+/// validation order of the original `create_monitor`: org-row lock,
+/// quota, browser cap, duplicate name, policy/group/agent checks,
+/// masked-secret guards, insert, staged re-count, audit + revision.
+/// The caller owns the transaction: on `Err` it must roll back (the
+/// unique-violation fallback reads `pool` outside the transaction),
+/// on `Ok` it commits. Copilot confirm uses this so a confirmed draft
+/// goes through the identical SSRF (`parse_create`, done by the
+/// caller) / quota / duplicate path as a form submission.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_monitor_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    pool: &PgPool,
+    org: &OrgRow,
+    input: &CreateInput,
+    membership: &CurrentMembership,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    trusted_proxy_hosts: &[String],
+) -> Result<MonitorRow, ApiError> {
+    lock_org_row(tx, org.id).await?;
+    let count = monitor_count(&mut **tx, org.id).await?;
     if count >= i64::from(org.max_monitors) {
-        tx.rollback().await.map_err(|_| ApiError::Internal)?;
         return Err(ApiError::bad_request(format!(
             "Monitor limit reached for plan (max {}). Upgrade your plan to add more.",
             org.max_monitors
         )));
     }
     if input.monitor_type == "browser" {
-        check_browser_cap(&mut *tx, org.id, &org.plan, None).await?;
+        check_browser_cap(&mut **tx, org.id, &org.plan, None).await?;
     }
-    if monitor_name_taken(&mut *tx, org.id, &input.name, None).await? {
-        tx.rollback().await.map_err(|_| ApiError::Internal)?;
+    if monitor_name_taken(&mut **tx, org.id, &input.name, None).await? {
         return Err(ApiError::conflict(NAME_TAKEN_DETAIL));
     }
     if let Some(policy_id) = input.escalation_policy_id {
-        check_escalation_policy(&mut *tx, org.id, policy_id).await?;
+        check_escalation_policy(&mut **tx, org.id, policy_id).await?;
     }
     if let Some(group_id) = input.group_id {
-        check_monitor_group(&mut *tx, org.id, group_id).await?;
+        check_monitor_group(&mut **tx, org.id, group_id).await?;
     }
     if let Some(agent_id) = input.probe_agent_id {
-        check_probe_agent(&mut *tx, org.id, agent_id).await?;
+        check_probe_agent(&mut **tx, org.id, agent_id).await?;
     }
     reject_masked_headers_on_create(input.request_headers_json.as_deref())?;
     reject_masked_udp_payload_on_create(input.udp_payload.as_deref())?;
@@ -1929,12 +1977,11 @@ pub async fn create_monitor(
     .bind(input.group_id)
     .bind(&tags_json)
     .bind(input.is_active)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await;
     let row = match inserted {
         Ok(row) => row,
         Err(err) if is_unique_violation(&err) => {
-            tx.rollback().await.map_err(|_| ApiError::Internal)?;
             if monitor_name_taken(pool, org.id, &input.name, None).await? {
                 return Err(ApiError::conflict(NAME_TAKEN_DETAIL));
             }
@@ -1945,18 +1992,17 @@ pub async fn create_monitor(
 
     // Safety net: re-count now that this monitor is staged (``>`` —
     // filling the last slot is allowed, overflowing it is not).
-    let staged = monitor_count(&mut *tx, org.id).await?;
+    let staged = monitor_count(&mut **tx, org.id).await?;
     if staged > i64::from(org.max_monitors) {
-        tx.rollback().await.map_err(|_| ApiError::Internal)?;
         return Err(ApiError::bad_request(format!(
             "Monitor limit reached for plan (max {}). Upgrade your plan to add more.",
             org.max_monitors
         )));
     }
 
-    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
+    let ip = request_client_ip(headers, peer, trusted_proxy_hosts);
     record_audit(
-        &mut *tx,
+        &mut **tx,
         org.id,
         "monitor.create",
         "monitor",
@@ -1968,7 +2014,7 @@ pub async fn create_monitor(
     .await?;
     // V11.1: version 1 — the initial configuration snapshot.
     record_revision(
-        &mut tx,
+        tx,
         org.id,
         row.id,
         &monitor_snapshot(&row),
@@ -1977,15 +2023,7 @@ pub async fn create_monitor(
     )
     .await
     .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-
-    let extras = attach_extras(pool, std::slice::from_ref(&row)).await?;
-    let submitted: HashSet<String> = as_object(&body)?.keys().cloned().collect();
-    let reveal = write_reveal(&membership.principal, &membership.membership, &submitted);
-    Ok((
-        StatusCode::CREATED,
-        Json(monitor_read(&row, &extras[0], &reveal)),
-    ))
+    Ok(row)
 }
 
 #[derive(Debug, Serialize, ToSchema)]

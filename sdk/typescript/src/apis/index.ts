@@ -14,6 +14,7 @@ export * from './CrateApiBillingApi';
 export * from './CrateApiCertificatesApi';
 export * from './CrateApiChaosDrillsApi';
 export * from './CrateApiConfigAsCodeApi';
+export * from './CrateApiCopilotApi';
 export * from './CrateApiCostProfilesApi';
 export * from './CrateApiDashboardApi';
 export * from './CrateApiDashboardsApi';

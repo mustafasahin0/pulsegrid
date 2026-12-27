@@ -23,6 +23,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
+import { CopilotCommandBar } from "@/components/copilot-command-bar";
 import { parseIso } from "@/lib/time";
 import type {
   GlobalSearchResponse,
@@ -251,6 +252,13 @@ export default function SearchPage() {
           {error}
         </div>
       )}
+
+      <CopilotCommandBar onConfirmed={(result) => {
+        if (result.kind === "search" && result.query) {
+          setInput(result.query);
+          void runSearch(result.query, types);
+        }
+      }} />
 
       {/* Search bar + type filter toggles */}
       <div className="space-y-3">
