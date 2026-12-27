@@ -491,7 +491,7 @@ async fn insert_command(
         "INSERT INTO copilot_commands \
          (org_id, created_by, kind, prompt, draft, status, fallback, fallback_reason, hint, expires_at) \
          VALUES ($1, $2, $3, $4, $5, 'draft', $6, $7, $8, $9) \
-         RETURNING id, org_id, created_by, kind, prompt, draft, status, fallback, \
+         RETURNING id::text AS id, org_id, created_by, kind, prompt, draft, status, fallback, \
          fallback_reason, hint, expires_at, created_at, updated_at",
     )
     .bind(org_id)
@@ -654,9 +654,9 @@ async fn load_org_scoped(
     id: Uuid,
 ) -> Result<CopilotCommandRow, ApiError> {
     sqlx::query_as::<_, CopilotCommandRow>(
-        "SELECT id, org_id, created_by, kind, prompt, draft, status, fallback, \
+        "SELECT id::text AS id, org_id, created_by, kind, prompt, draft, status, fallback, \
          fallback_reason, hint, expires_at, created_at, updated_at \
-         FROM copilot_commands WHERE id = $1 AND org_id = $2",
+         FROM copilot_commands WHERE id = $1::uuid AND org_id = $2",
     )
     .bind(id.to_string())
     .bind(org_id)
@@ -736,8 +736,8 @@ pub async fn confirm_copilot_command(
         let mut tx = begin(pool).await?;
         let claimed: Option<String> = sqlx::query_scalar(
             "UPDATE copilot_commands SET status = 'confirmed', updated_at = NOW() \
-             WHERE id = $1 AND org_id = $2 AND status = 'draft' AND expires_at > NOW() \
-             RETURNING id",
+             WHERE id = $1::uuid AND org_id = $2 AND status = 'draft' AND expires_at > NOW() \
+             RETURNING id::text AS id",
         )
         .bind(&id)
         .bind(org_id)
@@ -796,8 +796,8 @@ pub async fn confirm_copilot_command(
     // monitor. If the insert then fails, the claim rolls back too.
     let claimed: Option<String> = sqlx::query_scalar(
         "UPDATE copilot_commands SET status = 'confirmed', updated_at = NOW() \
-         WHERE id = $1 AND org_id = $2 AND status = 'draft' AND expires_at > NOW() \
-         RETURNING id",
+         WHERE id = $1::uuid AND org_id = $2 AND status = 'draft' AND expires_at > NOW() \
+         RETURNING id::text AS id",
     )
     .bind(&id)
     .bind(org_id)
@@ -890,8 +890,8 @@ pub async fn discard_copilot_command(
     }
     let updated = sqlx::query_as::<_, CopilotCommandRow>(
         "UPDATE copilot_commands SET status = 'discarded', updated_at = NOW() \
-         WHERE id = $1 AND org_id = $2 AND status = 'draft' AND expires_at > NOW() \
-         RETURNING id, org_id, created_by, kind, prompt, draft, status, fallback, \
+         WHERE id = $1::uuid AND org_id = $2 AND status = 'draft' AND expires_at > NOW() \
+         RETURNING id::text AS id, org_id, created_by, kind, prompt, draft, status, fallback, \
          fallback_reason, hint, expires_at, created_at, updated_at",
     )
     .bind(id.to_string())

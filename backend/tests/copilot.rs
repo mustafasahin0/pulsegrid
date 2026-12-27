@@ -433,7 +433,7 @@ async fn ssrf_draft_rejected_422_before_any_write() {
     assert_eq!(monitor_count(&pool, org_a).await, 0);
     // Claim rolled back: draft is still pending, not stuck confirmed.
     let status_val: String =
-        sqlx::query_scalar("SELECT status FROM copilot_commands WHERE id = $1")
+        sqlx::query_scalar("SELECT status FROM copilot_commands WHERE id = $1::uuid")
             .bind(&id)
             .fetch_one(&pool)
             .await
@@ -500,7 +500,7 @@ async fn cross_tenant_confirm_is_404_and_expired_or_confirmed_is_409() {
 
     // Expired drafts are 409, not 404.
     sqlx::query(
-        "UPDATE copilot_commands SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
+        "UPDATE copilot_commands SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1::uuid",
     )
     .bind(&id)
     .execute(&pool)

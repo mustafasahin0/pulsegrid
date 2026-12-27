@@ -88,8 +88,8 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        2,
-        "baseline plus the AI settings/usage migration"
+        3,
+        "baseline plus the AI settings/usage and copilot migrations"
     );
     assert!(
         regclass_exists(&pool, "ai_settings").await,
@@ -107,8 +107,12 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         .expect("re-running migrations on a migrated database succeeds");
     assert_eq!(
         applied_migrations(&pool).await.len(),
-        2,
+        3,
         "second run must not record a duplicate migration"
+    );
+    assert!(
+        regclass_exists(&pool, "copilot_commands").await,
+        "copilot migration must create copilot_commands"
     );
 }
 
@@ -144,6 +148,12 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
         .execute(&pool)
         .await
         .unwrap();
+    // Sentinel `users` too: post-baseline migrations FK into it, but
+    // its shape must likewise survive adoption untouched.
+    sqlx::query("CREATE TABLE users (id SERIAL PRIMARY KEY)")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     apply_migrations(&pool)
         .await
@@ -153,7 +163,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        2,
+        3,
         "adoption records the baseline once and runs newer migrations"
     );
     assert!(applied[0].1, "adopted baseline must be recorded successful");
@@ -176,7 +186,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     apply_migrations(&pool)
         .await
         .expect("re-running adoption must succeed");
-    assert_eq!(applied_migrations(&pool).await.len(), 2);
+    assert_eq!(applied_migrations(&pool).await.len(), 3);
 }
 
 #[tokio::test]
