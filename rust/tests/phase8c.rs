@@ -1133,11 +1133,11 @@ async fn attach_runbook_approve_is_idempotent_on_existing_run() {
 
 #[tokio::test]
 async fn approve_with_missing_parent_parks_failed_and_404() {
-    // Regression: when the parent investigation (or incident) has been
-    // deleted between trigger and approve, the execution-context lookup
-    // fails after the `pending -> approved` claim. The proposal must be
-    // parked `failed` and committed (not left `approved` but unexecuted
-    // and unretryable), and the handler returns 404.
+    // Regression: when the parent investigation (or incident) is
+    // unreachable at execution time, the execution-context lookup fails
+    // after the `pending -> approved` claim. The proposal must be parked
+    // `failed` and committed (not left `approved` but unexecuted and
+    // unretryable), and the handler returns 404.
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
@@ -1146,15 +1146,25 @@ async fn approve_with_missing_parent_parks_failed_and_404() {
     insert_membership(&pool, owner_id, org_id, "owner").await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
     let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
+    // A second org's incident, used to make a parent invisible to the
+    // org-scoped execution-context lookups without breaking FKs (the
+    // parent FKs cascade on DELETE, and a dangling FK would also abort
+    // the park UPDATE itself).
+    let other_org_id = insert_org(&pool, "Other", "other").await;
+    let other_incident_id = insert_incident(&pool, other_org_id, None, "major").await;
 
-    // Scenario 1: parent investigation deleted.
+    // Scenario 1: parent investigation unreachable. Move the
+    // investigation into the other org so the org-scoped lookup in
+    // `execution_context` returns no row — the same branch a parent
+    // that disappeared after the proposal was loaded would hit.
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
     let investigation_id = detail["id"].as_i64().unwrap() as i32;
     let action_id = first_action_id(&pool, investigation_id, "acknowledge_incident")
         .await
         .unwrap();
-    sqlx::query("DELETE FROM agent_investigations WHERE id = $1")
+    sqlx::query("UPDATE agent_investigations SET org_id = $1 WHERE id = $2")
+        .bind(other_org_id)
         .bind(investigation_id)
         .execute(&pool)
         .await
@@ -1174,15 +1184,16 @@ async fn approve_with_missing_parent_parks_failed_and_404() {
         .contains("Parent investigation not found"));
     assert_eq!(executed_resource_id, None);
 
-    // Scenario 2: parent incident deleted, investigation retained.
+    // Scenario 2: parent incident unreachable, investigation retained.
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
     let investigation_id = detail["id"].as_i64().unwrap() as i32;
     let action_id = first_action_id(&pool, investigation_id, "acknowledge_incident")
         .await
         .unwrap();
-    sqlx::query("DELETE FROM incidents WHERE id = $1")
-        .bind(incident_id)
+    sqlx::query("UPDATE agent_investigations SET incident_id = $1 WHERE id = $2")
+        .bind(other_incident_id)
+        .bind(investigation_id)
         .execute(&pool)
         .await
         .unwrap();
