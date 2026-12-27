@@ -274,8 +274,12 @@ async fn per_binary_pool() -> Option<PgPool> {
         .ok()
 }
 
-async fn setup() -> Option<(PgPool, axum::Router)> {
-    let _guard = LOCK.lock().await;
+async fn setup() -> Option<(PgPool, axum::Router, tokio::sync::MutexGuard<'static, ()>)> {
+    // The guard is returned and must be held for the test's whole
+    // lifetime: dropping it on return let concurrent tests DROP SCHEMA
+    // / TRUNCATE mid-request in another test, producing intermittent
+    // 500s and missing rows.
+    let guard = LOCK.lock().await;
     let pool = per_binary_pool().await?;
     sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         .execute(&pool)
@@ -299,7 +303,7 @@ async fn setup() -> Option<(PgPool, axum::Router)> {
         ..Config::default()
     };
     let app = build_router(Arc::new(AppState::new(config, Some(pool.clone()))));
-    Some((pool, app))
+    Some((pool, app, guard))
 }
 
 fn token(user_id: i32) -> String {
@@ -499,7 +503,7 @@ async fn audit_rows(pool: &PgPool, action: &str) -> Vec<(String, Option<String>)
 
 #[tokio::test]
 async fn trigger_runs_six_tools_deterministic_and_audits() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -590,7 +594,7 @@ async fn trigger_runs_six_tools_deterministic_and_audits() {
 
 #[tokio::test]
 async fn lists_and_detail_are_org_scoped_and_validated() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -670,7 +674,7 @@ async fn lists_and_detail_are_org_scoped_and_validated() {
 
 #[tokio::test]
 async fn cross_tenant_is_404_everywhere() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -735,7 +739,7 @@ async fn cross_tenant_is_404_everywhere() {
 
 #[tokio::test]
 async fn approve_acknowledge_then_second_approve_409() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -793,7 +797,7 @@ async fn approve_acknowledge_then_second_approve_409() {
 
 #[tokio::test]
 async fn approve_post_update_is_internal_and_reject_reason_row_only() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -852,7 +856,7 @@ async fn approve_post_update_is_internal_and_reject_reason_row_only() {
 
 #[tokio::test]
 async fn reject_bare_post_without_reason() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -884,7 +888,7 @@ async fn reject_bare_post_without_reason() {
 
 #[tokio::test]
 async fn member_cannot_decide() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -924,7 +928,7 @@ async fn member_cannot_decide() {
 
 #[tokio::test]
 async fn approve_unknown_action_parks_failed_and_422() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -965,7 +969,7 @@ async fn approve_unknown_action_parks_failed_and_422() {
 
 #[tokio::test]
 async fn approve_attach_runbook_missing_target_parks_failed_and_404() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -1006,7 +1010,7 @@ async fn approve_attach_runbook_missing_target_parks_failed_and_404() {
 
 #[tokio::test]
 async fn approve_create_action_item_links_incident() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -1047,7 +1051,7 @@ async fn approve_create_action_item_links_incident() {
 
 #[tokio::test]
 async fn attach_runbook_approve_is_idempotent_on_existing_run() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
