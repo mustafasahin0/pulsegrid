@@ -420,8 +420,10 @@ async fn insert_incident(
 
 async fn insert_check(pool: &PgPool, monitor_id: i32, status: &str, error_message: Option<&str>) {
     sqlx::query(
+        // Two hours ago: before the incident start (one hour ago) and
+        // inside the 24h closed check window `[started-24h, started]`.
         "INSERT INTO check_results (monitor_id, status, error_message, checked_at) \
-         VALUES ($1, $2, $3, now() - interval '30 minutes')",
+         VALUES ($1, $2, $3, now() - interval '2 hours')",
     )
     .bind(monitor_id)
     .bind(status)
