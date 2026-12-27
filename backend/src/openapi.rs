@@ -4,7 +4,7 @@
 //! backend is retired, so `docs/openapi.json` and the `sdk/` clients
 //! are generated from this document by `scripts/generate-sdks.sh` via
 //! the `pulsegrid-rust openapi` subcommand (see `export_openapi_json`).
-//! Every `#[utoipa::path(...)]` handler in `rust/src/api/` must be
+//! Every `#[utoipa::path(...)]` handler in `backend/src/api/` must be
 //! listed in `paths(...)` below and every `ToSchema` type in
 //! `components(schemas(...))` — the unit test at the bottom pins the
 //! handler/path/schema counts so a new handler cannot land unlisted.

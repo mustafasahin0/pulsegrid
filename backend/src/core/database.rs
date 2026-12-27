@@ -2,7 +2,7 @@
 //!
 //! The server never runs DDL: schema is applied beforehand by the
 //! `pulsegrid-rust migrate` subcommand (sqlx over
-//! `rust/migrations/`, frozen from the Alembic 0081 head in Phase 9a).
+//! `backend/migrations/`, frozen from the Alembic 0081 head in Phase 9a).
 //! This module only opens a connection pool and probes liveness.
 //!
 //! A missing, non-Postgres, or unreachable `DATABASE_URL` yields `None`

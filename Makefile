@@ -28,7 +28,7 @@ logs: ## Tail logs from all services
 	$(COMPOSE) logs -f --tail=100
 
 test: ## Run the Rust test suite (integration tests need TEST_DATABASE_URL)
-	cd rust && cargo test --locked
+	cd backend && cargo test --locked
 
 migrate: ## Apply pending sqlx migrations (one-off container; safe with the stack up or down)
 	$(COMPOSE) run --rm rust /app/pulsegrid-rust migrate

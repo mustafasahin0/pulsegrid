@@ -290,7 +290,7 @@ the public status page lists scheduled maintenance with an **Add to calendar
 
 Every outbound delivery is now attempted, retried with exponential
 backoff on transient failure, logged, and visible in a dead-letter queue
-when exhausted. Shared helpers live in `rust/src/core/delivery.rs`
+when exhausted. Shared helpers live in `backend/src/core/delivery.rs`
 (`compute_backoff_seconds`, `is_retryable`: transport errors, 429 and 5xx
 retry; other 4xx are terminal).
 
@@ -497,7 +497,7 @@ python3 tools/pulsegrid_agent.py --server http://localhost   # or --token-file /
 .
 ├── .github/workflows/
 │   └── ci.yml          # CI: Rust fmt/clippy/test, frontend build, compose build
-├── rust/               # Rust API + check worker (sqlx migrations in rust/migrations/)
+├── backend/            # Rust API + check worker (sqlx migrations in backend/migrations/)
 │   ├── Dockerfile
 │   └── src/
 ├── browser-service/    # Python browser-check service (Playwright, internal only)
@@ -607,7 +607,7 @@ Every push and pull request to `main` runs four jobs
 ## Release history
 
 Current release: **V16.4** — database schema frozen at the sqlx baseline
-(`rust/migrations/`, squashed from Alembic head `0081` in Phase 9a); the
+(`backend/migrations/`, squashed from Alembic head `0081` in Phase 9a); the
 Python backend was retired in Phase 9b.
 
 | Series | Highlights |

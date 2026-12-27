@@ -15,7 +15,7 @@
 # export build, and python3 for the small package.json tweak below.
 # The Rust export itself is deterministic (sorted keys, stable
 # indentation, de-duplicated operationIds — see
-# rust/src/openapi.rs), so two consecutive runs are byte-identical
+# backend/src/openapi.rs), so two consecutive runs are byte-identical
 # and --check diffs are meaningful.
 set -euo pipefail
 
@@ -84,8 +84,8 @@ trap 'rm -rf "$WORK"' EXIT
 if [ "$MODE" = "check" ] && [ -f docs/openapi.json ]; then
     cp docs/openapi.json "$WORK/checked-in-openapi.json"
 fi
-cargo build --locked --manifest-path rust/Cargo.toml
-"$ROOT/rust/target/debug/pulsegrid-rust" openapi > docs/openapi.json
+cargo build --locked --manifest-path backend/Cargo.toml
+"$ROOT/backend/target/debug/pulsegrid-rust" openapi > docs/openapi.json
 cp docs/openapi.json "$WORK/openapi.json"
 
 generate_ts() {

@@ -56,9 +56,9 @@ Before adding, changing, or fixing any feature, read the relevant files in `.cla
 The GitHub Actions checks in `.github/workflows/ci.yml` mirror these local commands — run them and get zero errors before pushing:
 
 ```bash
-cd rust && cargo fmt --check
-cd rust && cargo clippy --locked --all-targets -- -D warnings
-cd rust && cargo test --locked          # integration tests need TEST_DATABASE_URL (Postgres)
+cd backend && cargo fmt --check
+cd backend && cargo clippy --locked --all-targets -- -D warnings
+cd backend && cargo test --locked          # integration tests need TEST_DATABASE_URL (Postgres)
 cd frontend && npm test                 # node --test tests/ regression guards
 cd frontend && npm run build
 bash scripts/generate-sdks.sh --check   # utoipa export + generated SDK drift
@@ -74,11 +74,11 @@ The CI `docker` job runs `docker compose config --quiet` and `docker compose bui
   2. `docker compose run --rm rust /app/pulsegrid-rust migrate`
   3. `docker compose up -d`
   4. `docker compose restart nginx` — nginx caches the old container IPs and will 502 otherwise.
-- The Python backend and its Alembic chain were retired in Phase 9b (rollback anchor: annotated tag `last-python-state` at `d9d9f70`). Schema source of truth is `rust/migrations/`.
+- The Python backend and its Alembic chain were retired in Phase 9b (rollback anchor: annotated tag `last-python-state` at `d9d9f70`). Schema source of truth is `backend/migrations/`.
 
 ## Stack
 
-Monorepo: `rust/` (Rust API + check worker, sqlx migrations), `browser-service/` (Python browser checks), `frontend/` (Next.js + Tailwind), `nginx/` (reverse proxy), `docker-compose.yml` (db, redis, rust, worker, browser, frontend, nginx).
+Monorepo: `backend/` (Rust API + check worker, sqlx migrations), `browser-service/` (Python browser checks), `frontend/` (Next.js + Tailwind), `nginx/` (reverse proxy), `docker-compose.yml` (db, redis, rust, worker, browser, frontend, nginx).
 
 ## Orchestration skills
 

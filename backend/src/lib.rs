@@ -3,7 +3,7 @@
 //! `location` blocks completed in Phase 8c).
 //!
 //! The Rust service never runs DDL; schema changes are sqlx
-//! migrations under `rust/migrations/` applied beforehand by the
+//! migrations under `backend/migrations/` applied beforehand by the
 //! `pulsegrid-rust migrate` subcommand.
 //!
 //! Security-critical ports of `backend/app/core/{ssrf,redact,security,

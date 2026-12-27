@@ -37,7 +37,7 @@
 #   bash scripts/e2e-smoke.sh <slug> [--] [cargo-test-args...]
 #     <slug>             short label, e.g. an issue number or `rust-09a`
 #     [cargo-test-args]  optional args passed to `cargo test --locked`
-#                        in ./rust on the host, e.g. `silences -q`;
+#                        in ./backend on the host, e.g. `silences -q`;
 #                        omit to skip the cargo test phase.
 # Env overrides:
 #   E2E_NGINX_PORT    explicit host port for nginx (must be free, not 80)
@@ -435,7 +435,7 @@ echo "E2E_AUTH_API_SMOKE=pass"
 # --------------------------------------------------------------------------
 # Optional host cargo test (targeted regression args from the caller)
 # --------------------------------------------------------------------------
-# Runs `cargo test --locked` in ./rust against the host toolchain. Integration
+# Runs `cargo test --locked` in ./backend against the host toolchain. Integration
 # tests skip themselves without TEST_DATABASE_URL, so this phase is the unit
 # suite by default; callers may export TEST_DATABASE_URL/TEST_REDIS_URL to
 # exercise the DB-backed tests against a throwaway Postgres/Redis.
@@ -445,7 +445,7 @@ if [ "${#CARGO_TEST_ARGS[@]}" -gt 0 ]; then
         env_unavailable "missing-command-cargo"
     fi
     echo "E2E_CARGO_TEST_ARGS=${CARGO_TEST_ARGS[*]}"
-    (cd rust && cargo test --locked "${CARGO_TEST_ARGS[@]}") || fail "cargo-test"
+    (cd backend && cargo test --locked "${CARGO_TEST_ARGS[@]}") || fail "cargo-test"
     echo "E2E_CARGO_TEST=pass"
 else
     echo "E2E_CARGO_TEST=skip-no-args"

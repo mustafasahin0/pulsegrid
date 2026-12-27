@@ -3,7 +3,7 @@ name: pulsegrid
 # Phase 9a (Rust migration cutover): the FastAPI `backend` service is
 # gone. The Rust API (`rust`) serves every /api/v1/* prefix and
 # /api/ws; the Rust binary (`worker`) runs checks and sweeps. Schema
-# is applied by `pulsegrid-rust migrate` (sqlx, rust/migrations/)
+# is applied by `pulsegrid-rust migrate` (sqlx, backend/migrations/)
 # before `up -d` — see `make up` / scripts/e2e-smoke.sh. The Python
 # tree (Python backend, frozen at Alembic head 0081) was deleted in
 # Phase 9b. The browser service stays Python (its own
@@ -63,7 +63,7 @@ services:
   # CHECK_INTERVAL_SECONDS).
   worker:
     build:
-      context: ./rust
+      context: ./backend
       dockerfile: Dockerfile
     env_file: .env
     environment:
@@ -142,7 +142,7 @@ services:
   # projects do not collide.
   rust:
     build:
-      context: ./rust
+      context: ./backend
       dockerfile: Dockerfile
     env_file: .env
     environment:

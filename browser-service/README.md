@@ -11,5 +11,5 @@ package builds standalone. The browser service stays Python in the
 migration's final state (plan §10); the frozen duplicate under
 `backend/` is removed in Phase 9b.
 
-Schema is owned by `rust/migrations/` (sqlx) — this service only reads
+Schema is owned by `backend/migrations/` (sqlx) — this service only reads
 and writes `browser_runs` rows against the migrated database.
