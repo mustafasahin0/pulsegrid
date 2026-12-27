@@ -4,8 +4,8 @@
 # Mirrors scripts/e2e-smoke.sh's isolation pattern for the frontend
 # browser suite in frontend/e2e/:
 #
-#   build -> alembic upgrade head (BEFORE `up`, so startup create_all
-#   cannot collide with migrations) -> up -d -> restart nginx ->
+#   build -> pulsegrid-rust migrate (sqlx, BEFORE `up`; the Rust
+#   server runs no DDL at startup) -> up -d -> restart nginx ->
 #   /api/health + /api/ready (+redis component) + /nginx/healthz +
 #   frontend-via-proxy checks -> `npm run test:e2e` against this
 #   stack's nginx port -> teardown.
@@ -13,8 +13,8 @@
 # Isolation guarantees (enforced, not just documented):
 #   - Unique Compose project `pulsegrid-e2e-fe-<slug>-<pid>` (never the
 #     default `pulsegrid`) with unique container_names via a generated
-#     override file for all seven services, unique host ports (never
-#     80/8000), and therefore unique volumes/networks. Teardown only
+#     override file for all seven services, unique host port (never
+#     80), and therefore unique volumes/networks. Teardown only
 #     ever targets this project.
 #   - Test-only credentials are generated per run inside the specs and
 #     never printed. A repo-root `.env` is created from `.env.example`
@@ -34,9 +34,8 @@
 #     <slug>            short label, e.g. `playwright-frontend-tests`
 #     [playwright-args] optional args passed to `playwright test`
 # Env overrides:
-#   E2E_BACKEND_PORT / E2E_NGINX_PORT  explicit host ports (must be free
-#                                      and not 8000/80)
-#   E2E_KEEP_UP=1                      leave the stack running (debug)
+#   E2E_NGINX_PORT     explicit host port for nginx (must be free, not 80)
+#   E2E_KEEP_UP=1      leave the stack running (debug)
 #   SKIP_NPM_CI=1                      skip the `npm ci` step (deps
 #                                      already installed in frontend/)
 #   PLAYWRIGHT_INSTALL=1               run `npx playwright install
@@ -54,7 +53,7 @@
 #
 # Output contract: prints E2E_* status lines (never tokens, passwords,
 # or env values) and a final E2E_FRONTEND_RESULT= line. On failure it
-# prints `docker compose ps` and backend/worker/nginx log tails first.
+# prints `docker compose ps` and rust/worker/nginx log tails first.
 
 set -u
 
@@ -100,8 +99,8 @@ fail() {
     echo "E2E_FRONTEND_RESULT=FAIL stage=$stage"
     echo "--- compose ps (project=$PROJECT) ---"
     compose ps 2>&1 | head -30
-    echo "--- backend logs (tail) ---"
-    compose logs --tail=50 backend 2>&1
+    echo "--- rust logs (tail) ---"
+    compose logs --tail=50 rust 2>&1
     echo "--- worker logs (tail) ---"
     compose logs --tail=50 worker 2>&1
     echo "--- nginx logs (tail) ---"
@@ -198,55 +197,47 @@ fi
 # docker-compose.yml / .env from here, not from frontend/.
 ROOT="$(pwd)"
 
-# Unique, non-default, free host ports.
-if [ -n "${E2E_BACKEND_PORT:-}" ] || [ -n "${E2E_NGINX_PORT:-}" ]; then
-    BACKEND_PORT="${E2E_BACKEND_PORT:-}"
+# Unique, non-default, free host port for nginx (the only published
+# service; the Rust API and worker stay on the internal network).
+if [ -n "${E2E_NGINX_PORT:-}" ]; then
     NGINX_PORT="${E2E_NGINX_PORT:-}"
     # Normalize explicitly: only plain decimal digits are valid, then
     # canonicalize via 10# so "00", "080", "+0" cannot slip past the
     # numeric range/banned checks below (port_free parses with int(), so
     # "00" would otherwise bind port 0 and report "free").
     numeric=1
-    case "$BACKEND_PORT" in ''|*[!0-9]*) numeric=0 ;; esac
     case "$NGINX_PORT" in ''|*[!0-9]*) numeric=0 ;; esac
     if [ "$numeric" = "1" ]; then
-        BACKEND_PORT=$((10#$BACKEND_PORT))
         NGINX_PORT=$((10#$NGINX_PORT))
     fi
     if [ "$numeric" != "1" ] \
-        || [ "$BACKEND_PORT" -lt 1 ] || [ "$NGINX_PORT" -lt 1 ] \
-        || [ "$BACKEND_PORT" -gt 65535 ] || [ "$NGINX_PORT" -gt 65535 ] \
-        || [ "$BACKEND_PORT" = "8000" ] || [ "$NGINX_PORT" = "80" ] \
-        || [ "$BACKEND_PORT" = "$NGINX_PORT" ] \
-        || [ "$(port_free "$BACKEND_PORT")" != "free" ] \
+        || [ "$NGINX_PORT" -lt 1 ] || [ "$NGINX_PORT" -gt 65535 ] \
+        || [ "$NGINX_PORT" = "80" ] \
         || [ "$(port_free "$NGINX_PORT")" != "free" ]; then
-        env_unavailable "explicit-ports-invalid-or-busy"
+        env_unavailable "explicit-port-invalid-or-busy"
     fi
 else
-    BACKEND_PORT=""
-    # Randomized start so concurrent runs do not deterministically collide on
-    # the same port pair (the port_free scan below still avoids busy ports).
-    candidate=$((18400 + (RANDOM % 400) * 2))
+    NGINX_PORT=""
+    # Randomized start so concurrent runs do not deterministically collide
+    # on the same port (the port_free scan below still avoids busy ports).
+    candidate=$((18400 + (RANDOM % 400)))
     tries=0
     while [ $tries -lt 100 ]; do
-        cand_nginx=$((candidate + 1))
-        if [ "$(port_free "$candidate")" = "free" ] \
-            && [ "$(port_free "$cand_nginx")" = "free" ]; then
-            BACKEND_PORT="$candidate"
-            NGINX_PORT="$cand_nginx"
+        if [ "$(port_free "$candidate")" = "free" ]; then
+            NGINX_PORT="$candidate"
             break
         fi
-        candidate=$((candidate + 2))
+        candidate=$((candidate + 1))
         tries=$((tries + 1))
     done
-    if [ -z "$BACKEND_PORT" ]; then
-        env_unavailable "no-free-port-pair"
+    if [ -z "$NGINX_PORT" ]; then
+        env_unavailable "no-free-port"
     fi
 fi
 BASE_URL="http://127.0.0.1:${NGINX_PORT}"
 
 # Temp workspace + isolation override (unique container names only; the
-# published ports come from the exported BACKEND_PORT/NGINX_PORT vars).
+# published port comes from the exported NGINX_PORT var).
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/pulsegrid-e2e-fe.XXXXXX") \
     || env_unavailable "mktemp-failed"
 trap cleanup EXIT INT TERM
@@ -257,8 +248,8 @@ services:
     container_name: ${PROJECT}-db
   redis:
     container_name: ${PROJECT}-redis
-  backend:
-    container_name: ${PROJECT}-backend
+  rust:
+    container_name: ${PROJECT}-rust
     environment:
       # Test-only auth rate-limit budget: every browser and API request
       # in this suite comes from the same host IP, so the production
@@ -286,7 +277,7 @@ fi
 
 # Test-only interpolation overrides (never printed).
 export COMPOSE_PROJECT_NAME="$PROJECT"
-export BACKEND_PORT NGINX_PORT
+export NGINX_PORT
 export POSTGRES_USER=pulsegrid POSTGRES_DB=pulsegrid
 export POSTGRES_PASSWORD='e2e-test-password'
 export DATABASE_URL='postgresql+asyncpg://pulsegrid:e2e-test-password@db:5432/pulsegrid'
@@ -294,7 +285,6 @@ export REDIS_URL='redis://redis:6379/0'
 export NEXT_PUBLIC_API_URL='/api/v1'
 
 echo "E2E_PROJECT=$PROJECT"
-echo "E2E_BACKEND_PORT=$BACKEND_PORT"
 echo "E2E_NGINX_PORT=$NGINX_PORT"
 echo "E2E_BASE_URL=$BASE_URL"
 
@@ -311,7 +301,8 @@ fi
 
 compose config --quiet || fail "compose-config"
 compose build || fail "build"
-compose run --rm backend alembic upgrade head || fail "migrate"
+# sqlx migrations BEFORE `up`: the Rust server never runs DDL at startup.
+compose run --rm rust /app/pulsegrid-rust migrate || fail "migrate"
 compose up -d || fail "up"
 compose restart nginx || fail "nginx-restart"
 compose ps || fail "ps"

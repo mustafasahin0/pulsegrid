@@ -5,17 +5,25 @@
 # hardened for pre-merge use on a developer machine that may already be
 # running the default `pulsegrid` stack:
 #
-#   build -> alembic upgrade head (BEFORE `up`, so startup create_all
-#   cannot collide with migrations) -> up -d -> restart nginx ->
-#   compose ps -> /api/health + /api/ready (+redis component) +
-#   /nginx/healthz + frontend-via-proxy checks -> live auth/monitor API
-#   smoke (register/login/me/create-monitor) -> optional in-container
-#   pytest args -> backend/worker log traceback scan -> teardown.
+#   build -> pulsegrid-rust migrate (sqlx, BEFORE `up`, so the Rust
+#   server never starts against a missing/partial schema) -> up -d ->
+#   restart nginx -> compose ps -> /api/health + /api/ready (+redis
+#   component) + /nginx/healthz + frontend-via-proxy checks -> live
+#   auth/monitor API smoke (register/login/me/create-monitor) ->
+#   optional host `cargo test --locked` args -> rust/worker log scan
+#   -> teardown.
+#
+# Phase 9a (Rust cutover) replaced the old `alembic upgrade head` +
+# in-container pytest phases: the FastAPI backend service is gone and
+# the Rust server runs no DDL at startup, so migrations are applied by
+# the one-off `compose run --rm rust /app/pulsegrid-rust migrate` step
+# above. The direct :8000 metrics check is likewise gone — there is no
+# longer a published backend port; nginx is the only entrypoint.
 #
 # Isolation guarantees (enforced, not just documented):
 #   - Unique Compose project `pulsegrid-e2e-<slug>-<pid>` (never the
 #     default `pulsegrid`) with unique container_names via a generated
-#     override file, unique host ports (never 80/8000), and therefore
+#     override file, unique host ports (never 80), and therefore
 #     unique volumes/networks. Teardown only ever targets this project.
 #   - Test-only credentials are exported for Compose interpolation and
 #     never printed. A repo-root `.env` is created from `.env.example`
@@ -26,15 +34,14 @@
 #     debugging only; normal agent runs must not use it).
 #
 # Usage (run from the repository/worktree root):
-#   bash scripts/e2e-smoke.sh <slug> [--] [pytest-args...]
-#     <slug>        short label, e.g. an issue number or `pr-91`
-#     [pytest-args] optional args passed to `pytest` inside the backend
-#                   container, e.g. `tests/test_ssrf_protection.py -q`;
-#                   omit to skip the in-container pytest phase.
+#   bash scripts/e2e-smoke.sh <slug> [--] [cargo-test-args...]
+#     <slug>             short label, e.g. an issue number or `rust-09a`
+#     [cargo-test-args]  optional args passed to `cargo test --locked`
+#                        in ./rust on the host, e.g. `silences -q`;
+#                        omit to skip the cargo test phase.
 # Env overrides:
-#   E2E_BACKEND_PORT / E2E_NGINX_PORT  explicit host ports (must be free
-#                                      and not 8000/80)
-#   E2E_KEEP_UP=1                      leave the stack running (debug)
+#   E2E_NGINX_PORT    explicit host port for nginx (must be free, not 80)
+#   E2E_KEEP_UP=1     leave the stack running (debug)
 #
 # Exit codes:
 #   0   E2E_RESULT=PASS
@@ -47,7 +54,7 @@
 #
 # Output contract: prints E2E_* status lines (never tokens, passwords, or
 # env values) and a final E2E_RESULT= line. On failure it prints
-# `docker compose ps` and backend/worker/nginx log tails first.
+# `docker compose ps` and rust/worker/nginx log tails first.
 
 set -u
 
@@ -93,8 +100,8 @@ fail() {
     echo "E2E_RESULT=FAIL stage=$stage"
     echo "--- compose ps (project=$PROJECT) ---"
     compose ps 2>&1 | head -30
-    echo "--- backend logs (tail) ---"
-    compose logs --tail=50 backend 2>&1
+    echo "--- rust logs (tail) ---"
+    compose logs --tail=50 rust 2>&1
     echo "--- worker logs (tail) ---"
     compose logs --tail=50 worker 2>&1
     echo "--- nginx logs (tail) ---"
@@ -126,19 +133,6 @@ http_get_auth() {
     code=$(curl -sS -o "$out_file" -w '%{http_code}' --max-time 10 \
         -H "Authorization: $3" \
         "http://127.0.0.1:${NGINX_PORT}$1" 2>/dev/null || true)
-    if [ -z "$code" ]; then
-        code=000
-    fi
-    printf '%s' "$code"
-}
-
-# http_get_backend <path> <outfile> ; prints HTTP status code (000 on curl
-# error) from the loopback-published *backend* port, i.e. straight to uvicorn
-# without nginx — issue #94's second anonymous entry point.
-http_get_backend() {
-    out_file="$2"
-    code=$(curl -sS -o "$out_file" -w '%{http_code}' --max-time 10 \
-        "http://127.0.0.1:${BACKEND_PORT}$1" 2>/dev/null || true)
     if [ -z "$code" ]; then
         code=000
     fi
@@ -179,14 +173,14 @@ finally:
 
 slug_raw="${1:-}"
 if [ -z "$slug_raw" ]; then
-    echo "usage: bash scripts/e2e-smoke.sh <slug> [--] [pytest-args...]" >&2
+    echo "usage: bash scripts/e2e-smoke.sh <slug> [--] [cargo-test-args...]" >&2
     exit 2
 fi
 shift
 if [ "${1:-}" = "--" ]; then
     shift
 fi
-PYTEST_ARGS=("$@")
+CARGO_TEST_ARGS=("$@")
 
 slug=$(printf '%s' "$slug_raw" | tr '[:upper:]' '[:lower:]' \
     | tr -c 'a-z0-9-' '-' | sed -e 's/--*/-/g' -e 's/^-//' -e 's/-$//')
@@ -210,49 +204,42 @@ if [ ! -f docker-compose.yml ] || [ ! -f .env.example ]; then
     env_unavailable "not-repo-root"
 fi
 
-# Unique, non-default, free host ports.
-if [ -n "${E2E_BACKEND_PORT:-}" ] || [ -n "${E2E_NGINX_PORT:-}" ]; then
-    BACKEND_PORT="${E2E_BACKEND_PORT:-}"
-    NGINX_PORT="${E2E_NGINX_PORT:-}"
-    if [ -z "$BACKEND_PORT" ] || [ -z "$NGINX_PORT" ] \
-        || [ "$BACKEND_PORT" = "8000" ] || [ "$NGINX_PORT" = "80" ] \
-        || [ "$BACKEND_PORT" = "$NGINX_PORT" ] \
-        || [ "$(port_free "$BACKEND_PORT")" != "free" ] \
-        || [ "$(port_free "$NGINX_PORT")" != "free" ]; then
-        env_unavailable "explicit-ports-invalid-or-busy"
+# Unique, non-default, free host port for nginx (the only published
+# service; the Rust API and worker stay on the internal network).
+if [ -n "${E2E_NGINX_PORT:-}" ]; then
+    NGINX_PORT="$E2E_NGINX_PORT"
+    if [ "$NGINX_PORT" = "80" ] || [ "$(port_free "$NGINX_PORT")" != "free" ]; then
+        env_unavailable "explicit-port-invalid-or-busy"
     fi
 else
-    BACKEND_PORT=""
-    # Randomized start so concurrent runs do not deterministically collide on
-    # the same port pair (the port_free scan below still avoids busy ports).
-    candidate=$((18200 + (RANDOM % 400) * 2))
+    NGINX_PORT=""
+    # Randomized start so concurrent runs do not deterministically collide
+    # on the same port (the port_free scan below still avoids busy ports).
+    candidate=$((18200 + (RANDOM % 400)))
     tries=0
     while [ $tries -lt 100 ]; do
-        cand_nginx=$((candidate + 1))
-        if [ "$(port_free "$candidate")" = "free" ] \
-            && [ "$(port_free "$cand_nginx")" = "free" ]; then
-            BACKEND_PORT="$candidate"
-            NGINX_PORT="$cand_nginx"
+        if [ "$(port_free "$candidate")" = "free" ]; then
+            NGINX_PORT="$candidate"
             break
         fi
-        candidate=$((candidate + 2))
+        candidate=$((candidate + 1))
         tries=$((tries + 1))
     done
-    if [ -z "$BACKEND_PORT" ]; then
-        env_unavailable "no-free-port-pair"
+    if [ -z "$NGINX_PORT" ]; then
+        env_unavailable "no-free-port"
     fi
 fi
 BASE_URL="http://127.0.0.1:${NGINX_PORT}"
 
 # Test-only scrape secret for the metrics gate (issue #94): generated per run
-# and injected into the backend container through the override file, so the
+# and injected into the rust container through the override file, so the
 # run can prove both halves of the contract (anonymous rejected, sanctioned
 # token served). Never printed.
 E2E_METRICS_TOKEN="e2e-metrics-$(openssl rand -hex 16 2>/dev/null || printf '%s%s' "$$" "$RANDOM")"
 export E2E_METRICS_TOKEN
 
 # Temp workspace + isolation override (unique container names only; the
-# published ports come from the exported BACKEND_PORT/NGINX_PORT vars).
+# published port comes from the exported NGINX_PORT var).
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/pulsegrid-e2e.XXXXXX") \
     || env_unavailable "mktemp-failed"
 trap cleanup EXIT INT TERM
@@ -263,8 +250,8 @@ services:
     container_name: ${PROJECT}-db
   redis:
     container_name: ${PROJECT}-redis
-  backend:
-    container_name: ${PROJECT}-backend
+  rust:
+    container_name: ${PROJECT}-rust
     environment:
       # Test-only METRICS_TOKEN (issue #94). Compose gives a service's
       # environment block precedence over the repo-root .env used via
@@ -292,7 +279,7 @@ fi
 
 # Test-only interpolation overrides (never printed).
 export COMPOSE_PROJECT_NAME="$PROJECT"
-export BACKEND_PORT NGINX_PORT
+export NGINX_PORT
 export POSTGRES_USER=pulsegrid POSTGRES_DB=pulsegrid
 export POSTGRES_PASSWORD='e2e-test-password'
 export DATABASE_URL='postgresql+asyncpg://pulsegrid:e2e-test-password@db:5432/pulsegrid'
@@ -300,7 +287,6 @@ export REDIS_URL='redis://redis:6379/0'
 export NEXT_PUBLIC_API_URL='/api/v1'
 
 echo "E2E_PROJECT=$PROJECT"
-echo "E2E_BACKEND_PORT=$BACKEND_PORT"
 echo "E2E_NGINX_PORT=$NGINX_PORT"
 echo "E2E_BASE_URL=$BASE_URL"
 
@@ -317,7 +303,8 @@ fi
 
 compose config --quiet || fail "compose-config"
 compose build || fail "build"
-compose run --rm backend alembic upgrade head || fail "migrate"
+# sqlx migrations BEFORE `up`: the Rust server never runs DDL at startup.
+compose run --rm rust /app/pulsegrid-rust migrate || fail "migrate"
 compose up -d || fail "up"
 compose restart nginx || fail "nginx-restart"
 compose ps || fail "ps"
@@ -372,21 +359,6 @@ if [ "$code" != "200" ] \
     fail "metrics-auth-check"
 fi
 echo "E2E_METRICS_AUTH=pass"
-
-# Issue #94 names a second anonymous entry point: docker-compose publishes the
-# backend port on 127.0.0.1, which reaches uvicorn without nginx. The guard
-# lives in the handler, so that path must reject an anonymous scrape too —
-# this pins it against a future refactor that moves the check back into the
-# proxy (where a direct :8000 request would bypass it).
-code=$(http_get_backend "/api/metrics" "$TMP/metrics-anon-direct.txt")
-case "$code" in
-    401|403) echo "E2E_METRICS_ANON_DIRECT=pass code=$code" ;;
-    *) fail "metrics-anon-direct-check" ;;
-esac
-if grep -qE '^# (HELP|TYPE)' "$TMP/metrics-anon-direct.txt" 2>/dev/null; then
-    fail "metrics-anon-direct-leak"
-fi
-echo "E2E_METRICS_NO_LEAK_DIRECT=pass"
 
 code=$(http_get "/nginx/healthz" "$TMP/nginx-healthz.txt")
 if [ "$code" != "200" ]; then
@@ -461,28 +433,35 @@ fi
 echo "E2E_AUTH_API_SMOKE=pass"
 
 # --------------------------------------------------------------------------
-# Optional in-container pytest (targeted regression args from the caller)
+# Optional host cargo test (targeted regression args from the caller)
 # --------------------------------------------------------------------------
+# Runs `cargo test --locked` in ./rust against the host toolchain. Integration
+# tests skip themselves without TEST_DATABASE_URL, so this phase is the unit
+# suite by default; callers may export TEST_DATABASE_URL/TEST_REDIS_URL to
+# exercise the DB-backed tests against a throwaway Postgres/Redis.
 
-if [ "${#PYTEST_ARGS[@]}" -gt 0 ]; then
-    echo "E2E_PYTEST_ARGS=${PYTEST_ARGS[*]}"
-    compose exec -T backend pytest "${PYTEST_ARGS[@]}" || fail "pytest-container"
-    echo "E2E_PYTEST=pass"
+if [ "${#CARGO_TEST_ARGS[@]}" -gt 0 ]; then
+    if ! command -v cargo >/dev/null 2>&1; then
+        env_unavailable "missing-command-cargo"
+    fi
+    echo "E2E_CARGO_TEST_ARGS=${CARGO_TEST_ARGS[*]}"
+    (cd rust && cargo test --locked "${CARGO_TEST_ARGS[@]}") || fail "cargo-test"
+    echo "E2E_CARGO_TEST=pass"
 else
-    echo "E2E_PYTEST=skip-no-args"
+    echo "E2E_CARGO_TEST=skip-no-args"
 fi
 
 # --------------------------------------------------------------------------
-# Worker/backend log scan (tracebacks indicate unhandled failures)
+# Rust/worker log scan (panics and tracebacks indicate unhandled failures)
 # --------------------------------------------------------------------------
 
-compose logs --tail=100 backend worker > "$TMP/app-logs.txt" 2>&1 || true
-if grep -q "Traceback" "$TMP/app-logs.txt" 2>/dev/null; then
-    echo "--- traceback context ---"
-    grep -B 2 -A 8 "Traceback" "$TMP/app-logs.txt" | head -60
-    fail "log-traceback-scan"
+compose logs --tail=100 rust worker > "$TMP/app-logs.txt" 2>&1 || true
+if grep -qE "Traceback|panicked at" "$TMP/app-logs.txt" 2>/dev/null; then
+    echo "--- panic/traceback context ---"
+    grep -B 2 -A 8 -E "Traceback|panicked at" "$TMP/app-logs.txt" | head -60
+    fail "log-scan"
 fi
-echo "E2E_LOG_SCAN=pass-no-traceback"
+echo "E2E_LOG_SCAN=pass"
 echo "--- worker logs (tail) ---"
 compose logs --tail=20 worker 2>&1 || true
 

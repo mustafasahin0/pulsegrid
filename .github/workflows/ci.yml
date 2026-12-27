@@ -17,6 +17,38 @@ jobs:
   backend:
     name: Backend (ruff + pytest)
     runs-on: ubuntu-latest
+    # Postgres for the Rust integration tests (rust/tests/*) that drive the
+    # full router against real tables; without TEST_DATABASE_URL they skip,
+    # so the service + env below are what actually exercise them. Redis is
+    # for the /api/ws pub/sub integration tests (rust/tests/ws.rs). The
+    # Python pytest step below uses in-memory SQLite + a dead-port Redis
+    # instead, so these services do not affect it.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pulsegrid
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: pulsegrid_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pulsegrid -d pulsegrid_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://pulsegrid:ci-only-password@127.0.0.1:5432/pulsegrid_test
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
     defaults:
       run:
         working-directory: backend
@@ -41,6 +73,23 @@ jobs:
         # Tests run against in-memory SQLite and a dead-port Redis (the app
         # must fail open), so no service containers are needed.
         run: pytest --cov=app --cov-report=term-missing --cov-fail-under=70
+
+      # Rust backend gates (Phase 9a merged the former standalone
+      # "Rust (fmt + clippy + test)" job into this required job — no new job,
+      # no rename; the job name is a required status-check context, so a
+      # Rust regression now blocks merges exactly like a Python one).
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust format check
+        run: cd ../rust && cargo fmt --check
+
+      - name: Rust clippy (warnings are errors)
+        run: cd ../rust && cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cd ../rust && cargo test --locked
 
       # Terraform provider gate (kept inside this required job — no new job,
       # no rename; the job name is a required status-check context).
@@ -140,7 +189,8 @@ jobs:
         run: docker compose build
 
   # Deployability gate (issue #198). The three checks above can all be green
-  # while the deployed stack cannot start: pytest never runs the Alembic chain,
+  # while the deployed stack cannot start: the Rust integration tests use
+  # hand-written per-test DDL (never the sqlx migration chain), and
   # `docker compose build` only COPYs nginx.conf (never parses it) and never
   # starts a container, so a broken migration, an invalid nginx directive, or a
   # service that fails to boot passes every required check and fails only at
@@ -163,13 +213,12 @@ jobs:
       - name: Validate nginx config (nginx -t)
         # nginx/Dockerfile only COPYs nginx.conf, so a directive typo passes
         # every other check. nginx.conf's upstreams name the compose services
-        # (backend/frontend/rust), which resolve only on the compose network; map
+        # (frontend/rust), which resolve only on the compose network; map
         # them to loopback so `nginx -t` can parse the upstream blocks outside
         # the stack. `-t` never opens a connection to an upstream, so the dummy
         # IPs are irrelevant — this validates syntax and directive correctness.
         run: |
           docker run --rm \
-            --add-host backend:127.0.0.1 \
             --add-host frontend:127.0.0.1 \
             --add-host rust:127.0.0.1 \
             -v "$PWD/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
@@ -177,15 +226,17 @@ jobs:
 
       - name: Deploy sequence (build, migrate on Postgres, up, health)
         # Runs the repo's isolated E2E smoke (scripts/e2e-smoke.sh): build the
-        # images, apply `alembic upgrade head` against the compose PostgreSQL
-        # BEFORE `up` (so startup create_all cannot collide with the chain),
-        # start the stack, restart nginx, then assert /api/health, /api/ready
+        # images, apply the sqlx baseline (`compose run --rm rust
+        # /app/pulsegrid-rust migrate`) against the compose PostgreSQL
+        # BEFORE `up` (the Rust server runs no DDL at startup), start the
+        # stack, restart nginx, then assert /api/health, /api/ready
         # (+redis), /nginx/healthz, the frontend via proxy, a live
-        # register/login/me/create-monitor API smoke, and a backend/worker
-        # traceback log scan — then tear the isolated stack down. Migrations
-        # are validated on Postgres on purpose: the full chain is not
-        # SQLite-clean (tracked separately), so a SQLite gate would be red for
-        # reasons unrelated to this check.
+        # register/login/me/create-monitor API smoke, and a rust/worker
+        # panic log scan — then tear the isolated stack down. Migrations
+        # are validated on Postgres on purpose: the Rust integration tests
+        # use hand-written per-test DDL and never run the migration chain,
+        # so this job is the only gate proving `rust/migrations` boots a
+        # real stack.
         run: bash scripts/e2e-smoke.sh ci
 
       - name: Postgres backup/restore drill (isolated)
@@ -193,59 +244,6 @@ jobs:
         # sentinel, runs the real backup script, restores into a scratch
         # database, asserts the round-trip, and tears down with -v.
         run: bash scripts/postgres-restore-drill.sh ci
-  # Rust Phase 0 (parity harness): non-required advisory gate. It is
-  # deliberately NOT a "Protect main" required context yet — promote it
-  # once the Rust service is actually routed (see the deployability job
-  # comment for the same promotion path). Do not rename the job; the
-  # display name is the future required-context candidate.
-  rust:
-    name: Rust (fmt + clippy + test)
-    runs-on: ubuntu-latest
-    # Postgres for the integration tests (rust/tests/*) that drive the
-    # full router against real tables; without TEST_DATABASE_URL they
-    # skip, so the service + env below are what actually exercise them.
-    # Redis is for the /api/ws pub/sub integration tests (rust/tests/ws.rs).
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: pulsegrid
-          POSTGRES_PASSWORD: ci-only-password
-          POSTGRES_DB: pulsegrid_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U pulsegrid -d pulsegrid_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      TEST_DATABASE_URL: postgres://pulsegrid:ci-only-password@127.0.0.1:5432/pulsegrid_test
-      TEST_REDIS_URL: redis://127.0.0.1:6379/0
-    defaults:
-      run:
-        working-directory: rust
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@1.100.1
-        with:
-          components: rustfmt, clippy
-
-      - name: Format check
-        run: cargo fmt --check
-
-      - name: Clippy (warnings are errors)
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Test
-        run: cargo test --locked
+  # (Phase 9a: the former standalone "Rust (fmt + clippy + test)" job was
+  # merged into the required `backend` job above, so Rust regressions gate
+  # merges through the existing required status-check context.)

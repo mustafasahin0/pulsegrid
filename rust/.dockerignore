@@ -1,0 +1,14 @@
+# Keep local secrets and build artifacts out of the image context.
+# The Dockerfile copies only named inputs (Cargo.toml, Cargo.lock,
+# rust-toolchain.toml, src/, migrations/), so this is defense in depth:
+# a stray file must never be able to widen the build surface.
+**/.env
+**/.env.*
+!**/.env.example
+target/
+.git/
+**/__pycache__/
+*.swp
+.DS_Store
+.idea/
+.vscode/

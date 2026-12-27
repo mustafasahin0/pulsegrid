@@ -1,20 +1,18 @@
 COMPOSE ?= docker compose
 
-.PHONY: help up deploy down build logs test test-cov migrate ps shell-backend shell-db shell-redis clean backup restore restore-drill
+.PHONY: help up deploy down build logs test migrate ps shell-rust shell-db shell-redis clean backup restore restore-drill
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
 # Safe deploy order (see CLAUDE.md "Repo & deploy notes"): build images, apply
-# pending Alembic migrations via a one-off container BEFORE the stack starts,
-# then start the stack, then restart nginx (it caches old container IPs and
-# 502s otherwise). The backend runs create_all at startup, so an
-# up-then-migrate flow would let startup create the tables a pending
-# table-adding migration would create, and alembic would fail with
-# DuplicateTableError — this order makes that sequence impossible.
-up: ## Build, apply migrations, and start the stack in the safe order
+# pending sqlx migrations via a one-off Rust container BEFORE the stack
+# starts, then start the stack, then restart nginx (it caches old container
+# IPs and 502s otherwise). The Rust server never runs DDL at startup, so a
+# migrate-before-up order keeps the schema and the running code in lockstep.
+up: ## Build, apply sqlx migrations, and start the stack in the safe order
 	$(COMPOSE) build
-	$(COMPOSE) run --rm backend alembic upgrade head
+	$(COMPOSE) run --rm rust /app/pulsegrid-rust migrate
 	$(COMPOSE) up -d
 	$(COMPOSE) restart nginx
 
@@ -29,20 +27,17 @@ build: ## Rebuild all service images
 logs: ## Tail logs from all services
 	$(COMPOSE) logs -f --tail=100
 
-test: ## Run backend tests inside the stack
-	$(COMPOSE) exec -T backend pytest -q
+test: ## Run the Rust test suite (integration tests need TEST_DATABASE_URL)
+	cd rust && cargo test --locked
 
-test-cov: ## Run backend tests with coverage report inside the stack
-	$(COMPOSE) exec -T backend pytest --cov=app --cov-report=term-missing --cov-report=html
-
-migrate: ## Apply pending Alembic migrations (one-off container; safe with the stack up or down)
-	$(COMPOSE) run --rm backend alembic upgrade head
+migrate: ## Apply pending sqlx migrations (one-off container; safe with the stack up or down)
+	$(COMPOSE) run --rm rust /app/pulsegrid-rust migrate
 
 ps: ## Show service status
 	$(COMPOSE) ps
 
-shell-backend: ## Open a shell in the backend container
-	$(COMPOSE) exec backend bash
+shell-rust: ## Open a shell in the rust container
+	$(COMPOSE) exec rust sh
 
 shell-db: ## Open psql in the database container
 	$(COMPOSE) exec db psql -U $${POSTGRES_USER:-pulsegrid} $${POSTGRES_DB:-pulsegrid}

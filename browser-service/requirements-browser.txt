@@ -1,0 +1,11 @@
+# Runtime subset for the internal browser service (Synthetics Phase 2a).
+# Import graph: app.browser_service (fastapi/uvicorn/pydantic), app.core
+# config/database/ssrf (pydantic-settings, SQLAlchemy async, asyncpg),
+# app.models (SQLAlchemy only). No auth/crypto/HTTP-client deps needed.
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.32
+sqlalchemy[asyncio]>=2.0.36
+asyncpg>=0.30
+pydantic>=2.9
+pydantic-settings>=2.6
+playwright==1.66.1
