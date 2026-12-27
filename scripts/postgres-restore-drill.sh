@@ -81,8 +81,8 @@ services:
     container_name: ${PROJECT}-db
   redis:
     container_name: ${PROJECT}-redis
-  backend:
-    container_name: ${PROJECT}-backend
+  rust:
+    container_name: ${PROJECT}-rust
   worker:
     container_name: ${PROJECT}-worker
   browser:
