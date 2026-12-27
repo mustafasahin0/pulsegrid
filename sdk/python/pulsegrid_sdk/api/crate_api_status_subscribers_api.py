@@ -277,6 +277,8 @@ class CrateApiStatusSubscribersApi:
 
         # authentication setting
         _auth_settings: List[str] = [
+            'ApiKeyHeader', 
+            'bearer_auth'
         ]
 
         return self.api_client.param_serialize(
@@ -539,6 +541,8 @@ class CrateApiStatusSubscribersApi:
 
         # authentication setting
         _auth_settings: List[str] = [
+            'ApiKeyHeader', 
+            'bearer_auth'
         ]
 
         return self.api_client.param_serialize(
@@ -784,6 +788,8 @@ class CrateApiStatusSubscribersApi:
 
         # authentication setting
         _auth_settings: List[str] = [
+            'ApiKeyHeader', 
+            'bearer_auth'
         ]
 
         return self.api_client.param_serialize(

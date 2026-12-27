@@ -159,7 +159,7 @@ async fn get_or_provision(pool: &sqlx::PgPool, org_id: i32) -> Result<RetentionR
         (status = 401, description = "Unauthenticated"),
         (status = 404, description = "Organization not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn get_retention_settings(
     State(state): State<Arc<AppState>>,
@@ -221,7 +221,7 @@ fn patch_assignments(body: &Value) -> Result<Vec<(&'static str, Option<i32>)>, A
         (status = 403, description = "Requires a human owner/admin"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn patch_retention_settings(
     State(state): State<Arc<AppState>>,

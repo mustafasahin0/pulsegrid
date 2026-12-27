@@ -128,7 +128,7 @@ async fn count_resource(
         (status = 200, description = "Usage summary", body = UsageSummary),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn get_usage_summary(
     State(state): State<Arc<AppState>>,
@@ -263,7 +263,7 @@ fn parse_quota_patch(body: &Value) -> Result<HashMap<&'static str, i32>, ApiErro
         (status = 403, description = "Requires role: owner, admin"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn update_quotas(
     State(state): State<Arc<AppState>>,

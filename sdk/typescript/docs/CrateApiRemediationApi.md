@@ -31,7 +31,13 @@ import type { CreateRemediationActionRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiRemediationApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiRemediationApi(config);
 
   const body = {
     // any
@@ -63,7 +69,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -100,7 +106,13 @@ import type { DeleteRemediationActionRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiRemediationApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiRemediationApi(config);
 
   const body = {
     // number
@@ -132,7 +144,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -168,7 +180,13 @@ import type { GetRemediationActionRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiRemediationApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiRemediationApi(config);
 
   const body = {
     // number
@@ -200,7 +218,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -235,7 +253,13 @@ import type { ListRemediationActionRunsRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiRemediationApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiRemediationApi(config);
 
   const body = {
     // number
@@ -270,7 +294,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -305,7 +329,13 @@ import type { ListRemediationActionsRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiRemediationApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiRemediationApi(config);
 
   try {
     const data = await api.listRemediationActions();
@@ -329,7 +359,7 @@ This endpoint does not need any parameter.
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -363,7 +393,13 @@ import type { TestRemediationActionRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiRemediationApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiRemediationApi(config);
 
   const body = {
     // number
@@ -395,7 +431,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -431,7 +467,13 @@ import type { UpdateRemediationActionRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiRemediationApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiRemediationApi(config);
 
   const body = {
     // number
@@ -466,7 +508,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 

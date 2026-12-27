@@ -107,7 +107,13 @@ import type { CreateOidcProviderRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiOidcApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiOidcApi(config);
 
   const body = {
     // any | OidcProviderCreate
@@ -139,7 +145,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -176,7 +182,13 @@ import type { DeleteOidcProviderRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiOidcApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiOidcApi(config);
 
   const body = {
     // number
@@ -208,7 +220,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -244,7 +256,13 @@ import type { GetOidcProviderRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiOidcApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiOidcApi(config);
 
   const body = {
     // number
@@ -276,7 +294,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -312,7 +330,13 @@ import type { LinkOidcIdentityRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiOidcApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiOidcApi(config);
 
   const body = {
     // any | OidcLinkRequest
@@ -344,7 +368,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -382,7 +406,13 @@ import type { ListMyOidcLinksRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiOidcApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiOidcApi(config);
 
   try {
     const data = await api.listMyOidcLinks();
@@ -406,7 +436,7 @@ This endpoint does not need any parameter.
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -440,7 +470,13 @@ import type { ListOidcProvidersRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiOidcApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiOidcApi(config);
 
   const body = {
     // number | Page size (1-200, default 50) (optional)
@@ -475,7 +511,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -646,7 +682,13 @@ import type { TestOidcProviderRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiOidcApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiOidcApi(config);
 
   const body = {
     // number
@@ -678,7 +720,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -714,7 +756,13 @@ import type { UnlinkOidcIdentityRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiOidcApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiOidcApi(config);
 
   const body = {
     // number
@@ -746,7 +794,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -781,7 +829,13 @@ import type { UpdateOidcProviderRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiOidcApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiOidcApi(config);
 
   const body = {
     // number
@@ -816,7 +870,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 

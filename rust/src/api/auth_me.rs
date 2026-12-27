@@ -71,7 +71,7 @@ struct OrgWithRole {
     get,
     path = "/api/v1/auth/me",
     tag = "auth",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
     responses(
         (status = 200, description = "Current user, org, and role", body = MeResponse),
         (status = 401, description = "Unauthenticated"),
@@ -129,7 +129,7 @@ pub async fn me(
     get,
     path = "/api/v1/auth/orgs",
     tag = "auth",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
     responses(
         (status = 200, description = "Organizations the caller belongs to", body = Vec<UserOrgRead>),
         (status = 401, description = "Unauthenticated"),

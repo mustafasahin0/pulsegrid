@@ -30,7 +30,13 @@ import type { CreateCostProfileRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiCostProfilesApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiCostProfilesApi(config);
 
   const body = {
     // any | ServiceCostProfileCreateRequest
@@ -62,7 +68,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -98,7 +104,13 @@ import type { DeleteCostProfileRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiCostProfilesApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiCostProfilesApi(config);
 
   const body = {
     // number | Cost profile id
@@ -130,7 +142,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -165,7 +177,13 @@ import type { DowntimeImpactRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiCostProfilesApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiCostProfilesApi(config);
 
   const body = {
     // number | Window in days (1-365, default 30) (optional)
@@ -197,7 +215,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -231,7 +249,13 @@ import type { GetCostProfileRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiCostProfilesApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiCostProfilesApi(config);
 
   const body = {
     // number | Cost profile id
@@ -263,7 +287,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -297,7 +321,13 @@ import type { ListCostProfilesRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiCostProfilesApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiCostProfilesApi(config);
 
   try {
     const data = await api.listCostProfiles();
@@ -321,7 +351,7 @@ This endpoint does not need any parameter.
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -355,7 +385,13 @@ import type { UpdateCostProfileRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiCostProfilesApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiCostProfilesApi(config);
 
   const body = {
     // number | Cost profile id
@@ -390,7 +426,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 

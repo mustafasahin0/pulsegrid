@@ -263,6 +263,16 @@ async fn audit_ip(headers: &HeaderMap, peer: SocketAddr, state: &Arc<AppState>) 
     request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents",
+    operation_id = "list_incidents",
+    responses(
+        (status = 200, description = "List incidents", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_incidents(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -324,6 +334,17 @@ pub(crate) async fn list_incidents(
     Ok(Json(rows.iter().map(incident_read).collect()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/incidents",
+    operation_id = "create_incident",
+    request_body(content = serde_json::Value, description = "Create incident request"),
+    responses(
+        (status = 201, description = "Create incident", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_incident(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -431,6 +452,16 @@ fn to_minutes(seconds: Option<f64>) -> Option<f64> {
     seconds.map(|s| (s / 60.0 * 10.0).round() / 10.0)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/metrics",
+    operation_id = "get_incident_metrics",
+    responses(
+        (status = 200, description = "Get incident metrics", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_incident_metrics(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -528,6 +559,20 @@ pub(crate) async fn get_incident_metrics(
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}",
+    operation_id = "get_incident",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get incident", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_incident(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -538,6 +583,21 @@ pub(crate) async fn get_incident(
     Ok(Json(incident_read(&row)))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/incidents/{incident_id}",
+    operation_id = "patch_incident",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Patch incident request"),
+    responses(
+        (status = 200, description = "Patch incident", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn patch_incident(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -676,6 +736,20 @@ pub(crate) async fn patch_incident(
     Ok(Json(incident_read(&updated)))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/incidents/{incident_id}/acknowledge",
+    operation_id = "acknowledge_incident",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 201, description = "Acknowledge incident", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn acknowledge_incident(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -740,6 +814,21 @@ pub(crate) async fn acknowledge_incident(
     }))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/incidents/{incident_id}/updates",
+    operation_id = "add_incident_update",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Add incident update request"),
+    responses(
+        (status = 201, description = "Add incident update", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn add_incident_update(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -778,6 +867,20 @@ pub(crate) async fn add_incident_update(
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}/updates",
+    operation_id = "list_incident_updates",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List incident updates", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_incident_updates(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -1039,6 +1142,20 @@ fn action_items_json(items: &[ActionItem]) -> String {
     serde_json::to_string(&array).unwrap_or_else(|_| "[]".to_string())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}/postmortem",
+    operation_id = "get_postmortem",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get postmortem", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_postmortem(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -1050,6 +1167,21 @@ pub(crate) async fn get_postmortem(
     Ok(Json(postmortem_read(&postmortem)))
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/v1/incidents/{incident_id}/postmortem",
+    operation_id = "put_postmortem",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Put postmortem request"),
+    responses(
+        (status = 200, description = "Put postmortem", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn put_postmortem(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1168,6 +1300,20 @@ fn markdown_dt(value: Option<DateTime<Utc>>) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}/postmortem.md",
+    operation_id = "get_postmortem_markdown",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get postmortem markdown"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_postmortem_markdown(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,

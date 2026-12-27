@@ -72,6 +72,16 @@ where
     .ok_or_else(|| ApiError::not_found("SLA policy not found"))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/sla-policies",
+    operation_id = "list_sla_policies",
+    responses(
+        (status = 200, description = "List sla policies"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_sla_policies(
     State(state): State<std::sync::Arc<AppState>>,
     membership: CurrentMembership,
@@ -87,6 +97,17 @@ pub(crate) async fn list_sla_policies(
     Ok(axum::Json(rows))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/sla-policies",
+    operation_id = "create_sla_policy",
+    request_body(content = serde_json::Value, description = "Create sla policy request"),
+    responses(
+        (status = 200, description = "Create sla policy"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_sla_policy(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -177,6 +198,20 @@ pub(crate) async fn create_sla_policy(
     Ok((StatusCode::CREATED, axum::Json(row)))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/sla-policies/{policy_id}",
+    operation_id = "get_sla_policy",
+    params(
+        ("policy_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get sla policy"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_sla_policy(
     State(state): State<std::sync::Arc<AppState>>,
     Path(policy_id): Path<i32>,
@@ -188,6 +223,21 @@ pub(crate) async fn get_sla_policy(
     ))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/sla-policies/{policy_id}",
+    operation_id = "patch_sla_policy",
+    params(
+        ("policy_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Patch sla policy request"),
+    responses(
+        (status = 200, description = "Patch sla policy"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn patch_sla_policy(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -245,6 +295,20 @@ pub(crate) async fn patch_sla_policy(
     Ok(axum::Json(row))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/sla-policies/{policy_id}",
+    operation_id = "delete_sla_policy",
+    params(
+        ("policy_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete sla policy"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_sla_policy(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

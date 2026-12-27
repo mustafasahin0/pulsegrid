@@ -1771,6 +1771,16 @@ pub(crate) async fn require_writer(membership: &CurrentMembership) -> Result<(),
     require_role(&membership.membership, &WRITER_ROLES)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitors",
+    operation_id = "list_monitors",
+    responses(
+        (status = 200, description = "List monitors", body = Vec<MonitorRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn list_monitors(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -1818,6 +1828,17 @@ pub async fn list_monitors(
     ))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/monitors",
+    operation_id = "create_monitor",
+    request_body(content = serde_json::Value, description = "Create monitor request"),
+    responses(
+        (status = 201, description = "Create monitor", body = MonitorRead),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn create_monitor(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1973,6 +1994,17 @@ pub struct MonitorBulkResult {
     pub affected: i32,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/monitors/bulk",
+    operation_id = "bulk_monitors",
+    request_body(content = serde_json::Value, description = "Bulk monitors request"),
+    responses(
+        (status = 201, description = "Bulk monitors", body = MonitorBulkResult),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn bulk_monitors(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -2150,6 +2182,20 @@ pub async fn bulk_monitors(
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitors/{monitor_id}",
+    operation_id = "get_monitor",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get monitor", body = MonitorRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn get_monitor(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -2162,6 +2208,21 @@ pub async fn get_monitor(
     Ok(Json(monitor_read(&row, &extras[0], &reveal)))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/monitors/{monitor_id}",
+    operation_id = "update_monitor",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update monitor request"),
+    responses(
+        (status = 200, description = "Update monitor", body = MonitorRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn update_monitor(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -2508,6 +2569,20 @@ pub(crate) fn push_update_value(qb: &mut QueryBuilder<Postgres>, kind: UpdateKin
     }
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/monitors/{monitor_id}",
+    operation_id = "delete_monitor",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete monitor"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn delete_monitor(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -3162,6 +3237,20 @@ async fn probe_udp(row: &MonitorRow, ssrf: &SsrfConfig) -> ProbeOutcome {
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/monitors/{monitor_id}/check-now",
+    operation_id = "check_now",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 201, description = "Check now", body = CheckResultRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn check_now(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -3291,6 +3380,20 @@ fn aggregate_results(results: &[CheckResultRead]) -> CheckResultRead {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitors/{monitor_id}/history",
+    operation_id = "monitor_history",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Monitor history", body = Vec<CheckResultRead>),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn monitor_history(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -3326,6 +3429,20 @@ pub struct MonitorStats {
     pub last_status: Option<String>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitors/{monitor_id}/stats",
+    operation_id = "monitor_stats",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Monitor stats", body = MonitorStats),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn monitor_stats(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -3444,6 +3561,20 @@ fn metrics_for(rows: &[(String, String, Option<i32>)]) -> LatencyMetrics {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitors/{monitor_id}/metrics",
+    operation_id = "monitor_metrics",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Monitor metrics", body = MonitorMetrics),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn monitor_metrics(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,

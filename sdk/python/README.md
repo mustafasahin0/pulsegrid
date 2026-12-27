@@ -71,6 +71,12 @@ configuration = pulsegrid_sdk.Configuration(
 # Examples for each auth method are provided below, use the example that
 # satisfies your auth use case.
 
+# Configure API key authorization: ApiKeyHeader
+configuration.api_key['ApiKeyHeader'] = os.environ["API_KEY"]
+
+# Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
+# configuration.api_key_prefix['ApiKeyHeader'] = 'Bearer'
+
 # Configure Bearer authorization (JWT): bearer_auth
 configuration = pulsegrid_sdk.Configuration(
     access_token = os.environ["BEARER_TOKEN"]
@@ -99,6 +105,19 @@ Class | Method | HTTP request | Description
 ------------ | ------------- | ------------- | -------------
 *AuthApi* | [**me**](docs/AuthApi.md#me) | **GET** /api/v1/auth/me | 
 *AuthApi* | [**orgs**](docs/AuthApi.md#orgs) | **GET** /api/v1/auth/orgs | 
+*CrateApiActionItemsApi* | [**action_item_summary**](docs/CrateApiActionItemsApi.md#action_item_summary) | **GET** /api/v1/action-items/summary | 
+*CrateApiActionItemsApi* | [**create_action_item**](docs/CrateApiActionItemsApi.md#create_action_item) | **POST** /api/v1/action-items | 
+*CrateApiActionItemsApi* | [**delete_action_item**](docs/CrateApiActionItemsApi.md#delete_action_item) | **DELETE** /api/v1/action-items/{item_id} | 
+*CrateApiActionItemsApi* | [**get_action_item**](docs/CrateApiActionItemsApi.md#get_action_item) | **GET** /api/v1/action-items/{item_id} | 
+*CrateApiActionItemsApi* | [**list_action_items**](docs/CrateApiActionItemsApi.md#list_action_items) | **GET** /api/v1/action-items | 
+*CrateApiActionItemsApi* | [**list_incident_action_items**](docs/CrateApiActionItemsApi.md#list_incident_action_items) | **GET** /api/v1/incidents/{incident_id}/action-items | 
+*CrateApiActionItemsApi* | [**patch_action_item**](docs/CrateApiActionItemsApi.md#patch_action_item) | **PATCH** /api/v1/action-items/{item_id} | 
+*CrateApiAgentTriageApi* | [**approve_agent_action**](docs/CrateApiAgentTriageApi.md#approve_agent_action) | **POST** /api/v1/agent-proposed-actions/{action_id}/approve | 
+*CrateApiAgentTriageApi* | [**get_investigation**](docs/CrateApiAgentTriageApi.md#get_investigation) | **GET** /api/v1/agent-investigations/{investigation_id} | 
+*CrateApiAgentTriageApi* | [**list_incident_investigations**](docs/CrateApiAgentTriageApi.md#list_incident_investigations) | **GET** /api/v1/incidents/{incident_id}/investigations | 
+*CrateApiAgentTriageApi* | [**list_investigations**](docs/CrateApiAgentTriageApi.md#list_investigations) | **GET** /api/v1/agent-investigations | 
+*CrateApiAgentTriageApi* | [**reject_agent_action**](docs/CrateApiAgentTriageApi.md#reject_agent_action) | **POST** /api/v1/agent-proposed-actions/{action_id}/reject | 
+*CrateApiAgentTriageApi* | [**trigger_incident_investigation**](docs/CrateApiAgentTriageApi.md#trigger_incident_investigation) | **POST** /api/v1/incidents/{incident_id}/investigations | 
 *CrateApiAlertChannelsApi* | [**create_alert_channel**](docs/CrateApiAlertChannelsApi.md#create_alert_channel) | **POST** /api/v1/alert-channels | 
 *CrateApiAlertChannelsApi* | [**delete_alert_channel**](docs/CrateApiAlertChannelsApi.md#delete_alert_channel) | **DELETE** /api/v1/alert-channels/{channel_id} | 
 *CrateApiAlertChannelsApi* | [**list_alert_channels**](docs/CrateApiAlertChannelsApi.md#list_alert_channels) | **GET** /api/v1/alert-channels | 
@@ -111,6 +130,14 @@ Class | Method | HTTP request | Description
 *CrateApiAnalyticsApi* | [**analytics_delivery_health**](docs/CrateApiAnalyticsApi.md#analytics_delivery_health) | **GET** /api/v1/analytics/delivery-health | 
 *CrateApiAnalyticsApi* | [**analytics_export_alert_fatigue_csv**](docs/CrateApiAnalyticsApi.md#analytics_export_alert_fatigue_csv) | **GET** /api/v1/analytics/alert-fatigue/export.csv | 
 *CrateApiAnalyticsApi* | [**analytics_export_delivery_health_csv**](docs/CrateApiAnalyticsApi.md#analytics_export_delivery_health_csv) | **GET** /api/v1/analytics/delivery-health/export.csv | 
+*CrateApiAnomaliesApi* | [**acknowledge_anomaly_event**](docs/CrateApiAnomaliesApi.md#acknowledge_anomaly_event) | **POST** /api/v1/anomalies/events/{event_id}/ack | 
+*CrateApiAnomaliesApi* | [**create_anomaly_rule**](docs/CrateApiAnomaliesApi.md#create_anomaly_rule) | **POST** /api/v1/anomalies/rules | 
+*CrateApiAnomaliesApi* | [**delete_anomaly_rule**](docs/CrateApiAnomaliesApi.md#delete_anomaly_rule) | **DELETE** /api/v1/anomalies/rules/{rule_id} | 
+*CrateApiAnomaliesApi* | [**evaluate_monitor**](docs/CrateApiAnomaliesApi.md#evaluate_monitor) | **POST** /api/v1/anomalies/evaluate/{monitor_id} | 
+*CrateApiAnomaliesApi* | [**get_anomaly_rule**](docs/CrateApiAnomaliesApi.md#get_anomaly_rule) | **GET** /api/v1/anomalies/rules/{rule_id} | 
+*CrateApiAnomaliesApi* | [**list_anomaly_events**](docs/CrateApiAnomaliesApi.md#list_anomaly_events) | **GET** /api/v1/anomalies/events | 
+*CrateApiAnomaliesApi* | [**list_anomaly_rules**](docs/CrateApiAnomaliesApi.md#list_anomaly_rules) | **GET** /api/v1/anomalies/rules | 
+*CrateApiAnomaliesApi* | [**patch_anomaly_rule**](docs/CrateApiAnomaliesApi.md#patch_anomaly_rule) | **PATCH** /api/v1/anomalies/rules/{rule_id} | 
 *CrateApiApiKeysApi* | [**create_api_key**](docs/CrateApiApiKeysApi.md#create_api_key) | **POST** /api/v1/api-keys | 
 *CrateApiApiKeysApi* | [**delete_api_key**](docs/CrateApiApiKeysApi.md#delete_api_key) | **DELETE** /api/v1/api-keys/{key_id} | 
 *CrateApiApiKeysApi* | [**list_api_keys**](docs/CrateApiApiKeysApi.md#list_api_keys) | **GET** /api/v1/api-keys | 
@@ -119,6 +146,18 @@ Class | Method | HTTP request | Description
 *CrateApiAuthApi* | [**login**](docs/CrateApiAuthApi.md#login) | **POST** /api/v1/auth/login | 
 *CrateApiAuthApi* | [**refresh**](docs/CrateApiAuthApi.md#refresh) | **POST** /api/v1/auth/refresh | 
 *CrateApiAuthApi* | [**register**](docs/CrateApiAuthApi.md#register) | **POST** /api/v1/auth/register | 
+*CrateApiBillingApi* | [**create_checkout**](docs/CrateApiBillingApi.md#create_checkout) | **POST** /api/v1/billing/checkout | 
+*CrateApiBillingApi* | [**create_portal_session**](docs/CrateApiBillingApi.md#create_portal_session) | **POST** /api/v1/billing/portal | 
+*CrateApiBillingApi* | [**get_subscription**](docs/CrateApiBillingApi.md#get_subscription) | **GET** /api/v1/billing/subscription | 
+*CrateApiBillingApi* | [**list_plans**](docs/CrateApiBillingApi.md#list_plans) | **GET** /api/v1/billing/plans | 
+*CrateApiBillingApi* | [**stripe_webhook**](docs/CrateApiBillingApi.md#stripe_webhook) | **POST** /api/v1/billing/webhook | 
+*CrateApiCertificatesApi* | [**create_certificate**](docs/CrateApiCertificatesApi.md#create_certificate) | **POST** /api/v1/certificates | 
+*CrateApiCertificatesApi* | [**delete_certificate**](docs/CrateApiCertificatesApi.md#delete_certificate) | **DELETE** /api/v1/certificates/{certificate_id} | 
+*CrateApiCertificatesApi* | [**get_certificate**](docs/CrateApiCertificatesApi.md#get_certificate) | **GET** /api/v1/certificates/{certificate_id} | 
+*CrateApiCertificatesApi* | [**list_certificates**](docs/CrateApiCertificatesApi.md#list_certificates) | **GET** /api/v1/certificates | 
+*CrateApiCertificatesApi* | [**list_expiring_certificates**](docs/CrateApiCertificatesApi.md#list_expiring_certificates) | **GET** /api/v1/certificates/expiring | 
+*CrateApiCertificatesApi* | [**record_certificate_check**](docs/CrateApiCertificatesApi.md#record_certificate_check) | **POST** /api/v1/certificates/{certificate_id}/record-check | 
+*CrateApiCertificatesApi* | [**update_certificate**](docs/CrateApiCertificatesApi.md#update_certificate) | **PATCH** /api/v1/certificates/{certificate_id} | 
 *CrateApiChaosDrillsApi* | [**complete_drill**](docs/CrateApiChaosDrillsApi.md#complete_drill) | **POST** /api/v1/chaos-drills/{drill_id}/complete | 
 *CrateApiChaosDrillsApi* | [**create_drill**](docs/CrateApiChaosDrillsApi.md#create_drill) | **POST** /api/v1/chaos-drills | 
 *CrateApiChaosDrillsApi* | [**delete_drill**](docs/CrateApiChaosDrillsApi.md#delete_drill) | **DELETE** /api/v1/chaos-drills/{drill_id} | 
@@ -144,6 +183,31 @@ Class | Method | HTTP request | Description
 *CrateApiDashboardsApi* | [**get_public_dashboard**](docs/CrateApiDashboardsApi.md#get_public_dashboard) | **GET** /api/v1/public/dashboards/{share_token} | 
 *CrateApiDashboardsApi* | [**list_dashboards**](docs/CrateApiDashboardsApi.md#list_dashboards) | **GET** /api/v1/dashboards | 
 *CrateApiDashboardsApi* | [**update_dashboard**](docs/CrateApiDashboardsApi.md#update_dashboard) | **PATCH** /api/v1/dashboards/{dashboard_id} | 
+*CrateApiDeploymentsApi* | [**correlate_deployments**](docs/CrateApiDeploymentsApi.md#correlate_deployments) | **GET** /api/v1/deployments/correlate/{incident_id} | 
+*CrateApiDeploymentsApi* | [**create_deployment**](docs/CrateApiDeploymentsApi.md#create_deployment) | **POST** /api/v1/deployments | 
+*CrateApiDeploymentsApi* | [**delete_deployment**](docs/CrateApiDeploymentsApi.md#delete_deployment) | **DELETE** /api/v1/deployments/{deployment_id} | 
+*CrateApiDeploymentsApi* | [**get_deployment**](docs/CrateApiDeploymentsApi.md#get_deployment) | **GET** /api/v1/deployments/{deployment_id} | 
+*CrateApiDeploymentsApi* | [**list_deployments**](docs/CrateApiDeploymentsApi.md#list_deployments) | **GET** /api/v1/deployments | 
+*CrateApiDeploymentsApi* | [**update_deployment**](docs/CrateApiDeploymentsApi.md#update_deployment) | **PATCH** /api/v1/deployments/{deployment_id} | 
+*CrateApiEscalationPoliciesApi* | [**create_escalation_policy**](docs/CrateApiEscalationPoliciesApi.md#create_escalation_policy) | **POST** /api/v1/escalation-policies | 
+*CrateApiEscalationPoliciesApi* | [**delete_escalation_policy**](docs/CrateApiEscalationPoliciesApi.md#delete_escalation_policy) | **DELETE** /api/v1/escalation-policies/{policy_id} | 
+*CrateApiEscalationPoliciesApi* | [**get_escalation_policy**](docs/CrateApiEscalationPoliciesApi.md#get_escalation_policy) | **GET** /api/v1/escalation-policies/{policy_id} | 
+*CrateApiEscalationPoliciesApi* | [**list_escalation_policies**](docs/CrateApiEscalationPoliciesApi.md#list_escalation_policies) | **GET** /api/v1/escalation-policies | 
+*CrateApiEscalationPoliciesApi* | [**update_escalation_policy**](docs/CrateApiEscalationPoliciesApi.md#update_escalation_policy) | **PATCH** /api/v1/escalation-policies/{policy_id} | 
+*CrateApiExternalDependenciesApi* | [**create_dependency**](docs/CrateApiExternalDependenciesApi.md#create_dependency) | **POST** /api/v1/external-dependencies | 
+*CrateApiExternalDependenciesApi* | [**delete_dependency**](docs/CrateApiExternalDependenciesApi.md#delete_dependency) | **DELETE** /api/v1/external-dependencies/{dependency_id} | 
+*CrateApiExternalDependenciesApi* | [**dependency_summary**](docs/CrateApiExternalDependenciesApi.md#dependency_summary) | **GET** /api/v1/external-dependencies/summary | 
+*CrateApiExternalDependenciesApi* | [**get_dependency**](docs/CrateApiExternalDependenciesApi.md#get_dependency) | **GET** /api/v1/external-dependencies/{dependency_id} | 
+*CrateApiExternalDependenciesApi* | [**list_dependencies**](docs/CrateApiExternalDependenciesApi.md#list_dependencies) | **GET** /api/v1/external-dependencies | 
+*CrateApiExternalDependenciesApi* | [**list_dependency_events**](docs/CrateApiExternalDependenciesApi.md#list_dependency_events) | **GET** /api/v1/external-dependencies/{dependency_id}/events | 
+*CrateApiExternalDependenciesApi* | [**update_dependency**](docs/CrateApiExternalDependenciesApi.md#update_dependency) | **PATCH** /api/v1/external-dependencies/{dependency_id} | 
+*CrateApiExternalDependenciesApi* | [**update_dependency_status**](docs/CrateApiExternalDependenciesApi.md#update_dependency_status) | **POST** /api/v1/external-dependencies/{dependency_id}/status | 
+*CrateApiHeartbeatsApi* | [**create_heartbeat**](docs/CrateApiHeartbeatsApi.md#create_heartbeat) | **POST** /api/v1/heartbeats | 
+*CrateApiHeartbeatsApi* | [**delete_heartbeat**](docs/CrateApiHeartbeatsApi.md#delete_heartbeat) | **DELETE** /api/v1/heartbeats/{heartbeat_id} | 
+*CrateApiHeartbeatsApi* | [**heartbeat_ping_get**](docs/CrateApiHeartbeatsApi.md#heartbeat_ping_get) | **GET** /api/v1/ping/{token} | Public check-in. Unauthenticated: the token is the credential. Rate limiting runs in &#x60;app.rs&#x60; middleware (token bucket first, then IP bucket), before this handler ever sees the request. The route is registered as two method-specific handlers sharing &#x60;record_ping&#x60;, so the GET form never stores a payload.
+*CrateApiHeartbeatsApi* | [**heartbeat_ping_post**](docs/CrateApiHeartbeatsApi.md#heartbeat_ping_post) | **POST** /api/v1/ping/{token} | 
+*CrateApiHeartbeatsApi* | [**list_heartbeats**](docs/CrateApiHeartbeatsApi.md#list_heartbeats) | **GET** /api/v1/heartbeats | 
+*CrateApiHeartbeatsApi* | [**update_heartbeat**](docs/CrateApiHeartbeatsApi.md#update_heartbeat) | **PATCH** /api/v1/heartbeats/{heartbeat_id} | Present-fields-only PATCH; explicit null for any field is a 422, mirroring &#x60;HeartbeatUpdateRequest&#x60;&#39;s field validators.
 *CrateApiInboundApi* | [**create_inbound_integration**](docs/CrateApiInboundApi.md#create_inbound_integration) | **POST** /api/v1/inbound-integrations | 
 *CrateApiInboundApi* | [**delete_inbound_integration**](docs/CrateApiInboundApi.md#delete_inbound_integration) | **DELETE** /api/v1/inbound-integrations/{integration_id} | 
 *CrateApiInboundApi* | [**get_inbound_integration**](docs/CrateApiInboundApi.md#get_inbound_integration) | **GET** /api/v1/inbound-integrations/{integration_id} | 
@@ -151,6 +215,33 @@ Class | Method | HTTP request | Description
 *CrateApiInboundApi* | [**list_inbound_integration_events**](docs/CrateApiInboundApi.md#list_inbound_integration_events) | **GET** /api/v1/inbound-integrations/{integration_id}/events | 
 *CrateApiInboundApi* | [**list_inbound_integrations**](docs/CrateApiInboundApi.md#list_inbound_integrations) | **GET** /api/v1/inbound-integrations | 
 *CrateApiInboundApi* | [**patch_inbound_integration**](docs/CrateApiInboundApi.md#patch_inbound_integration) | **PATCH** /api/v1/inbound-integrations/{integration_id} | 
+*CrateApiIncidentCommentsApi* | [**create_incident_comment**](docs/CrateApiIncidentCommentsApi.md#create_incident_comment) | **POST** /api/v1/incidents/{incident_id}/comments | 
+*CrateApiIncidentCommentsApi* | [**delete_incident_comment**](docs/CrateApiIncidentCommentsApi.md#delete_incident_comment) | **DELETE** /api/v1/incidents/{incident_id}/comments/{comment_id} | 
+*CrateApiIncidentCommentsApi* | [**list_incident_comments**](docs/CrateApiIncidentCommentsApi.md#list_incident_comments) | **GET** /api/v1/incidents/{incident_id}/comments | 
+*CrateApiIncidentCommentsApi* | [**patch_incident_comment**](docs/CrateApiIncidentCommentsApi.md#patch_incident_comment) | **PATCH** /api/v1/incidents/{incident_id}/comments/{comment_id} | 
+*CrateApiIncidentRecurrenceApi* | [**get_incident_cluster**](docs/CrateApiIncidentRecurrenceApi.md#get_incident_cluster) | **GET** /api/v1/incident-clusters/{cluster_id} | 
+*CrateApiIncidentRecurrenceApi* | [**list_incident_clusters**](docs/CrateApiIncidentRecurrenceApi.md#list_incident_clusters) | **GET** /api/v1/incident-clusters | 
+*CrateApiIncidentRecurrenceApi* | [**list_similar_incidents**](docs/CrateApiIncidentRecurrenceApi.md#list_similar_incidents) | **GET** /api/v1/incidents/{incident_id}/similar | 
+*CrateApiIncidentRolesApi* | [**assign_incident_role**](docs/CrateApiIncidentRolesApi.md#assign_incident_role) | **POST** /api/v1/incidents/{incident_id}/roles | 
+*CrateApiIncidentRolesApi* | [**list_incident_roles**](docs/CrateApiIncidentRolesApi.md#list_incident_roles) | **GET** /api/v1/incidents/{incident_id}/roles | 
+*CrateApiIncidentRolesApi* | [**remove_incident_role**](docs/CrateApiIncidentRolesApi.md#remove_incident_role) | **DELETE** /api/v1/incidents/{incident_id}/roles/{role_id} | 
+*CrateApiIncidentTemplatesApi* | [**create_incident_template**](docs/CrateApiIncidentTemplatesApi.md#create_incident_template) | **POST** /api/v1/incident-templates | 
+*CrateApiIncidentTemplatesApi* | [**declare_incident_from_template**](docs/CrateApiIncidentTemplatesApi.md#declare_incident_from_template) | **POST** /api/v1/incident-templates/{template_id}/declare | 
+*CrateApiIncidentTemplatesApi* | [**delete_incident_template**](docs/CrateApiIncidentTemplatesApi.md#delete_incident_template) | **DELETE** /api/v1/incident-templates/{template_id} | 
+*CrateApiIncidentTemplatesApi* | [**get_incident_template**](docs/CrateApiIncidentTemplatesApi.md#get_incident_template) | **GET** /api/v1/incident-templates/{template_id} | 
+*CrateApiIncidentTemplatesApi* | [**list_incident_templates**](docs/CrateApiIncidentTemplatesApi.md#list_incident_templates) | **GET** /api/v1/incident-templates | 
+*CrateApiIncidentTemplatesApi* | [**update_incident_template**](docs/CrateApiIncidentTemplatesApi.md#update_incident_template) | **PATCH** /api/v1/incident-templates/{template_id} | 
+*CrateApiIncidentsApi* | [**acknowledge_incident**](docs/CrateApiIncidentsApi.md#acknowledge_incident) | **POST** /api/v1/incidents/{incident_id}/acknowledge | 
+*CrateApiIncidentsApi* | [**add_incident_update**](docs/CrateApiIncidentsApi.md#add_incident_update) | **POST** /api/v1/incidents/{incident_id}/updates | 
+*CrateApiIncidentsApi* | [**create_incident**](docs/CrateApiIncidentsApi.md#create_incident) | **POST** /api/v1/incidents | 
+*CrateApiIncidentsApi* | [**get_incident**](docs/CrateApiIncidentsApi.md#get_incident) | **GET** /api/v1/incidents/{incident_id} | 
+*CrateApiIncidentsApi* | [**get_incident_metrics**](docs/CrateApiIncidentsApi.md#get_incident_metrics) | **GET** /api/v1/incidents/metrics | 
+*CrateApiIncidentsApi* | [**get_postmortem**](docs/CrateApiIncidentsApi.md#get_postmortem) | **GET** /api/v1/incidents/{incident_id}/postmortem | 
+*CrateApiIncidentsApi* | [**get_postmortem_markdown**](docs/CrateApiIncidentsApi.md#get_postmortem_markdown) | **GET** /api/v1/incidents/{incident_id}/postmortem.md | 
+*CrateApiIncidentsApi* | [**list_incident_updates**](docs/CrateApiIncidentsApi.md#list_incident_updates) | **GET** /api/v1/incidents/{incident_id}/updates | 
+*CrateApiIncidentsApi* | [**list_incidents**](docs/CrateApiIncidentsApi.md#list_incidents) | **GET** /api/v1/incidents | 
+*CrateApiIncidentsApi* | [**patch_incident**](docs/CrateApiIncidentsApi.md#patch_incident) | **PATCH** /api/v1/incidents/{incident_id} | 
+*CrateApiIncidentsApi* | [**put_postmortem**](docs/CrateApiIncidentsApi.md#put_postmortem) | **PUT** /api/v1/incidents/{incident_id}/postmortem | 
 *CrateApiMaintenanceApi* | [**create_maintenance_window**](docs/CrateApiMaintenanceApi.md#create_maintenance_window) | **POST** /api/v1/maintenance-windows | 
 *CrateApiMaintenanceApi* | [**delete_maintenance_window**](docs/CrateApiMaintenanceApi.md#delete_maintenance_window) | **DELETE** /api/v1/maintenance-windows/{window_id} | 
 *CrateApiMaintenanceApi* | [**list_maintenance_notices**](docs/CrateApiMaintenanceApi.md#list_maintenance_notices) | **GET** /api/v1/maintenance-windows/notices | 
@@ -164,7 +255,29 @@ Class | Method | HTTP request | Description
 *CrateApiMfaApi* | [**mfa_regenerate_backup_codes**](docs/CrateApiMfaApi.md#mfa_regenerate_backup_codes) | **POST** /api/v1/auth/mfa/backup-codes/regenerate | 
 *CrateApiMfaApi* | [**mfa_status**](docs/CrateApiMfaApi.md#mfa_status) | **GET** /api/v1/auth/mfa/status | 
 *CrateApiMfaApi* | [**mfa_verify**](docs/CrateApiMfaApi.md#mfa_verify) | **POST** /api/v1/auth/mfa/verify | 
+*CrateApiMonitorDependenciesApi* | [**create_monitor_dependency**](docs/CrateApiMonitorDependenciesApi.md#create_monitor_dependency) | **POST** /api/v1/monitors/{monitor_id}/dependencies | 
+*CrateApiMonitorDependenciesApi* | [**delete_monitor_dependency**](docs/CrateApiMonitorDependenciesApi.md#delete_monitor_dependency) | **DELETE** /api/v1/monitors/{monitor_id}/dependencies | 
+*CrateApiMonitorDependenciesApi* | [**list_monitor_dependencies**](docs/CrateApiMonitorDependenciesApi.md#list_monitor_dependencies) | **GET** /api/v1/monitors/{monitor_id}/dependencies | 
+*CrateApiMonitorDependenciesApi* | [**monitor_dependency_graph**](docs/CrateApiMonitorDependenciesApi.md#monitor_dependency_graph) | **GET** /api/v1/monitor-dependencies/graph | 
+*CrateApiMonitorGroupsApi* | [**create_group**](docs/CrateApiMonitorGroupsApi.md#create_group) | **POST** /api/v1/monitor-groups | 
+*CrateApiMonitorGroupsApi* | [**delete_group**](docs/CrateApiMonitorGroupsApi.md#delete_group) | **DELETE** /api/v1/monitor-groups/{group_id} | 
+*CrateApiMonitorGroupsApi* | [**get_group**](docs/CrateApiMonitorGroupsApi.md#get_group) | **GET** /api/v1/monitor-groups/{group_id} | 
+*CrateApiMonitorGroupsApi* | [**list_groups**](docs/CrateApiMonitorGroupsApi.md#list_groups) | **GET** /api/v1/monitor-groups | 
+*CrateApiMonitorGroupsApi* | [**update_group**](docs/CrateApiMonitorGroupsApi.md#update_group) | **PATCH** /api/v1/monitor-groups/{group_id} | Present-fields-only PATCH. &#x60;name&#x60;/&#x60;slug&#x60;/&#x60;color&#x60; reject explicit null; &#x60;description&#x60; may be cleared with null.
+*CrateApiMonitorRevisionsApi* | [**diff_revisions**](docs/CrateApiMonitorRevisionsApi.md#diff_revisions) | **GET** /api/v1/monitors/{monitor_id}/revisions/diff | 
+*CrateApiMonitorRevisionsApi* | [**get_revision**](docs/CrateApiMonitorRevisionsApi.md#get_revision) | **GET** /api/v1/monitors/{monitor_id}/revisions/{revision_id} | 
+*CrateApiMonitorRevisionsApi* | [**list_revisions**](docs/CrateApiMonitorRevisionsApi.md#list_revisions) | **GET** /api/v1/monitors/{monitor_id}/revisions | 
 *CrateApiMonitorRevisionsApi* | [**restore_revision**](docs/CrateApiMonitorRevisionsApi.md#restore_revision) | **POST** /api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore | Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors &#x60;restore_revision&#x60; in the Python router.
+*CrateApiMonitorsApi* | [**bulk_monitors**](docs/CrateApiMonitorsApi.md#bulk_monitors) | **POST** /api/v1/monitors/bulk | 
+*CrateApiMonitorsApi* | [**check_now**](docs/CrateApiMonitorsApi.md#check_now) | **POST** /api/v1/monitors/{monitor_id}/check-now | 
+*CrateApiMonitorsApi* | [**create_monitor**](docs/CrateApiMonitorsApi.md#create_monitor) | **POST** /api/v1/monitors | 
+*CrateApiMonitorsApi* | [**delete_monitor**](docs/CrateApiMonitorsApi.md#delete_monitor) | **DELETE** /api/v1/monitors/{monitor_id} | 
+*CrateApiMonitorsApi* | [**get_monitor**](docs/CrateApiMonitorsApi.md#get_monitor) | **GET** /api/v1/monitors/{monitor_id} | 
+*CrateApiMonitorsApi* | [**list_monitors**](docs/CrateApiMonitorsApi.md#list_monitors) | **GET** /api/v1/monitors | 
+*CrateApiMonitorsApi* | [**monitor_history**](docs/CrateApiMonitorsApi.md#monitor_history) | **GET** /api/v1/monitors/{monitor_id}/history | 
+*CrateApiMonitorsApi* | [**monitor_metrics**](docs/CrateApiMonitorsApi.md#monitor_metrics) | **GET** /api/v1/monitors/{monitor_id}/metrics | 
+*CrateApiMonitorsApi* | [**monitor_stats**](docs/CrateApiMonitorsApi.md#monitor_stats) | **GET** /api/v1/monitors/{monitor_id}/stats | 
+*CrateApiMonitorsApi* | [**update_monitor**](docs/CrateApiMonitorsApi.md#update_monitor) | **PATCH** /api/v1/monitors/{monitor_id} | 
 *CrateApiOidcApi* | [**authorize_oidc**](docs/CrateApiOidcApi.md#authorize_oidc) | **GET** /api/v1/auth/oidc/{org_slug}/{provider_slug}/authorize | 
 *CrateApiOidcApi* | [**create_oidc_provider**](docs/CrateApiOidcApi.md#create_oidc_provider) | **POST** /api/v1/oidc-providers | 
 *CrateApiOidcApi* | [**delete_oidc_provider**](docs/CrateApiOidcApi.md#delete_oidc_provider) | **DELETE** /api/v1/oidc-providers/{provider_id} | 
@@ -177,11 +290,31 @@ Class | Method | HTTP request | Description
 *CrateApiOidcApi* | [**test_oidc_provider**](docs/CrateApiOidcApi.md#test_oidc_provider) | **POST** /api/v1/oidc-providers/{provider_id}/test | 
 *CrateApiOidcApi* | [**unlink_oidc_identity**](docs/CrateApiOidcApi.md#unlink_oidc_identity) | **DELETE** /api/v1/auth/oidc/link/{provider_id} | 
 *CrateApiOidcApi* | [**update_oidc_provider**](docs/CrateApiOidcApi.md#update_oidc_provider) | **PATCH** /api/v1/oidc-providers/{provider_id} | 
+*CrateApiOncallApi* | [**create_override**](docs/CrateApiOncallApi.md#create_override) | **POST** /api/v1/oncall-schedules/{schedule_id}/overrides | 
+*CrateApiOncallApi* | [**create_schedule**](docs/CrateApiOncallApi.md#create_schedule) | **POST** /api/v1/oncall-schedules | 
+*CrateApiOncallApi* | [**delete_override**](docs/CrateApiOncallApi.md#delete_override) | **DELETE** /api/v1/oncall-schedules/{schedule_id}/overrides/{override_id} | 
+*CrateApiOncallApi* | [**delete_schedule**](docs/CrateApiOncallApi.md#delete_schedule) | **DELETE** /api/v1/oncall-schedules/{schedule_id} | 
+*CrateApiOncallApi* | [**get_current**](docs/CrateApiOncallApi.md#get_current) | **GET** /api/v1/oncall-schedules/{schedule_id}/current | 
+*CrateApiOncallApi* | [**list_overrides**](docs/CrateApiOncallApi.md#list_overrides) | **GET** /api/v1/oncall-schedules/{schedule_id}/overrides | 
+*CrateApiOncallApi* | [**list_schedules**](docs/CrateApiOncallApi.md#list_schedules) | **GET** /api/v1/oncall-schedules | 
+*CrateApiOncallApi* | [**mint_calendar_token**](docs/CrateApiOncallApi.md#mint_calendar_token) | **POST** /api/v1/oncall/schedules/{schedule_id}/calendar-token | 
+*CrateApiOncallApi* | [**public_oncall_calendar**](docs/CrateApiOncallApi.md#public_oncall_calendar) | **GET** /api/v1/oncall/calendar/{token} | 
+*CrateApiOncallApi* | [**revoke_calendar_token**](docs/CrateApiOncallApi.md#revoke_calendar_token) | **DELETE** /api/v1/oncall/schedules/{schedule_id}/calendar-token | 
+*CrateApiOncallApi* | [**update_schedule**](docs/CrateApiOncallApi.md#update_schedule) | **PATCH** /api/v1/oncall-schedules/{schedule_id} | 
 *CrateApiOrgsApi* | [**create_invite**](docs/CrateApiOrgsApi.md#create_invite) | **POST** /api/v1/orgs/invites | 
 *CrateApiOrgsApi* | [**get_current_organization**](docs/CrateApiOrgsApi.md#get_current_organization) | **GET** /api/v1/orgs/current | 
 *CrateApiOrgsApi* | [**list_org_members**](docs/CrateApiOrgsApi.md#list_org_members) | **GET** /api/v1/orgs/members | 
 *CrateApiOrgsApi* | [**remove_org_member**](docs/CrateApiOrgsApi.md#remove_org_member) | **DELETE** /api/v1/orgs/members/{user_id} | 
 *CrateApiOrgsApi* | [**update_current_organization**](docs/CrateApiOrgsApi.md#update_current_organization) | **PATCH** /api/v1/orgs/current | 
+*CrateApiProbeAgentsApi* | [**create_probe_agent**](docs/CrateApiProbeAgentsApi.md#create_probe_agent) | **POST** /api/v1/probe-agents | 
+*CrateApiProbeAgentsApi* | [**delete_probe_agent**](docs/CrateApiProbeAgentsApi.md#delete_probe_agent) | **DELETE** /api/v1/probe-agents/{agent_id} | 
+*CrateApiProbeAgentsApi* | [**enroll_probe_agent**](docs/CrateApiProbeAgentsApi.md#enroll_probe_agent) | **POST** /api/v1/probe-agents/enroll | 
+*CrateApiProbeAgentsApi* | [**list_probe_agent_jobs**](docs/CrateApiProbeAgentsApi.md#list_probe_agent_jobs) | **GET** /api/v1/probe-agents/me/jobs | 
+*CrateApiProbeAgentsApi* | [**list_probe_agents**](docs/CrateApiProbeAgentsApi.md#list_probe_agents) | **GET** /api/v1/probe-agents | 
+*CrateApiProbeAgentsApi* | [**post_probe_agent_result**](docs/CrateApiProbeAgentsApi.md#post_probe_agent_result) | **POST** /api/v1/probe-agents/me/results | 
+*CrateApiProbeAgentsApi* | [**probe_agent_heartbeat**](docs/CrateApiProbeAgentsApi.md#probe_agent_heartbeat) | **POST** /api/v1/probe-agents/me/heartbeat | 
+*CrateApiProbeAgentsApi* | [**rotate_probe_agent_signing_key**](docs/CrateApiProbeAgentsApi.md#rotate_probe_agent_signing_key) | **POST** /api/v1/probe-agents/{agent_id}/rotate-signing-key | 
+*CrateApiProbeAgentsApi* | [**update_probe_agent**](docs/CrateApiProbeAgentsApi.md#update_probe_agent) | **PATCH** /api/v1/probe-agents/{agent_id} | 
 *CrateApiPushSubscriptionsApi* | [**create_push_subscription**](docs/CrateApiPushSubscriptionsApi.md#create_push_subscription) | **POST** /api/v1/push-subscriptions | 
 *CrateApiPushSubscriptionsApi* | [**delete_push_subscription**](docs/CrateApiPushSubscriptionsApi.md#delete_push_subscription) | **DELETE** /api/v1/push-subscriptions/{subscription_id} | 
 *CrateApiPushSubscriptionsApi* | [**list_push_subscriptions**](docs/CrateApiPushSubscriptionsApi.md#list_push_subscriptions) | **GET** /api/v1/push-subscriptions | 
@@ -196,6 +329,20 @@ Class | Method | HTTP request | Description
 *CrateApiReportsApi* | [**export_sla_report**](docs/CrateApiReportsApi.md#export_sla_report) | **GET** /api/v1/reports/sla | 
 *CrateApiRetentionApi* | [**get_retention_settings**](docs/CrateApiRetentionApi.md#get_retention_settings) | **GET** /api/v1/retention/settings | 
 *CrateApiRetentionApi* | [**patch_retention_settings**](docs/CrateApiRetentionApi.md#patch_retention_settings) | **PATCH** /api/v1/retention/settings | 
+*CrateApiRoutingRulesApi* | [**create_routing_rule**](docs/CrateApiRoutingRulesApi.md#create_routing_rule) | **POST** /api/v1/routing-rules | 
+*CrateApiRoutingRulesApi* | [**delete_routing_rule**](docs/CrateApiRoutingRulesApi.md#delete_routing_rule) | **DELETE** /api/v1/routing-rules/{rule_id} | 
+*CrateApiRoutingRulesApi* | [**get_routing_rule**](docs/CrateApiRoutingRulesApi.md#get_routing_rule) | **GET** /api/v1/routing-rules/{rule_id} | 
+*CrateApiRoutingRulesApi* | [**list_routing_rules**](docs/CrateApiRoutingRulesApi.md#list_routing_rules) | **GET** /api/v1/routing-rules | 
+*CrateApiRoutingRulesApi* | [**simulate_routing**](docs/CrateApiRoutingRulesApi.md#simulate_routing) | **POST** /api/v1/routing-rules/simulate | 
+*CrateApiRoutingRulesApi* | [**update_routing_rule**](docs/CrateApiRoutingRulesApi.md#update_routing_rule) | **PATCH** /api/v1/routing-rules/{rule_id} | 
+*CrateApiRunbooksApi* | [**attach_incident_runbook**](docs/CrateApiRunbooksApi.md#attach_incident_runbook) | **POST** /api/v1/incidents/{incident_id}/runbooks/{runbook_id}/attach | 
+*CrateApiRunbooksApi* | [**create_runbook**](docs/CrateApiRunbooksApi.md#create_runbook) | **POST** /api/v1/runbooks | 
+*CrateApiRunbooksApi* | [**delete_runbook**](docs/CrateApiRunbooksApi.md#delete_runbook) | **DELETE** /api/v1/runbooks/{runbook_id} | 
+*CrateApiRunbooksApi* | [**get_runbook**](docs/CrateApiRunbooksApi.md#get_runbook) | **GET** /api/v1/runbooks/{runbook_id} | 
+*CrateApiRunbooksApi* | [**list_incident_runbooks**](docs/CrateApiRunbooksApi.md#list_incident_runbooks) | **GET** /api/v1/incidents/{incident_id}/runbooks | 
+*CrateApiRunbooksApi* | [**list_runbooks**](docs/CrateApiRunbooksApi.md#list_runbooks) | **GET** /api/v1/runbooks | 
+*CrateApiRunbooksApi* | [**update_incident_runbook_run**](docs/CrateApiRunbooksApi.md#update_incident_runbook_run) | **PATCH** /api/v1/incidents/{incident_id}/runbooks/{run_id} | 
+*CrateApiRunbooksApi* | [**update_runbook**](docs/CrateApiRunbooksApi.md#update_runbook) | **PATCH** /api/v1/runbooks/{runbook_id} | 
 *CrateApiScheduledReportsApi* | [**create_scheduled_report**](docs/CrateApiScheduledReportsApi.md#create_scheduled_report) | **POST** /api/v1/scheduled-reports | 
 *CrateApiScheduledReportsApi* | [**delete_scheduled_report**](docs/CrateApiScheduledReportsApi.md#delete_scheduled_report) | **DELETE** /api/v1/scheduled-reports/{report_id} | 
 *CrateApiScheduledReportsApi* | [**get_scheduled_report**](docs/CrateApiScheduledReportsApi.md#get_scheduled_report) | **GET** /api/v1/scheduled-reports/{report_id} | 
@@ -203,12 +350,39 @@ Class | Method | HTTP request | Description
 *CrateApiScheduledReportsApi* | [**list_scheduled_reports**](docs/CrateApiScheduledReportsApi.md#list_scheduled_reports) | **GET** /api/v1/scheduled-reports | 
 *CrateApiScheduledReportsApi* | [**patch_scheduled_report**](docs/CrateApiScheduledReportsApi.md#patch_scheduled_report) | **PATCH** /api/v1/scheduled-reports/{report_id} | 
 *CrateApiScheduledReportsApi* | [**run_scheduled_report**](docs/CrateApiScheduledReportsApi.md#run_scheduled_report) | **POST** /api/v1/scheduled-reports/{report_id}/run | 
+*CrateApiScorecardsApi* | [**export_scorecards_csv**](docs/CrateApiScorecardsApi.md#export_scorecards_csv) | **GET** /api/v1/scorecards/export.csv | 
+*CrateApiScorecardsApi* | [**get_scorecards**](docs/CrateApiScorecardsApi.md#get_scorecards) | **GET** /api/v1/scorecards | 
 *CrateApiSearchApi* | [**create_saved_search**](docs/CrateApiSearchApi.md#create_saved_search) | **POST** /api/v1/search/saved | 
 *CrateApiSearchApi* | [**delete_saved_search**](docs/CrateApiSearchApi.md#delete_saved_search) | **DELETE** /api/v1/search/saved/{saved_id} | 
 *CrateApiSearchApi* | [**get_saved_search**](docs/CrateApiSearchApi.md#get_saved_search) | **GET** /api/v1/search/saved/{saved_id} | 
 *CrateApiSearchApi* | [**global_search**](docs/CrateApiSearchApi.md#global_search) | **GET** /api/v1/search | 
 *CrateApiSearchApi* | [**list_saved_searches**](docs/CrateApiSearchApi.md#list_saved_searches) | **GET** /api/v1/search/saved | 
 *CrateApiSearchApi* | [**update_saved_search**](docs/CrateApiSearchApi.md#update_saved_search) | **PATCH** /api/v1/search/saved/{saved_id} | 
+*CrateApiServicesApi* | [**create_dependency2**](docs/CrateApiServicesApi.md#create_dependency2) | **POST** /api/v1/services/{service_id}/dependencies | 
+*CrateApiServicesApi* | [**create_service**](docs/CrateApiServicesApi.md#create_service) | **POST** /api/v1/services | 
+*CrateApiServicesApi* | [**delete_dependency2**](docs/CrateApiServicesApi.md#delete_dependency2) | **DELETE** /api/v1/services/{service_id}/dependencies/{dep_id} | 
+*CrateApiServicesApi* | [**delete_service**](docs/CrateApiServicesApi.md#delete_service) | **DELETE** /api/v1/services/{service_id} | 
+*CrateApiServicesApi* | [**get_service**](docs/CrateApiServicesApi.md#get_service) | **GET** /api/v1/services/{service_id} | 
+*CrateApiServicesApi* | [**get_service_graph**](docs/CrateApiServicesApi.md#get_service_graph) | **GET** /api/v1/services/graph | 
+*CrateApiServicesApi* | [**link_monitor**](docs/CrateApiServicesApi.md#link_monitor) | **POST** /api/v1/services/{service_id}/monitors/{monitor_id} | 
+*CrateApiServicesApi* | [**list_services**](docs/CrateApiServicesApi.md#list_services) | **GET** /api/v1/services | 
+*CrateApiServicesApi* | [**unlink_monitor**](docs/CrateApiServicesApi.md#unlink_monitor) | **DELETE** /api/v1/services/{service_id}/monitors/{monitor_id} | 
+*CrateApiServicesApi* | [**update_service**](docs/CrateApiServicesApi.md#update_service) | **PATCH** /api/v1/services/{service_id} | 
+*CrateApiSilencesApi* | [**create_silence**](docs/CrateApiSilencesApi.md#create_silence) | **POST** /api/v1/silences | 
+*CrateApiSilencesApi* | [**delete_silence**](docs/CrateApiSilencesApi.md#delete_silence) | **DELETE** /api/v1/silences/{silence_id} | 
+*CrateApiSilencesApi* | [**expire_silence**](docs/CrateApiSilencesApi.md#expire_silence) | **POST** /api/v1/silences/{silence_id}/expire | 
+*CrateApiSilencesApi* | [**list_active_silences**](docs/CrateApiSilencesApi.md#list_active_silences) | **GET** /api/v1/silences/active | 
+*CrateApiSilencesApi* | [**list_silences**](docs/CrateApiSilencesApi.md#list_silences) | **GET** /api/v1/silences | 
+*CrateApiSilencesApi* | [**update_silence**](docs/CrateApiSilencesApi.md#update_silence) | **PATCH** /api/v1/silences/{silence_id} | 
+*CrateApiSlaPoliciesApi* | [**create_sla_policy**](docs/CrateApiSlaPoliciesApi.md#create_sla_policy) | **POST** /api/v1/sla-policies | 
+*CrateApiSlaPoliciesApi* | [**delete_sla_policy**](docs/CrateApiSlaPoliciesApi.md#delete_sla_policy) | **DELETE** /api/v1/sla-policies/{policy_id} | 
+*CrateApiSlaPoliciesApi* | [**get_sla_policy**](docs/CrateApiSlaPoliciesApi.md#get_sla_policy) | **GET** /api/v1/sla-policies/{policy_id} | 
+*CrateApiSlaPoliciesApi* | [**list_sla_policies**](docs/CrateApiSlaPoliciesApi.md#list_sla_policies) | **GET** /api/v1/sla-policies | 
+*CrateApiSlaPoliciesApi* | [**patch_sla_policy**](docs/CrateApiSlaPoliciesApi.md#patch_sla_policy) | **PATCH** /api/v1/sla-policies/{policy_id} | 
+*CrateApiSlosApi* | [**create_slo**](docs/CrateApiSlosApi.md#create_slo) | **POST** /api/v1/slos | 
+*CrateApiSlosApi* | [**delete_slo**](docs/CrateApiSlosApi.md#delete_slo) | **DELETE** /api/v1/slos/{slo_id} | 
+*CrateApiSlosApi* | [**list_slos**](docs/CrateApiSlosApi.md#list_slos) | **GET** /api/v1/slos | 
+*CrateApiSlosApi* | [**update_slo**](docs/CrateApiSlosApi.md#update_slo) | **PATCH** /api/v1/slos/{slo_id} | 
 *CrateApiStatusApi* | [**confirm_subscription**](docs/CrateApiStatusApi.md#confirm_subscription) | **GET** /api/v1/status/{slug}/subscribe/confirm | 
 *CrateApiStatusApi* | [**public_status_calendar**](docs/CrateApiStatusApi.md#public_status_calendar) | **GET** /api/v1/public/status/{slug}/calendar | 
 *CrateApiStatusApi* | [**public_status_history**](docs/CrateApiStatusApi.md#public_status_history) | **GET** /api/v1/public/status/{slug}/history | 
@@ -403,6 +577,13 @@ Class | Method | HTTP request | Description
 
 
 Authentication schemes defined for the API:
+<a id="ApiKeyHeader"></a>
+### ApiKeyHeader
+
+- **Type**: API key
+- **API key parameter name**: X-API-Key
+- **Location**: HTTP header
+
 <a id="bearer_auth"></a>
 ### bearer_auth
 

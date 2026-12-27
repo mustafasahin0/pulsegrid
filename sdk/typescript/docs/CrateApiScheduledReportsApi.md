@@ -31,7 +31,13 @@ import type { CreateScheduledReportRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiScheduledReportsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiScheduledReportsApi(config);
 
   const body = {
     // any | ScheduledReportCreateRequest
@@ -63,7 +69,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -98,7 +104,13 @@ import type { DeleteScheduledReportRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiScheduledReportsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiScheduledReportsApi(config);
 
   const body = {
     // number | Scheduled report id
@@ -130,7 +142,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -165,7 +177,13 @@ import type { GetScheduledReportRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiScheduledReportsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiScheduledReportsApi(config);
 
   const body = {
     // number | Scheduled report id
@@ -197,7 +215,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -231,7 +249,13 @@ import type { ListReportRunsRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiScheduledReportsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiScheduledReportsApi(config);
 
   const body = {
     // number | Scheduled report id
@@ -269,7 +293,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -303,7 +327,13 @@ import type { ListScheduledReportsRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiScheduledReportsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiScheduledReportsApi(config);
 
   try {
     const data = await api.listScheduledReports();
@@ -327,7 +357,7 @@ This endpoint does not need any parameter.
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -361,7 +391,13 @@ import type { PatchScheduledReportRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiScheduledReportsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiScheduledReportsApi(config);
 
   const body = {
     // number | Scheduled report id
@@ -396,7 +432,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -432,7 +468,13 @@ import type { RunScheduledReportRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiScheduledReportsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiScheduledReportsApi(config);
 
   const body = {
     // number | Scheduled report id
@@ -464,7 +506,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 

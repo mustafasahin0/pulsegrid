@@ -554,6 +554,20 @@ async fn investigation_detail(
 
 // --- Handlers: reads -------------------------------------------------------------
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}/investigations",
+    operation_id = "list_incident_investigations",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List incident investigations", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_incident_investigations(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -569,6 +583,16 @@ pub(crate) async fn list_incident_investigations(
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/agent-investigations",
+    operation_id = "list_investigations",
+    responses(
+        (status = 200, description = "List investigations", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_investigations(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -592,6 +616,20 @@ pub(crate) async fn list_investigations(
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/agent-investigations/{investigation_id}",
+    operation_id = "get_investigation",
+    params(
+        ("investigation_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get investigation", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_investigation(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -605,6 +643,20 @@ pub(crate) async fn get_investigation(
 
 // --- Handlers: trigger ---------------------------------------------------------
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/incidents/{incident_id}/investigations",
+    operation_id = "trigger_incident_investigation",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 201, description = "Trigger incident investigation", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn trigger_incident_investigation(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -647,6 +699,20 @@ pub(crate) async fn trigger_incident_investigation(
 
 // --- Handlers: approve / reject ------------------------------------------------
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/agent-proposed-actions/{action_id}/approve",
+    operation_id = "approve_agent_action",
+    params(
+        ("action_id" = i32, Path),
+    ),
+    responses(
+        (status = 201, description = "Approve agent action", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn approve_agent_action(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -710,6 +776,21 @@ pub(crate) async fn approve_agent_action(
     Ok(Json(action_read_from_proposed(&outcome.action)))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/agent-proposed-actions/{action_id}/reject",
+    operation_id = "reject_agent_action",
+    params(
+        ("action_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Reject agent action request"),
+    responses(
+        (status = 201, description = "Reject agent action", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn reject_agent_action(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

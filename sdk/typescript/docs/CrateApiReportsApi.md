@@ -25,7 +25,13 @@ import type { ExportSlaReportRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiReportsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiReportsApi(config);
 
   const body = {
     // number | Window in days (1-365, default 30) (optional)
@@ -60,7 +66,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 

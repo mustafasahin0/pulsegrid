@@ -5588,6 +5588,12 @@
       }
     },
     "securitySchemes": {
+      "ApiKeyHeader": {
+        "description": "Org-scoped API key, created via POST /api/v1/api-keys",
+        "in": "header",
+        "name": "X-API-Key",
+        "type": "apiKey"
+      },
       "bearer_auth": {
         "bearerFormat": "JWT",
         "description": "HS256 access token issued by POST /api/v1/auth/login",
@@ -5644,6 +5650,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -5681,6 +5690,391 @@
         ]
       }
     },
+    "/api/v1/action-items": {
+      "get": {
+        "operationId": "list_action_items",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List action items"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::action_items"
+        ]
+      },
+      "post": {
+        "operationId": "create_action_item",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create action item request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create action item"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::action_items"
+        ]
+      }
+    },
+    "/api/v1/action-items/summary": {
+      "get": {
+        "operationId": "action_item_summary",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Action item summary"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::action_items"
+        ]
+      }
+    },
+    "/api/v1/action-items/{item_id}": {
+      "delete": {
+        "operationId": "delete_action_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete action item"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::action_items"
+        ]
+      },
+      "get": {
+        "operationId": "get_action_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Get action item"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::action_items"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_action_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Patch action item request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Patch action item"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::action_items"
+        ]
+      }
+    },
+    "/api/v1/agent-investigations": {
+      "get": {
+        "operationId": "list_investigations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List investigations"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::agent_triage"
+        ]
+      }
+    },
+    "/api/v1/agent-investigations/{investigation_id}": {
+      "get": {
+        "operationId": "get_investigation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "investigation_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Get investigation"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::agent_triage"
+        ]
+      }
+    },
+    "/api/v1/agent-proposed-actions/{action_id}/approve": {
+      "post": {
+        "operationId": "approve_agent_action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Approve agent action"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::agent_triage"
+        ]
+      }
+    },
+    "/api/v1/agent-proposed-actions/{action_id}/reject": {
+      "post": {
+        "operationId": "reject_agent_action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Reject agent action request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Reject agent action"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::agent_triage"
+        ]
+      }
+    },
     "/api/v1/alert-channels": {
       "get": {
         "operationId": "list_alert_channels",
@@ -5704,7 +6098,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -5994,7 +6391,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6027,7 +6427,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6070,7 +6473,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6110,7 +6516,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6143,11 +6552,312 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
           "crate::api::analytics"
+        ]
+      }
+    },
+    "/api/v1/anomalies/evaluate/{monitor_id}": {
+      "post": {
+        "operationId": "evaluate_monitor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Evaluate monitor request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Evaluate monitor"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::anomalies"
+        ]
+      }
+    },
+    "/api/v1/anomalies/events": {
+      "get": {
+        "operationId": "list_anomaly_events",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List anomaly events"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::anomalies"
+        ]
+      }
+    },
+    "/api/v1/anomalies/events/{event_id}/ack": {
+      "post": {
+        "operationId": "acknowledge_anomaly_event",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Acknowledge anomaly event"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::anomalies"
+        ]
+      }
+    },
+    "/api/v1/anomalies/rules": {
+      "get": {
+        "operationId": "list_anomaly_rules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List anomaly rules"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::anomalies"
+        ]
+      },
+      "post": {
+        "operationId": "create_anomaly_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create anomaly rule request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create anomaly rule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::anomalies"
+        ]
+      }
+    },
+    "/api/v1/anomalies/rules/{rule_id}": {
+      "delete": {
+        "operationId": "delete_anomaly_rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete anomaly rule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::anomalies"
+        ]
+      },
+      "get": {
+        "operationId": "get_anomaly_rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Get anomaly rule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::anomalies"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_anomaly_rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Patch anomaly rule request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Patch anomaly rule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::anomalies"
         ]
       }
     },
@@ -6177,7 +6887,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6318,7 +7031,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6432,6 +7148,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6712,7 +7431,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6747,7 +7469,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6778,7 +7503,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6893,6 +7621,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -6970,6 +7701,471 @@
         ]
       }
     },
+    "/api/v1/billing/checkout": {
+      "post": {
+        "operationId": "create_checkout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create checkout request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutResponse"
+                }
+              }
+            },
+            "description": "Create checkout"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::billing"
+        ]
+      }
+    },
+    "/api/v1/billing/plans": {
+      "get": {
+        "operationId": "list_plans",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BillingPlanRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List plans"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::billing"
+        ]
+      }
+    },
+    "/api/v1/billing/portal": {
+      "post": {
+        "operationId": "create_portal_session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create portal session request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalSessionResponse"
+                }
+              }
+            },
+            "description": "Create portal session"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::billing"
+        ]
+      }
+    },
+    "/api/v1/billing/subscription": {
+      "get": {
+        "operationId": "get_subscription",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingSubscriptionRead"
+                }
+              }
+            },
+            "description": "Get subscription"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::billing"
+        ]
+      }
+    },
+    "/api/v1/billing/webhook": {
+      "post": {
+        "operationId": "stripe_webhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Stripe webhook request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Stripe webhook"
+          }
+        },
+        "tags": [
+          "crate::api::billing"
+        ]
+      }
+    },
+    "/api/v1/certificates": {
+      "get": {
+        "operationId": "list_certificates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CertificateRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List certificates"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::certificates"
+        ]
+      },
+      "post": {
+        "operationId": "create_certificate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create certificate request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateRead"
+                }
+              }
+            },
+            "description": "Create certificate"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::certificates"
+        ]
+      }
+    },
+    "/api/v1/certificates/expiring": {
+      "get": {
+        "operationId": "list_expiring_certificates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CertificateRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List expiring certificates"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::certificates"
+        ]
+      }
+    },
+    "/api/v1/certificates/{certificate_id}": {
+      "delete": {
+        "operationId": "delete_certificate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "certificate_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete certificate"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::certificates"
+        ]
+      },
+      "get": {
+        "operationId": "get_certificate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "certificate_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateRead"
+                }
+              }
+            },
+            "description": "Get certificate"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::certificates"
+        ]
+      },
+      "patch": {
+        "operationId": "update_certificate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "certificate_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update certificate request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateRead"
+                }
+              }
+            },
+            "description": "Update certificate"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::certificates"
+        ]
+      }
+    },
+    "/api/v1/certificates/{certificate_id}/record-check": {
+      "post": {
+        "operationId": "record_certificate_check",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "certificate_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Record certificate check request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateRead"
+                }
+              }
+            },
+            "description": "Record certificate check"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::certificates"
+        ]
+      }
+    },
     "/api/v1/chaos-drills": {
       "get": {
         "operationId": "list_drills",
@@ -6993,7 +8189,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7036,7 +8235,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7064,7 +8266,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7102,7 +8307,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7142,7 +8350,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7196,7 +8407,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7255,7 +8469,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7303,7 +8520,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7329,7 +8549,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7366,7 +8589,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7392,7 +8618,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7423,7 +8652,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7464,7 +8696,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7504,7 +8739,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7540,7 +8778,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7578,7 +8819,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7631,7 +8875,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7659,7 +8906,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -7843,6 +9093,893 @@
         ]
       }
     },
+    "/api/v1/deployments": {
+      "get": {
+        "operationId": "list_deployments",
+        "responses": {
+          "200": {
+            "description": "List deployments"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::deployments"
+        ]
+      },
+      "post": {
+        "operationId": "create_deployment",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create deployment request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create deployment"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::deployments"
+        ]
+      }
+    },
+    "/api/v1/deployments/correlate/{incident_id}": {
+      "get": {
+        "operationId": "correlate_deployments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correlate deployments"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::deployments"
+        ]
+      }
+    },
+    "/api/v1/deployments/{deployment_id}": {
+      "delete": {
+        "operationId": "delete_deployment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deployment_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete deployment"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::deployments"
+        ]
+      },
+      "get": {
+        "operationId": "get_deployment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deployment_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get deployment"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::deployments"
+        ]
+      },
+      "patch": {
+        "operationId": "update_deployment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deployment_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update deployment request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update deployment"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::deployments"
+        ]
+      }
+    },
+    "/api/v1/escalation-policies": {
+      "get": {
+        "operationId": "list_escalation_policies",
+        "responses": {
+          "200": {
+            "description": "List escalation policies"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::escalation_policies"
+        ]
+      },
+      "post": {
+        "operationId": "create_escalation_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create escalation policy request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create escalation policy"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::escalation_policies"
+        ]
+      }
+    },
+    "/api/v1/escalation-policies/{policy_id}": {
+      "delete": {
+        "operationId": "delete_escalation_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "policy_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete escalation policy"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::escalation_policies"
+        ]
+      },
+      "get": {
+        "operationId": "get_escalation_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "policy_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get escalation policy"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::escalation_policies"
+        ]
+      },
+      "patch": {
+        "operationId": "update_escalation_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "policy_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update escalation policy request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update escalation policy"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::escalation_policies"
+        ]
+      }
+    },
+    "/api/v1/external-dependencies": {
+      "get": {
+        "operationId": "list_dependencies",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DependencyRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List dependencies"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::external_dependencies"
+        ]
+      },
+      "post": {
+        "operationId": "create_dependency",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create dependency request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyRead"
+                }
+              }
+            },
+            "description": "Create dependency"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::external_dependencies"
+        ]
+      }
+    },
+    "/api/v1/external-dependencies/summary": {
+      "get": {
+        "operationId": "dependency_summary",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencySummary"
+                }
+              }
+            },
+            "description": "Dependency summary"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::external_dependencies"
+        ]
+      }
+    },
+    "/api/v1/external-dependencies/{dependency_id}": {
+      "delete": {
+        "operationId": "delete_dependency",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dependency_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete dependency"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::external_dependencies"
+        ]
+      },
+      "get": {
+        "operationId": "get_dependency",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dependency_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyRead"
+                }
+              }
+            },
+            "description": "Get dependency"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::external_dependencies"
+        ]
+      },
+      "patch": {
+        "operationId": "update_dependency",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dependency_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update dependency request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyRead"
+                }
+              }
+            },
+            "description": "Update dependency"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::external_dependencies"
+        ]
+      }
+    },
+    "/api/v1/external-dependencies/{dependency_id}/events": {
+      "get": {
+        "operationId": "list_dependency_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dependency_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DependencyEventRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List dependency events"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::external_dependencies"
+        ]
+      }
+    },
+    "/api/v1/external-dependencies/{dependency_id}/status": {
+      "post": {
+        "operationId": "update_dependency_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dependency_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update dependency status request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyRead"
+                }
+              }
+            },
+            "description": "Update dependency status"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::external_dependencies"
+        ]
+      }
+    },
+    "/api/v1/heartbeats": {
+      "get": {
+        "operationId": "list_heartbeats",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HeartbeatRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List heartbeats"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::heartbeats"
+        ]
+      },
+      "post": {
+        "operationId": "create_heartbeat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create heartbeat request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatRead"
+                }
+              }
+            },
+            "description": "Create heartbeat"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::heartbeats"
+        ]
+      }
+    },
+    "/api/v1/heartbeats/{heartbeat_id}": {
+      "delete": {
+        "operationId": "delete_heartbeat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "heartbeat_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete heartbeat"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::heartbeats"
+        ]
+      },
+      "patch": {
+        "operationId": "update_heartbeat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "heartbeat_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update heartbeat request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatRead"
+                }
+              }
+            },
+            "description": "Update heartbeat"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "summary": "Present-fields-only PATCH; explicit null for any field is a 422,\nmirroring `HeartbeatUpdateRequest`'s field validators.",
+        "tags": [
+          "crate::api::heartbeats"
+        ]
+      }
+    },
     "/api/v1/inbound-integrations": {
       "get": {
         "operationId": "list_inbound_integrations",
@@ -7866,7 +10003,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8072,6 +10212,1432 @@
         ]
       }
     },
+    "/api/v1/incident-clusters": {
+      "get": {
+        "operationId": "list_incident_clusters",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List incident clusters"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_recurrence"
+        ]
+      }
+    },
+    "/api/v1/incident-clusters/{cluster_id}": {
+      "get": {
+        "operationId": "get_incident_cluster",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cluster_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Get incident cluster"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_recurrence"
+        ]
+      }
+    },
+    "/api/v1/incident-templates": {
+      "get": {
+        "operationId": "list_incident_templates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List incident templates"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_templates"
+        ]
+      },
+      "post": {
+        "operationId": "create_incident_template",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create incident template request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create incident template"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_templates"
+        ]
+      }
+    },
+    "/api/v1/incident-templates/{template_id}": {
+      "delete": {
+        "operationId": "delete_incident_template",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete incident template"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_templates"
+        ]
+      },
+      "get": {
+        "operationId": "get_incident_template",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Get incident template"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_templates"
+        ]
+      },
+      "patch": {
+        "operationId": "update_incident_template",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update incident template request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Update incident template"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_templates"
+        ]
+      }
+    },
+    "/api/v1/incident-templates/{template_id}/declare": {
+      "post": {
+        "operationId": "declare_incident_from_template",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Declare incident from template request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Declare incident from template"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_templates"
+        ]
+      }
+    },
+    "/api/v1/incidents": {
+      "get": {
+        "operationId": "list_incidents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List incidents"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      },
+      "post": {
+        "operationId": "create_incident",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create incident request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Create incident"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      }
+    },
+    "/api/v1/incidents/metrics": {
+      "get": {
+        "operationId": "get_incident_metrics",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Get incident metrics"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}": {
+      "get": {
+        "operationId": "get_incident",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Get incident"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_incident",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Patch incident request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Patch incident"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/acknowledge": {
+      "post": {
+        "operationId": "acknowledge_incident",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Acknowledge incident"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/action-items": {
+      "get": {
+        "operationId": "list_incident_action_items",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List incident action items"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::action_items"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/comments": {
+      "get": {
+        "operationId": "list_incident_comments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List incident comments"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_comments"
+        ]
+      },
+      "post": {
+        "operationId": "create_incident_comment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create incident comment request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Create incident comment"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_comments"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/comments/{comment_id}": {
+      "delete": {
+        "operationId": "delete_incident_comment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete incident comment"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_comments"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_incident_comment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Patch incident comment request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Patch incident comment"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_comments"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/investigations": {
+      "get": {
+        "operationId": "list_incident_investigations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List incident investigations"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::agent_triage"
+        ]
+      },
+      "post": {
+        "operationId": "trigger_incident_investigation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Trigger incident investigation"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::agent_triage"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/postmortem": {
+      "get": {
+        "operationId": "get_postmortem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Get postmortem"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      },
+      "put": {
+        "operationId": "put_postmortem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Put postmortem request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Put postmortem"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/postmortem.md": {
+      "get": {
+        "operationId": "get_postmortem_markdown",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get postmortem markdown"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/roles": {
+      "get": {
+        "operationId": "list_incident_roles",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List incident roles"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_roles"
+        ]
+      },
+      "post": {
+        "operationId": "assign_incident_role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Assign incident role request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Assign incident role"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_roles"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/roles/{role_id}": {
+      "delete": {
+        "operationId": "remove_incident_role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Remove incident role"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_roles"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/runbooks": {
+      "get": {
+        "operationId": "list_incident_runbooks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/IncidentRunbookRunRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List incident runbooks"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::runbooks"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/runbooks/{run_id}": {
+      "patch": {
+        "operationId": "update_incident_runbook_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update incident runbook run request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentRunbookRunRead"
+                }
+              }
+            },
+            "description": "Update incident runbook run"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::runbooks"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/runbooks/{runbook_id}/attach": {
+      "post": {
+        "operationId": "attach_incident_runbook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runbook_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentRunbookRunRead"
+                }
+              }
+            },
+            "description": "Attach incident runbook"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::runbooks"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/similar": {
+      "get": {
+        "operationId": "list_similar_incidents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List similar incidents"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incident_recurrence"
+        ]
+      }
+    },
+    "/api/v1/incidents/{incident_id}/updates": {
+      "get": {
+        "operationId": "list_incident_updates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List incident updates"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      },
+      "post": {
+        "operationId": "add_incident_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Add incident update request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Add incident update"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::incidents"
+        ]
+      }
+    },
     "/api/v1/ingest/{ingest_token}": {
       "post": {
         "operationId": "ingest_alert",
@@ -8135,7 +11701,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8169,7 +11738,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8200,7 +11772,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8231,7 +11806,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8263,7 +11841,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8308,7 +11889,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8350,11 +11934,914 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
           "crate::api::maintenance"
+        ]
+      }
+    },
+    "/api/v1/monitor-dependencies/graph": {
+      "get": {
+        "operationId": "monitor_dependency_graph",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorDependencyGraph"
+                }
+              }
+            },
+            "description": "Monitor dependency graph"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_dependencies"
+        ]
+      }
+    },
+    "/api/v1/monitor-groups": {
+      "get": {
+        "operationId": "list_groups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MonitorGroupRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List groups"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_groups"
+        ]
+      },
+      "post": {
+        "operationId": "create_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create group request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorGroupRead"
+                }
+              }
+            },
+            "description": "Create group"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_groups"
+        ]
+      }
+    },
+    "/api/v1/monitor-groups/{group_id}": {
+      "delete": {
+        "operationId": "delete_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete group"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_groups"
+        ]
+      },
+      "get": {
+        "operationId": "get_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorGroupRead"
+                }
+              }
+            },
+            "description": "Get group"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_groups"
+        ]
+      },
+      "patch": {
+        "operationId": "update_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update group request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorGroupRead"
+                }
+              }
+            },
+            "description": "Update group"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "summary": "Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null;\n`description` may be cleared with null.",
+        "tags": [
+          "crate::api::monitor_groups"
+        ]
+      }
+    },
+    "/api/v1/monitors": {
+      "get": {
+        "operationId": "list_monitors",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MonitorRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List monitors"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      },
+      "post": {
+        "operationId": "create_monitor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create monitor request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorRead"
+                }
+              }
+            },
+            "description": "Create monitor"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      }
+    },
+    "/api/v1/monitors/bulk": {
+      "post": {
+        "operationId": "bulk_monitors",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Bulk monitors request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorBulkResult"
+                }
+              }
+            },
+            "description": "Bulk monitors"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      }
+    },
+    "/api/v1/monitors/{monitor_id}": {
+      "delete": {
+        "operationId": "delete_monitor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete monitor"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      },
+      "get": {
+        "operationId": "get_monitor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorRead"
+                }
+              }
+            },
+            "description": "Get monitor"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      },
+      "patch": {
+        "operationId": "update_monitor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update monitor request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorRead"
+                }
+              }
+            },
+            "description": "Update monitor"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      }
+    },
+    "/api/v1/monitors/{monitor_id}/check-now": {
+      "post": {
+        "operationId": "check_now",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckResultRead"
+                }
+              }
+            },
+            "description": "Check now"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      }
+    },
+    "/api/v1/monitors/{monitor_id}/dependencies": {
+      "delete": {
+        "operationId": "delete_monitor_dependency",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete monitor dependency"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_dependencies"
+        ]
+      },
+      "get": {
+        "operationId": "list_monitor_dependencies",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorDependencyList"
+                }
+              }
+            },
+            "description": "List monitor dependencies"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_dependencies"
+        ]
+      },
+      "post": {
+        "operationId": "create_monitor_dependency",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create monitor dependency request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorDependencyRead"
+                }
+              }
+            },
+            "description": "Create monitor dependency"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_dependencies"
+        ]
+      }
+    },
+    "/api/v1/monitors/{monitor_id}/history": {
+      "get": {
+        "operationId": "monitor_history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CheckResultRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Monitor history"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      }
+    },
+    "/api/v1/monitors/{monitor_id}/metrics": {
+      "get": {
+        "operationId": "monitor_metrics",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorMetrics"
+                }
+              }
+            },
+            "description": "Monitor metrics"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      }
+    },
+    "/api/v1/monitors/{monitor_id}/revisions": {
+      "get": {
+        "operationId": "list_revisions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MonitorRevisionRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List revisions"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_revisions"
+        ]
+      }
+    },
+    "/api/v1/monitors/{monitor_id}/revisions/diff": {
+      "get": {
+        "operationId": "diff_revisions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionDiffResponse"
+                }
+              }
+            },
+            "description": "Diff revisions"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_revisions"
+        ]
+      }
+    },
+    "/api/v1/monitors/{monitor_id}/revisions/{revision_id}": {
+      "get": {
+        "operationId": "get_revision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorRevisionRead"
+                }
+              }
+            },
+            "description": "Get revision"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitor_revisions"
         ]
       }
     },
@@ -8414,6 +12901,51 @@
         ]
       }
     },
+    "/api/v1/monitors/{monitor_id}/stats": {
+      "get": {
+        "operationId": "monitor_stats",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorStats"
+                }
+              }
+            },
+            "description": "Monitor stats"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::monitors"
+        ]
+      }
+    },
     "/api/v1/oidc-providers": {
       "get": {
         "operationId": "list_oidc_providers",
@@ -8459,7 +12991,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8503,7 +13038,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8541,7 +13079,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8584,7 +13125,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8639,7 +13183,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -8684,11 +13231,443 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
           "crate::api::oidc"
+        ]
+      }
+    },
+    "/api/v1/oncall-schedules": {
+      "get": {
+        "operationId": "list_schedules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List schedules"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
+        ]
+      },
+      "post": {
+        "operationId": "create_schedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create schedule request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create schedule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
+        ]
+      }
+    },
+    "/api/v1/oncall-schedules/{schedule_id}": {
+      "delete": {
+        "operationId": "delete_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete schedule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
+        ]
+      },
+      "patch": {
+        "operationId": "update_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update schedule request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update schedule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
+        ]
+      }
+    },
+    "/api/v1/oncall-schedules/{schedule_id}/current": {
+      "get": {
+        "operationId": "get_current",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Get current"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
+        ]
+      }
+    },
+    "/api/v1/oncall-schedules/{schedule_id}/overrides": {
+      "get": {
+        "operationId": "list_overrides",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List overrides"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
+        ]
+      },
+      "post": {
+        "operationId": "create_override",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create override request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create override"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
+        ]
+      }
+    },
+    "/api/v1/oncall-schedules/{schedule_id}/overrides/{override_id}": {
+      "delete": {
+        "operationId": "delete_override",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "override_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete override"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
+        ]
+      }
+    },
+    "/api/v1/oncall/calendar/{token}": {
+      "get": {
+        "operationId": "public_oncall_calendar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "raw",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public oncall calendar"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "tags": [
+          "crate::api::oncall"
+        ]
+      }
+    },
+    "/api/v1/oncall/schedules/{schedule_id}/calendar-token": {
+      "delete": {
+        "operationId": "revoke_calendar_token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoke calendar token"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
+        ]
+      },
+      "post": {
+        "operationId": "mint_calendar_token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Mint calendar token"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::oncall"
         ]
       }
     },
@@ -8858,6 +13837,404 @@
         },
         "tags": [
           "crate::api::orgs"
+        ]
+      }
+    },
+    "/api/v1/ping/{token}": {
+      "get": {
+        "operationId": "heartbeat_ping_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatPingResponse"
+                }
+              }
+            },
+            "description": "Heartbeat ping get"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "summary": "Public check-in. Unauthenticated: the token is the credential.\nRate limiting runs in `app.rs` middleware (token bucket first, then\nIP bucket), before this handler ever sees the request. The route is\nregistered as two method-specific handlers sharing `record_ping`, so\nthe GET form never stores a payload.",
+        "tags": [
+          "crate::api::heartbeats"
+        ]
+      },
+      "post": {
+        "operationId": "heartbeat_ping_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Heartbeat ping post request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatPingResponse"
+                }
+              }
+            },
+            "description": "Heartbeat ping post"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "tags": [
+          "crate::api::heartbeats"
+        ]
+      }
+    },
+    "/api/v1/probe-agents": {
+      "get": {
+        "operationId": "list_probe_agents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ProbeAgentRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List probe agents"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::probe_agents"
+        ]
+      },
+      "post": {
+        "operationId": "create_probe_agent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create probe agent request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Create probe agent"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::probe_agents"
+        ]
+      }
+    },
+    "/api/v1/probe-agents/enroll": {
+      "post": {
+        "operationId": "enroll_probe_agent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Enroll probe agent request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeAgentEnrolled"
+                }
+              }
+            },
+            "description": "Enroll probe agent"
+          }
+        },
+        "tags": [
+          "crate::api::probe_agents"
+        ]
+      }
+    },
+    "/api/v1/probe-agents/me/heartbeat": {
+      "post": {
+        "operationId": "probe_agent_heartbeat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Probe agent heartbeat request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeAgentHeartbeatResponse"
+                }
+              }
+            },
+            "description": "Probe agent heartbeat"
+          }
+        },
+        "tags": [
+          "crate::api::probe_agents"
+        ]
+      }
+    },
+    "/api/v1/probe-agents/me/jobs": {
+      "get": {
+        "operationId": "list_probe_agent_jobs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "List probe agent jobs request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ProbeAgentJobRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List probe agent jobs"
+          }
+        },
+        "tags": [
+          "crate::api::probe_agents"
+        ]
+      }
+    },
+    "/api/v1/probe-agents/me/results": {
+      "post": {
+        "operationId": "post_probe_agent_result",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Post probe agent result request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeAgentResultCreated"
+                }
+              }
+            },
+            "description": "Post probe agent result"
+          }
+        },
+        "tags": [
+          "crate::api::probe_agents"
+        ]
+      }
+    },
+    "/api/v1/probe-agents/{agent_id}": {
+      "delete": {
+        "operationId": "delete_probe_agent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete probe agent"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::probe_agents"
+        ]
+      },
+      "patch": {
+        "operationId": "update_probe_agent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update probe agent request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeAgentRead"
+                }
+              }
+            },
+            "description": "Update probe agent"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::probe_agents"
+        ]
+      }
+    },
+    "/api/v1/probe-agents/{agent_id}/rotate-signing-key": {
+      "post": {
+        "operationId": "rotate_probe_agent_signing_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeAgentRotateResponse"
+                }
+              }
+            },
+            "description": "Rotate probe agent signing key"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::probe_agents"
         ]
       }
     },
@@ -9180,7 +14557,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9260,7 +14640,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9320,7 +14703,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9361,7 +14747,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9399,7 +14788,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9437,7 +14829,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9489,7 +14884,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9539,7 +14937,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9582,7 +14983,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9624,7 +15028,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9653,7 +15060,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9691,11 +15101,426 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
           "crate::api::retention"
+        ]
+      }
+    },
+    "/api/v1/routing-rules": {
+      "get": {
+        "operationId": "list_routing_rules",
+        "responses": {
+          "200": {
+            "description": "List routing rules"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::routing_rules"
+        ]
+      },
+      "post": {
+        "operationId": "create_routing_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create routing rule request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create routing rule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::routing_rules"
+        ]
+      }
+    },
+    "/api/v1/routing-rules/simulate": {
+      "post": {
+        "operationId": "simulate_routing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Simulate routing request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Simulate routing"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::routing_rules"
+        ]
+      }
+    },
+    "/api/v1/routing-rules/{rule_id}": {
+      "delete": {
+        "operationId": "delete_routing_rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete routing rule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::routing_rules"
+        ]
+      },
+      "get": {
+        "operationId": "get_routing_rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get routing rule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::routing_rules"
+        ]
+      },
+      "patch": {
+        "operationId": "update_routing_rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update routing rule request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update routing rule"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::routing_rules"
+        ]
+      }
+    },
+    "/api/v1/runbooks": {
+      "get": {
+        "operationId": "list_runbooks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RunbookRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List runbooks"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::runbooks"
+        ]
+      },
+      "post": {
+        "operationId": "create_runbook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create runbook request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunbookRead"
+                }
+              }
+            },
+            "description": "Create runbook"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::runbooks"
+        ]
+      }
+    },
+    "/api/v1/runbooks/{runbook_id}": {
+      "delete": {
+        "operationId": "delete_runbook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runbook_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete runbook"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::runbooks"
+        ]
+      },
+      "get": {
+        "operationId": "get_runbook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runbook_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunbookRead"
+                }
+              }
+            },
+            "description": "Get runbook"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::runbooks"
+        ]
+      },
+      "patch": {
+        "operationId": "update_runbook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runbook_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update runbook request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunbookRead"
+                }
+              }
+            },
+            "description": "Update runbook"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::runbooks"
         ]
       }
     },
@@ -9722,7 +15547,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9760,7 +15588,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9796,7 +15627,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9834,7 +15668,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9887,7 +15724,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9933,7 +15773,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -9996,11 +15839,62 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
           "crate::api::scheduled_reports"
+        ]
+      }
+    },
+    "/api/v1/scorecards": {
+      "get": {
+        "operationId": "get_scorecards",
+        "responses": {
+          "200": {
+            "description": "Get scorecards"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::scorecards"
+        ]
+      }
+    },
+    "/api/v1/scorecards/export.csv": {
+      "get": {
+        "operationId": "export_scorecards_csv",
+        "responses": {
+          "200": {
+            "description": "Export scorecards csv"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::scorecards"
         ]
       }
     },
@@ -10188,6 +16082,954 @@
         ]
       }
     },
+    "/api/v1/services": {
+      "get": {
+        "operationId": "list_services",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ServiceRead"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "List services"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      },
+      "post": {
+        "operationId": "create_service",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create service request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceRead"
+                }
+              }
+            },
+            "description": "Create service"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      }
+    },
+    "/api/v1/services/graph": {
+      "get": {
+        "operationId": "get_service_graph",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceGraphResponse"
+                }
+              }
+            },
+            "description": "Get service graph"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}": {
+      "delete": {
+        "operationId": "delete_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete service"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      },
+      "get": {
+        "operationId": "get_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceRead"
+                }
+              }
+            },
+            "description": "Get service"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      },
+      "patch": {
+        "operationId": "update_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update service request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceRead"
+                }
+              }
+            },
+            "description": "Update service"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/dependencies": {
+      "post": {
+        "operationId": "create_dependency-2",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create dependency request",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceDependencyRead"
+                }
+              }
+            },
+            "description": "Create dependency"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/dependencies/{dep_id}": {
+      "delete": {
+        "operationId": "delete_dependency-2",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dep_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete dependency"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/monitors/{monitor_id}": {
+      "delete": {
+        "operationId": "unlink_monitor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unlink monitor"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      },
+      "post": {
+        "operationId": "link_monitor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceMonitorRead"
+                }
+              }
+            },
+            "description": "Link monitor"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::services"
+        ]
+      }
+    },
+    "/api/v1/silences": {
+      "get": {
+        "operationId": "list_silences",
+        "responses": {
+          "200": {
+            "description": "List silences"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::silences"
+        ]
+      },
+      "post": {
+        "operationId": "create_silence",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create silence request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create silence"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::silences"
+        ]
+      }
+    },
+    "/api/v1/silences/active": {
+      "get": {
+        "operationId": "list_active_silences",
+        "responses": {
+          "200": {
+            "description": "List active silences"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::silences"
+        ]
+      }
+    },
+    "/api/v1/silences/{silence_id}": {
+      "delete": {
+        "operationId": "delete_silence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "silence_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete silence"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::silences"
+        ]
+      },
+      "patch": {
+        "operationId": "update_silence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "silence_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update silence request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update silence"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::silences"
+        ]
+      }
+    },
+    "/api/v1/silences/{silence_id}/expire": {
+      "post": {
+        "operationId": "expire_silence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "silence_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Expire silence"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::silences"
+        ]
+      }
+    },
+    "/api/v1/sla-policies": {
+      "get": {
+        "operationId": "list_sla_policies",
+        "responses": {
+          "200": {
+            "description": "List sla policies"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::sla_policies"
+        ]
+      },
+      "post": {
+        "operationId": "create_sla_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create sla policy request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create sla policy"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::sla_policies"
+        ]
+      }
+    },
+    "/api/v1/sla-policies/{policy_id}": {
+      "delete": {
+        "operationId": "delete_sla_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "policy_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete sla policy"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::sla_policies"
+        ]
+      },
+      "get": {
+        "operationId": "get_sla_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "policy_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get sla policy"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::sla_policies"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_sla_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "policy_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Patch sla policy request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Patch sla policy"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::sla_policies"
+        ]
+      }
+    },
+    "/api/v1/slos": {
+      "get": {
+        "operationId": "list_slos",
+        "responses": {
+          "200": {
+            "description": "List slos"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::slos"
+        ]
+      },
+      "post": {
+        "operationId": "create_slo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Create slo request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create slo"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::slos"
+        ]
+      }
+    },
+    "/api/v1/slos/{slo_id}": {
+      "delete": {
+        "operationId": "delete_slo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slo_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete slo"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::slos"
+        ]
+      },
+      "patch": {
+        "operationId": "update_slo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slo_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Update slo request",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update slo"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::slos"
+        ]
+      }
+    },
     "/api/v1/status-subscribers": {
       "get": {
         "operationId": "list_subscribers",
@@ -10211,7 +17053,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -10254,7 +17099,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -10290,7 +17138,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -10609,7 +17460,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -10637,7 +17491,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -10668,7 +17525,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -10992,7 +17852,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -11030,7 +17893,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -11068,7 +17934,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -11106,7 +17975,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -11158,7 +18030,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -11201,7 +18076,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [
@@ -11251,7 +18129,10 @@
         },
         "security": [
           {
-            "BearerAuth": []
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
           }
         ],
         "tags": [

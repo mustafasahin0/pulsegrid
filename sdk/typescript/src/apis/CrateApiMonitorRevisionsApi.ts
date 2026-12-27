@@ -18,6 +18,41 @@ import {
     MonitorReadFromJSON,
     MonitorReadToJSON,
 } from '../models/MonitorRead';
+import {
+    type MonitorRevisionRead,
+    MonitorRevisionReadFromJSON,
+    MonitorRevisionReadToJSON,
+} from '../models/MonitorRevisionRead';
+import {
+    type RevisionDiffResponse,
+    RevisionDiffResponseFromJSON,
+    RevisionDiffResponseToJSON,
+} from '../models/RevisionDiffResponse';
+
+export interface DiffRevisionsRequest {
+    /**
+     * 
+     */
+    monitorId: number;
+}
+
+export interface GetRevisionRequest {
+    /**
+     * 
+     */
+    monitorId: number;
+    /**
+     * 
+     */
+    revisionId: number;
+}
+
+export interface ListRevisionsRequest {
+    /**
+     * 
+     */
+    monitorId: number;
+}
 
 export interface RestoreRevisionRequest {
     /**
@@ -34,6 +69,179 @@ export interface RestoreRevisionRequest {
  * 
  */
 export class CrateApiMonitorRevisionsApi extends runtime.BaseAPI {
+
+    /**
+     * Creates request options for diffRevisions without sending the request
+     */
+    async diffRevisionsRequestOpts(requestParameters: DiffRevisionsRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['monitorId'] == null) {
+            throw new runtime.RequiredError(
+                'monitorId',
+                'Required parameter "monitorId" was null or undefined when calling diffRevisions().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearer_auth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/v1/monitors/{monitor_id}/revisions/diff`;
+        urlPath = urlPath.replace('{monitor_id}', encodeURIComponent(String(requestParameters['monitorId'])));
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     */
+    async diffRevisionsRaw(requestParameters: DiffRevisionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<RevisionDiffResponse>> {
+        const requestOptions = await this.diffRevisionsRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => RevisionDiffResponseFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async diffRevisions(requestParameters: DiffRevisionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<RevisionDiffResponse> {
+        const response = await this.diffRevisionsRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Creates request options for getRevision without sending the request
+     */
+    async getRevisionRequestOpts(requestParameters: GetRevisionRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['monitorId'] == null) {
+            throw new runtime.RequiredError(
+                'monitorId',
+                'Required parameter "monitorId" was null or undefined when calling getRevision().'
+            );
+        }
+
+        if (requestParameters['revisionId'] == null) {
+            throw new runtime.RequiredError(
+                'revisionId',
+                'Required parameter "revisionId" was null or undefined when calling getRevision().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearer_auth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/v1/monitors/{monitor_id}/revisions/{revision_id}`;
+        urlPath = urlPath.replace('{monitor_id}', encodeURIComponent(String(requestParameters['monitorId'])));
+        urlPath = urlPath.replace('{revision_id}', encodeURIComponent(String(requestParameters['revisionId'])));
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     */
+    async getRevisionRaw(requestParameters: GetRevisionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<MonitorRevisionRead>> {
+        const requestOptions = await this.getRevisionRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => MonitorRevisionReadFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async getRevision(requestParameters: GetRevisionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<MonitorRevisionRead> {
+        const response = await this.getRevisionRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Creates request options for listRevisions without sending the request
+     */
+    async listRevisionsRequestOpts(requestParameters: ListRevisionsRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['monitorId'] == null) {
+            throw new runtime.RequiredError(
+                'monitorId',
+                'Required parameter "monitorId" was null or undefined when calling listRevisions().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearer_auth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/v1/monitors/{monitor_id}/revisions`;
+        urlPath = urlPath.replace('{monitor_id}', encodeURIComponent(String(requestParameters['monitorId'])));
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     */
+    async listRevisionsRaw(requestParameters: ListRevisionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<MonitorRevisionRead>>> {
+        const requestOptions = await this.listRevisionsRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(MonitorRevisionReadFromJSON));
+    }
+
+    /**
+     */
+    async listRevisions(requestParameters: ListRevisionsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<MonitorRevisionRead>> {
+        const response = await this.listRevisionsRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
 
     /**
      * Creates request options for restoreRevision without sending the request

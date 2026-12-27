@@ -510,7 +510,7 @@ fn subscriber_read(row: &SubscriberRow, reveal_secrets: bool) -> StatusSubscribe
         (status = 200, description = "The org's subscribers", body = [StatusSubscriberRead]),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_subscribers(
     State(state): State<Arc<AppState>>,
@@ -543,7 +543,7 @@ pub async fn list_subscribers(
         (status = 404, description = "Subscriber not found"),
         (status = 403, description = "Requires role: owner, admin"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delete_subscriber(
     State(state): State<Arc<AppState>>,
@@ -621,7 +621,7 @@ fn parse_query_int(
         (status = 200, description = "Broadcast delivery log", body = [SubscriberNotificationRead]),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_notifications(
     State(state): State<Arc<AppState>>,

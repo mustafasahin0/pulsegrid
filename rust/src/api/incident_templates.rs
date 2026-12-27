@@ -214,6 +214,16 @@ fn severity_field(body: &Value, field: &str) -> Result<Option<String>, ApiError>
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incident-templates",
+    operation_id = "list_incident_templates",
+    responses(
+        (status = 200, description = "List incident templates", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_incident_templates(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -230,6 +240,17 @@ pub(crate) async fn list_incident_templates(
     Ok(Json(rows.iter().map(template_read).collect()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/incident-templates",
+    operation_id = "create_incident_template",
+    request_body(content = serde_json::Value, description = "Create incident template request"),
+    responses(
+        (status = 200, description = "Create incident template"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_incident_template(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -331,6 +352,20 @@ pub(crate) async fn create_incident_template(
     Ok((StatusCode::CREATED, Json(template_read(&row))))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incident-templates/{template_id}",
+    operation_id = "get_incident_template",
+    params(
+        ("template_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get incident template", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_incident_template(
     State(state): State<Arc<AppState>>,
     Path(template_id): Path<i32>,
@@ -341,6 +376,21 @@ pub(crate) async fn get_incident_template(
     Ok(Json(template_read(&row)))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/incident-templates/{template_id}",
+    operation_id = "update_incident_template",
+    params(
+        ("template_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update incident template request"),
+    responses(
+        (status = 200, description = "Update incident template", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_incident_template(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -497,6 +547,20 @@ pub(crate) async fn update_incident_template(
     Ok(Json(template_read(&row)))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/incident-templates/{template_id}",
+    operation_id = "delete_incident_template",
+    params(
+        ("template_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete incident template"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_incident_template(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -535,6 +599,21 @@ pub(crate) struct DeclareResponse {
     pub runbook_run_id: Option<i32>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/incident-templates/{template_id}/declare",
+    operation_id = "declare_incident_from_template",
+    params(
+        ("template_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Declare incident from template request"),
+    responses(
+        (status = 200, description = "Declare incident from template"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn declare_incident_from_template(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

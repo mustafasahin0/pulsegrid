@@ -73,6 +73,7 @@ No authorization required
 
 ### Example
 
+* Api Key Authentication (ApiKeyHeader):
 * Bearer (JWT) Authentication (bearer_auth):
 
 ```python
@@ -90,6 +91,12 @@ configuration = pulsegrid_sdk.Configuration(
 # in accordance with the API server security policy.
 # Examples for each auth method are provided below, use the example that
 # satisfies your auth use case.
+
+# Configure API key authorization: ApiKeyHeader
+configuration.api_key['ApiKeyHeader'] = os.environ["API_KEY"]
+
+# Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
+# configuration.api_key_prefix['ApiKeyHeader'] = 'Bearer'
 
 # Configure Bearer authorization (JWT): bearer_auth
 configuration = pulsegrid_sdk.Configuration(
@@ -119,7 +126,7 @@ void (empty response body)
 
 ### Authorization
 
-[bearer_auth](../README.md#bearer_auth)
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 

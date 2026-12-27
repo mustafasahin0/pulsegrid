@@ -126,6 +126,16 @@ fn int_or_default(
     Ok(parsed as i32)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/certificates",
+    operation_id = "list_certificates",
+    responses(
+        (status = 200, description = "List certificates", body = Vec<CertificateRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_certificates(
     State(state): State<Arc<AppState>>,
     Query(params): Query<Map<String, Value>>,
@@ -155,6 +165,17 @@ pub(crate) async fn list_certificates(
     Ok(Json(rows.iter().map(certificate_read).collect()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/certificates",
+    operation_id = "create_certificate",
+    request_body(content = serde_json::Value, description = "Create certificate request"),
+    responses(
+        (status = 201, description = "Create certificate", body = CertificateRead),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_certificate(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -201,6 +222,16 @@ pub(crate) async fn create_certificate(
     Ok((StatusCode::CREATED, Json(certificate_read(&created))))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/certificates/expiring",
+    operation_id = "list_expiring_certificates",
+    responses(
+        (status = 200, description = "List expiring certificates", body = Vec<CertificateRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_expiring_certificates(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -218,6 +249,20 @@ pub(crate) async fn list_expiring_certificates(
     Ok(Json(rows.iter().map(certificate_read).collect()))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/certificates/{certificate_id}",
+    operation_id = "get_certificate",
+    params(
+        ("certificate_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get certificate", body = CertificateRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_certificate(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -228,6 +273,21 @@ pub(crate) async fn get_certificate(
     Ok(Json(certificate_read(&row)))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/certificates/{certificate_id}",
+    operation_id = "update_certificate",
+    params(
+        ("certificate_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update certificate request"),
+    responses(
+        (status = 200, description = "Update certificate", body = CertificateRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_certificate(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -345,6 +405,20 @@ pub(crate) async fn update_certificate(
     Ok(Json(certificate_read(&updated)))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/certificates/{certificate_id}",
+    operation_id = "delete_certificate",
+    params(
+        ("certificate_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete certificate"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_certificate(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -421,6 +495,21 @@ fn compute_status(expires_at: Option<DateTime<Utc>>, warn_days_before: i32) -> O
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/certificates/{certificate_id}/record-check",
+    operation_id = "record_certificate_check",
+    params(
+        ("certificate_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Record certificate check request"),
+    responses(
+        (status = 201, description = "Record certificate check", body = CertificateRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn record_certificate_check(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

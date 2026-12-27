@@ -1546,7 +1546,7 @@ async fn dead_letter_items(
         (status = 200, description = "Alert-fatigue report", body = AlertFatigueReport),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn alert_fatigue(
     State(state): State<Arc<AppState>>,
@@ -1571,7 +1571,7 @@ pub async fn alert_fatigue(
         (status = 200, description = "Alert-fatigue CSV export"),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn export_alert_fatigue_csv(
     State(state): State<Arc<AppState>>,
@@ -1608,7 +1608,7 @@ pub async fn export_alert_fatigue_csv(
         (status = 200, description = "Delivery-health report", body = DeliveryHealthReport),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delivery_health(
     State(state): State<Arc<AppState>>,
@@ -1633,7 +1633,7 @@ pub async fn delivery_health(
         (status = 200, description = "Delivery-health CSV export"),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn export_delivery_health_csv(
     State(state): State<Arc<AppState>>,
@@ -1670,7 +1670,7 @@ pub async fn export_delivery_health_csv(
         (status = 200, description = "Dead-letter queue, newest first", body = Vec<DeadLetterItem>),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn dead_letter_deliveries(
     State(state): State<Arc<AppState>>,

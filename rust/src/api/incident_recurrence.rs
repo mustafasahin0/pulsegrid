@@ -78,6 +78,20 @@ fn cluster_read(row: &ClusterRow) -> IncidentClusterRead {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}/similar",
+    operation_id = "list_similar_incidents",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List similar incidents", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_similar_incidents(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -168,6 +182,16 @@ pub(crate) async fn list_similar_incidents(
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incident-clusters",
+    operation_id = "list_incident_clusters",
+    responses(
+        (status = 200, description = "List incident clusters", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_incident_clusters(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -189,6 +213,20 @@ pub(crate) async fn list_incident_clusters(
     Ok(Json(rows.iter().map(cluster_read).collect()))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incident-clusters/{cluster_id}",
+    operation_id = "get_incident_cluster",
+    params(
+        ("cluster_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get incident cluster", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_incident_cluster(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,

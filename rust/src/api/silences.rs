@@ -93,6 +93,16 @@ where
     Ok(())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/silences",
+    operation_id = "list_silences",
+    responses(
+        (status = 200, description = "List silences"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_silences(
     State(state): State<std::sync::Arc<AppState>>,
     membership: CurrentMembership,
@@ -109,6 +119,16 @@ pub(crate) async fn list_silences(
     Ok(axum::Json(rows))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/silences/active",
+    operation_id = "list_active_silences",
+    responses(
+        (status = 200, description = "List active silences"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_active_silences(
     State(state): State<std::sync::Arc<AppState>>,
     membership: CurrentMembership,
@@ -128,6 +148,17 @@ pub(crate) async fn list_active_silences(
     Ok(axum::Json(rows))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/silences",
+    operation_id = "create_silence",
+    request_body(content = serde_json::Value, description = "Create silence request"),
+    responses(
+        (status = 200, description = "Create silence"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_silence(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -185,6 +216,21 @@ pub(crate) async fn create_silence(
     Ok((StatusCode::CREATED, axum::Json(row)))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/silences/{silence_id}",
+    operation_id = "update_silence",
+    params(
+        ("silence_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update silence request"),
+    responses(
+        (status = 200, description = "Update silence"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_silence(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -334,6 +380,20 @@ pub(crate) async fn update_silence(
     Ok(axum::Json(row))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/silences/{silence_id}/expire",
+    operation_id = "expire_silence",
+    params(
+        ("silence_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Expire silence"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn expire_silence(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -373,6 +433,20 @@ pub(crate) async fn expire_silence(
     Ok(axum::Json(row))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/silences/{silence_id}",
+    operation_id = "delete_silence",
+    params(
+        ("silence_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete silence"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_silence(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

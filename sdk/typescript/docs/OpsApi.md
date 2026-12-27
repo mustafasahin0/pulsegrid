@@ -85,6 +85,8 @@ import type { MetricsRequest } from '@pulsegrid/sdk';
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
   const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
     // Configure HTTP bearer authorization: bearer_auth
     accessToken: "YOUR BEARER TOKEN",
   });
@@ -112,7 +114,7 @@ This endpoint does not need any parameter.
 
 ### Authorization
 
-[bearer_auth](../README.md#bearer_auth)
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 

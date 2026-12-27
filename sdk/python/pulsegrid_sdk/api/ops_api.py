@@ -499,6 +499,7 @@ class OpsApi:
 
         # authentication setting
         _auth_settings: List[str] = [
+            'ApiKeyHeader', 
             'bearer_auth'
         ]
 

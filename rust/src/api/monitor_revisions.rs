@@ -210,6 +210,20 @@ async fn get_revision_by_version(
     .ok_or_else(|| ApiError::not_found(REVISION_NOT_FOUND))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitors/{monitor_id}/revisions",
+    operation_id = "list_revisions",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List revisions", body = Vec<MonitorRevisionRead>),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_revisions(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -254,6 +268,20 @@ fn query_req_int(params: &HashMap<String, String>, field: &str) -> Result<i32, A
     })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitors/{monitor_id}/revisions/diff",
+    operation_id = "diff_revisions",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Diff revisions", body = RevisionDiffResponse),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn diff_revisions(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -296,6 +324,21 @@ pub(crate) async fn diff_revisions(
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitors/{monitor_id}/revisions/{revision_id}",
+    operation_id = "get_revision",
+    params(
+        ("monitor_id" = i32, Path),
+        ("revision_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get revision", body = MonitorRevisionRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_revision(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,

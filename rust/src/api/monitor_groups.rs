@@ -160,6 +160,16 @@ async fn slug_taken(
     Ok(exists.is_some())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitor-groups",
+    operation_id = "list_groups",
+    responses(
+        (status = 200, description = "List groups", body = Vec<MonitorGroupRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_groups(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -176,6 +186,17 @@ pub(crate) async fn list_groups(
     Ok(Json(rows.iter().map(group_read).collect()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/monitor-groups",
+    operation_id = "create_group",
+    request_body(content = serde_json::Value, description = "Create group request"),
+    responses(
+        (status = 201, description = "Create group", body = MonitorGroupRead),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_group(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -275,6 +296,20 @@ pub(crate) async fn create_group(
     Ok((StatusCode::CREATED, Json(group_read(&created))))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitor-groups/{group_id}",
+    operation_id = "get_group",
+    params(
+        ("group_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get group", body = MonitorGroupRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_group(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -287,6 +322,21 @@ pub(crate) async fn get_group(
 
 /// Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null;
 /// `description` may be cleared with null.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/monitor-groups/{group_id}",
+    operation_id = "update_group",
+    params(
+        ("group_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update group request"),
+    responses(
+        (status = 200, description = "Update group", body = MonitorGroupRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_group(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -451,6 +501,20 @@ pub(crate) async fn update_group(
     Ok(Json(group_read(&updated)))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/monitor-groups/{group_id}",
+    operation_id = "delete_group",
+    params(
+        ("group_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete group"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_group(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

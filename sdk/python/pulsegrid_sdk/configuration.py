@@ -114,6 +114,7 @@ HTTPSignatureAuthSetting = TypedDict(
 AuthSettings = TypedDict(
     "AuthSettings",
     {
+        "ApiKeyHeader": APIKeyAuthSetting,
         "bearer_auth": BearerFormatAuthSetting,
     },
     total=False,
@@ -182,6 +183,25 @@ class Configuration:
     :param date_format: Date format string for serialization.
 
     :Example:
+
+    API Key Authentication Example.
+    Given the following security scheme in the OpenAPI specification:
+      components:
+        securitySchemes:
+          cookieAuth:         # name for the security scheme
+            type: apiKey
+            in: cookie
+            name: JSESSIONID  # cookie name
+
+    You can programmatically set the cookie:
+
+conf = pulsegrid_sdk.Configuration(
+    api_key={'cookieAuth': 'abc123'}
+    api_key_prefix={'cookieAuth': 'JSESSIONID'}
+)
+
+    The following cookie will be added to the HTTP request:
+       Cookie: JSESSIONID abc123
     """
 
     _default: ClassVar[Optional[Self]] = None
@@ -544,6 +564,15 @@ class Configuration:
         :return: The Auth Settings information dict.
         """
         auth: AuthSettings = {}
+        if 'ApiKeyHeader' in self.api_key:
+            auth['ApiKeyHeader'] = {
+                'type': 'api_key',
+                'in': 'header',
+                'key': 'X-API-Key',
+                'value': self.get_api_key_with_prefix(
+                    'ApiKeyHeader',
+                ),
+            }
         if self.access_token is not None:
             auth['bearer_auth'] = {
                 'type': 'bearer',

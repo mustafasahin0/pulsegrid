@@ -216,7 +216,7 @@ async fn validate_service_tx(
         (status = 200, description = "Cost profiles", body = [ServiceCostProfileRead]),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_cost_profiles(
     State(state): State<Arc<AppState>>,
@@ -244,7 +244,7 @@ pub async fn list_cost_profiles(
         (status = 404, description = "Service not found"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn create_cost_profile(
     State(state): State<Arc<AppState>>,
@@ -336,7 +336,7 @@ pub async fn create_cost_profile(
         (status = 200, description = "Downtime impact report", body = DowntimeImpactReport),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn downtime_impact(
     State(state): State<Arc<AppState>>,
@@ -491,7 +491,7 @@ pub async fn downtime_impact(
         (status = 200, description = "Cost profile", body = ServiceCostProfileRead),
         (status = 404, description = "Cost profile not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn get_cost_profile(
     State(state): State<Arc<AppState>>,
@@ -515,7 +515,7 @@ pub async fn get_cost_profile(
         (status = 404, description = "Cost profile or service not found"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn update_cost_profile(
     State(state): State<Arc<AppState>>,
@@ -646,7 +646,7 @@ pub async fn update_cost_profile(
         (status = 403, description = "Requires role: owner, admin"),
         (status = 404, description = "Cost profile not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delete_cost_profile(
     State(state): State<Arc<AppState>>,

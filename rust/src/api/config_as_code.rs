@@ -1395,7 +1395,7 @@ fn monitor_export(
         (status = 200, description = "Config export document", body = Value),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn export_config(
     State(state): State<Arc<AppState>>,
@@ -1667,7 +1667,7 @@ fn parse_body_array(body: &Value, field: &str) -> Result<Vec<Value>, ApiError> {
         (status = 401, description = "Unauthenticated"),
         (status = 403, description = "Writer role required"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn import_config(
     State(state): State<Arc<AppState>>,
@@ -2140,7 +2140,7 @@ pub async fn import_config(
         (status = 200, description = "Config snapshots", body = Value),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_config_snapshots(
     State(state): State<Arc<AppState>>,

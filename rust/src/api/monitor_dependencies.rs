@@ -220,6 +220,20 @@ async fn pair_exists(
     Ok(found.is_some())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitors/{monitor_id}/dependencies",
+    operation_id = "list_monitor_dependencies",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List monitor dependencies", body = MonitorDependencyList),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_monitor_dependencies(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -271,6 +285,21 @@ fn req_depends_on_id(body: &Value) -> Result<i32, ApiError> {
     Ok(n)
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/monitors/{monitor_id}/dependencies",
+    operation_id = "create_monitor_dependency",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Create monitor dependency request"),
+    responses(
+        (status = 201, description = "Create monitor dependency", body = MonitorDependencyRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_monitor_dependency(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -361,6 +390,20 @@ fn query_req_int(params: &HashMap<String, String>, field: &str) -> Result<i32, A
     Ok(n)
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/monitors/{monitor_id}/dependencies",
+    operation_id = "delete_monitor_dependency",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete monitor dependency"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_monitor_dependency(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -414,6 +457,16 @@ pub(crate) async fn delete_monitor_dependency(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitor-dependencies/graph",
+    operation_id = "monitor_dependency_graph",
+    responses(
+        (status = 200, description = "Monitor dependency graph", body = MonitorDependencyGraph),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn monitor_dependency_graph(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,

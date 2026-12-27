@@ -179,6 +179,16 @@ pub struct PortalSessionResponse {
     pub url: String,
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/billing/plans",
+    operation_id = "list_plans",
+    responses(
+        (status = 200, description = "List plans", body = Vec<BillingPlanRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn list_plans(
     State(state): State<Arc<AppState>>,
     CurrentMembership { membership, .. }: CurrentMembership,
@@ -208,6 +218,16 @@ pub async fn list_plans(
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/billing/subscription",
+    operation_id = "get_subscription",
+    responses(
+        (status = 200, description = "Get subscription", body = BillingSubscriptionRead),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn get_subscription(
     State(state): State<Arc<AppState>>,
     CurrentMembership { membership, .. }: CurrentMembership,
@@ -262,6 +282,17 @@ pub async fn get_subscription(
     }))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/billing/checkout",
+    operation_id = "create_checkout",
+    request_body(content = serde_json::Value, description = "Create checkout request"),
+    responses(
+        (status = 201, description = "Create checkout", body = CheckoutResponse),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn create_checkout(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -372,6 +403,17 @@ pub async fn create_checkout(
     Ok(Json(CheckoutResponse { url }))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/billing/portal",
+    operation_id = "create_portal_session",
+    request_body(content = serde_json::Value, description = "Create portal session request"),
+    responses(
+        (status = 201, description = "Create portal session", body = PortalSessionResponse),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn create_portal_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -684,6 +726,15 @@ async fn handle_trial_will_end(
     .await
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/billing/webhook",
+    operation_id = "stripe_webhook",
+    request_body(content = serde_json::Value, description = "Stripe webhook request"),
+    responses(
+        (status = 201, description = "Stripe webhook", body = serde_json::Value),
+    ),
+)]
 pub async fn stripe_webhook(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

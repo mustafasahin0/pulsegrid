@@ -204,6 +204,16 @@ fn parse_query_int(
 
 // --- Rules CRUD ---------------------------------------------------------------
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/anomalies/rules",
+    operation_id = "list_anomaly_rules",
+    responses(
+        (status = 200, description = "List anomaly rules", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_anomaly_rules(
     State(state): State<Arc<AppState>>,
     CurrentMembership { membership, .. }: CurrentMembership,
@@ -219,6 +229,17 @@ pub(crate) async fn list_anomaly_rules(
     Ok(axum::Json(rows))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/anomalies/rules",
+    operation_id = "create_anomaly_rule",
+    request_body(content = serde_json::Value, description = "Create anomaly rule request"),
+    responses(
+        (status = 200, description = "Create anomaly rule"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_anomaly_rule(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -272,6 +293,20 @@ pub(crate) async fn create_anomaly_rule(
     Ok((StatusCode::CREATED, axum::Json(row)))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/anomalies/rules/{rule_id}",
+    operation_id = "get_anomaly_rule",
+    params(
+        ("rule_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get anomaly rule", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_anomaly_rule(
     State(state): State<Arc<AppState>>,
     Path(rule_id): Path<i32>,
@@ -283,6 +318,21 @@ pub(crate) async fn get_anomaly_rule(
     ))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/anomalies/rules/{rule_id}",
+    operation_id = "patch_anomaly_rule",
+    params(
+        ("rule_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Patch anomaly rule request"),
+    responses(
+        (status = 200, description = "Patch anomaly rule"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn patch_anomaly_rule(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -355,6 +405,20 @@ pub(crate) async fn patch_anomaly_rule(
     Ok(axum::Json(row))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/anomalies/rules/{rule_id}",
+    operation_id = "delete_anomaly_rule",
+    params(
+        ("rule_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete anomaly rule"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_anomaly_rule(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -429,6 +493,21 @@ async fn baseline_values(pool: &sqlx::PgPool, rule: &AnomalyRuleRow) -> Result<V
     Ok(rows.into_iter().flatten().map(|v| v as f64).collect())
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/anomalies/evaluate/{monitor_id}",
+    operation_id = "evaluate_monitor",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Evaluate monitor request"),
+    responses(
+        (status = 200, description = "Evaluate monitor"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn evaluate_monitor(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -570,6 +649,16 @@ pub(crate) async fn evaluate_monitor(
 
 // --- Events -------------------------------------------------------------------
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/anomalies/events",
+    operation_id = "list_anomaly_events",
+    responses(
+        (status = 200, description = "List anomaly events", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_anomaly_events(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -654,6 +743,20 @@ pub(crate) async fn list_anomaly_events(
     }))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/anomalies/events/{event_id}/ack",
+    operation_id = "acknowledge_anomaly_event",
+    params(
+        ("event_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Acknowledge anomaly event"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn acknowledge_anomaly_event(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

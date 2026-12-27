@@ -319,6 +319,16 @@ fn monitor_row_from_joined(joined: &SloJoinedRow) -> MonitorRow {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/slos",
+    operation_id = "list_slos",
+    responses(
+        (status = 200, description = "List slos"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_slos(
     State(state): State<std::sync::Arc<AppState>>,
     membership: CurrentMembership,
@@ -348,6 +358,17 @@ pub(crate) async fn list_slos(
     Ok(axum::Json(reads))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/slos",
+    operation_id = "create_slo",
+    request_body(content = serde_json::Value, description = "Create slo request"),
+    responses(
+        (status = 200, description = "Create slo"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_slo(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -428,6 +449,21 @@ pub(crate) async fn create_slo(
     ))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/slos/{slo_id}",
+    operation_id = "update_slo",
+    params(
+        ("slo_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update slo request"),
+    responses(
+        (status = 200, description = "Update slo"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_slo(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -549,6 +585,20 @@ pub(crate) async fn update_slo(
     Ok(axum::Json(read_with_metrics(pool, &row, &monitor).await?))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/slos/{slo_id}",
+    operation_id = "delete_slo",
+    params(
+        ("slo_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete slo"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_slo(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

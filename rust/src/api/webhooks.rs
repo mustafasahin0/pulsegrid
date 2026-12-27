@@ -228,7 +228,7 @@ fn events_json(events: &Option<Vec<String>>) -> Option<String> {
         (status = 200, description = "Webhooks for the current org", body = Vec<WebhookRead>),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_webhooks(
     State(state): State<Arc<AppState>>,

@@ -92,7 +92,7 @@ pub async fn ready(State(state): State<Arc<AppState>>) -> (StatusCode, Json<Read
     get,
     path = "/api/metrics",
     tag = "ops",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
     responses(
         (status = 200, description = "Prometheus exposition"),
         (status = 401, description = "Missing or invalid token"),

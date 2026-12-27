@@ -167,6 +167,16 @@ fn status_url(body: &Value) -> Result<Option<String>, ApiError> {
     Ok(Some(require_http_url("status_url", text)?))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/external-dependencies/summary",
+    operation_id = "dependency_summary",
+    responses(
+        (status = 200, description = "Dependency summary", body = DependencySummary),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn dependency_summary(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -197,6 +207,16 @@ pub(crate) async fn dependency_summary(
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/external-dependencies",
+    operation_id = "list_dependencies",
+    responses(
+        (status = 200, description = "List dependencies", body = Vec<DependencyRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_dependencies(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -212,6 +232,17 @@ pub(crate) async fn list_dependencies(
     Ok(Json(rows.iter().map(dependency_read).collect()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/external-dependencies",
+    operation_id = "create_dependency",
+    request_body(content = serde_json::Value, description = "Create dependency request"),
+    responses(
+        (status = 201, description = "Create dependency", body = DependencyRead),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_dependency(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -279,6 +310,20 @@ pub(crate) async fn create_dependency(
     Ok((StatusCode::CREATED, Json(dependency_read(&row))))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/external-dependencies/{dependency_id}",
+    operation_id = "get_dependency",
+    params(
+        ("dependency_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get dependency", body = DependencyRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_dependency(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -289,6 +334,21 @@ pub(crate) async fn get_dependency(
     Ok(Json(dependency_read(&row)))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/external-dependencies/{dependency_id}",
+    operation_id = "update_dependency",
+    params(
+        ("dependency_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update dependency request"),
+    responses(
+        (status = 200, description = "Update dependency", body = DependencyRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_dependency(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -393,6 +453,20 @@ pub(crate) async fn update_dependency(
     Ok(Json(dependency_read(&row)))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/external-dependencies/{dependency_id}",
+    operation_id = "delete_dependency",
+    params(
+        ("dependency_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete dependency"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_dependency(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -424,6 +498,21 @@ pub(crate) async fn delete_dependency(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/external-dependencies/{dependency_id}/status",
+    operation_id = "update_dependency_status",
+    params(
+        ("dependency_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update dependency status request"),
+    responses(
+        (status = 201, description = "Update dependency status", body = DependencyRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_dependency_status(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -491,6 +580,20 @@ pub(crate) async fn update_dependency_status(
     Ok(Json(dependency_read(&updated)))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/external-dependencies/{dependency_id}/events",
+    operation_id = "list_dependency_events",
+    params(
+        ("dependency_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List dependency events", body = Vec<DependencyEventRead>),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_dependency_events(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,

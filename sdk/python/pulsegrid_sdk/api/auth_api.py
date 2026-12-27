@@ -268,6 +268,7 @@ class AuthApi:
 
         # authentication setting
         _auth_settings: List[str] = [
+            'ApiKeyHeader', 
             'bearer_auth'
         ]
 
@@ -517,6 +518,7 @@ class AuthApi:
 
         # authentication setting
         _auth_settings: List[str] = [
+            'ApiKeyHeader', 
             'bearer_auth'
         ]
 
