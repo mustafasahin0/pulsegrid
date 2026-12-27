@@ -497,7 +497,7 @@ python3 tools/pulsegrid_agent.py --server http://localhost   # or --token-file /
 .
 ├── .github/workflows/
 │   └── ci.yml          # CI: Rust fmt/clippy/test, frontend build, compose build
-├── backend/               # Rust API + check worker (sqlx migrations in backend/migrations/)
+├── backend/            # Rust API + check worker (sqlx migrations in backend/migrations/)
 │   ├── Dockerfile
 │   └── src/
 ├── browser-service/    # Python browser-check service (Playwright, internal only)

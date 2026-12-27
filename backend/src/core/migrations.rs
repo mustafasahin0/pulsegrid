@@ -5,7 +5,7 @@
 //! are impossible — the same safe order Alembic used until Phase 9a
 //! froze it at head `0081`.
 //!
-//! The embedded `rust/migrations/` baseline is a squashed pg_dump of the
+//! The embedded `backend/migrations/` baseline is a squashed pg_dump of the
 //! schema Alembic head `0081` produced (plan §5.1(a)). That creates two
 //! database shapes the runner must handle:
 //!

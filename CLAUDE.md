@@ -56,9 +56,9 @@ Before adding, changing, or fixing any feature, read the relevant files in `.cla
 The GitHub Actions checks in `.github/workflows/ci.yml` mirror these local commands — run them and get zero errors before pushing:
 
 ```bash
-cd rust && cargo fmt --check
-cd rust && cargo clippy --locked --all-targets -- -D warnings
-cd rust && cargo test --locked          # integration tests need TEST_DATABASE_URL (Postgres)
+cd backend && cargo fmt --check
+cd backend && cargo clippy --locked --all-targets -- -D warnings
+cd backend && cargo test --locked          # integration tests need TEST_DATABASE_URL (Postgres)
 cd frontend && npm test                 # node --test tests/ regression guards
 cd frontend && npm run build
 bash scripts/generate-sdks.sh --check   # utoipa export + generated SDK drift

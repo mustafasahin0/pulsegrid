@@ -4,7 +4,7 @@
 //! wires configuration, logging, and the Postgres pool, then serves.
 //! The server never runs DDL and never seeds data: schema changes are
 //! applied beforehand by the `migrate` subcommand (`sqlx::migrate!`
-//! over the embedded `rust/migrations/` baseline), run by Compose and
+//! over the embedded `backend/migrations/` baseline), run by Compose and
 //! `make up` before the stack starts — the same safe order Alembic
 //! used until Phase 9a froze it at head 0081.
 
@@ -62,7 +62,7 @@ async fn main() {
     .unwrap_or_else(|e| panic!("server error: {e}"));
 }
 
-/// Apply the embedded sqlx migrations (`rust/migrations/`) to
+/// Apply the embedded sqlx migrations (`backend/migrations/`) to
 /// `DATABASE_URL`, adopting an Alembic-built database at head 0081
 /// instead of re-running the baseline's DDL. Unlike the server's
 /// degraded boot, this fails loudly on a missing or non-Postgres URL

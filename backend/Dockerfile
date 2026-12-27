@@ -5,7 +5,7 @@ FROM rust:1.100.1-bookworm AS builder
 WORKDIR /build
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY src ./src
-# sqlx::migrate! embeds rust/migrations at compile time, so the
+# sqlx::migrate! embeds backend/migrations at compile time, so the
 # migration files must be present in the builder stage.
 COPY migrations ./migrations
 RUN cargo build --release --locked --bin pulsegrid-rust --bin pulsegrid-worker
