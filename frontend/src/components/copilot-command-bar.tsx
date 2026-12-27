@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Sparkles } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import type {
@@ -35,6 +36,7 @@ export function CopilotCommandBar({
 }: {
   onConfirmed?: (result: CopilotConfirmResponse) => void;
 }) {
+  const router = useRouter();
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +94,9 @@ export function CopilotCommandBar({
             : `Navigating to ${result.route ?? ""}…`
       );
       onConfirmed?.(result);
+      if (result.kind === "navigate" && result.route) {
+        router.push(result.route);
+      }
     } catch (err) {
       setConfirmError(errorMessage(err));
     } finally {
