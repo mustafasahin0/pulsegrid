@@ -1,7 +1,6 @@
 
 # PublicDashboardResponse
 
-Read-only public view — never carries the share token or org id.
 
 ## Properties
 

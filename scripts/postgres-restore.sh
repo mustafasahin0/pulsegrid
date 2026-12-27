@@ -10,8 +10,8 @@
 #   Live restore (destructive, overwrites the production database):
 #     CONFIRM_RESTORE=1 bash scripts/postgres-restore.sh \
 #         --dump ./backups/<file>.dump
-#     Stops backend/worker/browser, pg_restore --clean --if-exists,
-#     alembic upgrade head, up -d, restart nginx, polls /api/ready.
+#     Stops rust/worker/browser, pg_restore --clean --if-exists,
+#     pulsegrid-rust migrate (sqlx), up -d, restart nginx, polls /api/ready.
 #
 # All pg_restore/psql invocations run inside the db container over the local
 # Unix socket (no password in argv, no .env read). A .sha256 sidecar, when
@@ -107,7 +107,7 @@ if [ -z "$SCRATCH_DB" ] && [ "${CONFIRM_RESTORE:-}" != "1" ]; then
     echo "postgres-restore: refusing live restore without CONFIRM_RESTORE=1" >&2
     echo "  target database: $POSTGRES_DB (user: $POSTGRES_USER)" >&2
     echo "  dump: $DUMP" >&2
-    echo "  This will stop backend/worker/browser and overwrite $POSTGRES_DB." >&2
+    echo "  This will stop rust/worker/browser and overwrite $POSTGRES_DB." >&2
     echo "  Rehearse first with --scratch-db, then re-run with CONFIRM_RESTORE=1." >&2
     exit 2
 fi
@@ -162,8 +162,8 @@ fi
 
 step() { echo "postgres-restore: $*"; }
 
-step "stopping writers (backend, worker, browser)"
-docker compose stop backend worker browser || fail "failed to stop backend/worker/browser"
+step "stopping writers (rust, worker, browser)"
+docker compose stop rust worker browser || fail "failed to stop rust/worker/browser"
 
 step "restoring $DUMP into $POSTGRES_DB (--clean --if-exists)"
 if ! docker compose exec -T db pg_restore \
@@ -174,9 +174,9 @@ if ! docker compose exec -T db pg_restore \
     exit 1
 fi
 
-step "applying pending migrations (alembic upgrade head)"
-docker compose run --rm backend alembic upgrade head \
-    || fail "alembic upgrade head failed after restore; recover with 'make up'"
+step "applying pending migrations (pulsegrid-rust migrate)"
+docker compose run --rm rust /app/pulsegrid-rust migrate \
+    || fail "pulsegrid-rust migrate failed after restore; recover with 'make up'"
 
 step "starting stack and restarting nginx"
 docker compose up -d || fail "docker compose up -d failed after restore"

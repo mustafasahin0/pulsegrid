@@ -1,6 +1,5 @@
 # LoginChallengeResponse
 
-Password verified, second factor still required (no tokens issued).
 
 ## Properties
 
@@ -8,7 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **challenge_token** | **str** |  | 
 **expires_in** | **int** |  | 
-**mfa_required** | **bool** |  | [optional] [default to True]
+**mfa_required** | **bool** |  | [optional] 
 
 ## Example
 

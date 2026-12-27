@@ -1,7 +1,6 @@
 
 # StatusCalendarDay
 
-One day of a component\'s uptime calendar.  ``status`` is the worst-of-day aggregate (down > degraded > up); ``\"none\"`` means no checks were recorded that day. ``uptime_percent`` follows the house convention: degraded checks count as good, so it is ``100 * (checks - downs) / checks`` (null with no checks).
 
 ## Properties
 

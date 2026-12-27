@@ -1,7 +1,6 @@
 
 # MonitorDependencyRead
 
-One dependency edge with both endpoints resolved.  ``depends_on_monitor_status`` is the *depended-on* monitor\'s current ``last_status`` (\"up\" | \"down\" | \"degraded\" | None) — the same signal the worker consults for cascade suppression. Built manually by the router (names come from a batched monitor lookup, not the edge row).
 
 ## Properties
 

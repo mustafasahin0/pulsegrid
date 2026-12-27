@@ -1,7 +1,6 @@
 
 # WebhookSecret
 
-Full signing secret, fetched on demand for the copy button (V5.3).
 
 ## Properties
 

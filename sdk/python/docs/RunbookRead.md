@@ -1,6 +1,5 @@
 # RunbookRead
 
-Runbook as returned by the API (``steps`` reads the model property).
 
 ## Properties
 
@@ -8,14 +7,14 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **auto_attach** | **bool** |  | 
 **created_at** | **datetime** |  | 
-**created_by_id** | **int** |  | 
-**description** | **str** |  | 
+**created_by_id** | **int** |  | [optional] 
+**description** | **str** |  | [optional] 
 **id** | **int** |  | 
 **name** | **str** |  | 
 **org_id** | **int** |  | 
 **slug** | **str** |  | 
 **steps** | [**List[RunbookStep]**](RunbookStep.md) |  | 
-**trigger_monitor_id** | **int** |  | 
+**trigger_monitor_id** | **int** |  | [optional] 
 **updated_at** | **datetime** |  | 
 
 ## Example

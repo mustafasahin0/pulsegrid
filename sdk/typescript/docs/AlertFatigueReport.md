@@ -1,7 +1,6 @@
 
 # AlertFatigueReport
 
-Org-wide alert-fatigue analytics for the trailing window (V11.3).  Computed entirely from existing rows (incidents, incident updates, check results, on-call schedules/overrides) — no cache table.
 
 ## Properties
 

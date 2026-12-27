@@ -1,7 +1,6 @@
 
 # AckLatencyStats
 
-Nearest-rank percentiles of acknowledgement latency (minutes).
 
 ## Properties
 

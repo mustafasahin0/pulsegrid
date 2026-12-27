@@ -1,6 +1,5 @@
 # MonitorDependencyList
 
-``GET /monitors/{id}/dependencies`` — both directions.  ``depends_on``: monitors this one depends on (upstream). ``used_by``: monitors that depend on this one (downstream).
 
 ## Properties
 

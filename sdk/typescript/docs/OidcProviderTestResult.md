@@ -1,7 +1,6 @@
 
 # OidcProviderTestResult
 
-Discovery-test result. A failed test is a result (HTTP 200), not an error; ``error`` is a sanitized reason enum, never a URL/body.
 
 ## Properties
 

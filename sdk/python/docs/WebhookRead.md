@@ -6,10 +6,10 @@
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **created_at** | **datetime** |  | 
-**events** | **List[str]** |  | [optional] 
+**events** | **List[str]** | Null means \&quot;all events\&quot; (legacy endpoint or explicit unsubscribe-all). | [optional] 
 **id** | **int** |  | 
 **is_active** | **bool** |  | 
-**max_attempts** | **int** |  | [optional] [default to 5]
+**max_attempts** | **int** |  | 
 **name** | **str** |  | [optional] 
 **org_id** | **int** |  | 
 **secret_hint** | **str** |  | 

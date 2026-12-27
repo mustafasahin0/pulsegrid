@@ -10,7 +10,7 @@ Name | Type | Description | Notes
 **created_at** | **datetime** |  | 
 **id** | **int** |  | 
 **ip_address** | **str** |  | [optional] 
-**metadata** | **Dict[str, object]** |  | [optional] 
+**metadata** | **object** |  | [optional] 
 **org_id** | **int** |  | 
 **resource_id** | **str** |  | [optional] 
 **resource_type** | **str** |  | 

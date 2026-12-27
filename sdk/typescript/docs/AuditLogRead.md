@@ -11,7 +11,7 @@ Name | Type
 `created_at` | Date
 `id` | number
 `ip_address` | string
-`metadata` | { [key: string]: any; }
+`metadata` | any
 `org_id` | number
 `resource_id` | string
 `resource_type` | string

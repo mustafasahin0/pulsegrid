@@ -5,7 +5,7 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**attempt** | **int** |  | [optional] [default to 1]
+**attempt** | **int** |  | 
 **delivered_at** | **datetime** |  | 
 **duration_ms** | **int** |  | [optional] 
 **endpoint_id** | **int** |  | 

@@ -1,7 +1,6 @@
 
 # LoginChallengeResponse
 
-Password verified, second factor still required (no tokens issued).
 
 ## Properties
 

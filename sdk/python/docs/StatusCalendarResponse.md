@@ -1,13 +1,12 @@
 # StatusCalendarResponse
 
-GET /public/status/{slug}/calendar — per-day uptime per component.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **brand_color** | **str** |  | [optional] 
-**components** | [**List[StatusCalendarComponent]**](StatusCalendarComponent.md) |  | [optional] [default to []]
+**components** | [**List[StatusCalendarComponent]**](StatusCalendarComponent.md) |  | 
 **days** | **int** |  | 
 **generated_at** | **datetime** |  | 
 **org_name** | **str** |  | 

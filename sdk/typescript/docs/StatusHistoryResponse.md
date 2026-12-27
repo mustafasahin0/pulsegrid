@@ -1,7 +1,6 @@
 
 # StatusHistoryResponse
 
-GET /public/status/{slug}/history — incidents grouped by month.  Only months with at least one incident are returned, newest month first. ``window_start`` is the first day of the oldest month in the requested window (incidents older than that are excluded).
 
 ## Properties
 

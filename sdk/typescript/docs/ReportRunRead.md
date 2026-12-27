@@ -1,7 +1,6 @@
 
 # ReportRunRead
 
-One generated run — built manually in the router (``summary`` is the parsed ``summary_json`` payload, not an ORM column).
 
 ## Properties
 
@@ -13,7 +12,7 @@ Name | Type
 `period_start` | Date
 `report_id` | number
 `status` | string
-`summary` | { [key: string]: any; }
+`summary` | any
 
 ## Example
 

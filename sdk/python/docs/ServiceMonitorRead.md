@@ -1,6 +1,5 @@
 # ServiceMonitorRead
 
-A monitor linked to a service, with its live check signal.
 
 ## Properties
 
@@ -8,8 +7,8 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **id** | **int** |  | 
 **is_active** | **bool** |  | 
-**last_checked_at** | **datetime** |  | 
-**last_status** | **str** |  | 
+**last_checked_at** | **datetime** |  | [optional] 
+**last_status** | **str** |  | [optional] 
 **name** | **str** |  | 
 **url** | **str** |  | 
 

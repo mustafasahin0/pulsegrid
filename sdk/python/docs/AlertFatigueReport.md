@@ -1,6 +1,5 @@
 # AlertFatigueReport
 
-Org-wide alert-fatigue analytics for the trailing window (V11.3).  Computed entirely from existing rows (incidents, incident updates, check results, on-call schedules/overrides) — no cache table.
 
 ## Properties
 
@@ -8,7 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **ack_latency** | [**AckLatencyStats**](AckLatencyStats.md) |  | 
 **auto_resolved_fast_count** | **int** |  | 
-**auto_resolved_fast_ratio** | **float** |  | 
+**auto_resolved_fast_ratio** | **float** |  | [optional] 
 **days** | **int** |  | 
 **noisiest_monitors** | [**List[NoisiestMonitorStats]**](NoisiestMonitorStats.md) |  | 
 **off_hours_incidents** | **int** |  | 

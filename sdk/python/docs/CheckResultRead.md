@@ -5,16 +5,16 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**assertion_error** | **str** |  | 
+**assertion_error** | **str** |  | [optional] 
 **checked_at** | **datetime** |  | 
-**error_message** | **str** |  | 
+**error_message** | **str** |  | [optional] 
 **id** | **int** |  | 
-**latency_ms** | **int** |  | 
+**latency_ms** | **int** |  | [optional] 
 **monitor_id** | **int** |  | 
 **region** | **str** |  | 
-**ssl_expiry_days** | **int** |  | 
+**ssl_expiry_days** | **int** |  | [optional] 
 **status** | **str** |  | 
-**status_code** | **int** |  | 
+**status_code** | **int** |  | [optional] 
 
 ## Example
 

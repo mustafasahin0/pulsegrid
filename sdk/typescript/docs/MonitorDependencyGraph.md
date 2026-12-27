@@ -1,13 +1,12 @@
 
 # MonitorDependencyGraph
 
-``GET /monitor-dependencies/graph`` — org-scoped nodes + edges.  Nodes cover every monitor referenced by at least one edge (monitors with no dependencies are omitted — the graph shows the dependency structure, not the full monitor inventory).
 
 ## Properties
 
 Name | Type
 ------------ | -------------
-`edges` | [Array&lt;MonitorDependencyEdge&gt;](MonitorDependencyEdge.md)
+`edges` | [Array&lt;MonitorDependencyGraphEdge&gt;](MonitorDependencyGraphEdge.md)
 `nodes` | [Array&lt;MonitorDependencyGraphNode&gt;](MonitorDependencyGraphNode.md)
 
 ## Example

@@ -1,12 +1,11 @@
 # InviteRead
 
-Creation response only (WriterRole-gated): carries the token once.  #75: the token is the shareable secret — it must never appear in member-facing listings. Use ``PendingInviteRead`` for those.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**accepted_at** | **datetime** |  | 
+**accepted_at** | **datetime** |  | [optional] 
 **created_at** | **datetime** |  | 
 **email** | **str** |  | 
 **expires_at** | **datetime** |  | 

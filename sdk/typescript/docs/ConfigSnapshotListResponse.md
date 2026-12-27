@@ -1,7 +1,6 @@
 
 # ConfigSnapshotListResponse
 
-Paginated snapshot history — mirrors ``AuditLogListResponse``.
 
 ## Properties
 

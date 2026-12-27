@@ -5,15 +5,15 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**avg_latency_ms** | **float** |  | 
-**degraded_checks** | **int** |  | [optional] [default to 0]
+**avg_latency_ms** | **float** |  | [optional] 
+**degraded_checks** | **int** |  | 
 **down_checks** | **int** |  | 
-**last_status** | **str** |  | 
+**last_status** | **str** |  | [optional] 
 **monitor_id** | **int** |  | 
 **total_checks** | **int** |  | 
 **up_checks** | **int** |  | 
 **uptime_percent** | **float** |  | 
-**window_hours** | **int** |  | [optional] [default to 24]
+**window_hours** | **int** |  | 
 
 ## Example
 

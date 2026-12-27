@@ -1,13 +1,12 @@
 
 # WidgetData
 
-One computed widget: its resolved title plus live aggregated data.
 
 ## Properties
 
 Name | Type
 ------------ | -------------
-`data` | { [key: string]: any; }
+`data` | any
 `title` | string
 `type` | string
 

@@ -1,7 +1,6 @@
 
 # MaintenanceNoticeRead
 
-One planned maintenance notice (:func:`GET /maintenance-windows/notices`).
 
 ## Properties
 

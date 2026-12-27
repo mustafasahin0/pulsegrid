@@ -1,7 +1,6 @@
 
 # SearchTypeResults
 
-Matches for one entity type (capped at 50 hits per type).
 
 ## Properties
 

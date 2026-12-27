@@ -1,7 +1,6 @@
 
 # StatusSubscriberRead
 
-Subscriber as shown in the dashboard — never carries the token.
 
 ## Properties
 

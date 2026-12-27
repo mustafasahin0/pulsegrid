@@ -1,16 +1,15 @@
 # SubscriberNotificationRead
 
-Broadcast log row with the joined subscriber/incident context.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**attempts** | **int** |  | [optional] [default to 0]
+**attempts** | **int** |  | 
 **channel** | **str** |  | 
 **created_at** | **datetime** |  | 
 **delivered_at** | **datetime** |  | [optional] 
-**event_type** | **str** |  | [optional] [default to 'incident.opened']
+**event_type** | **str** |  | 
 **id** | **int** |  | 
 **incident_id** | **int** |  | 
 **incident_title** | **str** |  | 

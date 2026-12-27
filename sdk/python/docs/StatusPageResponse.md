@@ -13,11 +13,11 @@ Name | Type | Description | Notes
 **open_incidents** | [**List[StatusIncident]**](StatusIncident.md) |  | 
 **org_name** | **str** |  | 
 **org_slug** | **str** |  | 
-**postmortems** | [**List[StatusPostmortem]**](StatusPostmortem.md) |  | [optional] [default to []]
+**postmortems** | [**List[StatusPostmortem]**](StatusPostmortem.md) |  | 
 **recent_checks** | [**List[StatusCheck]**](StatusCheck.md) |  | 
-**recently_resolved_incidents** | [**List[StatusIncident]**](StatusIncident.md) |  | [optional] [default to []]
-**truncated** | **bool** |  | [optional] [default to False]
-**upcoming_maintenance** | [**List[StatusUpcomingMaintenance]**](StatusUpcomingMaintenance.md) |  | [optional] [default to []]
+**recently_resolved_incidents** | [**List[StatusIncident]**](StatusIncident.md) |  | 
+**truncated** | **bool** |  | 
+**upcoming_maintenance** | [**List[StatusUpcomingMaintenance]**](StatusUpcomingMaintenance.md) |  | 
 
 ## Example
 

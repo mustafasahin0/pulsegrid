@@ -6,15 +6,15 @@
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **created_at** | **datetime** |  | 
-**expires_at** | **datetime** |  | 
+**expires_at** | **datetime** |  | [optional] 
 **hostname** | **str** |  | 
 **id** | **int** |  | 
-**issuer** | **str** |  | 
-**last_checked_at** | **datetime** |  | 
+**issuer** | **str** |  | [optional] 
+**last_checked_at** | **datetime** |  | [optional] 
 **org_id** | **int** |  | 
 **port** | **int** |  | 
 **status** | **str** |  | 
-**subject** | **str** |  | 
+**subject** | **str** |  | [optional] 
 **warn_days_before** | **int** |  | 
 
 ## Example

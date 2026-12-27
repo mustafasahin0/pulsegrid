@@ -1,14 +1,13 @@
 # AckLatencyStats
 
-Nearest-rank percentiles of acknowledgement latency (minutes).
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **acknowledged_count** | **int** |  | 
-**p50_minutes** | **float** |  | 
-**p90_minutes** | **float** |  | 
+**p50_minutes** | **float** |  | [optional] 
+**p90_minutes** | **float** |  | [optional] 
 
 ## Example
 

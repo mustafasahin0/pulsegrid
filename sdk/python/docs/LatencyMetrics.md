@@ -5,12 +5,12 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**avg_ms** | **float** |  | 
-**p50_ms** | **float** |  | 
-**p95_ms** | **float** |  | 
-**p99_ms** | **float** |  | 
+**avg_ms** | **float** |  | [optional] 
+**p50_ms** | **float** |  | [optional] 
+**p95_ms** | **float** |  | [optional] 
+**p99_ms** | **float** |  | [optional] 
 **total_checks** | **int** |  | 
-**uptime_pct** | **float** |  | 
+**uptime_pct** | **float** |  | [optional] 
 
 ## Example
 

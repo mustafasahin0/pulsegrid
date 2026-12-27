@@ -7,7 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **color** | **str** |  | 
 **created_at** | **datetime** |  | 
-**description** | **str** |  | 
+**description** | **str** |  | [optional] 
 **id** | **int** |  | 
 **name** | **str** |  | 
 **org_id** | **int** |  | 

@@ -6,7 +6,7 @@
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **backup_codes** | **List[str]** |  | 
-**mfa_enabled** | **bool** |  | [optional] [default to True]
+**mfa_enabled** | **bool** |  | 
 
 ## Example
 

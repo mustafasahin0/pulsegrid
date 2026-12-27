@@ -1,12 +1,11 @@
 # NotificationDeliveryRead
 
-One alert-channel notification attempt from the V14.2 ledger.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**attempt** | **int** |  | [optional] [default to 1]
+**attempt** | **int** |  | 
 **channel_id** | **int** |  | [optional] 
 **channel_type** | **str** |  | 
 **created_at** | **datetime** |  | 

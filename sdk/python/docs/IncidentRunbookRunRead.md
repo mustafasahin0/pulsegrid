@@ -1,12 +1,11 @@
 # IncidentRunbookRunRead
 
-One runbook run on an incident, with the runbook's live step list.  ``completed_steps`` are indices into ``steps``; the router validates them against the runbook's current step count on every write.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**completed_at** | **datetime** |  | 
+**completed_at** | **datetime** |  | [optional] 
 **completed_steps** | **List[int]** |  | 
 **id** | **int** |  | 
 **incident_id** | **int** |  | 

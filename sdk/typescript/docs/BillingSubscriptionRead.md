@@ -1,7 +1,6 @@
 
 # BillingSubscriptionRead
 
-The org\'s billing state (``GET /billing/subscription``).  ``plan`` / ``max_monitors`` are the billing-owned Organization row (the enforced values); ``status`` is the Stripe subscription status verbatim, or ``\"none\"`` when the org has no billing row yet, in which case ``plan_tier`` falls back to the org\'s current plan. Stripe identifiers and secrets are never included.
 
 ## Properties
 

@@ -1,7 +1,6 @@
 
 # DeliveryHealthTarget
 
-Per-target delivery health for one window.
 
 ## Properties
 

@@ -1,6 +1,5 @@
 # UsageSummary
 
-The org's plan tier plus every metered resource's utilization.  Issue #93: ``plan_tier`` is the org's billing-owned plan (derived from ``Organization.plan`` — the same value ``GET /orgs/current`` reports), and the monitors resource's limit is ``Organization.max_monitors``, the column monitor creation enforces. The other limits are the informational metering values from the org's ``org_quotas`` row.
 
 ## Properties
 

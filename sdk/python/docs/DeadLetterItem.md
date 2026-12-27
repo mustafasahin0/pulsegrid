@@ -1,6 +1,5 @@
 # DeadLetterItem
 
-One dead-lettered logical delivery across all sources (V14.4).
 
 ## Properties
 

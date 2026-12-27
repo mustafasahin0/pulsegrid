@@ -1,7 +1,6 @@
 
 # ProbeAgentEnrolled
 
-Enrollment response — the HMAC signing secret exactly once.
 
 ## Properties
 

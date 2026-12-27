@@ -1,6 +1,5 @@
 # StatusUpcomingMaintenance
 
-One upcoming public maintenance window (V13.2).  Used both in the status page payload (``upcoming_maintenance``) and by ``GET /public/status/{slug}/maintenance``.
 
 ## Properties
 
@@ -8,7 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **ends_at** | **datetime** |  | 
 **id** | **int** |  | 
-**is_recurring** | **bool** |  | [optional] [default to False]
+**is_recurring** | **bool** |  | 
 **monitor_name** | **str** |  | [optional] 
 **starts_at** | **datetime** |  | 
 **title** | **str** |  | 

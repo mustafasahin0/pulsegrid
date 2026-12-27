@@ -1,7 +1,6 @@
 
 # DashboardStats
 
-Org-wide dashboard aggregates including MTTA/MTTR incident averages.
 
 ## Properties
 

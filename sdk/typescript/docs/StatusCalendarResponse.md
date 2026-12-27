@@ -1,7 +1,6 @@
 
 # StatusCalendarResponse
 
-GET /public/status/{slug}/calendar — per-day uptime per component.
 
 ## Properties
 

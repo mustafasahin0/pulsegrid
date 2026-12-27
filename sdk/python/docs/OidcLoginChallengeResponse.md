@@ -7,7 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **challenge_token** | **str** |  | 
 **expires_in** | **int** |  | 
-**status** | **str** |  | [optional] [default to 'login_challenge']
+**status** | **str** |  | 
 
 ## Example
 

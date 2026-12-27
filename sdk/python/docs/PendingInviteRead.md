@@ -1,12 +1,11 @@
 # PendingInviteRead
 
-Token-free pending-invite view for the members listing (#75).  ``GET /orgs/members`` is open to every human org member, including the read-only ``member`` role. Serializing the invite token there let a read-only member steal a pending admin invite and escalate; the token is returned exactly once, in the WriterRole-gated creation response.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**accepted_at** | **datetime** |  | 
+**accepted_at** | **datetime** |  | [optional] 
 **created_at** | **datetime** |  | 
 **email** | **str** |  | 
 **expires_at** | **datetime** |  | 

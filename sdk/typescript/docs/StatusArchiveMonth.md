@@ -1,7 +1,6 @@
 
 # StatusArchiveMonth
 
-One calendar month of the incident archive (incidents newest first).
 
 ## Properties
 

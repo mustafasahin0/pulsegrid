@@ -1,6 +1,5 @@
 # VapidPublicKey
 
-The deployment's VAPID public key, for PushManager.subscribe.
 
 ## Properties
 

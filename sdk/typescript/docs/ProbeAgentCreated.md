@@ -1,7 +1,6 @@
 
 # ProbeAgentCreated
 
-Creation response — carries the raw token exactly once.
 
 ## Properties
 
@@ -20,8 +19,8 @@ Name | Type
 `name` | string
 `org_id` | number
 `signing_secret_prefix` | string
-`token` | string
 `token_prefix` | string
+`token` | string
 
 ## Example
 
@@ -43,8 +42,8 @@ const example = {
   "name": null,
   "org_id": null,
   "signing_secret_prefix": null,
-  "token": null,
   "token_prefix": null,
+  "token": null,
 } satisfies ProbeAgentCreated
 
 console.log(example)

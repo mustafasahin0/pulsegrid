@@ -5,8 +5,8 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**active_hours** | **List[Dict[str, object]]** |  | [optional] 
-**config** | **Dict[str, object]** |  | 
+**active_hours** | **object** |  | [optional] 
+**config** | **Dict[str, Optional[object]]** |  | 
 **created_at** | **datetime** |  | 
 **id** | **int** |  | 
 **is_active** | **bool** |  | 

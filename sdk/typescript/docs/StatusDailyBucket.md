@@ -1,7 +1,6 @@
 
 # StatusDailyBucket
 
-One day of check history for a monitor (V3.3 90-day bar strip).  ``status`` is the worst-of-day aggregate (down > degraded > up); ``\"none\"`` means no checks were recorded that day.
 
 ## Properties
 

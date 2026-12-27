@@ -1,7 +1,6 @@
 
 # UsageResource
 
-One metered resource: live count against the org\'s limit.
 
 ## Properties
 

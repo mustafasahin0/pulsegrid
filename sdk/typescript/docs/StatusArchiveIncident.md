@@ -1,7 +1,6 @@
 
 # StatusArchiveIncident
 
-One incident in the public history archive.  Only ``is_public`` timeline updates travel with it — internal notes never leave the API. ``monitor_id``/``monitor_name`` are null for heartbeat incidents (V4.1), which carry a heartbeat instead.
 
 ## Properties
 

@@ -1,7 +1,6 @@
 
 # StatusPostmortem
 
-Published postmortem as shown on the public status page (V4.4).
 
 ## Properties
 

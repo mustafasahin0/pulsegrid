@@ -6,19 +6,19 @@
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **created_at** | **datetime** |  | 
-**created_by** | **int** |  | 
+**created_by** | **int** |  | [optional] 
 **ends_at** | **datetime** |  | 
 **id** | **int** |  | 
 **is_public** | **bool** |  | 
-**monitor_id** | **int** |  | 
+**monitor_id** | **int** |  | [optional] 
 **next_occurrence_at** | **datetime** |  | [optional] 
 **notify_subscribers** | **bool** |  | 
 **org_id** | **int** |  | 
-**parent_id** | **int** |  | 
+**parent_id** | **int** |  | [optional] 
 **recurrence** | **str** |  | 
-**recurrence_days** | **str** |  | 
+**recurrence_days** | **str** |  | [optional] 
 **recurrence_interval** | **int** |  | 
-**recurrence_until** | **datetime** |  | 
+**recurrence_until** | **datetime** |  | [optional] 
 **starts_at** | **datetime** |  | 
 **title** | **str** |  | 
 

@@ -10,9 +10,9 @@ Name | Type | Description | Notes
 **grace_seconds** | **int** |  | 
 **id** | **int** |  | 
 **is_active** | **bool** |  | 
-**last_payload** | **str** |  | 
-**last_ping_at** | **datetime** |  | 
-**last_ping_ip** | **str** |  | 
+**last_payload** | **str** |  | [optional] 
+**last_ping_at** | **datetime** |  | [optional] 
+**last_ping_ip** | **str** |  | [optional] 
 **name** | **str** |  | 
 **org_id** | **int** |  | 
 **status** | **str** |  | 

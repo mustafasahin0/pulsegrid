@@ -1,6 +1,5 @@
 # OidcProviderRead
 
-Admin read form — never carries the client secret.
 
 ## Properties
 
@@ -11,7 +10,7 @@ Name | Type | Description | Notes
 **discovery_verified_at** | **datetime** |  | [optional] 
 **display_name** | **str** |  | 
 **enabled** | **bool** |  | 
-**has_client_secret** | **bool** |  | [optional] [default to True]
+**has_client_secret** | **bool** |  | 
 **id** | **int** |  | 
 **issuer_url** | **str** |  | 
 **org_id** | **int** |  | 

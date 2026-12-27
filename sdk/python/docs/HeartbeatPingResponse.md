@@ -1,13 +1,12 @@
 # HeartbeatPingResponse
 
-Response to GET|POST /ping/{token} — kept tiny so it's safe to log.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **name** | **str** |  | 
-**status** | **str** |  | [optional] [default to 'ok']
+**status** | **str** |  | 
 
 ## Example
 
