@@ -251,6 +251,9 @@ pub fn estimate_cost_usd(
     let (Some(prompt), Some(completion)) = (prompt_tokens, completion_tokens) else {
         return None;
     };
+    if prompt < 0 || completion < 0 {
+        return None;
+    }
     Some(prompt as f64 / 1_000_000.0 * in_price + completion as f64 / 1_000_000.0 * out_price)
 }
 

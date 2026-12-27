@@ -3092,7 +3092,7 @@ function AiSettingsSection({ isWriter }: { isWriter: boolean }) {
         <p className="mt-1 text-xs text-zinc-500">
           {settings.platform_configured
             ? "A platform LLM key is configured as the default."
-            : "No platform LLM key is configured — set a BYOK key to enable LLM triage for this org."}{" "}
+            : "No platform LLM key is configured. A BYOK key is recorded for this org, but triage dispatch currently uses the platform key only."}{" "}
           Your key is stored only as a hash and will never be displayed again
           after you save it.
         </p>

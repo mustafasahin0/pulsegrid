@@ -417,6 +417,24 @@ async fn byok_key_hashed_at_rest_and_never_returned() {
             .unwrap();
     assert_eq!(stored_after, stored);
 
+    // Whitespace-only api_key in PATCH must not clobber the hash either
+    // (matches the POST /byok non-empty rule).
+    let (status, _) = patch(
+        &app,
+        "/api/v1/ai-settings",
+        bearer(admin_a),
+        r#"{"api_key": "   "}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let stored_after_ws: Option<String> =
+        sqlx::query_scalar("SELECT api_key_hash FROM ai_settings WHERE org_id = $1")
+            .bind(org_a)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_after_ws, stored);
+
     // Clear removes it.
     let (status, body) = delete(&app, "/api/v1/ai-settings/byok", bearer(admin_a)).await;
     assert_eq!(status, StatusCode::OK, "{body}");

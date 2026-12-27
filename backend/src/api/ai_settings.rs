@@ -201,7 +201,10 @@ pub async fn update_ai_settings(
     let pool = state.require_pool()?;
     let body = parse_json_body(&bytes)?;
     as_object(&body)?;
-    reject_explicit_nulls(&body, &["enabled", "ai_first_ui", "model", "autonomy"])?;
+    reject_explicit_nulls(
+        &body,
+        &["enabled", "ai_first_ui", "model", "base_url", "autonomy"],
+    )?;
     let enabled = opt_bool(&body, "enabled")?;
     let ai_first_ui = opt_bool(&body, "ai_first_ui")?;
     let model = opt_string_len(&body, "model", None, Some(128))?;
@@ -259,9 +262,12 @@ pub async fn update_ai_settings(
         None => current.base_url.clone(),
     };
     let new_autonomy = autonomy.unwrap_or(current.autonomy);
-    // Masked placeholders (and empty strings) never clobber a stored hash.
+    // Masked placeholders, empty, and whitespace-only values never clobber
+    // a stored hash (same rule as the dedicated POST /byok path).
     let new_hash = match body.get("api_key").and_then(Value::as_str) {
-        Some(v) if !MASKED_KEY_PLACEHOLDERS.contains(&v) => Some(hash_token(v)),
+        Some(v) if !MASKED_KEY_PLACEHOLDERS.contains(&v) && !v.trim().is_empty() => {
+            Some(hash_token(v))
+        }
         _ => current.api_key_hash.clone(),
     };
 
