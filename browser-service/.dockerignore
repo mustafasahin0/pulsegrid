@@ -1,0 +1,28 @@
+# Keep local secrets and local-only artifacts out of the image.
+# The Dockerfile copies the whole context (`COPY . .`) and the copied
+# app/core/config.py loads settings from a `.env` file, so a local
+# browser-service/.env would be baked into an image layer without this
+# file (issue #95, now guarding the Phase 9a extracted package).
+**/.env
+**/.env.*
+!**/.env.example
+**/__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+build/
+dist/
+logs/
+.git/
+*.swp
+.DS_Store
+.idea/
+.vscode/
+docker-compose.override.yml

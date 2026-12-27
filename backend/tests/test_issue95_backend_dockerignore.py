@@ -285,21 +285,40 @@ def test_dockerignore_exists_at_the_build_context_root():
     )
 
 
-def test_dockerignore_sits_at_the_compose_build_context():
-    """backend/.dockerignore only applies to the ``./backend`` context.
+def test_dockerignores_sit_at_the_compose_build_contexts():
+    """Each active Compose build context needs its own ``.dockerignore``.
 
-    If the compose build context ever moves, this file has to move with it or
-    the exclusion silently stops working.
+    Phase 9a retired the ``./backend`` image (the frozen backend tree is no
+    longer built by Compose) and introduced the ``./rust`` and
+    ``./browser-service`` contexts. A context without an ignore file at its
+    root silently drops the #95 exclusion — most dangerously
+    ``browser-service``, whose Dockerfile runs ``COPY . .`` and whose copied
+    ``app/core/config.py`` loads settings from a ``.env`` file.
     """
     compose = _find_compose_file()
     if compose is None:
-        pytest.skip("docker-compose.yml not present (e.g. backend container)")
+        pytest.skip("docker-compose.yml not present (e.g. service container)")
+    repo_root = compose.parent
     text = compose.read_text(encoding="utf-8")
-    assert "context: ./backend" in text, (
-        "the backend build context is no longer ./backend — move "
-        "backend/.dockerignore to the new context root or the #95 exclusion "
-        "stops applying"
+    assert "context: ./backend" not in text, (
+        "the Python backend image was retired in Phase 9a; a `context: "
+        "./backend` build would resurrect the retired image"
     )
+    for context in ("rust", "browser-service"):
+        assert f"context: ./{context}" in text, (
+            f"expected compose build context ./{context} (Phase 9a)"
+        )
+        ignore = repo_root / context / ".dockerignore"
+        assert ignore.is_file(), (
+            f"{ignore} is missing — `COPY . .`-style builds from "
+            f"./{context} would bake a local .env into an image (issue #95)"
+        )
+        patterns = _compile_patterns(ignore.read_text(encoding="utf-8").splitlines())
+        for secret in (".env", "app/.env"):
+            assert _is_excluded(secret, patterns), (
+                f"{ignore} does not exclude {secret!r} at the context root "
+                "or nested — the #95 exposure reappears in this image"
+            )
 
 
 def test_secret_and_local_only_paths_are_excluded():

@@ -17,8 +17,10 @@ Pinned here:
 1. every short-form mapping nginx publishes defaults its host-IP component
    to loopback *through an env override* (the override is part of the
    contract: trusted-LB deployments set ``NGINX_BIND=0.0.0.0``);
-2. the backend's existing loopback guardrail — the one the issue contrasts
-   nginx with — cannot silently drift away;
+2. the API service's existing loopback guardrail — the one the issue
+   contrasts nginx with — cannot silently drift away. Phase 9a removed the
+   published Python ``backend`` port entirely and the Rust ``rust`` service
+   publishes no host ports at all, so public traffic must enter via nginx;
 3. ``.env.example`` documents ``NGINX_BIND`` with the loopback default and
    SECURITY.md carries the transport-encryption requirement, including its
    Known-limitations entry.
@@ -26,8 +28,8 @@ Pinned here:
 All of these fail against the pre-fix compose file, whose nginx mapping had
 no host-IP component at all (all interfaces).
 
-Skipped inside the backend image: its build context (``./backend``) does not
-include the repo-root compose file / docs.
+Skipped inside a service image: its build context does not include the
+repo-root compose file / docs.
 """
 
 import re
@@ -120,14 +122,22 @@ def test_nginx_published_port_is_loopback_by_default_with_override():
         )
 
 
-def test_backend_published_port_stays_loopback():
+def test_rust_api_publishes_no_host_ports():
     # The guardrail issue #201 contrasts nginx with — pinned so the two
-    # published bindings cannot drift apart silently.
-    entries = _published_ports("backend")
-    assert entries, "backend must publish its diagnostics port"
+    # published bindings cannot drift apart silently. Phase 9a retired the
+    # Python `backend` service (whose diagnostics port was loopback-only);
+    # the Rust API is reachable only through nginx, so it must publish no
+    # host ports at all. If it ever gains one, the loopback guard below
+    # still applies.
+    text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "\n  backend:" not in text, (
+        "the Python backend service was retired in Phase 9a; public traffic "
+        "must enter via nginx -> rust, never a directly published backend"
+    )
+    entries = _published_ports("rust")
     for entry in entries:
         assert _LOOPBACK_BIND.match(entry), (
-            f"backend port mapping {entry!r} must stay loopback-only "
+            f"rust port mapping {entry!r} must stay loopback-only "
             "(public traffic must enter via nginx)"
         )
 

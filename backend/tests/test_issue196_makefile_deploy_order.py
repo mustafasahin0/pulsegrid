@@ -1,25 +1,31 @@
 """Issue #196 regression: the Makefile deploy flow must apply pending
-Alembic migrations BEFORE the stack starts, and restart nginx after the
+schema migrations BEFORE the stack starts, and restart nginx after the
 containers are (re)created.
 
-The backend runs ``Base.metadata.create_all`` at startup (``init_db`` via
-the lifespan in ``app.main``), so a flow that starts the new image first
-and migrates afterwards — the old ``make up`` (``up -d --build``) plus
-``make migrate`` (``exec`` into the already-running backend) — lets
-container startup create the tables that a pending table-adding migration
-would create, and ``alembic upgrade head`` then fails with
-``DuplicateTableError``. nginx likewise keeps proxying to the old
-container IPs after a recreate (502s) unless it is restarted.
+Historically the FastAPI backend ran ``Base.metadata.create_all`` at
+startup (``init_db`` via the lifespan in ``app.main``), so a flow that
+started the new image first and migrated afterwards — the old ``make up``
+(``up -d --build``) plus ``make migrate`` (``exec`` into the already-running
+backend) — let container startup create the tables that a pending
+table-adding migration would create, and ``alembic upgrade head`` then
+failed with ``DuplicateTableError``.
+
+Phase 9a (Rust migration cutover) replaced Alembic with a squashed sqlx
+baseline and the ``pulsegrid-rust migrate`` one-off container, and the
+Rust server never runs DDL at startup. The safe order is unchanged —
+migrate before anything starts, so the schema and the running code stay
+in lockstep — and nginx still keeps proxying to the old container IPs
+after a recreate (502s) unless it is restarted.
 
 These tests dry-run the targets (``make -n`` — nothing is executed) and
 pin the safe order documented in CLAUDE.md/README: build -> ``run --rm
-backend alembic upgrade head`` -> ``up -d`` -> ``restart nginx``, with
+rust /app/pulsegrid-rust migrate`` -> ``up -d`` -> ``restart nginx``, with
 ``migrate`` itself running in a one-off container instead of exec-ing into
-a running backend. They fail against the pre-fix Makefile, whose ``up``
+a running service. They fail against the pre-fix Makefile, whose ``up``
 was a bare ``up -d --build`` with no migration step.
 
-Skipped inside the backend image: its build context (``./backend``) does
-not include the repo-root Makefile.
+Skipped inside a service image: its build context does not include the
+repo-root Makefile.
 """
 
 import shutil
@@ -52,9 +58,10 @@ _DRY_RUN_ENV_ASSIGNMENT = "COMPOSE=docker compose"
 # The safe deploy order, in sequence (issue #196 / CLAUDE.md): images
 # built, migrations applied via a one-off container BEFORE anything
 # starts, stack started, nginx restarted so it drops cached upstream IPs.
+# Phase 9a: the migration step is the sqlx baseline via the Rust binary.
 SAFE_ORDER_NEEDLES = (
     "docker compose build",
-    "docker compose run --rm backend alembic upgrade head",
+    "docker compose run --rm rust /app/pulsegrid-rust migrate",
     "docker compose up -d",
     "docker compose restart nginx",
 )
@@ -94,9 +101,9 @@ def test_start_targets_run_safe_deploy_order(target: str) -> None:
 
 def test_migrate_uses_one_off_container_not_exec() -> None:
     output = _dry_run("migrate")
-    assert "docker compose run --rm backend alembic upgrade head" in output
+    assert "docker compose run --rm rust /app/pulsegrid-rust migrate" in output
     assert "exec" not in output, (
         "`make migrate` must run in a one-off container; exec-ing into the "
-        "running backend is only possible after `up`, i.e. in the colliding "
-        f"order:\n{output}"
+        "running rust service is only possible after `up`, i.e. in the "
+        f"colliding order:\n{output}"
     )
