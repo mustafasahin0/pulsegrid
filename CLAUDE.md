@@ -74,11 +74,11 @@ The CI `docker` job runs `docker compose config --quiet` and `docker compose bui
   2. `docker compose run --rm rust /app/pulsegrid-rust migrate`
   3. `docker compose up -d`
   4. `docker compose restart nginx` — nginx caches the old container IPs and will 502 otherwise.
-- The Python backend and its Alembic chain were retired in Phase 9b (rollback anchor: annotated tag `last-python-state` at `d9d9f70`). Schema source of truth is `rust/migrations/`.
+- The Python backend and its Alembic chain were retired in Phase 9b (rollback anchor: annotated tag `last-python-state` at `d9d9f70`). Schema source of truth is `backend/migrations/`.
 
 ## Stack
 
-Monorepo: `rust/` (Rust API + check worker, sqlx migrations), `browser-service/` (Python browser checks), `frontend/` (Next.js + Tailwind), `nginx/` (reverse proxy), `docker-compose.yml` (db, redis, rust, worker, browser, frontend, nginx).
+Monorepo: `backend/` (Rust API + check worker, sqlx migrations), `browser-service/` (Python browser checks), `frontend/` (Next.js + Tailwind), `nginx/` (reverse proxy), `docker-compose.yml` (db, redis, rust, worker, browser, frontend, nginx).
 
 ## Orchestration skills
 

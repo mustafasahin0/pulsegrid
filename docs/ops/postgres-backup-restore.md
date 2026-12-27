@@ -170,5 +170,5 @@ drill; do not enable it ad hoc.
 - **Never stamp the schema as migrated over unapplied migrations.**
   Restore first, then `pulsegrid-rust migrate` (the restore script does
   this). The Rust server never runs DDL at startup, so a restored dump
-  behind the current `rust/migrations/` baseline is caught by the
+  behind the current `backend/migrations/` baseline is caught by the
   migrate step, not by a startup collision.
