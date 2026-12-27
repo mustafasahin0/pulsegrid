@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import {
   Bell,
@@ -46,6 +46,8 @@ import type {
   BillingSubscription,
   AlertChannel,
   AlertChannelType,
+  AiSettings,
+  AiUsageSummary,
   ApiKeyCreated,
   AuditLog,
   MeResponse,
@@ -70,7 +72,7 @@ const PLANS = [
   },
 ] as const;
 
-type Tab = "general" | "team" | "keys" | "alerts" | "audit" | "security" | "billing";
+type Tab = "general" | "team" | "keys" | "alerts" | "audit" | "security" | "billing" | "ai";
 
 const TABS: { id: Tab; label: string; writerOnly?: boolean }[] = [
   { id: "general", label: "General" },
@@ -80,6 +82,7 @@ const TABS: { id: Tab; label: string; writerOnly?: boolean }[] = [
   { id: "audit", label: "Audit Log", writerOnly: true },
   { id: "security", label: "Security" },
   { id: "billing", label: "Billing", writerOnly: true },
+  { id: "ai", label: "AI", writerOnly: true },
 ];
 
 // Mirrors AUDIT_ACTIONS in backend/app/api/v1/audit.py.
@@ -735,7 +738,7 @@ export default function SettingsPage() {
     }
   }
 
-  async function saveRetention(e: React.FormEvent) {
+  async function saveRetention(e: FormEvent) {
     e.preventDefault();
     setSavingRetention(true);
     setRetentionError(null);
@@ -787,7 +790,7 @@ export default function SettingsPage() {
     }
   }
 
-  async function saveOrg(e: React.FormEvent) {
+  async function saveOrg(e: FormEvent) {
     e.preventDefault();
     setSavingOrg(true);
     setError(null);
@@ -806,7 +809,7 @@ export default function SettingsPage() {
     }
   }
 
-  async function saveBranding(e: React.FormEvent) {
+  async function saveBranding(e: FormEvent) {
     e.preventDefault();
     setSavingBranding(true);
     setError(null);
@@ -829,7 +832,7 @@ export default function SettingsPage() {
     }
   }
 
-  async function addWebhook(e: React.FormEvent) {
+  async function addWebhook(e: FormEvent) {
     e.preventDefault();
     setWebhookBusy(true);
     setError(null);
@@ -886,7 +889,7 @@ export default function SettingsPage() {
   }
 
   // --- Team -------------------------------------------------------------------------
-  async function sendInvite(e: React.FormEvent) {
+  async function sendInvite(e: FormEvent) {
     e.preventDefault();
     setInviting(true);
     setError(null);
@@ -905,7 +908,7 @@ export default function SettingsPage() {
   }
 
   // --- API keys -----------------------------------------------------------------------
-  async function createApiKey(e: React.FormEvent) {
+  async function createApiKey(e: FormEvent) {
     e.preventDefault();
     setCreatingKey(true);
     setError(null);
@@ -934,7 +937,7 @@ export default function SettingsPage() {
   }
 
   // --- Alert channels -------------------------------------------------------------------
-  async function createChannel(e: React.FormEvent) {
+  async function createChannel(e: FormEvent) {
     e.preventDefault();
     setCreatingChannel(true);
     setError(null);
@@ -2298,6 +2301,8 @@ export default function SettingsPage() {
 
       {tab === "billing" ? <BillingSettings /> : null}
 
+      {tab === "ai" ? <AiSettingsSection isWriter={isWriter} /> : null}
+
       {/* Add webhook modal */}
       {showAddWebhook ? (
         <Modal title="Add Webhook" onClose={() => setShowAddWebhook(false)}>
@@ -2873,6 +2878,298 @@ export default function SettingsPage() {
           </form>
         </Modal>
       ) : null}
+    </div>
+  );
+}
+// AI platform core (M1): per-org AI settings + BYOK + metering rollup.
+// The BYOK key is held only in transient component state — never stored
+// in localStorage/sessionStorage and never rendered back after saving.
+function AiSettingsSection({ isWriter }: { isWriter: boolean }) {
+  const [settings, setSettings] = useState<AiSettings | null>(null);
+  const [usage, setUsage] = useState<AiUsageSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [byokKey, setByokKey] = useState("");
+  const [byokPending, setByokPending] = useState(false);
+  const [byokNotice, setByokNotice] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [resp, usageResp] = await Promise.all([
+        api.getAiSettings(),
+        api.getAiUsageSummary(),
+      ]);
+      setSettings(resp);
+      setUsage(usageResp);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await api.patchAiSettings({
+        enabled: settings.enabled,
+        ai_first_ui: settings.ai_first_ui,
+        model: settings.model,
+        base_url: settings.base_url ?? "",
+        autonomy: settings.autonomy,
+      });
+      setSettings(updated);
+    } catch (err) {
+      setSaveError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setByok = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!byokKey.trim()) return;
+    setByokPending(true);
+    setByokNotice(null);
+    try {
+      await api.setAiByokKey(byokKey.trim());
+      setByokKey("");
+      setByokNotice(
+        "BYOK key stored. It is kept only as a hash and will never be displayed again."
+      );
+      await load();
+    } catch (err) {
+      setByokNotice(null);
+      setError(errorMessage(err));
+    } finally {
+      setByokPending(false);
+    }
+  };
+
+  const clearByok = async () => {
+    setByokPending(true);
+    try {
+      await api.clearAiByokKey();
+      setByokNotice("BYOK key removed. The platform key will be used instead.");
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setByokPending(false);
+    }
+  };
+
+  if (loading) {
+    return <p className="text-sm text-zinc-400">Loading AI settings…</p>;
+  }
+  if (error) {
+    return (
+      <div>
+        <p className="rounded-lg border border-red-800 bg-red-950 px-3 py-2 text-sm text-red-300">
+          {error}
+        </p>
+        <button type="button" onClick={() => void load()} className={`${secondaryBtnCls} mt-3`}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (!settings) return null;
+
+  const update = <K extends keyof AiSettings>(key: K, value: AiSettings[K]) =>
+    setSettings((prev) => (prev ? { ...prev, [key]: value } : prev));
+
+  return (
+    <div className="space-y-6">
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+        <h2 className="text-sm font-semibold">AI settings</h2>
+        <p className="mt-1 text-xs text-zinc-500">
+          Configure LLM-assisted incident triage for this organization. When
+          no LLM key is configured, triage uses the deterministic heuristic
+          engine and monitoring is unaffected. {settings.configured
+            ? "An LLM credential is configured."
+            : "No LLM credential is configured yet."}
+        </p>
+        <form onSubmit={save} className="mt-4 space-y-4">
+          <label className="flex items-center gap-2 text-sm text-zinc-200">
+            <input
+              type="checkbox"
+              checked={settings.enabled}
+              disabled={!isWriter}
+              onChange={(e) => update("enabled", e.target.checked)}
+            />
+            Enable AI-assisted triage
+          </label>
+          <label className="flex items-center gap-2 text-sm text-zinc-200">
+            <input
+              type="checkbox"
+              checked={settings.ai_first_ui}
+              disabled={!isWriter}
+              onChange={(e) => update("ai_first_ui", e.target.checked)}
+            />
+            AI-first dashboard layout
+            {!settings.ai_first_ui_global
+              ? " (globally disabled by the operator)"
+              : ""}
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="ai-model" className="block text-xs font-medium text-zinc-400">
+                Model
+              </label>
+              <input
+                id="ai-model"
+                type="text"
+                value={settings.model}
+                disabled={!isWriter}
+                onChange={(e) => update("model", e.target.value)}
+                placeholder="gpt-4o-mini"
+                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
+              />
+            </div>
+            <div>
+              <label htmlFor="ai-base-url" className="block text-xs font-medium text-zinc-400">
+                Base URL (optional override)
+              </label>
+              <input
+                id="ai-base-url"
+                type="url"
+                value={settings.base_url ?? ""}
+                disabled={!isWriter}
+                onChange={(e) => update("base_url", e.target.value || null)}
+                placeholder="https://api.openai.com/v1"
+                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="ai-autonomy" className="block text-xs font-medium text-zinc-400">
+              Autonomy
+            </label>
+            <select
+              id="ai-autonomy"
+              value={settings.autonomy}
+              disabled={!isWriter}
+              onChange={(e) =>
+                update("autonomy", e.target.value as AiSettings["autonomy"])
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <option value="low_risk_auto">Low-risk auto — safe actions run automatically</option>
+              <option value="always_approve">Always approve — every action needs a human</option>
+            </select>
+          </div>
+          {saveError ? (
+            <p className="rounded-lg border border-red-800 bg-red-950 px-3 py-2 text-sm text-red-300">
+              {saveError}
+            </p>
+          ) : null}
+          {isWriter ? (
+            <button type="submit" disabled={saving} className={primaryBtnCls}>
+              {saving ? "Saving…" : "Save AI settings"}
+            </button>
+          ) : (
+            <p className="text-xs text-zinc-500">
+              Members can view AI settings but only owners and admins can change them.
+            </p>
+          )}
+        </form>
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+        <h2 className="text-sm font-semibold">Bring your own key (BYOK)</h2>
+        <p className="mt-1 text-xs text-zinc-500">
+          {settings.platform_configured
+            ? "A platform LLM key is configured as the default."
+            : "No platform LLM key is configured. A BYOK key is recorded for this org, but triage dispatch currently uses the platform key only."}{" "}
+          Your key is stored only as a hash and will never be displayed again
+          after you save it.
+        </p>
+        <p className="mt-3 text-sm text-zinc-300">
+          Status: {settings.has_byok_key ? "BYOK key set" : "No BYOK key set"}
+        </p>
+        {byokNotice ? (
+          <p className="mt-3 rounded-lg border border-emerald-800 bg-emerald-950 px-3 py-2 text-sm text-emerald-300">
+            {byokNotice}
+          </p>
+        ) : null}
+        {isWriter ? (
+          settings.has_byok_key ? (
+            <button
+              type="button"
+              onClick={() => void clearByok()}
+              disabled={byokPending}
+              className={`${secondaryBtnCls} mt-4`}
+            >
+              {byokPending ? "Removing…" : "Remove BYOK key"}
+            </button>
+          ) : (
+            <form onSubmit={setByok} className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="ai-byok-key" className="block text-xs font-medium text-zinc-400">
+                  API key
+                </label>
+                <input
+                  id="ai-byok-key"
+                  type="password"
+                  autoComplete="new-password"
+                  value={byokKey}
+                  onChange={(e) => setByokKey(e.target.value)}
+                  placeholder="sk-…"
+                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
+                />
+              </div>
+              <button type="submit" disabled={byokPending || !byokKey.trim()} className={primaryBtnCls}>
+                {byokPending ? "Saving…" : "Save BYOK key"}
+              </button>
+            </form>
+          )
+        ) : null}
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+        <h2 className="text-sm font-semibold">AI usage</h2>
+        {usage ? (
+          <dl className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4 text-sm">
+            <div>
+              <dt className="text-xs font-medium text-zinc-400">Total runs</dt>
+              <dd className="mt-1 text-zinc-100">{usage.total_runs}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-zinc-400">Tokens</dt>
+              <dd className="mt-1 text-zinc-100">
+                {usage.total_tokens} ({usage.total_prompt_tokens} prompt /{" "}
+                {usage.total_completion_tokens} completion)
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-zinc-400">Estimated cost</dt>
+              <dd className="mt-1 text-zinc-100">
+                {usage.total_cost_estimate == null
+                  ? "—"
+                  : `$${usage.total_cost_estimate.toFixed(4)}`}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-zinc-400">Fallback runs</dt>
+              <dd className="mt-1 text-zinc-100">{usage.fallback_runs}</dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="mt-3 text-sm text-zinc-400">No AI usage yet.</p>
+        )}
+      </section>
     </div>
   );
 }

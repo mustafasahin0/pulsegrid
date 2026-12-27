@@ -6,6 +6,10 @@
 README.md
 docs/AckLatencyStats.md
 docs/ActionItem.md
+docs/AiByokStatus.md
+docs/AiRunRead.md
+docs/AiSettingsRead.md
+docs/AiUsageSummary.md
 docs/AlertChannelRead.md
 docs/AlertChannelTestResult.md
 docs/AlertFatigueReport.md
@@ -27,6 +31,7 @@ docs/ConfigSnapshotListResponse.md
 docs/ConfigSnapshotRead.md
 docs/CrateApiActionItemsApi.md
 docs/CrateApiAgentTriageApi.md
+docs/CrateApiAiSettingsApi.md
 docs/CrateApiAlertChannelsApi.md
 docs/CrateApiAnalyticsApi.md
 docs/CrateApiAnomaliesApi.md
@@ -212,6 +217,7 @@ pulsegrid_sdk/api/__init__.py
 pulsegrid_sdk/api/auth_api.py
 pulsegrid_sdk/api/crate_api_action_items_api.py
 pulsegrid_sdk/api/crate_api_agent_triage_api.py
+pulsegrid_sdk/api/crate_api_ai_settings_api.py
 pulsegrid_sdk/api/crate_api_alert_channels_api.py
 pulsegrid_sdk/api/crate_api_analytics_api.py
 pulsegrid_sdk/api/crate_api_anomalies_api.py
@@ -271,6 +277,10 @@ pulsegrid_sdk/exceptions.py
 pulsegrid_sdk/models/__init__.py
 pulsegrid_sdk/models/ack_latency_stats.py
 pulsegrid_sdk/models/action_item.py
+pulsegrid_sdk/models/ai_byok_status.py
+pulsegrid_sdk/models/ai_run_read.py
+pulsegrid_sdk/models/ai_settings_read.py
+pulsegrid_sdk/models/ai_usage_summary.py
 pulsegrid_sdk/models/alert_channel_read.py
 pulsegrid_sdk/models/alert_channel_test_result.py
 pulsegrid_sdk/models/alert_fatigue_report.py
@@ -426,6 +436,10 @@ test-requirements.txt
 test/__init__.py
 test/test_ack_latency_stats.py
 test/test_action_item.py
+test/test_ai_byok_status.py
+test/test_ai_run_read.py
+test/test_ai_settings_read.py
+test/test_ai_usage_summary.py
 test/test_alert_channel_read.py
 test/test_alert_channel_test_result.py
 test/test_alert_fatigue_report.py
@@ -447,6 +461,7 @@ test/test_config_snapshot_list_response.py
 test/test_config_snapshot_read.py
 test/test_crate_api_action_items_api.py
 test/test_crate_api_agent_triage_api.py
+test/test_crate_api_ai_settings_api.py
 test/test_crate_api_alert_channels_api.py
 test/test_crate_api_analytics_api.py
 test/test_crate_api_anomalies_api.py

@@ -86,7 +86,19 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         "baseline must create the application schema"
     );
     let applied = applied_migrations(&pool).await;
-    assert_eq!(applied.len(), 1, "exactly the baseline is recorded");
+    assert_eq!(
+        applied.len(),
+        2,
+        "baseline plus the AI settings/usage migration"
+    );
+    assert!(
+        regclass_exists(&pool, "ai_settings").await,
+        "AI migration must create ai_settings"
+    );
+    assert!(
+        regclass_exists(&pool, "ai_runs").await,
+        "AI migration must create ai_runs"
+    );
     assert!(applied[0].1, "baseline must be recorded as successful");
 
     // Re-running must be a no-op, not an error.
@@ -95,7 +107,7 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         .expect("re-running migrations on a migrated database succeeds");
     assert_eq!(
         applied_migrations(&pool).await.len(),
-        1,
+        2,
         "second run must not record a duplicate migration"
     );
 }
@@ -139,7 +151,11 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
 
     // The baseline is recorded as applied, without its DDL running.
     let applied = applied_migrations(&pool).await;
-    assert_eq!(applied.len(), 1, "adoption records the baseline once");
+    assert_eq!(
+        applied.len(),
+        2,
+        "adoption records the baseline once and runs newer migrations"
+    );
     assert!(applied[0].1, "adopted baseline must be recorded successful");
 
     // Sentinel data and shape are untouched.
@@ -160,7 +176,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     apply_migrations(&pool)
         .await
         .expect("re-running adoption must succeed");
-    assert_eq!(applied_migrations(&pool).await.len(), 1);
+    assert_eq!(applied_migrations(&pool).await.len(), 2);
 }
 
 #[tokio::test]

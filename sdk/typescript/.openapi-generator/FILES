@@ -4,6 +4,10 @@
 README.md
 docs/AckLatencyStats.md
 docs/ActionItem.md
+docs/AiByokStatus.md
+docs/AiRunRead.md
+docs/AiSettingsRead.md
+docs/AiUsageSummary.md
 docs/AlertChannelRead.md
 docs/AlertChannelTestResult.md
 docs/AlertFatigueReport.md
@@ -25,6 +29,7 @@ docs/ConfigSnapshotListResponse.md
 docs/ConfigSnapshotRead.md
 docs/CrateApiActionItemsApi.md
 docs/CrateApiAgentTriageApi.md
+docs/CrateApiAiSettingsApi.md
 docs/CrateApiAlertChannelsApi.md
 docs/CrateApiAnalyticsApi.md
 docs/CrateApiAnomaliesApi.md
@@ -208,6 +213,7 @@ package.json
 src/apis/AuthApi.ts
 src/apis/CrateApiActionItemsApi.ts
 src/apis/CrateApiAgentTriageApi.ts
+src/apis/CrateApiAiSettingsApi.ts
 src/apis/CrateApiAlertChannelsApi.ts
 src/apis/CrateApiAnalyticsApi.ts
 src/apis/CrateApiAnomaliesApi.ts
@@ -264,6 +270,10 @@ src/apis/index.ts
 src/index.ts
 src/models/AckLatencyStats.ts
 src/models/ActionItem.ts
+src/models/AiByokStatus.ts
+src/models/AiRunRead.ts
+src/models/AiSettingsRead.ts
+src/models/AiUsageSummary.ts
 src/models/AlertChannelRead.ts
 src/models/AlertChannelTestResult.ts
 src/models/AlertFatigueReport.ts

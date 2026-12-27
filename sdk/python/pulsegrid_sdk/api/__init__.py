@@ -4,6 +4,7 @@
 from pulsegrid_sdk.api.auth_api import AuthApi
 from pulsegrid_sdk.api.crate_api_action_items_api import CrateApiActionItemsApi
 from pulsegrid_sdk.api.crate_api_agent_triage_api import CrateApiAgentTriageApi
+from pulsegrid_sdk.api.crate_api_ai_settings_api import CrateApiAiSettingsApi
 from pulsegrid_sdk.api.crate_api_alert_channels_api import CrateApiAlertChannelsApi
 from pulsegrid_sdk.api.crate_api_analytics_api import CrateApiAnalyticsApi
 from pulsegrid_sdk.api.crate_api_anomalies_api import CrateApiAnomaliesApi

@@ -332,6 +332,12 @@ use utoipa::{Modify, OpenApi};
         crate::api::status_subscribers::list_notifications,
         crate::api::usage::get_usage_summary,
         crate::api::usage::update_quotas,
+        crate::api::usage::get_ai_usage_summary,
+        crate::api::usage::list_ai_runs,
+        crate::api::ai_settings::get_ai_settings,
+        crate::api::ai_settings::update_ai_settings,
+        crate::api::ai_settings::set_ai_byok_key,
+        crate::api::ai_settings::clear_ai_byok_key,
         crate::api::webhooks::list_webhooks,
         crate::api::webhooks::create_webhook,
         crate::api::webhooks::update_webhook,
@@ -490,6 +496,10 @@ use utoipa::{Modify, OpenApi};
         crate::api::usage::UsageResource,
         crate::api::usage::UsageSummary,
         crate::api::usage::OrgQuotaRead,
+        crate::api::usage::AiUsageSummary,
+        crate::api::usage::AiRunRead,
+        crate::api::ai_settings::AiSettingsRead,
+        crate::api::ai_settings::AiByokStatus,
         crate::api::webhooks::WebhookRead,
         crate::api::webhooks::WebhookSecret,
         crate::api::webhooks::WebhookDeliveryRead,
@@ -659,9 +669,9 @@ mod tests {
         // 316 `#[utoipa::path]` handlers over 216 distinct paths; the
         // count pins completeness — a new handler that is not listed
         // in `paths(...)` above fails this test.
-        assert_eq!(doc.paths.paths.len(), 216);
+        assert_eq!(doc.paths.paths.len(), 220);
         let components = doc.components.as_ref().expect("components present");
-        assert_eq!(components.schemas.len(), 147);
+        assert_eq!(components.schemas.len(), 151);
     }
 
     #[test]

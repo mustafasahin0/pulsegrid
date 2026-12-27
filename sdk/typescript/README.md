@@ -66,6 +66,10 @@ All URIs are relative to *http://localhost*
 *CrateApiAgentTriageApi* | [**listInvestigations**](docs/CrateApiAgentTriageApi.md#listinvestigations) | **GET** /api/v1/agent-investigations | 
 *CrateApiAgentTriageApi* | [**rejectAgentAction**](docs/CrateApiAgentTriageApi.md#rejectagentaction) | **POST** /api/v1/agent-proposed-actions/{action_id}/reject | 
 *CrateApiAgentTriageApi* | [**triggerIncidentInvestigation**](docs/CrateApiAgentTriageApi.md#triggerincidentinvestigation) | **POST** /api/v1/incidents/{incident_id}/investigations | 
+*CrateApiAiSettingsApi* | [**clearAiByokKey**](docs/CrateApiAiSettingsApi.md#clearaibyokkey) | **DELETE** /api/v1/ai-settings/byok | 
+*CrateApiAiSettingsApi* | [**getAiSettings**](docs/CrateApiAiSettingsApi.md#getaisettings) | **GET** /api/v1/ai-settings | 
+*CrateApiAiSettingsApi* | [**setAiByokKey**](docs/CrateApiAiSettingsApi.md#setaibyokkey) | **POST** /api/v1/ai-settings/byok | 
+*CrateApiAiSettingsApi* | [**updateAiSettings**](docs/CrateApiAiSettingsApi.md#updateaisettings) | **PATCH** /api/v1/ai-settings | 
 *CrateApiAlertChannelsApi* | [**createAlertChannel**](docs/CrateApiAlertChannelsApi.md#createalertchannel) | **POST** /api/v1/alert-channels | 
 *CrateApiAlertChannelsApi* | [**deleteAlertChannel**](docs/CrateApiAlertChannelsApi.md#deletealertchannel) | **DELETE** /api/v1/alert-channels/{channel_id} | 
 *CrateApiAlertChannelsApi* | [**listAlertChannels**](docs/CrateApiAlertChannelsApi.md#listalertchannels) | **GET** /api/v1/alert-channels | 
@@ -347,7 +351,9 @@ All URIs are relative to *http://localhost*
 *CrateApiStatusSubscribersApi* | [**listSubscribers**](docs/CrateApiStatusSubscribersApi.md#listsubscribers) | **GET** /api/v1/status-subscribers | 
 *CrateApiStatusSubscribersApi* | [**publicSubscribe**](docs/CrateApiStatusSubscribersApi.md#publicsubscribe) | **POST** /api/v1/public/status/{org_slug}/subscribe | 
 *CrateApiStatusSubscribersApi* | [**publicUnsubscribe**](docs/CrateApiStatusSubscribersApi.md#publicunsubscribe) | **POST** /api/v1/public/status/{org_slug}/unsubscribe/{token} | 
+*CrateApiUsageApi* | [**getAiUsageSummary**](docs/CrateApiUsageApi.md#getaiusagesummary) | **GET** /api/v1/usage/ai | 
 *CrateApiUsageApi* | [**getUsageSummary**](docs/CrateApiUsageApi.md#getusagesummary) | **GET** /api/v1/usage/summary | 
+*CrateApiUsageApi* | [**listAiRuns**](docs/CrateApiUsageApi.md#listairuns) | **GET** /api/v1/usage/ai/runs | 
 *CrateApiUsageApi* | [**updateQuotas**](docs/CrateApiUsageApi.md#updatequotas) | **PATCH** /api/v1/usage/quotas | 
 *CrateApiWebhooksApi* | [**createWebhook**](docs/CrateApiWebhooksApi.md#createwebhook) | **POST** /api/v1/webhooks | 
 *CrateApiWebhooksApi* | [**deleteWebhook**](docs/CrateApiWebhooksApi.md#deletewebhook) | **DELETE** /api/v1/webhooks/{webhook_id} | 
@@ -373,6 +379,10 @@ All URIs are relative to *http://localhost*
 
 - [AckLatencyStats](docs/AckLatencyStats.md)
 - [ActionItem](docs/ActionItem.md)
+- [AiByokStatus](docs/AiByokStatus.md)
+- [AiRunRead](docs/AiRunRead.md)
+- [AiSettingsRead](docs/AiSettingsRead.md)
+- [AiUsageSummary](docs/AiUsageSummary.md)
 - [AlertChannelRead](docs/AlertChannelRead.md)
 - [AlertChannelTestResult](docs/AlertChannelTestResult.md)
 - [AlertFatigueReport](docs/AlertFatigueReport.md)

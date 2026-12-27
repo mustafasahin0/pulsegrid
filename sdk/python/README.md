@@ -118,6 +118,10 @@ Class | Method | HTTP request | Description
 *CrateApiAgentTriageApi* | [**list_investigations**](docs/CrateApiAgentTriageApi.md#list_investigations) | **GET** /api/v1/agent-investigations | 
 *CrateApiAgentTriageApi* | [**reject_agent_action**](docs/CrateApiAgentTriageApi.md#reject_agent_action) | **POST** /api/v1/agent-proposed-actions/{action_id}/reject | 
 *CrateApiAgentTriageApi* | [**trigger_incident_investigation**](docs/CrateApiAgentTriageApi.md#trigger_incident_investigation) | **POST** /api/v1/incidents/{incident_id}/investigations | 
+*CrateApiAiSettingsApi* | [**clear_ai_byok_key**](docs/CrateApiAiSettingsApi.md#clear_ai_byok_key) | **DELETE** /api/v1/ai-settings/byok | 
+*CrateApiAiSettingsApi* | [**get_ai_settings**](docs/CrateApiAiSettingsApi.md#get_ai_settings) | **GET** /api/v1/ai-settings | 
+*CrateApiAiSettingsApi* | [**set_ai_byok_key**](docs/CrateApiAiSettingsApi.md#set_ai_byok_key) | **POST** /api/v1/ai-settings/byok | 
+*CrateApiAiSettingsApi* | [**update_ai_settings**](docs/CrateApiAiSettingsApi.md#update_ai_settings) | **PATCH** /api/v1/ai-settings | 
 *CrateApiAlertChannelsApi* | [**create_alert_channel**](docs/CrateApiAlertChannelsApi.md#create_alert_channel) | **POST** /api/v1/alert-channels | 
 *CrateApiAlertChannelsApi* | [**delete_alert_channel**](docs/CrateApiAlertChannelsApi.md#delete_alert_channel) | **DELETE** /api/v1/alert-channels/{channel_id} | 
 *CrateApiAlertChannelsApi* | [**list_alert_channels**](docs/CrateApiAlertChannelsApi.md#list_alert_channels) | **GET** /api/v1/alert-channels | 
@@ -399,7 +403,9 @@ Class | Method | HTTP request | Description
 *CrateApiStatusSubscribersApi* | [**list_subscribers**](docs/CrateApiStatusSubscribersApi.md#list_subscribers) | **GET** /api/v1/status-subscribers | 
 *CrateApiStatusSubscribersApi* | [**public_subscribe**](docs/CrateApiStatusSubscribersApi.md#public_subscribe) | **POST** /api/v1/public/status/{org_slug}/subscribe | 
 *CrateApiStatusSubscribersApi* | [**public_unsubscribe**](docs/CrateApiStatusSubscribersApi.md#public_unsubscribe) | **POST** /api/v1/public/status/{org_slug}/unsubscribe/{token} | 
+*CrateApiUsageApi* | [**get_ai_usage_summary**](docs/CrateApiUsageApi.md#get_ai_usage_summary) | **GET** /api/v1/usage/ai | 
 *CrateApiUsageApi* | [**get_usage_summary**](docs/CrateApiUsageApi.md#get_usage_summary) | **GET** /api/v1/usage/summary | 
+*CrateApiUsageApi* | [**list_ai_runs**](docs/CrateApiUsageApi.md#list_ai_runs) | **GET** /api/v1/usage/ai/runs | 
 *CrateApiUsageApi* | [**update_quotas**](docs/CrateApiUsageApi.md#update_quotas) | **PATCH** /api/v1/usage/quotas | 
 *CrateApiWebhooksApi* | [**create_webhook**](docs/CrateApiWebhooksApi.md#create_webhook) | **POST** /api/v1/webhooks | 
 *CrateApiWebhooksApi* | [**delete_webhook**](docs/CrateApiWebhooksApi.md#delete_webhook) | **DELETE** /api/v1/webhooks/{webhook_id} | 
@@ -425,6 +431,10 @@ Class | Method | HTTP request | Description
 
  - [AckLatencyStats](docs/AckLatencyStats.md)
  - [ActionItem](docs/ActionItem.md)
+ - [AiByokStatus](docs/AiByokStatus.md)
+ - [AiRunRead](docs/AiRunRead.md)
+ - [AiSettingsRead](docs/AiSettingsRead.md)
+ - [AiUsageSummary](docs/AiUsageSummary.md)
  - [AlertChannelRead](docs/AlertChannelRead.md)
  - [AlertChannelTestResult](docs/AlertChannelTestResult.md)
  - [AlertFatigueReport](docs/AlertFatigueReport.md)

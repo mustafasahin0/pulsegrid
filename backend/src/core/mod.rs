@@ -11,6 +11,7 @@ pub mod channel_secrets;
 pub mod csv_sanitize;
 pub mod database;
 pub mod delivery;
+pub mod llm;
 pub mod logging;
 pub mod maintenance;
 pub mod mentions;
