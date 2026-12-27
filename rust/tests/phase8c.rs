@@ -4,10 +4,12 @@
 //! synthesis path is exercised at unit level in `core::agent_triage`
 //! (SSRF rules block loopback mock servers by design).
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
 use pulsegrid_rust::app::build_router;
 use pulsegrid_rust::config::Config;
@@ -322,11 +324,15 @@ async fn request(
     for (name, value) in headers {
         builder = builder.header(name, value);
     }
-    let response = app
-        .clone()
-        .oneshot(builder.body(Body::from(body.unwrap_or_default())).unwrap())
-        .await
-        .unwrap();
+    let mut req = builder.body(Body::from(body.unwrap_or_default())).unwrap();
+    // Handlers taking `ConnectInfo<SocketAddr>` fail extraction (500) when
+    // the extension is absent; production supplies it via
+    // `into_make_service_with_connect_info`, so inject it here.
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::from((
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+        54321,
+    ))));
+    let response = app.clone().oneshot(req).await.unwrap();
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
