@@ -181,6 +181,17 @@ pub struct Config {
     /// `PROBE_AGENT_KEY_GRACE_HOURS` — previous signing key validity
     /// after rotation (Python default 24, 1..=168).
     pub probe_agent_key_grace_hours: i64,
+    /// `AGENT_LLM_API_URL` — operator-configured OpenAI-compatible
+    /// endpoint for agentic incident triage (empty = deterministic only).
+    pub agent_llm_api_url: String,
+    /// `AGENT_LLM_API_KEY` — server-side secret; never stored, logged,
+    /// or returned. Sent only as the LLM `Authorization` header.
+    pub agent_llm_api_key: String,
+    /// `AGENT_LLM_MODEL` (Python default `gpt-4o-mini`).
+    pub agent_llm_model: String,
+    /// `AGENT_LLM_TIMEOUT_SECONDS` (Python default 15.0, floored at 1.0
+    /// when the LLM call is made).
+    pub agent_llm_timeout_seconds: f64,
     /// Retention purge kill switch (operator opt-out).
     pub retention_enabled: bool,
     /// Retention purge dry-run kill switch (count only, delete nothing).
@@ -283,6 +294,10 @@ impl Default for Config {
             probe_agent_signature_max_skew_seconds: 300,
             probe_agent_enrollment_ttl_hours: 24,
             probe_agent_key_grace_hours: 24,
+            agent_llm_api_url: String::new(),
+            agent_llm_api_key: String::new(),
+            agent_llm_model: "gpt-4o-mini".into(),
+            agent_llm_timeout_seconds: 15.0,
             retention_enabled: true,
             retention_dry_run: false,
             retention_interval_seconds: 3600,
@@ -565,6 +580,13 @@ impl Config {
             probe_agent_signature_max_skew_seconds,
             probe_agent_enrollment_ttl_hours,
             probe_agent_key_grace_hours,
+            agent_llm_api_url: env_str("AGENT_LLM_API_URL").unwrap_or_default(),
+            agent_llm_api_key: env_str("AGENT_LLM_API_KEY").unwrap_or_default(),
+            agent_llm_model: env_str("AGENT_LLM_MODEL").unwrap_or_else(|| "gpt-4o-mini".into()),
+            agent_llm_timeout_seconds: std::env::var("AGENT_LLM_TIMEOUT_SECONDS")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .unwrap_or(15.0),
             retention_enabled: env_bool("RETENTION_ENABLED", true),
             retention_dry_run: env_bool("RETENTION_DRY_RUN", false),
             retention_interval_seconds,
@@ -584,6 +606,13 @@ impl Config {
         };
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// LLM synthesis configured for agentic triage: both the endpoint
+    /// URL and the API key must be non-blank (mirrors Python
+    /// `Settings.agent_llm_configured`).
+    pub fn agent_llm_configured(&self) -> bool {
+        !self.agent_llm_api_url.trim().is_empty() && !self.agent_llm_api_key.trim().is_empty()
     }
 
     /// True outside the development environment set.

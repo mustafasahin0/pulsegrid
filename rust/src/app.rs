@@ -20,14 +20,14 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, alert_channels, analytics, anomalies, api_keys, audit, auth, auth_me, billing,
-    certificates, chaos_drills, config_as_code, cost_profiles, dashboard, dashboards, deployments,
-    escalation_policies, external_dependencies, health, heartbeats, inbound, incident_comments,
-    incident_recurrence, incident_roles, incident_templates, incidents, maintenance, mfa,
-    monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs,
-    probe_agents, push_subscriptions, remediation, reports, retention, routing_rules, runbooks,
-    scheduled_reports, scorecards, search, services, silences, sla_policies, slos, status,
-    status_subscribers, usage, webhooks, workflows, ws,
+    action_items, agent_triage, alert_channels, analytics, anomalies, api_keys, audit, auth,
+    auth_me, billing, certificates, chaos_drills, config_as_code, cost_profiles, dashboard,
+    dashboards, deployments, escalation_policies, external_dependencies, health, heartbeats,
+    inbound, incident_comments, incident_recurrence, incident_roles, incident_templates, incidents,
+    maintenance, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc,
+    oncall, orgs, probe_agents, push_subscriptions, remediation, reports, retention, routing_rules,
+    runbooks, scheduled_reports, scorecards, search, services, silences, sla_policies, slos,
+    status, status_subscribers, usage, webhooks, workflows, ws,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -708,6 +708,48 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/incidents/{incident_id}/runbooks/{run_id}/",
             patch(runbooks::update_incident_runbook_run),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/investigations",
+            post(agent_triage::trigger_incident_investigation)
+                .get(agent_triage::list_incident_investigations),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/investigations/",
+            post(agent_triage::trigger_incident_investigation)
+                .get(agent_triage::list_incident_investigations),
+        )
+        .route(
+            "/api/v1/agent-investigations",
+            get(agent_triage::list_investigations),
+        )
+        .route(
+            "/api/v1/agent-investigations/",
+            get(agent_triage::list_investigations),
+        )
+        .route(
+            "/api/v1/agent-investigations/{investigation_id}",
+            get(agent_triage::get_investigation),
+        )
+        .route(
+            "/api/v1/agent-investigations/{investigation_id}/",
+            get(agent_triage::get_investigation),
+        )
+        .route(
+            "/api/v1/agent-proposed-actions/{action_id}/approve",
+            post(agent_triage::approve_agent_action),
+        )
+        .route(
+            "/api/v1/agent-proposed-actions/{action_id}/approve/",
+            post(agent_triage::approve_agent_action),
+        )
+        .route(
+            "/api/v1/agent-proposed-actions/{action_id}/reject",
+            post(agent_triage::reject_agent_action),
+        )
+        .route(
+            "/api/v1/agent-proposed-actions/{action_id}/reject/",
+            post(agent_triage::reject_agent_action),
         )
         .route(
             "/api/v1/incidents",

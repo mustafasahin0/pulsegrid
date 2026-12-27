@@ -4,6 +4,7 @@
 // `Result<_, ()>` by design (callers map it to 422 / fail-closed).
 #[allow(clippy::result_unit_err)]
 pub mod agent_signing;
+pub mod agent_triage;
 pub mod billing;
 #[allow(clippy::result_unit_err)]
 pub mod channel_secrets;
