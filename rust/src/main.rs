@@ -55,9 +55,11 @@ async fn main() {
 }
 
 /// Apply the embedded sqlx migrations (`rust/migrations/`) to
-/// `DATABASE_URL`. Unlike the server's degraded boot, this fails
-/// loudly on a missing or non-Postgres URL or any migration error:
-/// the deploy order depends on it having actually applied the schema.
+/// `DATABASE_URL`, adopting an Alembic-built database at head 0081
+/// instead of re-running the baseline's DDL. Unlike the server's
+/// degraded boot, this fails loudly on a missing or non-Postgres URL
+/// or any migration error: the deploy order depends on it having
+/// actually applied the schema.
 async fn run_migrations() -> i32 {
     let raw = match std::env::var("DATABASE_URL") {
         Ok(value) if !value.trim().is_empty() => value,
@@ -78,13 +80,13 @@ async fn run_migrations() -> i32 {
             return 1;
         }
     };
-    match sqlx::migrate!("./migrations").run(&pool).await {
+    match pulsegrid_rust::core::migrations::apply_migrations(&pool).await {
         Ok(_) => {
             println!("migrate: sqlx migrations applied");
             0
         }
         Err(error) => {
-            eprintln!("migrate: sqlx migration failed: {error}");
+            eprintln!("migrate: {error}");
             1
         }
     }

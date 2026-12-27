@@ -14,6 +14,7 @@ pub mod delivery;
 pub mod logging;
 pub mod maintenance;
 pub mod mentions;
+pub mod migrations;
 pub mod oidc;
 pub mod ratelimit;
 pub mod recurrence;

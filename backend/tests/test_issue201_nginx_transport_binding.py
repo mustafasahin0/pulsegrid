@@ -135,7 +135,12 @@ def test_rust_api_publishes_no_host_ports():
         "must enter via nginx -> rust, never a directly published backend"
     )
     entries = _published_ports("rust")
-    for entry in entries:
+    assert entries == [], (
+        "the Rust API must publish no host ports at all — public traffic "
+        "must enter via nginx only. A loopback-only rust port would still "
+        "be a second entrypoint the nginx transport binding does not govern."
+    )
+    for entry in entries:  # unreachable while entries == []; defense in depth
         assert _LOOPBACK_BIND.match(entry), (
             f"rust port mapping {entry!r} must stay loopback-only "
             "(public traffic must enter via nginx)"
