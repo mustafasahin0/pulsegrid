@@ -21,6 +21,7 @@ __all__ = [
     "AuthApi",
     "CrateApiActionItemsApi",
     "CrateApiAgentTriageApi",
+    "CrateApiAiSettingsApi",
     "CrateApiAlertChannelsApi",
     "CrateApiAnalyticsApi",
     "CrateApiAnomaliesApi",
@@ -84,6 +85,10 @@ __all__ = [
     "ApiException",
     "AckLatencyStats",
     "ActionItem",
+    "AiByokStatus",
+    "AiRunRead",
+    "AiSettingsRead",
+    "AiUsageSummary",
     "AlertChannelRead",
     "AlertChannelTestResult",
     "AlertFatigueReport",
@@ -235,6 +240,7 @@ __all__ = [
 from pulsegrid_sdk.api.auth_api import AuthApi as AuthApi
 from pulsegrid_sdk.api.crate_api_action_items_api import CrateApiActionItemsApi as CrateApiActionItemsApi
 from pulsegrid_sdk.api.crate_api_agent_triage_api import CrateApiAgentTriageApi as CrateApiAgentTriageApi
+from pulsegrid_sdk.api.crate_api_ai_settings_api import CrateApiAiSettingsApi as CrateApiAiSettingsApi
 from pulsegrid_sdk.api.crate_api_alert_channels_api import CrateApiAlertChannelsApi as CrateApiAlertChannelsApi
 from pulsegrid_sdk.api.crate_api_analytics_api import CrateApiAnalyticsApi as CrateApiAnalyticsApi
 from pulsegrid_sdk.api.crate_api_anomalies_api import CrateApiAnomaliesApi as CrateApiAnomaliesApi
@@ -302,6 +308,10 @@ from pulsegrid_sdk.exceptions import ApiException as ApiException
 # import models into sdk package
 from pulsegrid_sdk.models.ack_latency_stats import AckLatencyStats as AckLatencyStats
 from pulsegrid_sdk.models.action_item import ActionItem as ActionItem
+from pulsegrid_sdk.models.ai_byok_status import AiByokStatus as AiByokStatus
+from pulsegrid_sdk.models.ai_run_read import AiRunRead as AiRunRead
+from pulsegrid_sdk.models.ai_settings_read import AiSettingsRead as AiSettingsRead
+from pulsegrid_sdk.models.ai_usage_summary import AiUsageSummary as AiUsageSummary
 from pulsegrid_sdk.models.alert_channel_read import AlertChannelRead as AlertChannelRead
 from pulsegrid_sdk.models.alert_channel_test_result import AlertChannelTestResult as AlertChannelTestResult
 from pulsegrid_sdk.models.alert_fatigue_report import AlertFatigueReport as AlertFatigueReport

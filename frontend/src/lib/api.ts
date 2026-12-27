@@ -167,6 +167,11 @@ import type {
   TrackedCertificate,
   UserOrgRead,
   UsageResource,
+  AiByokStatus,
+  AiRun,
+  AiSettings,
+  AiSettingsPatch,
+  AiUsageSummary,
   UsageSummary,
   WebhookDelivery,
   WebhookEndpoint,
@@ -2002,6 +2007,27 @@ export const api = {
   // Organization quotas & usage metering (V9.4)
   /** Plan tier + live counts vs. limits (auto-provisions the org's row). */
   getUsageSummary: () => request<UsageSummary>("/usage/summary"),
+  /** Per-org AI settings (any membership; writes are owner/admin only). */
+  getAiSettings: () => request<AiSettings>("/ai-settings"),
+  patchAiSettings: (payload: AiSettingsPatch) =>
+    request<AiSettings>("/ai-settings", { method: "PATCH", body: JSON.stringify(payload) }),
+  /** Set/replace the BYOK LLM key. Stored hash-only; the key is never
+   *  returned by any endpoint and must not be persisted client-side. */
+  setAiByokKey: (apiKey: string) =>
+    request<AiByokStatus>("/ai-settings/byok", {
+      method: "POST",
+      body: JSON.stringify({ api_key: apiKey }),
+    }),
+  clearAiByokKey: () => request<AiByokStatus>("/ai-settings/byok", { method: "DELETE" }),
+  /** Per-org AI metering (runs, tokens, cost estimate). */
+  getAiUsageSummary: () => request<AiUsageSummary>("/usage/ai"),
+  listAiRuns: (params?: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<AiRun[]>(`/usage/ai/runs${suffix}`);
+  },
   /** Adjust the informational metering limits — owner/admin only,
    *  audit-logged. The plan tier and monitors limit are billing-owned
    *  (#93) and rejected by the API if sent. */

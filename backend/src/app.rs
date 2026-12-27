@@ -20,8 +20,8 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, agent_triage, alert_channels, analytics, anomalies, api_keys, audit, auth,
-    auth_me, billing, certificates, chaos_drills, config_as_code, cost_profiles, dashboard,
+    action_items, agent_triage, ai_settings, alert_channels, analytics, anomalies, api_keys, audit,
+    auth, auth_me, billing, certificates, chaos_drills, config_as_code, cost_profiles, dashboard,
     dashboards, deployments, escalation_policies, external_dependencies, health, heartbeats,
     inbound, incident_comments, incident_recurrence, incident_roles, incident_templates, incidents,
     maintenance, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc,
@@ -1185,6 +1185,26 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/usage/summary/", get(usage::get_usage_summary))
         .route("/api/v1/usage/quotas", patch(usage::update_quotas))
         .route("/api/v1/usage/quotas/", patch(usage::update_quotas))
+        .route("/api/v1/usage/ai", get(usage::get_ai_usage_summary))
+        .route("/api/v1/usage/ai/", get(usage::get_ai_usage_summary))
+        .route("/api/v1/usage/ai/runs", get(usage::list_ai_runs))
+        .route("/api/v1/usage/ai/runs/", get(usage::list_ai_runs))
+        .route(
+            "/api/v1/ai-settings",
+            get(ai_settings::get_ai_settings).patch(ai_settings::update_ai_settings),
+        )
+        .route(
+            "/api/v1/ai-settings/",
+            get(ai_settings::get_ai_settings).patch(ai_settings::update_ai_settings),
+        )
+        .route(
+            "/api/v1/ai-settings/byok",
+            post(ai_settings::set_ai_byok_key).delete(ai_settings::clear_ai_byok_key),
+        )
+        .route(
+            "/api/v1/ai-settings/byok/",
+            post(ai_settings::set_ai_byok_key).delete(ai_settings::clear_ai_byok_key),
+        )
         .route("/api/v1/reports/sla", get(reports::export_sla_report))
         .route("/api/v1/reports/sla/", get(reports::export_sla_report))
         .route(

@@ -2,6 +2,7 @@
 
 pub mod action_items;
 pub mod agent_triage;
+pub mod ai_settings;
 pub mod alert_channels;
 pub mod analytics;
 pub mod anomalies;

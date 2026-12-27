@@ -191,6 +191,9 @@ pub struct Config {
     /// `AGENT_LLM_TIMEOUT_SECONDS` (Python default 15.0, floored at 1.0
     /// when the LLM call is made).
     pub agent_llm_timeout_seconds: f64,
+    /// AI-first UI rollout flag (default off). Per-org `ai_settings.ai_first_ui`
+    /// additionally gates the surface; this global flag is the operator kill switch.
+    pub ai_first_ui_enabled: bool,
     /// Retention purge kill switch (operator opt-out).
     pub retention_enabled: bool,
     /// Retention purge dry-run kill switch (count only, delete nothing).
@@ -297,6 +300,7 @@ impl Default for Config {
             agent_llm_api_key: String::new(),
             agent_llm_model: "gpt-4o-mini".into(),
             agent_llm_timeout_seconds: 15.0,
+            ai_first_ui_enabled: false,
             retention_enabled: true,
             retention_dry_run: false,
             retention_interval_seconds: 3600,
@@ -586,6 +590,7 @@ impl Config {
                 .ok()
                 .and_then(|v| v.trim().parse::<f64>().ok())
                 .unwrap_or(15.0),
+            ai_first_ui_enabled: env_bool("AI_FIRST_UI_ENABLED", false),
             retention_enabled: env_bool("RETENTION_ENABLED", true),
             retention_dry_run: env_bool("RETENTION_DRY_RUN", false),
             retention_interval_seconds,
@@ -612,6 +617,17 @@ impl Config {
     /// `Settings.agent_llm_configured`).
     pub fn agent_llm_configured(&self) -> bool {
         !self.agent_llm_api_url.trim().is_empty() && !self.agent_llm_api_key.trim().is_empty()
+    }
+
+    /// True when LLM calls can be made for an org: either the platform key
+    /// (AGENT_LLM_*) is configured, or the org has a BYOK key on file
+    /// (`byok_present` — presence of `ai_settings.api_key_hash`). M1 stores
+    /// BYOK keys hash-only, so a BYOK-only org records "configured" here
+    /// while dispatch still runs on the platform key until BYOK dispatch
+    /// ships; callers must keep the deterministic fallback when the platform
+    /// key is absent (see `core::llm::LlmConfig::platform`).
+    pub fn agent_llm_configured_for_org(&self, byok_present: bool) -> bool {
+        self.agent_llm_configured() || byok_present
     }
 
     /// True outside the development environment set.

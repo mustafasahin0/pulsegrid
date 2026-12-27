@@ -20,15 +20,14 @@
 //!   `fallback_reason` carries an exception *type name* or a short fixed
 //!   string, never `str(exc)`.
 //! * The configured LLM endpoint passes `ssrf::validate_http_url` and the
-//!   DNS-pinning path, with redirects disabled and a 64 KiB bounded body
-//!   read (mirrors `core/ssrf.py` + the OIDC pinned client).
+//!   DNS-pinning path (in `core::llm`), with redirects disabled and a
+//!   64 KiB bounded body read.
 //! * Approvals claim `pending -> approved` with one atomic UPDATE so two
 //!   writers execute a proposal exactly once; executors park the row as
 //!   `failed` before signalling 404/422 so the decision survives the
 //!   handler's commit.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -36,8 +35,10 @@ use serde_json::{json, Map, Value};
 use sqlx::{Acquire, Postgres, Row, Transaction};
 
 use crate::config::Config;
+use crate::core::llm::{
+    call_llm, clip, estimate_cost_usd, fit_json_entries, LlmConfig, LLM_EVIDENCE_MAX_CHARS,
+};
 use crate::core::redact::{strip_urls, REDACTED_VALUE};
-use crate::core::ssrf::{pin_http_url, validate_http_url, SystemResolver};
 
 // --- Bounds (mirror backend/app/core/agent_triage.py) ------------------------
 
@@ -67,10 +68,6 @@ const INCIDENT_MESSAGE_MAX: usize = 2000;
 const CONFIDENCE_MIN: i32 = 35;
 const CONFIDENCE_MAX: i32 = 95;
 const MAX_PROPOSALS: usize = 4;
-const LLM_RESPONSE_MAX_BYTES: usize = 64 * 1024;
-const LLM_EVIDENCE_MAX_CHARS: usize = 12000;
-const LLM_MODEL_MAX_LENGTH: usize = 128;
-const LLM_TEXT_MAX: usize = 4000;
 
 const SYNTHESIZE_TOOL: &str = "synthesize_triage";
 
@@ -180,29 +177,6 @@ impl ToolContext {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct LlmOutcome {
-    pub ok: bool,
-    pub summary: String,
-    pub hypothesis: String,
-    pub confidence: i32,
-    pub model: Option<String>,
-    pub reason: String,
-}
-
-impl LlmOutcome {
-    fn failed(reason: impl Into<String>) -> Self {
-        Self {
-            ok: false,
-            summary: String::new(),
-            hypothesis: String::new(),
-            confidence: 0,
-            model: None,
-            reason: reason.into(),
-        }
-    }
-}
-
 /// Snapshot of the investigation row after a run, for the trigger audit.
 #[derive(Debug, Clone)]
 pub struct InvestigationSnapshot {
@@ -241,10 +215,6 @@ pub struct ActionOutcome {
 }
 
 // --- Small helpers -----------------------------------------------------------
-
-pub fn clip(text: &str, limit: usize) -> String {
-    text.chars().take(limit).collect()
-}
 
 fn iso(value: Option<DateTime<Utc>>) -> Option<String> {
     value.map(|v| v.to_rfc3339())
@@ -312,33 +282,6 @@ pub fn scrub_evidence(value: Value, depth: usize) -> Value {
 /// Serialize scrubbed evidence; an empty trace still stores `{}`.
 pub fn evidence_json(evidence: &Value) -> String {
     serde_json::to_string(&scrub_evidence(evidence.clone(), 0)).unwrap_or_else(|_| "{}".to_string())
-}
-
-/// Parse the first JSON object in `text`, tolerating fences and prose.
-/// `Deserializer::into_iter` parses one leading value and ignores trailing
-/// text, mirroring Python's `json.JSONDecoder().raw_decode`.
-fn first_json_object(text: &str) -> Option<Value> {
-    let mut start = text.find('{')?;
-    loop {
-        let slice = &text[start..];
-        match serde_json::Deserializer::from_str(slice)
-            .into_iter::<Value>()
-            .next()
-        {
-            Some(Ok(value)) if value.is_object() => return Some(value),
-            _ => {
-                start = text[start + 1..].find('{')? + start + 1;
-            }
-        }
-    }
-}
-
-/// Bound and URL-strip one string field of the model's reply.
-fn clean_llm_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => clip(&strip_urls(text.trim()), LLM_TEXT_MAX),
-        _ => String::new(),
-    }
 }
 
 fn str_field<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
@@ -1265,11 +1208,11 @@ fn llm_user_prompt(ctx: &ToolContext, det_summary: &str, det_hypothesis: &str) -
             "root_cause_hypothesis": det_hypothesis,
         }),
     );
-    let serialized_base = serde_json::to_string(&Value::Object(base.clone())).unwrap_or_default();
-    let mut remaining = LLM_EVIDENCE_MAX_CHARS.saturating_sub(serialized_base.chars().count());
-    let mut trace = Map::new();
     // Insertion order: tools ran in fixed sequence, and `results` is a
-    // HashMap, so iterate the canonical tool order instead.
+    // HashMap, so iterate the canonical tool order instead. Each entry
+    // is scrubbed before it can enter the prompt; fitting drops an
+    // entry whole when it exceeds the evidence budget.
+    let mut entries: Vec<(String, Value)> = Vec::new();
     for name in [
         "inspect_monitor_checks",
         "correlate_deployments",
@@ -1280,206 +1223,19 @@ fn llm_user_prompt(ctx: &ToolContext, det_summary: &str, det_hypothesis: &str) -
         let Some(result) = ctx.result(name) else {
             continue;
         };
-        let entry_value = scrub_evidence(
-            json!({
-                "status": result.status,
-                "summary": result.summary,
-                "evidence": result.evidence,
-            }),
-            0,
-        );
-        let entry = serde_json::to_string(&entry_value).unwrap_or_default();
-        if entry.chars().count() > remaining {
-            // Never truncate mid-JSON: a step that does not fit is dropped.
-            continue;
-        }
-        if let Ok(parsed) = serde_json::from_str::<Value>(&entry) {
-            trace.insert(name.to_string(), parsed);
-        }
-        remaining = remaining.saturating_sub(entry.chars().count());
+        entries.push((
+            name.to_string(),
+            scrub_evidence(
+                json!({
+                    "status": result.status,
+                    "summary": result.summary,
+                    "evidence": result.evidence,
+                }),
+                0,
+            ),
+        ));
     }
-    base.insert("tool_trace".to_string(), Value::Object(trace));
-    serde_json::to_string(&Value::Object(base)).unwrap_or_default()
-}
-
-fn parse_llm_response(data: &Value) -> LlmOutcome {
-    if !data.is_object() {
-        return LlmOutcome::failed("unparseable_response");
-    }
-    let content = data
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|choice| choice.get("message"))
-        .and_then(|message| message.get("content"))
-        .and_then(Value::as_str);
-    let Some(content) = content else {
-        return LlmOutcome::failed("unparseable_response");
-    };
-    let Some(parsed) = first_json_object(content) else {
-        return LlmOutcome::failed("unparseable_response");
-    };
-    let summary = clean_llm_text(parsed.get("summary").unwrap_or(&Value::Null));
-    let hypothesis = clean_llm_text(parsed.get("root_cause_hypothesis").unwrap_or(&Value::Null));
-    let confidence_value = parsed
-        .get("confidence_score")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let valid_confidence = confidence_value.as_bool().is_none()
-        && confidence_value.is_number()
-        && confidence_value.as_f64().is_some_and(|v| v.is_finite());
-    if summary.is_empty() || hypothesis.is_empty() || !valid_confidence {
-        return LlmOutcome::failed("invalid_llm_payload");
-    }
-    let confidence = confidence_value
-        .as_f64()
-        .unwrap_or(0.0)
-        .trunc()
-        .clamp(0.0, 100.0) as i32;
-    LlmOutcome {
-        ok: true,
-        summary: clip(&summary, SUMMARY_MAX),
-        hypothesis: clip(&hypothesis, HYPOTHESIS_MAX),
-        confidence,
-        model: data
-            .get("model")
-            .and_then(Value::as_str)
-            .map(|m| clip(m, LLM_MODEL_MAX_LENGTH)),
-        reason: String::new(),
-    }
-}
-
-fn host_from_header(host_header: &str) -> String {
-    let bare = host_header.strip_prefix('[').map_or(host_header, |rest| {
-        rest.split_once(']').map_or(rest, |(h, _)| h)
-    });
-    // Split off a non-default port suffix (only for bare host:port).
-    if host_header.starts_with('[') {
-        bare.to_string()
-    } else {
-        bare.rsplit_once(':')
-            .map_or(bare.to_string(), |(h, _)| h.to_string())
-    }
-}
-
-async fn call_llm(
-    config: &Config,
-    ctx: &ToolContext,
-    det_summary: &str,
-    det_hypothesis: &str,
-) -> LlmOutcome {
-    // Never raises: every failure mode returns `ok: false` with a
-    // sanitized reason (exception type name or short fixed string), so
-    // the caller can fall back deterministically.
-    let url = config.agent_llm_api_url.trim();
-    let key = config.agent_llm_api_key.trim();
-    if url.is_empty() || key.is_empty() {
-        return LlmOutcome::failed("not_configured");
-    }
-    let (pinned_url, host_header, sni_hostname) =
-        match validate_http_url(&config.ssrf, &SystemResolver, url) {
-            Ok(()) => match pin_http_url(&config.ssrf, url).await {
-                Ok(pinned) => pinned,
-                Err(_) => return LlmOutcome::failed("ssrf_blocked"),
-            },
-            Err(_) => {
-                return LlmOutcome::failed(if url::Url::parse(url).is_err() {
-                    "invalid_url"
-                } else {
-                    "ssrf_blocked"
-                });
-            }
-        };
-
-    let model_name = {
-        let m = config.agent_llm_model.trim();
-        if m.is_empty() {
-            "gpt-4o-mini"
-        } else {
-            m
-        }
-    };
-    let payload = json!({
-        "model": model_name,
-        "messages": [
-            {"role": "system", "content": LLM_SYSTEM_PROMPT},
-            {"role": "user", "content": llm_user_prompt(ctx, det_summary, det_hypothesis)},
-        ],
-        "temperature": 0.2,
-        "response_format": {"type": "json_object"},
-    });
-    let timeout_secs = config.agent_llm_timeout_seconds.max(1.0);
-    let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs_f64(timeout_secs))
-        .redirect(reqwest::redirect::Policy::none());
-    // When pinning restored a Host header, dial the pinned IP while letting
-    // reqwest derive Host/SNI from the restored URL (OIDC pinned-client
-    // pattern); keep the explicit Host header as a belt-and-braces fallback.
-    let mut effective_url = pinned_url;
-    if let Some(header) = &host_header {
-        if let Ok(pinned) = url::Url::parse(&effective_url) {
-            if let Some(ip) = pinned.host_str().and_then(|h| h.parse::<IpAddr>().ok()) {
-                let port = pinned
-                    .port_or_known_default()
-                    .unwrap_or(if pinned.scheme() == "https" { 443 } else { 80 });
-                let original_host = sni_hostname
-                    .clone()
-                    .unwrap_or_else(|| host_from_header(header));
-                // Restore the original host on a clone of the pinned URL so
-                // the path, query, and port survive (canonical endpoints
-                // live under `/v1/...`); `resolve` still dials the pinned
-                // IP, and reqwest derives Host/SNI from the restored URL.
-                let mut restored = pinned.clone();
-                if restored.set_host(Some(original_host.as_str())).is_ok() {
-                    builder = builder.resolve(&original_host, SocketAddr::new(ip, port));
-                    effective_url = restored.to_string();
-                }
-            }
-        }
-    }
-    let client = match builder.build() {
-        Ok(client) => client,
-        Err(_) => return LlmOutcome::failed("TransportError"),
-    };
-    let mut request = client.post(&effective_url);
-    request = request
-        .header("Authorization", format!("Bearer {key}"))
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json");
-    if let Some(header) = &host_header {
-        request = request.header("Host", header);
-    }
-    // `.json()` needs the reqwest `json` feature, which this crate
-    // deliberately does not enable; send the serialized body with the
-    // Content-Type header set above instead.
-    let mut response = match request.body(payload.to_string()).send().await {
-        Ok(response) => response,
-        Err(_) => return LlmOutcome::failed("TransportError"),
-    };
-    if response.status().as_u16() != 200 {
-        return LlmOutcome::failed(format!("http_error:{}", response.status().as_u16()));
-    }
-    let mut chunks: Vec<bytes::Bytes> = Vec::new();
-    let mut total = 0usize;
-    while let Some(chunk) = match response.chunk().await {
-        Ok(chunk) => chunk,
-        Err(_) => return LlmOutcome::failed("TransportError"),
-    } {
-        total += chunk.len();
-        if total > LLM_RESPONSE_MAX_BYTES {
-            return LlmOutcome::failed("response_too_large");
-        }
-        chunks.push(chunk);
-    }
-    let mut raw = Vec::with_capacity(total);
-    for chunk in chunks {
-        raw.extend_from_slice(&chunk);
-    }
-    let data: Value = match serde_json::from_slice(&raw) {
-        Ok(data) => data,
-        Err(_) => return LlmOutcome::failed("unparseable_response"),
-    };
-    parse_llm_response(&data)
+    fit_json_entries(Value::Object(base), entries, LLM_EVIDENCE_MAX_CHARS)
 }
 
 async fn tool_synthesize(
@@ -1497,9 +1253,43 @@ async fn tool_synthesize(
     let mut fallback_reason: Option<String> = None;
     let mut llm_attempted = false;
 
-    if config.agent_llm_configured() {
+    if let Some(llm_config) = LlmConfig::platform(config) {
         llm_attempted = true;
-        let outcome = call_llm(config, ctx, &summary, &hypothesis).await;
+        let outcome = call_llm(
+            &llm_config,
+            LLM_SYSTEM_PROMPT,
+            &llm_user_prompt(ctx, &summary, &hypothesis),
+        )
+        .await;
+        // Metering is best-effort: a missing/failing `ai_runs` write
+        // must never break triage (M1, D4).
+        let meter_model = outcome
+            .model
+            .clone()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| llm_config.model.clone());
+        let _ = sqlx::query(
+            "INSERT INTO ai_runs (org_id, kind, model, prompt_tokens, completion_tokens, \
+             total_tokens, cost_estimate, fallback_reason) \
+             VALUES ($1, 'triage', $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(ctx.org_id)
+        .bind(&meter_model)
+        .bind(outcome.prompt_tokens.unwrap_or(0))
+        .bind(outcome.completion_tokens.unwrap_or(0))
+        .bind(outcome.total_tokens.unwrap_or(0))
+        .bind(estimate_cost_usd(
+            &meter_model,
+            outcome.prompt_tokens,
+            outcome.completion_tokens,
+        ))
+        .bind(if outcome.ok {
+            None
+        } else {
+            Some(outcome.reason.clone())
+        })
+        .execute(&mut **tx)
+        .await;
         if outcome.ok {
             provider = "llm".to_string();
             summary = outcome.summary;
@@ -2217,6 +2007,7 @@ pub async fn reject_proposed_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::llm::{first_json_object, parse_llm_response};
 
     fn incident() -> IncidentInfo {
         IncidentInfo {

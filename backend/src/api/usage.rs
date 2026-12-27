@@ -354,3 +354,182 @@ pub async fn update_quotas(
         updated_at: quota.updated_at,
     }))
 }
+
+// --- AI metering (M1, D4: metered per use) -----------------------------------
+// Per-org AI usage from the `ai_runs` log written by the triage
+// synthesizer (see `core::llm` / `core::agent_triage`). Read-only for any
+// membership; org-scoped on every query.
+
+use axum::extract::Query;
+use serde::Deserialize;
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AiUsageSummary {
+    pub org_id: i32,
+    pub total_runs: i64,
+    pub total_prompt_tokens: i64,
+    pub total_completion_tokens: i64,
+    pub total_tokens: i64,
+    /// Sum of per-run cost estimates (NULL when a run's model has no
+    /// known price). `None` when no run had a cost estimate.
+    pub total_cost_estimate: Option<f64>,
+    pub fallback_runs: i64,
+    pub last_run_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AiRunRead {
+    pub id: i32,
+    pub org_id: i32,
+    pub kind: String,
+    pub model: Option<String>,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
+    pub cost_estimate: Option<f64>,
+    pub fallback_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct AiUsageRow {
+    total_runs: i64,
+    total_prompt_tokens: i64,
+    total_completion_tokens: i64,
+    total_tokens: i64,
+    total_cost_estimate: Option<f64>,
+    fallback_runs: i64,
+    last_run_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, FromRow)]
+struct AiRunRow {
+    id: i32,
+    org_id: i32,
+    kind: String,
+    model: Option<String>,
+    prompt_tokens: i64,
+    completion_tokens: i64,
+    total_tokens: i64,
+    cost_estimate: Option<f64>,
+    fallback_reason: Option<String>,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiRunsQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+fn ai_pagination(q: &AiRunsQuery) -> Result<(i32, i32), ApiError> {
+    let limit = q.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err(validation_error(
+            vec![serde_json::json!("query"), serde_json::json!("limit")],
+            "limit must be between 1 and 100",
+            "value_error",
+        ));
+    }
+    let offset = q.offset.unwrap_or(0);
+    if offset < 0 {
+        return Err(validation_error(
+            vec![serde_json::json!("query"), serde_json::json!("offset")],
+            "offset must be greater than or equal to 0",
+            "value_error",
+        ));
+    }
+    Ok((limit as i32, offset as i32))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/usage/ai",
+    operation_id = "get_ai_usage_summary",
+    responses(
+        (status = 200, description = "Per-org AI usage summary", body = AiUsageSummary),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
+pub async fn get_ai_usage_summary(
+    State(state): State<Arc<AppState>>,
+    CurrentMembership { membership, .. }: CurrentMembership,
+) -> Result<Json<AiUsageSummary>, ApiError> {
+    let pool = state.require_pool()?;
+    let row = sqlx::query_as::<_, AiUsageRow>(
+        "SELECT COUNT(*)::bigint AS total_runs, \
+         COALESCE(SUM(prompt_tokens), 0)::bigint AS total_prompt_tokens, \
+         COALESCE(SUM(completion_tokens), 0)::bigint AS total_completion_tokens, \
+         COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens, \
+         SUM(cost_estimate) AS total_cost_estimate, \
+         COUNT(*) FILTER (WHERE fallback_reason IS NOT NULL)::bigint AS fallback_runs, \
+         MAX(created_at) AS last_run_at \
+         FROM ai_runs WHERE org_id = $1",
+    )
+    .bind(membership.org_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    Ok(Json(AiUsageSummary {
+        org_id: membership.org_id,
+        total_runs: row.total_runs,
+        total_prompt_tokens: row.total_prompt_tokens,
+        total_completion_tokens: row.total_completion_tokens,
+        total_tokens: row.total_tokens,
+        total_cost_estimate: row.total_cost_estimate,
+        fallback_runs: row.fallback_runs,
+        last_run_at: row.last_run_at,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/usage/ai/runs",
+    operation_id = "list_ai_runs",
+    responses(
+        (status = 200, description = "Paginated AI runs for the current org", body = Vec<AiRunRead>),
+        (status = 401, description = "Unauthorized"),
+        (status = 422, description = "Invalid pagination"),
+    ),
+    params(
+        ("limit" = Option<i64>, Query, description = "Page size, 1..=100 (default 20)"),
+        ("offset" = Option<i64>, Query, description = "Row offset (default 0)"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
+pub async fn list_ai_runs(
+    State(state): State<Arc<AppState>>,
+    CurrentMembership { membership, .. }: CurrentMembership,
+    Query(query): Query<AiRunsQuery>,
+) -> Result<Json<Vec<AiRunRead>>, ApiError> {
+    let (limit, offset) = ai_pagination(&query)?;
+    let pool = state.require_pool()?;
+    let rows = sqlx::query_as::<_, AiRunRow>(
+        "SELECT id, org_id, kind, model, prompt_tokens::bigint, completion_tokens::bigint, \
+         total_tokens::bigint, cost_estimate, fallback_reason, created_at \
+         FROM ai_runs WHERE org_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+    )
+    .bind(membership.org_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| AiRunRead {
+                id: r.id,
+                org_id: r.org_id,
+                kind: r.kind,
+                model: r.model,
+                prompt_tokens: r.prompt_tokens,
+                completion_tokens: r.completion_tokens,
+                total_tokens: r.total_tokens,
+                cost_estimate: r.cost_estimate,
+                fallback_reason: r.fallback_reason,
+                created_at: r.created_at,
+            })
+            .collect(),
+    ))
+}

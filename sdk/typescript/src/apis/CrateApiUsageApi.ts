@@ -14,6 +14,16 @@
 
 import * as runtime from '../runtime';
 import {
+    type AiRunRead,
+    AiRunReadFromJSON,
+    AiRunReadToJSON,
+} from '../models/AiRunRead';
+import {
+    type AiUsageSummary,
+    AiUsageSummaryFromJSON,
+    AiUsageSummaryToJSON,
+} from '../models/AiUsageSummary';
+import {
     type OrgQuotaRead,
     OrgQuotaReadFromJSON,
     OrgQuotaReadToJSON,
@@ -23,6 +33,17 @@ import {
     UsageSummaryFromJSON,
     UsageSummaryToJSON,
 } from '../models/UsageSummary';
+
+export interface ListAiRunsRequest {
+    /**
+     * Page size, 1..=100 (default 20)
+     */
+    limit?: number;
+    /**
+     * Row offset (default 0)
+     */
+    offset?: number;
+}
 
 export interface UpdateQuotasRequest {
     /**
@@ -35,6 +56,53 @@ export interface UpdateQuotasRequest {
  * 
  */
 export class CrateApiUsageApi extends runtime.BaseAPI {
+
+    /**
+     * Creates request options for getAiUsageSummary without sending the request
+     */
+    async getAiUsageSummaryRequestOpts(): Promise<runtime.RequestOpts> {
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearer_auth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/v1/usage/ai`;
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     */
+    async getAiUsageSummaryRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<AiUsageSummary>> {
+        const requestOptions = await this.getAiUsageSummaryRequestOpts();
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => AiUsageSummaryFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async getAiUsageSummary(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<AiUsageSummary> {
+        const response = await this.getAiUsageSummaryRaw(initOverrides);
+        return await response.value();
+    }
 
     /**
      * Creates request options for getUsageSummary without sending the request
@@ -80,6 +148,61 @@ export class CrateApiUsageApi extends runtime.BaseAPI {
      */
     async getUsageSummary(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<UsageSummary> {
         const response = await this.getUsageSummaryRaw(initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Creates request options for listAiRuns without sending the request
+     */
+    async listAiRunsRequestOpts(requestParameters: ListAiRunsRequest): Promise<runtime.RequestOpts> {
+        const queryParameters: any = {};
+
+        if (requestParameters['limit'] != null) {
+            queryParameters['limit'] = requestParameters['limit'];
+        }
+
+        if (requestParameters['offset'] != null) {
+            queryParameters['offset'] = requestParameters['offset'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearer_auth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/v1/usage/ai/runs`;
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     */
+    async listAiRunsRaw(requestParameters: ListAiRunsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<AiRunRead>>> {
+        const requestOptions = await this.listAiRunsRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(AiRunReadFromJSON));
+    }
+
+    /**
+     */
+    async listAiRuns(requestParameters: ListAiRunsRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<AiRunRead>> {
+        const response = await this.listAiRunsRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

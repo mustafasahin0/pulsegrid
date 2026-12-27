@@ -2090,6 +2090,69 @@ export interface UsageSummary {
   resources: UsageResource[];
 }
 
+// --- AI platform core (M1) ---------------------------------------------------
+
+/** GET /ai-settings — per-org AI configuration. The BYOK key itself is
+ *  never returned: only `has_byok_key`. `configured` is true when either
+ *  the platform key (AGENT_LLM_*) or a stored BYOK key exists. */
+export interface AiSettings {
+  org_id: number;
+  enabled: boolean;
+  ai_first_ui: boolean;
+  model: string;
+  base_url: string | null;
+  has_byok_key: boolean;
+  configured: boolean;
+  platform_configured: boolean;
+  ai_first_ui_global: boolean;
+  autonomy: "always_approve" | "low_risk_auto";
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/** PATCH /ai-settings payload. `api_key`, when supplied as a real value,
+ *  is hashed at rest; masked placeholders are ignored by the API. */
+export interface AiSettingsPatch {
+  enabled?: boolean;
+  ai_first_ui?: boolean;
+  model?: string;
+  base_url?: string;
+  autonomy?: "always_approve" | "low_risk_auto";
+  api_key?: string;
+}
+
+/** POST / DELETE /ai-settings/byok response — never echoes the key. */
+export interface AiByokStatus {
+  has_byok_key: boolean;
+  byok_set: boolean;
+}
+
+/** GET /usage/ai — per-org AI metering rollup from the `ai_runs` log. */
+export interface AiUsageSummary {
+  org_id: number;
+  total_runs: number;
+  total_prompt_tokens: number;
+  total_completion_tokens: number;
+  total_tokens: number;
+  total_cost_estimate: number | null;
+  fallback_runs: number;
+  last_run_at: string | null;
+}
+
+/** GET /usage/ai/runs — one metered AI run. */
+export interface AiRun {
+  id: number;
+  org_id: number;
+  kind: string;
+  model: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_estimate: number | null;
+  fallback_reason: string | null;
+  created_at: string;
+}
+
 // --- Billing (Stripe Checkout, Phase 1) -------------------------------------
 
 /** GET /billing/plans — config-defined plan catalog entry. ``available``
