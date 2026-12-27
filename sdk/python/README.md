@@ -173,6 +173,9 @@ Class | Method | HTTP request | Description
 *CrateApiConfigAsCodeApi* | [**export_config**](docs/CrateApiConfigAsCodeApi.md#export_config) | **GET** /api/v1/config/export | 
 *CrateApiConfigAsCodeApi* | [**import_config**](docs/CrateApiConfigAsCodeApi.md#import_config) | **POST** /api/v1/config/import | 
 *CrateApiConfigAsCodeApi* | [**list_config_snapshots**](docs/CrateApiConfigAsCodeApi.md#list_config_snapshots) | **GET** /api/v1/config/snapshots | 
+*CrateApiCopilotApi* | [**confirm_copilot_command**](docs/CrateApiCopilotApi.md#confirm_copilot_command) | **POST** /api/v1/copilot/commands/{id}/confirm | 
+*CrateApiCopilotApi* | [**create_copilot_command**](docs/CrateApiCopilotApi.md#create_copilot_command) | **POST** /api/v1/copilot/commands | 
+*CrateApiCopilotApi* | [**discard_copilot_command**](docs/CrateApiCopilotApi.md#discard_copilot_command) | **POST** /api/v1/copilot/commands/{id}/discard | 
 *CrateApiCostProfilesApi* | [**create_cost_profile**](docs/CrateApiCostProfilesApi.md#create_cost_profile) | **POST** /api/v1/cost-profiles | 
 *CrateApiCostProfilesApi* | [**delete_cost_profile**](docs/CrateApiCostProfilesApi.md#delete_cost_profile) | **DELETE** /api/v1/cost-profiles/{profile_id} | 
 *CrateApiCostProfilesApi* | [**downtime_impact**](docs/CrateApiCostProfilesApi.md#downtime_impact) | **GET** /api/v1/cost-profiles/impact | 
@@ -453,6 +456,8 @@ Class | Method | HTTP request | Description
  - [Components](docs/Components.md)
  - [ConfigSnapshotListResponse](docs/ConfigSnapshotListResponse.md)
  - [ConfigSnapshotRead](docs/ConfigSnapshotRead.md)
+ - [CopilotCommandRead](docs/CopilotCommandRead.md)
+ - [CopilotConfirmResponse](docs/CopilotConfirmResponse.md)
  - [CustomDashboardRead](docs/CustomDashboardRead.md)
  - [DashboardDataResponse](docs/DashboardDataResponse.md)
  - [DashboardStats](docs/DashboardStats.md)

@@ -27,6 +27,8 @@ docs/CheckoutResponse.md
 docs/Components.md
 docs/ConfigSnapshotListResponse.md
 docs/ConfigSnapshotRead.md
+docs/CopilotCommandRead.md
+docs/CopilotConfirmResponse.md
 docs/CrateApiActionItemsApi.md
 docs/CrateApiAgentTriageApi.md
 docs/CrateApiAiSettingsApi.md
@@ -40,6 +42,7 @@ docs/CrateApiBillingApi.md
 docs/CrateApiCertificatesApi.md
 docs/CrateApiChaosDrillsApi.md
 docs/CrateApiConfigAsCodeApi.md
+docs/CrateApiCopilotApi.md
 docs/CrateApiCostProfilesApi.md
 docs/CrateApiDashboardApi.md
 docs/CrateApiDashboardsApi.md
@@ -224,6 +227,7 @@ src/apis/CrateApiBillingApi.ts
 src/apis/CrateApiCertificatesApi.ts
 src/apis/CrateApiChaosDrillsApi.ts
 src/apis/CrateApiConfigAsCodeApi.ts
+src/apis/CrateApiCopilotApi.ts
 src/apis/CrateApiCostProfilesApi.ts
 src/apis/CrateApiDashboardApi.ts
 src/apis/CrateApiDashboardsApi.ts
@@ -292,6 +296,8 @@ src/models/CheckoutResponse.ts
 src/models/Components.ts
 src/models/ConfigSnapshotListResponse.ts
 src/models/ConfigSnapshotRead.ts
+src/models/CopilotCommandRead.ts
+src/models/CopilotConfirmResponse.ts
 src/models/CustomDashboardRead.ts
 src/models/DashboardDataResponse.ts
 src/models/DashboardStats.ts

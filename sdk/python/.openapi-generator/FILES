@@ -29,6 +29,8 @@ docs/CheckoutResponse.md
 docs/Components.md
 docs/ConfigSnapshotListResponse.md
 docs/ConfigSnapshotRead.md
+docs/CopilotCommandRead.md
+docs/CopilotConfirmResponse.md
 docs/CrateApiActionItemsApi.md
 docs/CrateApiAgentTriageApi.md
 docs/CrateApiAiSettingsApi.md
@@ -42,6 +44,7 @@ docs/CrateApiBillingApi.md
 docs/CrateApiCertificatesApi.md
 docs/CrateApiChaosDrillsApi.md
 docs/CrateApiConfigAsCodeApi.md
+docs/CrateApiCopilotApi.md
 docs/CrateApiCostProfilesApi.md
 docs/CrateApiDashboardApi.md
 docs/CrateApiDashboardsApi.md
@@ -228,6 +231,7 @@ pulsegrid_sdk/api/crate_api_billing_api.py
 pulsegrid_sdk/api/crate_api_certificates_api.py
 pulsegrid_sdk/api/crate_api_chaos_drills_api.py
 pulsegrid_sdk/api/crate_api_config_as_code_api.py
+pulsegrid_sdk/api/crate_api_copilot_api.py
 pulsegrid_sdk/api/crate_api_cost_profiles_api.py
 pulsegrid_sdk/api/crate_api_dashboard_api.py
 pulsegrid_sdk/api/crate_api_dashboards_api.py
@@ -299,6 +303,8 @@ pulsegrid_sdk/models/checkout_response.py
 pulsegrid_sdk/models/components.py
 pulsegrid_sdk/models/config_snapshot_list_response.py
 pulsegrid_sdk/models/config_snapshot_read.py
+pulsegrid_sdk/models/copilot_command_read.py
+pulsegrid_sdk/models/copilot_confirm_response.py
 pulsegrid_sdk/models/custom_dashboard_read.py
 pulsegrid_sdk/models/dashboard_data_response.py
 pulsegrid_sdk/models/dashboard_stats.py
@@ -459,6 +465,8 @@ test/test_checkout_response.py
 test/test_components.py
 test/test_config_snapshot_list_response.py
 test/test_config_snapshot_read.py
+test/test_copilot_command_read.py
+test/test_copilot_confirm_response.py
 test/test_crate_api_action_items_api.py
 test/test_crate_api_agent_triage_api.py
 test/test_crate_api_ai_settings_api.py
@@ -472,6 +480,7 @@ test/test_crate_api_billing_api.py
 test/test_crate_api_certificates_api.py
 test/test_crate_api_chaos_drills_api.py
 test/test_crate_api_config_as_code_api.py
+test/test_crate_api_copilot_api.py
 test/test_crate_api_cost_profiles_api.py
 test/test_crate_api_dashboard_api.py
 test/test_crate_api_dashboards_api.py

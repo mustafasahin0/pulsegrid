@@ -15,6 +15,7 @@ pub mod billing;
 pub mod certificates;
 pub mod chaos_drills;
 pub mod config_as_code;
+pub mod copilot;
 pub mod cost_profiles;
 pub mod dashboard;
 pub mod dashboards;

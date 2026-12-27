@@ -33,6 +33,7 @@ import {
 } from "@/components/modal";
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
+import { CopilotCommandBar } from "@/components/copilot-command-bar";
 import { validateBrowserSteps } from "@/lib/browser-steps";
 import { parseIso } from "@/lib/time";
 import type {
@@ -577,6 +578,8 @@ export default function DashboardPage() {
           </button>
         </div>
       </div>
+
+      <CopilotCommandBar onConfirmed={() => void load()} />
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">

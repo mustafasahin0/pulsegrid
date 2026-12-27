@@ -21,13 +21,13 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
     action_items, agent_triage, ai_settings, alert_channels, analytics, anomalies, api_keys, audit,
-    auth, auth_me, billing, certificates, chaos_drills, config_as_code, cost_profiles, dashboard,
-    dashboards, deployments, escalation_policies, external_dependencies, health, heartbeats,
-    inbound, incident_comments, incident_recurrence, incident_roles, incident_templates, incidents,
-    maintenance, mfa, monitor_dependencies, monitor_groups, monitor_revisions, monitors, oidc,
-    oncall, orgs, probe_agents, push_subscriptions, remediation, reports, retention, routing_rules,
-    runbooks, scheduled_reports, scorecards, search, services, silences, sla_policies, slos,
-    status, status_subscribers, usage, webhooks, workflows, ws,
+    auth, auth_me, billing, certificates, chaos_drills, config_as_code, copilot, cost_profiles,
+    dashboard, dashboards, deployments, escalation_policies, external_dependencies, health,
+    heartbeats, inbound, incident_comments, incident_recurrence, incident_roles,
+    incident_templates, incidents, maintenance, mfa, monitor_dependencies, monitor_groups,
+    monitor_revisions, monitors, oidc, oncall, orgs, probe_agents, push_subscriptions, remediation,
+    reports, retention, routing_rules, runbooks, scheduled_reports, scorecards, search, services,
+    silences, sla_policies, slos, status, status_subscribers, usage, webhooks, workflows, ws,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -1204,6 +1204,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/ai-settings/byok/",
             post(ai_settings::set_ai_byok_key).delete(ai_settings::clear_ai_byok_key),
+        )
+        .route(
+            "/api/v1/copilot/commands",
+            post(copilot::create_copilot_command),
+        )
+        .route(
+            "/api/v1/copilot/commands/",
+            post(copilot::create_copilot_command),
+        )
+        .route(
+            "/api/v1/copilot/commands/{id}/confirm",
+            post(copilot::confirm_copilot_command),
+        )
+        .route(
+            "/api/v1/copilot/commands/{id}/confirm/",
+            post(copilot::confirm_copilot_command),
+        )
+        .route(
+            "/api/v1/copilot/commands/{id}/discard",
+            post(copilot::discard_copilot_command),
+        )
+        .route(
+            "/api/v1/copilot/commands/{id}/discard/",
+            post(copilot::discard_copilot_command),
         )
         .route("/api/v1/reports/sla", get(reports::export_sla_report))
         .route("/api/v1/reports/sla/", get(reports::export_sla_report))

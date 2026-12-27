@@ -1021,6 +1021,107 @@
         ],
         "type": "object"
       },
+      "CopilotCommandRead": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "draft": {},
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fallback": {
+            "type": "boolean"
+          },
+          "fallback_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "org_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "kind",
+          "prompt",
+          "draft",
+          "status",
+          "fallback",
+          "expires_at",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "CopilotConfirmResponse": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "monitor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MonitorRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "query": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "CustomDashboardRead": {
         "properties": {
           "created_at": {
@@ -8955,6 +9056,158 @@
         ],
         "tags": [
           "crate::api::config_as_code"
+        ]
+      }
+    },
+    "/api/v1/copilot/commands": {
+      "post": {
+        "operationId": "create_copilot_command",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "CopilotCommandCreateRequest",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopilotCommandRead"
+                }
+              }
+            },
+            "description": "Draft created (never executes a write)"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::copilot"
+        ]
+      }
+    },
+    "/api/v1/copilot/commands/{id}/confirm": {
+      "post": {
+        "operationId": "confirm_copilot_command",
+        "parameters": [
+          {
+            "description": "Copilot command id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "Optional edited draft",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopilotConfirmResponse"
+                }
+              }
+            },
+            "description": "Search/navigate draft confirmed"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopilotConfirmResponse"
+                }
+              }
+            },
+            "description": "Monitor draft confirmed and created"
+          },
+          "404": {
+            "description": "Copilot command not found"
+          },
+          "409": {
+            "description": "Draft expired, confirmed, or discarded"
+          },
+          "422": {
+            "description": "Draft failed validation (e.g. SSRF)"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::copilot"
+        ]
+      }
+    },
+    "/api/v1/copilot/commands/{id}/discard": {
+      "post": {
+        "operationId": "discard_copilot_command",
+        "parameters": [
+          {
+            "description": "Copilot command id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopilotCommandRead"
+                }
+              }
+            },
+            "description": "Draft discarded"
+          },
+          "404": {
+            "description": "Copilot command not found"
+          },
+          "409": {
+            "description": "Draft already confirmed or discarded"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::copilot"
         ]
       }
     },

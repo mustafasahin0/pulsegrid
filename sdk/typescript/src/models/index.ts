@@ -24,6 +24,8 @@ export * from './CheckoutResponse';
 export * from './Components';
 export * from './ConfigSnapshotListResponse';
 export * from './ConfigSnapshotRead';
+export * from './CopilotCommandRead';
+export * from './CopilotConfirmResponse';
 export * from './CustomDashboardRead';
 export * from './DashboardDataResponse';
 export * from './DashboardStats';
