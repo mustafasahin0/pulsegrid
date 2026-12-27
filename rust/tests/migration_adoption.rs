@@ -193,6 +193,64 @@ async fn alembic_revision_behind_head_is_refused_without_side_effects() {
 }
 
 #[tokio::test]
+async fn multi_row_alembic_version_is_refused_regardless_of_scan_order() {
+    let Some(pool) = fresh_pool("refuse_multi_row").await else {
+        return;
+    };
+    // Two rows, one at the head and one behind it: a `LIMIT 1` probe
+    // would adopt or refuse depending on scan order. Alembic maintains
+    // exactly one row, so an ambiguous table must always be refused.
+    sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alembic_version VALUES ($1), ($2)")
+        .bind(ALEMBIC_HEAD)
+        .bind("0079")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE organizations (
+             id SERIAL PRIMARY KEY,
+             sentinel TEXT NOT NULL
+         )",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let error = apply_migrations(&pool)
+        .await
+        .expect_err("multi-row alembic_version must be refused");
+    assert!(
+        error.to_string().contains("exactly one"),
+        "error must state the single-row requirement: {error}"
+    );
+    assert!(!regclass_exists(&pool, "_sqlx_migrations").await);
+}
+
+#[tokio::test]
+async fn empty_alembic_version_is_refused() {
+    let Some(pool) = fresh_pool("refuse_empty").await else {
+        return;
+    };
+    sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let error = apply_migrations(&pool)
+        .await
+        .expect_err("empty alembic_version must be refused");
+    assert!(
+        error.to_string().contains("exactly one"),
+        "error must state the single-row requirement: {error}"
+    );
+    assert!(!regclass_exists(&pool, "_sqlx_migrations").await);
+}
+
+#[tokio::test]
 async fn alembic_head_without_application_schema_is_refused() {
     let Some(pool) = fresh_pool("refuse_phantom_head").await else {
         return;

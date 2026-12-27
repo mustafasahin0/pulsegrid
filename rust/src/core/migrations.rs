@@ -63,17 +63,22 @@ pub async fn apply_migrations(pool: &PgPool) -> Result<(), ApplyMigrationsError>
         return Ok(());
     };
 
-    let revision: Option<String> =
-        sqlx::query_scalar("SELECT version_num FROM alembic_version LIMIT 1")
-            .fetch_one(pool)
-            .await?;
-    let Some(revision) = revision else {
-        return Err(ApplyMigrationsError::NotAdoptable(
-            "alembic_version table exists but has no revision row; run \
-             `alembic upgrade head` first or drop and recreate the database"
-                .to_string(),
-        ));
-    };
+    // Alembic maintains exactly one row in `alembic_version`. Refuse
+    // anything else: `LIMIT 1` alone would adopt on scan order when
+    // the table somehow holds multiple (possibly conflicting) rows.
+    let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alembic_version")
+        .fetch_one(pool)
+        .await?;
+    if row_count != 1 {
+        return Err(ApplyMigrationsError::NotAdoptable(format!(
+            "alembic_version must contain exactly one revision row, found \
+             {row_count}; run `alembic upgrade head` first or drop and \
+             recreate the database"
+        )));
+    }
+    let revision: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+        .fetch_one(pool)
+        .await?;
     if revision != ALEMBIC_HEAD {
         return Err(ApplyMigrationsError::NotAdoptable(format!(
             "alembic_version is {revision}, not {ALEMBIC_HEAD}; run \
