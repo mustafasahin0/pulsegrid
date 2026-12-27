@@ -699,7 +699,8 @@ pub(crate) async fn approve_agent_action(
             "action_type": outcome.action.action_type,
             "investigation_id": outcome.action.investigation_id,
             "incident_id": incident_id,
-            "execution_result": outcome.execution_result,
+            // Audit the clipped value stamped on the row (Python parity).
+            "execution_result": outcome.action.execution_result,
             "executed_resource_id": outcome.executed_resource_id,
         })),
         audit_ip(&headers, peer, &state).as_deref(),

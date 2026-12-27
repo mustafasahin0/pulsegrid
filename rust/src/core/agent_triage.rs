@@ -1349,10 +1349,17 @@ fn parse_llm_response(data: &Value) -> LlmOutcome {
     }
 }
 
-fn host_from_header(header: &str) -> String {
-    header
-        .rsplit_once(':')
-        .map_or(header.to_string(), |(host, _)| host.to_string())
+fn host_from_header(host_header: &str) -> String {
+    let bare = host_header.strip_prefix('[').map_or(host_header, |rest| {
+        rest.split_once(']').map_or(rest, |(h, _)| h)
+    });
+    // Split off a non-default port suffix (only for bare host:port).
+    if host_header.starts_with('[') {
+        bare.to_string()
+    } else {
+        bare.rsplit_once(':')
+            .map_or(bare.to_string(), |(h, _)| h.to_string())
+    }
 }
 
 async fn call_llm(
@@ -1412,16 +1419,18 @@ async fn call_llm(
     if let Some(header) = &host_header {
         if let Ok(pinned) = url::Url::parse(&effective_url) {
             if let Some(ip) = pinned.host_str().and_then(|h| h.parse::<IpAddr>().ok()) {
-                let port =
-                    pinned
-                        .port()
-                        .unwrap_or(if pinned.scheme() == "https" { 443 } else { 80 });
+                let port = pinned
+                    .port_or_known_default()
+                    .unwrap_or(if pinned.scheme() == "https" { 443 } else { 80 });
                 let original_host = sni_hostname
                     .clone()
                     .unwrap_or_else(|| host_from_header(header));
-                if let Ok(restored) =
-                    url::Url::parse(&format!("{}://{original_host}", pinned.scheme()))
-                {
+                // Restore the original host on a clone of the pinned URL so
+                // the path, query, and port survive (canonical endpoints
+                // live under `/v1/...`); `resolve` still dials the pinned
+                // IP, and reqwest derives Host/SNI from the restored URL.
+                let mut restored = pinned.clone();
+                if restored.set_host(Some(original_host.as_str())).is_ok() {
                     builder = builder.resolve(&original_host, SocketAddr::new(ip, port));
                     effective_url = restored.to_string();
                 }
@@ -2106,25 +2115,31 @@ pub async fn approve_proposed_action(
         ));
     }
 
-    let outcome = {
+    let outcome = match async {
         let exec_ctx = execution_context(tx, org_id, actor_user_id, &action).await?;
-        match execute(tx, &exec_ctx).await {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                // Park the proposal as `failed` before re-raising so the
-                // handler commits the decision instead of rolling it back.
-                let parked = sqlx::query(
-                    "UPDATE agent_proposed_actions SET status = 'failed', \
-                     execution_result = $1 WHERE id = $2 AND org_id = $3",
-                )
-                .bind(clip(err.message(), EXECUTION_RESULT_MAX))
-                .bind(action.id)
-                .bind(org_id)
-                .execute(&mut **tx)
-                .await;
-                let _ = parked;
-                return Err(err);
-            }
+        execute(tx, &exec_ctx).await
+    }
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            // Park the proposal as `failed` before re-raising so the
+            // handler commits the decision instead of rolling it back.
+            // This covers executor failures AND a missing parent
+            // investigation/incident: without the park, the claim above
+            // would be committed as `approved` but unexecuted and
+            // unretryable (a second approve is a 409).
+            let parked = sqlx::query(
+                "UPDATE agent_proposed_actions SET status = 'failed', \
+                 execution_result = $1 WHERE id = $2 AND org_id = $3",
+            )
+            .bind(clip(err.message(), EXECUTION_RESULT_MAX))
+            .bind(action.id)
+            .bind(org_id)
+            .execute(&mut **tx)
+            .await;
+            let _ = parked;
+            return Err(err);
         }
     };
 

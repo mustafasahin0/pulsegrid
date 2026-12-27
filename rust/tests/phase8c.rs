@@ -1130,3 +1130,74 @@ async fn attach_runbook_approve_is_idempotent_on_existing_run() {
     .unwrap();
     assert_eq!(run_count, 1);
 }
+
+#[tokio::test]
+async fn approve_with_missing_parent_parks_failed_and_404() {
+    // Regression: when the parent investigation (or incident) has been
+    // deleted between trigger and approve, the execution-context lookup
+    // fails after the `pending -> approved` claim. The proposal must be
+    // parked `failed` and committed (not left `approved` but unexecuted
+    // and unretryable), and the handler returns 404.
+    let Some((pool, app, _guard)) = setup().await else {
+        return;
+    };
+    let org_id = insert_org(&pool, "Acme", "acme").await;
+    let owner_id = insert_user(&pool, "owner@example.com").await;
+    insert_membership(&pool, owner_id, org_id, "owner").await;
+    let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
+    let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
+
+    // Scenario 1: parent investigation deleted.
+    let (status, detail) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    let investigation_id = detail["id"].as_i64().unwrap() as i32;
+    let action_id = first_action_id(&pool, investigation_id, "acknowledge_incident")
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM agent_investigations WHERE id = $1")
+        .bind(investigation_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = post(
+        &app,
+        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
+        bearer(owner_id),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (row_status, execution_result, executed_resource_id) = action_row(&pool, action_id).await;
+    assert_eq!(row_status, "failed");
+    assert!(execution_result
+        .unwrap()
+        .contains("Parent investigation not found"));
+    assert_eq!(executed_resource_id, None);
+
+    // Scenario 2: parent incident deleted, investigation retained.
+    let (status, detail) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    let investigation_id = detail["id"].as_i64().unwrap() as i32;
+    let action_id = first_action_id(&pool, investigation_id, "acknowledge_incident")
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM incidents WHERE id = $1")
+        .bind(incident_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = post(
+        &app,
+        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
+        bearer(owner_id),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (row_status, execution_result, executed_resource_id) = action_row(&pool, action_id).await;
+    assert_eq!(row_status, "failed");
+    assert!(execution_result
+        .unwrap()
+        .contains("Parent incident not found"));
+    assert_eq!(executed_resource_id, None);
+}
