@@ -1,22 +1,21 @@
 # ProbeAgentJobRead
 
-One due monitor handed to a probe agent (V16.2 polling).  Carries everything the agent needs to execute the check itself. Agents are trusted org runners, so custom request headers travel with the job (their values must still never be logged). Agent- assigned monitors ignore ``regions_json``: the agent executes each job exactly once.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**degraded_threshold_ms** | **int** |  | 
+**degraded_threshold_ms** | **int** |  | [optional] 
 **expected_status** | **int** |  | 
 **interval_seconds** | **int** |  | 
-**json_path_assertion** | **str** |  | 
-**keyword** | **str** |  | 
+**json_path_assertion** | **str** |  | [optional] 
+**keyword** | **str** |  | [optional] 
 **method** | **str** |  | 
 **monitor_id** | **int** |  | 
 **monitor_type** | **str** |  | 
 **name** | **str** |  | 
-**request_body** | **str** |  | 
-**request_headers_json** | **str** |  | 
+**request_body** | **str** |  | [optional] 
+**request_headers_json** | **str** |  | [optional] 
 **timeout_ms** | **int** |  | 
 **url** | **str** |  | 
 

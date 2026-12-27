@@ -9,7 +9,7 @@ Name | Type | Description | Notes
 **created_at** | **datetime** |  | 
 **id** | **int** |  | 
 **is_active** | **bool** |  | 
-**last_sent_at** | **datetime** |  | 
+**last_sent_at** | **datetime** |  | [optional] 
 **name** | **str** |  | 
 **org_id** | **int** |  | 
 **recipients** | **List[str]** |  | 

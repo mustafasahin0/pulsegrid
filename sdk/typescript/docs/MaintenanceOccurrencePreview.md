@@ -1,7 +1,6 @@
 
 # MaintenanceOccurrencePreview
 
-One computed occurrence from :func:`GET /maintenance-windows/{id}/occurrences`.
 
 ## Properties
 

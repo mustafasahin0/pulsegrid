@@ -1,6 +1,5 @@
 # SearchResultItem
 
-One hit in the grouped search response.  ``subtitle`` / ``status`` / ``severity`` are type-specific display hints (monitor URL, incident status/severity, deployment status, service tier, ...) and ``timestamp`` is the row's display time (created / started / deployed) — any of them may be null.
 
 ## Properties
 

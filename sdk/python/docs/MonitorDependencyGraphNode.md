@@ -1,6 +1,5 @@
 # MonitorDependencyGraphNode
 
-One monitor in the org-wide dependency graph.
 
 ## Properties
 
@@ -8,7 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **id** | **int** |  | 
 **is_active** | **bool** |  | 
-**last_status** | **str** |  | 
+**last_status** | **str** |  | [optional] 
 **name** | **str** |  | 
 
 ## Example

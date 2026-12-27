@@ -6,7 +6,7 @@
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **created_at** | **datetime** |  | 
-**created_by_id** | **int** |  | 
+**created_by_id** | **int** |  | [optional] 
 **format** | **str** |  | 
 **id** | **int** |  | 
 **monitors_count** | **int** |  | 

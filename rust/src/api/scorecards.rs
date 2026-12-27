@@ -579,6 +579,16 @@ fn float_cell(value: Option<f64>) -> CsvCell<'static> {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/scorecards",
+    operation_id = "get_scorecards",
+    responses(
+        (status = 200, description = "Get scorecards"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_scorecards(
     State(state): State<std::sync::Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -591,6 +601,16 @@ pub(crate) async fn get_scorecards(
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/scorecards/export.csv",
+    operation_id = "export_scorecards_csv",
+    responses(
+        (status = 200, description = "Export scorecards csv"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn export_scorecards_csv(
     State(state): State<std::sync::Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,

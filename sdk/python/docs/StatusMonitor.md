@@ -5,13 +5,13 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**daily_buckets** | [**List[StatusDailyBucket]**](StatusDailyBucket.md) |  | [optional] [default to []]
+**daily_buckets** | [**List[StatusDailyBucket]**](StatusDailyBucket.md) |  | 
 **id** | **int** |  | 
 **is_active** | **bool** |  | 
-**last_checked_at** | **datetime** |  | 
-**last_status** | **str** |  | 
+**last_checked_at** | **datetime** |  | [optional] 
+**last_status** | **str** |  | [optional] 
 **name** | **str** |  | 
-**uptime_percent_24h** | **float** |  | 
+**uptime_percent_24h** | **float** |  | [optional] 
 
 ## Example
 

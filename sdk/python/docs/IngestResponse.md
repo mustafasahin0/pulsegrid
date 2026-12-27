@@ -1,13 +1,12 @@
 # IngestResponse
 
-Receipt for one public ingest call.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **event_id** | **int** |  | 
-**incident_id** | **int** |  | 
+**incident_id** | **int** |  | [optional] 
 **received** | **bool** |  | 
 
 ## Example

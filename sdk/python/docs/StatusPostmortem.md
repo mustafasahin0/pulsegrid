@@ -1,12 +1,11 @@
 # StatusPostmortem
 
-Published postmortem as shown on the public status page (V4.4).
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**action_items** | [**List[ActionItem]**](ActionItem.md) |  | [optional] [default to []]
+**action_items** | [**List[ActionItem]**](ActionItem.md) |  | 
 **id** | **int** |  | 
 **impact** | **str** |  | [optional] 
 **incident_id** | **int** |  | 

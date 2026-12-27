@@ -1,7 +1,6 @@
 
 # OidcPublicProvider
 
-Unauthenticated login-page listing: enabled providers only.
 
 ## Properties
 

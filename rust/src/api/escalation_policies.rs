@@ -180,6 +180,16 @@ async fn insert_steps(
     Ok(())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/escalation-policies",
+    operation_id = "list_escalation_policies",
+    responses(
+        (status = 200, description = "List escalation policies"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_escalation_policies(
     State(state): State<std::sync::Arc<AppState>>,
     membership: CurrentMembership,
@@ -201,6 +211,20 @@ pub(crate) async fn list_escalation_policies(
     Ok(axum::Json(reads))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/escalation-policies/{policy_id}",
+    operation_id = "get_escalation_policy",
+    params(
+        ("policy_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get escalation policy"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_escalation_policy(
     State(state): State<std::sync::Arc<AppState>>,
     Path(policy_id): Path<i32>,
@@ -212,6 +236,17 @@ pub(crate) async fn get_escalation_policy(
     ))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/escalation-policies",
+    operation_id = "create_escalation_policy",
+    request_body(content = serde_json::Value, description = "Create escalation policy request"),
+    responses(
+        (status = 200, description = "Create escalation policy"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_escalation_policy(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -263,6 +298,21 @@ pub(crate) async fn create_escalation_policy(
     ))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/escalation-policies/{policy_id}",
+    operation_id = "update_escalation_policy",
+    params(
+        ("policy_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update escalation policy request"),
+    responses(
+        (status = 200, description = "Update escalation policy"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_escalation_policy(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -338,6 +388,20 @@ pub(crate) async fn update_escalation_policy(
     Ok(axum::Json(fetch_policy(pool, org_id, policy_id).await?))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/escalation-policies/{policy_id}",
+    operation_id = "delete_escalation_policy",
+    params(
+        ("policy_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete escalation policy"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_escalation_policy(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

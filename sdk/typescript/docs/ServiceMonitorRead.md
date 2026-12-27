@@ -1,7 +1,6 @@
 
 # ServiceMonitorRead
 
-A monitor linked to a service, with its live check signal.
 
 ## Properties
 

@@ -1,7 +1,6 @@
 
 # ProbeAgentRotateResponse
 
-Key-rotation response — the new signing secret exactly once.  The previous key verifies until ``previous_key_expires_at``.
 
 ## Properties
 

@@ -1,6 +1,5 @@
 # DeliveryHealthTarget
 
-Per-target delivery health for one window.
 
 ## Properties
 
@@ -12,7 +11,7 @@ Name | Type | Description | Notes
 **last_delivered_at** | **datetime** |  | [optional] 
 **last_error** | **str** |  | [optional] 
 **source** | **str** |  | 
-**success_rate** | **float** |  | 
+**success_rate** | **float** |  | [optional] 
 **target_id** | **int** |  | [optional] 
 **target_label** | **str** |  | 
 

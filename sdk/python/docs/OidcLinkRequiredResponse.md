@@ -7,7 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **expires_in** | **int** |  | 
 **link_token** | **str** |  | 
-**status** | **str** |  | [optional] [default to 'link_required']
+**status** | **str** |  | 
 
 ## Example
 

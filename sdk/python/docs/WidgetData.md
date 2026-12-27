@@ -1,12 +1,11 @@
 # WidgetData
 
-One computed widget: its resolved title plus live aggregated data.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**data** | **Dict[str, object]** |  | 
+**data** | **object** |  | 
 **title** | **str** |  | 
 **type** | **str** |  | 
 

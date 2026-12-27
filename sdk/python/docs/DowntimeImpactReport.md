@@ -1,6 +1,5 @@
 # DowntimeImpactReport
 
-GET /cost-profiles/impact — estimated downtime cost for a window.  Minutes come from incident lifespans (``started_at`` → ``resolved_at``, or → now while still open); USD figures come from the matching cost profile (service-specific first, org-wide as fallback). Incidents without any matching profile still count toward ``incident_count`` / ``total_downtime_minutes`` but add $0.
 
 ## Properties
 

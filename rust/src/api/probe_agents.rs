@@ -201,6 +201,15 @@ fn generate_agent_token() -> String {
 // Data plane (/me/*) — agent-authenticated
 // ---------------------------------------------------------------------------
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/probe-agents/me/heartbeat",
+    operation_id = "probe_agent_heartbeat",
+    request_body(content = serde_json::Value, description = "Probe agent heartbeat request"),
+    responses(
+        (status = 201, description = "Probe agent heartbeat", body = ProbeAgentHeartbeatResponse),
+    ),
+)]
 pub async fn probe_agent_heartbeat(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -239,6 +248,18 @@ struct JobCandidate {
     last_checked_at: Option<DateTime<Utc>>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/probe-agents/me/jobs",
+    operation_id = "list_probe_agent_jobs",
+    request_body(
+        content = serde_json::Value,
+        description = "List probe agent jobs request"
+    ),
+    responses(
+        (status = 200, description = "List probe agent jobs", body = Vec<ProbeAgentJobRead>),
+    ),
+)]
 pub async fn list_probe_agent_jobs(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -299,6 +320,15 @@ pub async fn list_probe_agent_jobs(
     Ok(Json(due))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/probe-agents/me/results",
+    operation_id = "post_probe_agent_result",
+    request_body(content = serde_json::Value, description = "Post probe agent result request"),
+    responses(
+        (status = 201, description = "Post probe agent result", body = ProbeAgentResultCreated),
+    ),
+)]
 pub async fn post_probe_agent_result(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -440,6 +470,16 @@ fn parse_checked_at(body: &Value) -> Result<DateTime<Utc>, ApiError> {
 // User-auth CRUD
 // ---------------------------------------------------------------------------
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/probe-agents",
+    operation_id = "list_probe_agents",
+    responses(
+        (status = 200, description = "List probe agents", body = Vec<ProbeAgentRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn list_probe_agents(
     State(state): State<Arc<AppState>>,
     CurrentMembership { membership, .. }: CurrentMembership,
@@ -470,6 +510,17 @@ pub async fn list_probe_agents(
     ))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/probe-agents",
+    operation_id = "create_probe_agent",
+    request_body(content = serde_json::Value, description = "Create probe agent request"),
+    responses(
+        (status = 201, description = "Create probe agent", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn create_probe_agent(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<axum::extract::ConnectInfo<SocketAddr>>>,
@@ -595,6 +646,15 @@ async fn create_signed_agent(
     })
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/probe-agents/enroll",
+    operation_id = "enroll_probe_agent",
+    request_body(content = serde_json::Value, description = "Enroll probe agent request"),
+    responses(
+        (status = 201, description = "Enroll probe agent", body = ProbeAgentEnrolled),
+    ),
+)]
 pub async fn enroll_probe_agent(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<axum::extract::ConnectInfo<SocketAddr>>>,
@@ -697,6 +757,20 @@ pub async fn enroll_probe_agent(
     ))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/probe-agents/{agent_id}/rotate-signing-key",
+    operation_id = "rotate_probe_agent_signing_key",
+    params(
+        ("agent_id" = i32, Path),
+    ),
+    responses(
+        (status = 201, description = "Rotate probe agent signing key", body = ProbeAgentRotateResponse),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn rotate_probe_agent_signing_key(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<axum::extract::ConnectInfo<SocketAddr>>>,
@@ -768,6 +842,21 @@ pub async fn rotate_probe_agent_signing_key(
     ))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/probe-agents/{agent_id}",
+    operation_id = "update_probe_agent",
+    params(
+        ("agent_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update probe agent request"),
+    responses(
+        (status = 200, description = "Update probe agent", body = ProbeAgentRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn update_probe_agent(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<axum::extract::ConnectInfo<SocketAddr>>>,
@@ -825,6 +914,20 @@ pub async fn update_probe_agent(
     Ok(Json(to_read(&updated, assigned)))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/probe-agents/{agent_id}",
+    operation_id = "delete_probe_agent",
+    params(
+        ("agent_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete probe agent"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub async fn delete_probe_agent(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<axum::extract::ConnectInfo<SocketAddr>>>,

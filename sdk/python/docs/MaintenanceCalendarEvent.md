@@ -1,6 +1,5 @@
 # MaintenanceCalendarEvent
 
-One maintenance occurrence on the dashboard calendar (V13.3).  ``id`` is the underlying window row's id — virtual occurrences of a recurring template (computed on the fly when the worker has not materialized them yet) all carry the template's id. ``occurrence_start`` is the key events are deduped and sorted by; ``starts_at``/``ends_at`` are the occurrence's actual bounds.
 
 ## Properties
 
@@ -9,8 +8,8 @@ Name | Type | Description | Notes
 **ends_at** | **datetime** |  | 
 **id** | **int** |  | 
 **is_recurring** | **bool** |  | 
-**monitor_id** | **int** |  | 
-**monitor_name** | **str** |  | 
+**monitor_id** | **int** |  | [optional] 
+**monitor_name** | **str** |  | [optional] 
 **occurrence_start** | **datetime** |  | 
 **starts_at** | **datetime** |  | 
 **status** | **str** |  | 

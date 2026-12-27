@@ -1,7 +1,6 @@
 
 # HeartbeatPingResponse
 
-Response to GET|POST /ping/{token} — kept tiny so it\'s safe to log.
 
 ## Properties
 

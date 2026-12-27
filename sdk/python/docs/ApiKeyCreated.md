@@ -1,6 +1,5 @@
 # ApiKeyCreated
 
-Creation response — carries the raw key exactly once.
 
 ## Properties
 
@@ -8,12 +7,12 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **created_at** | **datetime** |  | 
 **id** | **int** |  | 
-**key** | **str** |  | 
 **key_prefix** | **str** |  | 
-**last_used_at** | **datetime** |  | 
+**last_used_at** | **datetime** |  | [optional] 
 **name** | **str** |  | 
 **org_id** | **int** |  | 
-**scopes** | **List[str]** |  | [optional] 
+**scopes** | **List[str]** |  | 
+**key** | **str** | Raw key — shown exactly once, on creation only. | 
 
 ## Example
 

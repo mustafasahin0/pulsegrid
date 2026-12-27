@@ -1,7 +1,6 @@
 
 # IngestResponse
 
-Receipt for one public ingest call.
 
 ## Properties
 

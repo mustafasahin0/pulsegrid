@@ -1,6 +1,5 @@
 # NoisiestMonitorStats
 
-One monitor's incident-noise profile plus tuning suggestions.
 
 ## Properties
 

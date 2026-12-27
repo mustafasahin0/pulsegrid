@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Regenerate docs/openapi.json and the checked-in SDKs from the FastAPI app.
+# Regenerate docs/openapi.json and the checked-in SDKs from the Rust
+# backend (utoipa; `pulsegrid-rust openapi` — Phase 9b retired the
+# FastAPI backend and its Python export).
 #
 #   bash scripts/generate-sdks.sh            # regenerate in place
 #   bash scripts/generate-sdks.sh --check    # drift check: fail if any
@@ -9,8 +11,12 @@
 # and downloaded on first use into a cache directory outside the repo
 # (OPENAPI_GENERATOR_CACHE overrides the location; OPENAPI_GENERATOR_JAR
 # points at a pre-downloaded jar instead). The jar is never committed.
-# Requires Java 17+ on PATH (or JAVA_HOME) and a Python with the backend
-# dependencies installed (backend/.venv preferred).
+# Requires Java 17+ on PATH (or JAVA_HOME), a Rust toolchain for the
+# export build, and python3 for the small package.json tweak below.
+# The Rust export itself is deterministic (sorted keys, stable
+# indentation, de-duplicated operationIds — see
+# rust/src/openapi.rs), so two consecutive runs are byte-identical
+# and --check diffs are meaningful.
 set -euo pipefail
 
 GENERATOR_VERSION="7.28.0"
@@ -36,12 +42,8 @@ if ! command -v java >/dev/null 2>&1 && [ -z "${JAVA_HOME:-}" ]; then
 fi
 JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 
-# --- Python for the export step -------------------------------------------
-if [ -x backend/.venv/bin/python3.15 ]; then
-    PY="backend/.venv/bin/python3.15"
-elif [ -x backend/.venv/bin/python3 ]; then
-    PY="backend/.venv/bin/python3"
-elif command -v python3 >/dev/null 2>&1; then
+# --- Python 3 for the package.json tweak ----------------------------------
+if command -v python3 >/dev/null 2>&1; then
     PY="python3"
 else
     echo "generate-sdks: no python3 found" >&2
@@ -76,13 +78,14 @@ fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pulsegrid-generate-sdks.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-# --- Export the OpenAPI schema --------------------------------------------
+# --- Export the OpenAPI schema (Rust / utoipa) -----------------------------
 # In --check mode the export overwrites docs/openapi.json, so snapshot
 # the checked-in copy first and restore it if regeneration differs.
 if [ "$MODE" = "check" ] && [ -f docs/openapi.json ]; then
     cp docs/openapi.json "$WORK/checked-in-openapi.json"
 fi
-"$PY" tools/export_openapi.py
+cargo build --locked --manifest-path rust/Cargo.toml
+"$ROOT/rust/target/debug/pulsegrid-rust" openapi > docs/openapi.json
 cp docs/openapi.json "$WORK/openapi.json"
 
 generate_ts() {
@@ -120,7 +123,7 @@ generate_py() {
         -o "$out" \
         --additional-properties="packageName=pulsegrid_sdk,packageVersion=0.1.0,projectName=pulsegrid-sdk"
     rm -f "$out/git_push.sh" "$out/.travis.yml"
-    # The generator emits its own CI templates; this repo's CI gates the
+    # The generator's own CI templates; this repo's CI gates the
     # SDK instead, so drop them.
     rm -rf "$out/.github" "$out/.gitlab-ci.yml"
     # The generator's own test/ tree is a stub; our smoke tests live in

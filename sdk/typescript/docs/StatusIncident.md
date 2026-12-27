@@ -1,7 +1,6 @@
 
 # StatusIncident
 
-One incident on the main public status page.  ``monitor_id``/``monitor_name`` are null for heartbeat incidents (V4.1), which carry a heartbeat instead — ``heartbeat_name`` then holds the resolved display name (null only if the heartbeat row is gone or the incident carries neither source id). Mirrors ``StatusArchiveIncident``.
 
 ## Properties
 

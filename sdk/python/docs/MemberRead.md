@@ -8,7 +8,7 @@ Name | Type | Description | Notes
 **email** | **str** |  | 
 **full_name** | **str** |  | 
 **id** | **int** |  | 
-**joined_at** | **datetime** |  | 
+**joined_at** | **datetime** |  | [optional] 
 **role** | **str** |  | 
 
 ## Example

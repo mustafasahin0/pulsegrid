@@ -1,7 +1,6 @@
 
 # ServiceDependencyRead
 
-One dependency edge, with both endpoint service names for display.
 
 ## Properties
 

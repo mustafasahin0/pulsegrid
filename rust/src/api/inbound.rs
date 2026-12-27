@@ -200,7 +200,7 @@ fn reveal_for(
         (status = 200, description = "Inbound integrations for the current org", body = Vec<InboundIntegrationRead>),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_inbound_integrations(
     State(state): State<Arc<AppState>>,

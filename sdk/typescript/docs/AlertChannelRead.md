@@ -6,8 +6,8 @@
 
 Name | Type
 ------------ | -------------
-`active_hours` | Array&lt;{ [key: string]: any; }&gt;
-`config` | { [key: string]: any; }
+`active_hours` | any
+`config` | { [key: string]: any | null; }
 `created_at` | Date
 `id` | number
 `is_active` | boolean

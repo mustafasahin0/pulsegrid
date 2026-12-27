@@ -1,18 +1,17 @@
 # ServiceRead
 
-Service as returned by the API.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **created_at** | **datetime** |  | 
-**description** | **str** |  | 
+**description** | **str** |  | [optional] 
 **id** | **int** |  | 
 **name** | **str** |  | 
 **org_id** | **int** |  | 
-**owner_email** | **str** |  | 
-**repo_url** | **str** |  | 
+**owner_email** | **str** |  | [optional] 
+**repo_url** | **str** |  | [optional] 
 **slug** | **str** |  | 
 **tier** | **str** |  | 
 

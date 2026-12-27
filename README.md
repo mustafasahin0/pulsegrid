@@ -117,7 +117,7 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
   (`401` for anonymous scrapes, `403` while the token is unset); health and
   readiness probes (`/api/health`, `/api/ready`) stay public
 - Demo tenant auto-seeded on first start (`SEED_DEMO_DATA`, on by default)
-- CI on every push/PR to `main`: ruff + pytest, frontend build, and
+- CI on every push/PR to `main`: Rust fmt/clippy/test, frontend build, and
   `docker compose` validation/build — see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 - Security model & vulnerability reporting: [SECURITY.md](SECURITY.md)
 
@@ -136,7 +136,7 @@ Production-ready, multi-tenant SaaS **Uptime Monitoring, Synthetic Monitoring & 
 | `GET /api/v1/analytics/alert-fatigue/export.csv?days=30` | Same report as a CSV download |
 | `GET /api/v1/public/status/{slug}/history?months=3` | Public incident archive grouped by month (1–12) |
 | `GET /api/v1/public/status/{slug}/calendar?days=90` | Public per-day uptime calendar per monitor (1–365) |
-| `GET /status/{slug}/history.json` | Pretty public JSON feed — nginx rewrites it to the backend endpoint; supports `?months=` |
+| `GET /status/{slug}/history.json` | Pretty public JSON feed — nginx rewrites it to the Rust API endpoint; supports `?months=` |
 
 Frontend: the status **history page** lives at `/status/{slug}/history`
 (linked from the status page header).
@@ -290,7 +290,7 @@ the public status page lists scheduled maintenance with an **Add to calendar
 
 Every outbound delivery is now attempted, retried with exponential
 backoff on transient failure, logged, and visible in a dead-letter queue
-when exhausted. Shared helpers live in `backend/app/core/delivery.py`
+when exhausted. Shared helpers live in `rust/src/core/delivery.rs`
 (`compute_backoff_seconds`, `is_retryable`: transport errors, 429 and 5xx
 retry; other 4xx are terminal).
 
@@ -457,12 +457,13 @@ python3 tools/pulsegrid_agent.py --server http://localhost   # or --token-file /
                           │              Docker Compose                 │
                           │                                             │
  Public :80 ────────────► │  ┌─────────┐   /api/*   ┌────────────────┐  │
-                          │  │  nginx  ├──────────► │  backend       │  │
-                          │  │ (proxy) │   /*       │  FastAPI :8000 │  │
+                          │  │  nginx  ├──────────► │  rust          │  │
+                          │  │ (proxy) │   /*       │  Rust :8100   │  │
                           │  └─────────┘──────────► ├────────────────┤  │
                           │        ▲                │  worker        │  │
-                          │        │                │  (python -m    │  │
-                          │        │                │   app.worker)  │  │
+                          │        │                │  (Rust binary) │  │
+                          │        │                │   pulsegrid-   │  │
+                          │        │                │   worker)      │  │
                           │  ┌─────┴───────┐        └───┬────────┬───┘  │
                           │  │  frontend   │            │        │      │
                           │  │  Next.js    │            ▼        ▼      │
@@ -476,7 +477,7 @@ python3 tools/pulsegrid_agent.py --server http://localhost   # or --token-file /
 
 > **Transport security:** the stack serves plaintext HTTP and ships no TLS
 > listener, so the compose file publishes nginx on loopback only
-> (`NGINX_BIND=127.0.0.1` by default, like the backend port). Public
+> (`NGINX_BIND=127.0.0.1` by default). Public
 > deployments must front it with a TLS terminator — see
 > [SECURITY.md](SECURITY.md), "Transport encryption".
 
@@ -484,20 +485,22 @@ python3 tools/pulsegrid_agent.py --server http://localhost   # or --token-file /
 |---|---|---|
 | **db** | PostgreSQL 16 (alpine) | Multi-tenant relational store; healthchecked |
 | **redis** | Redis 7 (alpine, AOF) | Queue/cache for check scheduling, pub/sub events & rate limiting |
-| **backend** | FastAPI, Python 3.12, async SQLAlchemy 2.0, Alembic | REST + WebSocket API on `:8000` |
-| **worker** | Async monitor (`python -m app.worker`) | Executes HTTP/TCP/TLS checks, synthetic workflows & heartbeats on schedule; opens/resolves incidents; dispatches alerts & webhooks |
+| **rust** | Rust (axum, sqlx) | REST + WebSocket API on `:8100` |
+| **worker** | Rust check worker (`pulsegrid-worker`) | Executes HTTP/TCP/TLS checks, synthetic workflows & heartbeats on schedule; opens/resolves incidents; dispatches alerts & webhooks |
+| **browser** | Python (FastAPI, Playwright) | Internal multi-step browser checks on `:9000` (called by the worker; never published) |
 | **frontend** | Next.js 15 (App Router, React 19, TypeScript, Tailwind, Recharts) | Dashboard UI on `:3000` |
-| **nginx** | nginx 1.27 (alpine) | Single entrypoint on `:80` — `/api/*` → backend, `/*` → frontend; gzip + WebSocket upgrade. Published on loopback by default (`NGINX_BIND`); a TLS terminator is required for public deployments (plaintext HTTP only) |
+| **nginx** | nginx 1.27 (alpine) | Single entrypoint on `:80` — `/api/*` → rust, `/*` → frontend; gzip + WebSocket upgrade. Published on loopback by default (`NGINX_BIND`); a TLS terminator is required for public deployments (plaintext HTTP only) |
 
 ### Monorepo layout
 
 ```
 .
 ├── .github/workflows/
-│   └── ci.yml          # CI: ruff + pytest, frontend build, compose build
-├── backend/            # FastAPI app (app.main), worker (app.worker), Alembic
+│   └── ci.yml          # CI: Rust fmt/clippy/test, frontend build, compose build
+├── rust/               # Rust API + check worker (sqlx migrations in rust/migrations/)
 │   ├── Dockerfile
-│   └── app/
+│   └── src/
+├── browser-service/    # Python browser-check service (Playwright, internal only)
 ├── frontend/           # Next.js 15 App Router app
 │   ├── Dockerfile
 │   └── ...
@@ -520,31 +523,27 @@ Prerequisites: Docker ≥ 24 with Compose v2, GNU Make.
 cp .env.example .env
 #    Edit .env: set POSTGRES_PASSWORD and SECRET_KEY (openssl rand -hex 32)
 
-# 2. Build images and apply migrations BEFORE the first start — the backend
-#    runs create_all at startup, so starting first would create the tables
-#    and make `alembic upgrade head` fail with DuplicateTableError.
+# 2. Build images and apply sqlx migrations BEFORE the first start — the
+#    Rust server never runs DDL, so migrations must land first.
 make build
-docker compose run --rm backend alembic upgrade head
+docker compose run --rm rust /app/pulsegrid-rust migrate
 
 # 3. Start everything
 docker compose up -d
 
 # 4. Open the app
 open http://localhost           # via nginx (all traffic)
-open http://localhost:8000/docs # FastAPI Swagger directly
 ```
 
 Steps 2-3 are what `make up` does in one go: build, apply migrations via
-`docker compose run --rm backend alembic upgrade head`, `up -d`, and
+`docker compose run --rm rust /app/pulsegrid-rust migrate`, `up -d`, and
 `restart nginx`. `make deploy` is an alias for the same safe order.
 
-On first start against an empty database a demo tenant is seeded — sign in as
-`demo@pulsegrid.io` / `demo1234` (org `acme-cloud`, pro plan, three monitors
-with ~8h of check history and one resolved incident). Set
-`SEED_DEMO_DATA=false` to skip seeding.
+The frontend ships a demo sign-in (`demo@pulsegrid.io`). Set
+`SEED_DEMO_DATA=false` to disable demo seeding where supported.
 
 > **Updating a running stack:** `make up` (or `make deploy`) rebuilds, runs
-> `docker compose run --rm backend alembic upgrade head`, brings the stack
+> `docker compose run --rm rust /app/pulsegrid-rust migrate`, brings the stack
 > back up, and finally restarts nginx — in that order. nginx caches the old
 > container IPs and will 502 otherwise.
 
@@ -567,17 +566,17 @@ with ~8h of check history and one resolved incident). Set
 | `make down` | Stop and remove containers (volumes preserved) |
 | `make build` | Rebuild all service images |
 | `make logs` | Tail logs from all services |
-| `make test` | Run backend tests inside the stack |
-| `make migrate` | Apply pending Alembic migrations (one-off container via `compose run --rm`; safe with the stack up or down) |
+| `make test` | Run the Rust test suite (`cargo test --locked`) |
+| `make migrate` | Apply pending sqlx migrations (one-off container via `compose run --rm`; safe with the stack up or down) |
 | `make ps` | Show service status |
-| `make shell-backend` / `shell-db` / `shell-redis` | Open shells in containers |
+| `make shell-rust` / `shell-db` / `shell-redis` | Open shells in containers |
 | `make clean` | Stop the stack **and remove volumes** (destroys data) |
 
 ## Routing (nginx)
 
-- `/api/*` → FastAPI backend (incl. WebSocket endpoints under `/api/ws/*` with extended timeouts)
-- `/status/{slug}/history.json` → backend public status-history JSON (regex rewrite, query string preserved)
-- `/status/{slug}/maintenance.ics` → backend public maintenance ICS feed (regex rewrite, V13.3)
+- `/api/*` → Rust API (incl. WebSocket endpoints under `/api/ws/*` with extended timeouts)
+- `/status/{slug}/history.json` → Rust public status-history JSON (regex rewrite, query string preserved)
+- `/status/{slug}/maintenance.ics` → Rust public maintenance ICS feed (regex rewrite, V13.3)
 - `/_next/webpack-hmr` → frontend dev-mode HMR websocket
 - `/*` → Next.js frontend
 - `/nginx/healthz` → nginx self-health endpoint used by the container healthcheck
@@ -595,19 +594,21 @@ deployment that leaves the host must place a TLS terminator in front — see
 
 ## CI/CD
 
-Every push and pull request to `main` runs three jobs
+Every push and pull request to `main` runs four jobs
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 
 | Job | What it does |
 |---|---|
-| **backend** | Python 3.12 — `pip install -r backend/requirements.txt`, `ruff check`, `pytest` (in-memory SQLite, no services needed) |
-| **frontend** | Node 20 — `npm ci`, `npm run build` |
+| **Backend (ruff + pytest)** | Rust fmt/clippy/test against Postgres + Redis services, Terraform provider vet/test, and the SDK drift check (`generate-sdks.sh --check`) |
+| **frontend** | Node 20 — `npm ci`, `npm test`, `npm run build`, generated SDK tests |
 | **docker** | `docker compose config` validation + full `docker compose build` |
+| **deployability** | `nginx -t`, isolated E2E smoke (build → migrate → up → health), Postgres backup/restore drill |
 
 ## Release history
 
-Current release: **V16.4** — database schema at Alembic head `0052`, backend
-test suite at 775 passing tests.
+Current release: **V16.4** — database schema frozen at the sqlx baseline
+(`rust/migrations/`, squashed from Alembic head `0081` in Phase 9a); the
+Python backend was retired in Phase 9b.
 
 | Series | Highlights |
 |---|---|

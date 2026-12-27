@@ -6,7 +6,7 @@
 
 Name | Type
 ------------ | -------------
-`browser_steps` | [Array&lt;ConfigMonitorExportBrowserStepsInner&gt;](ConfigMonitorExportBrowserStepsInner.md)
+`browser_steps` | any
 `created_at` | Date
 `degraded_threshold_ms` | number
 `dns_expected_value` | string

@@ -5,7 +5,7 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**backup_codes_remaining** | **int** |  | [optional] [default to 0]
+**backup_codes_remaining** | **int** |  | 
 **confirmed_at** | **datetime** |  | [optional] 
 **mfa_enabled** | **bool** |  | 
 

@@ -1,7 +1,6 @@
 
 # UserOrgRead
 
-One of the caller\'s org memberships (issue #80 org switcher).  Returned by ``GET /auth/orgs``; the ``organization.slug`` is what the ``X-Org-Slug`` header (and the WS ``?org=`` parameter) select on.
 
 ## Properties
 

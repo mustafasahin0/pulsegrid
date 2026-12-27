@@ -1,6 +1,5 @@
 # ProbeAgentResultCreated
 
-Ingestion response — the persisted result's identity.
 
 ## Properties
 

@@ -1,7 +1,6 @@
 
 # SubscriberNotificationRead
 
-Broadcast log row with the joined subscriber/incident context.
 
 ## Properties
 

@@ -244,6 +244,20 @@ async fn replace_mentions(
     Ok(())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}/comments",
+    operation_id = "list_incident_comments",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List incident comments", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_incident_comments(
     State(state): State<Arc<AppState>>,
     Query(params): Query<std::collections::HashMap<String, String>>,
@@ -284,6 +298,21 @@ pub(crate) async fn list_incident_comments(
     }))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/incidents/{incident_id}/comments",
+    operation_id = "create_incident_comment",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Create incident comment request"),
+    responses(
+        (status = 201, description = "Create incident comment", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_incident_comment(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -340,6 +369,22 @@ pub(crate) async fn create_incident_comment(
     Ok((StatusCode::CREATED, Json(reads.into_iter().next().unwrap())))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/incidents/{incident_id}/comments/{comment_id}",
+    operation_id = "patch_incident_comment",
+    params(
+        ("incident_id" = i32, Path),
+        ("comment_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Patch incident comment request"),
+    responses(
+        (status = 200, description = "Patch incident comment", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn patch_incident_comment(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -398,6 +443,21 @@ pub(crate) async fn patch_incident_comment(
     Ok(Json(reads.into_iter().next().unwrap()))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/incidents/{incident_id}/comments/{comment_id}",
+    operation_id = "delete_incident_comment",
+    params(
+        ("incident_id" = i32, Path),
+        ("comment_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete incident comment"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_incident_comment(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

@@ -11,7 +11,7 @@ Name | Type | Description | Notes
 **id** | **int** |  | 
 **name** | **str** |  | 
 **org_id** | **int** |  | 
-**service_id** | **int** |  | 
+**service_id** | **int** |  | [optional] 
 **sla_penalty_per_hour_usd** | **float** |  | 
 
 ## Example

@@ -1,7 +1,6 @@
 
 # PortalSessionResponse
 
-Hosted Billing Portal redirect target — the only Stripe field exposed.
 
 ## Properties
 

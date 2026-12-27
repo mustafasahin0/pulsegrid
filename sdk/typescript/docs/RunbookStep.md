@@ -1,7 +1,6 @@
 
 # RunbookStep
 
-One checklist step stored in ``runbooks.steps_json``.
 
 ## Properties
 

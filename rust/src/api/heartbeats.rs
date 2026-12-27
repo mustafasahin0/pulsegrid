@@ -191,6 +191,16 @@ async fn get_org_heartbeat(
     .ok_or_else(|| ApiError::not_found(NOT_FOUND))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/heartbeats",
+    operation_id = "list_heartbeats",
+    responses(
+        (status = 200, description = "List heartbeats", body = Vec<HeartbeatRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_heartbeats(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -211,6 +221,17 @@ pub(crate) async fn list_heartbeats(
     ))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/heartbeats",
+    operation_id = "create_heartbeat",
+    request_body(content = serde_json::Value, description = "Create heartbeat request"),
+    responses(
+        (status = 201, description = "Create heartbeat", body = HeartbeatRead),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_heartbeat(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -260,6 +281,21 @@ pub(crate) async fn create_heartbeat(
 
 /// Present-fields-only PATCH; explicit null for any field is a 422,
 /// mirroring `HeartbeatUpdateRequest`'s field validators.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/heartbeats/{heartbeat_id}",
+    operation_id = "update_heartbeat",
+    params(
+        ("heartbeat_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update heartbeat request"),
+    responses(
+        (status = 200, description = "Update heartbeat", body = HeartbeatRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_heartbeat(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -377,6 +413,20 @@ pub(crate) async fn update_heartbeat(
     Ok(Json(heartbeat_read(&updated, reveal_for(&membership))))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/heartbeats/{heartbeat_id}",
+    operation_id = "delete_heartbeat",
+    params(
+        ("heartbeat_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete heartbeat"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_heartbeat(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -416,6 +466,18 @@ pub(crate) async fn delete_heartbeat(
 /// IP bucket), before this handler ever sees the request. The route is
 /// registered as two method-specific handlers sharing `record_ping`, so
 /// the GET form never stores a payload.
+#[utoipa::path(
+    get,
+    path = "/api/v1/ping/{token}",
+    operation_id = "heartbeat_ping_get",
+    params(
+        ("token" = String, Path),
+    ),
+    responses(
+        (status = 200, description = "Heartbeat ping get", body = HeartbeatPingResponse),
+        (status = 404, description = "Resource not found"),
+    ),
+)]
 pub(crate) async fn heartbeat_ping_get(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -425,6 +487,19 @@ pub(crate) async fn heartbeat_ping_get(
     record_ping(&state, peer, &headers, &token, None).await
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/ping/{token}",
+    operation_id = "heartbeat_ping_post",
+    params(
+        ("token" = String, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Heartbeat ping post request"),
+    responses(
+        (status = 201, description = "Heartbeat ping post", body = HeartbeatPingResponse),
+        (status = 404, description = "Resource not found"),
+    ),
+)]
 pub(crate) async fn heartbeat_ping_post(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

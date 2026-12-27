@@ -1,7 +1,6 @@
 
 # CustomDashboardRead
 
-Dashboard as returned by the API (``widgets`` reads the model property).
 
 ## Properties
 
@@ -16,7 +15,7 @@ Name | Type
 `org_id` | number
 `share_token` | string
 `updated_at` | Date
-`widgets` | [Array&lt;DashboardWidget&gt;](DashboardWidget.md)
+`widgets` | [Array&lt;DashboardWidgetRead&gt;](DashboardWidgetRead.md)
 
 ## Example
 

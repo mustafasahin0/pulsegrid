@@ -1,12 +1,11 @@
 # StatusArchiveMonth
 
-One calendar month of the incident archive (incidents newest first).
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**incidents** | [**List[StatusArchiveIncident]**](StatusArchiveIncident.md) |  | [optional] [default to []]
+**incidents** | [**List[StatusArchiveIncident]**](StatusArchiveIncident.md) |  | 
 **month** | **str** |  | 
 
 ## Example

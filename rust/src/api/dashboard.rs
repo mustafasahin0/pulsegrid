@@ -49,7 +49,7 @@ struct IncidentAggRow {
         (status = 200, description = "Dashboard aggregates", body = DashboardStats),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn dashboard_stats(
     State(state): State<Arc<AppState>>,

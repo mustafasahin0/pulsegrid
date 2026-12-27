@@ -1,6 +1,6 @@
 {
   "name": "@pulsegrid/sdk",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "OpenAPI client for @pulsegrid/sdk",
   "author": "OpenAPI-Generator",
   "repository": {

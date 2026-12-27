@@ -1,12 +1,11 @@
 # StatusCalendarComponent
 
-One public component (monitor) with its daily uptime calendar.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**days** | [**List[StatusCalendarDay]**](StatusCalendarDay.md) |  | [optional] [default to []]
+**days** | [**List[StatusCalendarDay]**](StatusCalendarDay.md) |  | 
 **is_active** | **bool** |  | 
 **monitor_id** | **int** |  | 
 **name** | **str** |  | 

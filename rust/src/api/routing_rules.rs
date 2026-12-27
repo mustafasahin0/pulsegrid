@@ -192,6 +192,16 @@ fn audit_metadata(rule: &RoutingRuleRow) -> Value {
     })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/routing-rules",
+    operation_id = "list_routing_rules",
+    responses(
+        (status = 200, description = "List routing rules"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_routing_rules(
     State(state): State<std::sync::Arc<AppState>>,
     membership: CurrentMembership,
@@ -207,6 +217,17 @@ pub(crate) async fn list_routing_rules(
     ))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/routing-rules",
+    operation_id = "create_routing_rule",
+    request_body(content = serde_json::Value, description = "Create routing rule request"),
+    responses(
+        (status = 200, description = "Create routing rule"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_routing_rule(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -301,6 +322,17 @@ pub(crate) async fn create_routing_rule(
     ))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/routing-rules/simulate",
+    operation_id = "simulate_routing",
+    request_body(content = serde_json::Value, description = "Simulate routing request"),
+    responses(
+        (status = 200, description = "Simulate routing"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn simulate_routing(
     State(state): State<std::sync::Arc<AppState>>,
     membership: CurrentMembership,
@@ -380,6 +412,20 @@ pub(crate) async fn simulate_routing(
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/routing-rules/{rule_id}",
+    operation_id = "get_routing_rule",
+    params(
+        ("rule_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get routing rule"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_routing_rule(
     State(state): State<std::sync::Arc<AppState>>,
     Path(rule_id): Path<i32>,
@@ -390,6 +436,21 @@ pub(crate) async fn get_routing_rule(
     Ok(axum::Json(to_read(&row, reveal_for(&membership))))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/routing-rules/{rule_id}",
+    operation_id = "update_routing_rule",
+    params(
+        ("rule_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update routing rule request"),
+    responses(
+        (status = 200, description = "Update routing rule"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_routing_rule(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -526,6 +587,20 @@ pub(crate) async fn update_routing_rule(
     )))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/routing-rules/{rule_id}",
+    operation_id = "delete_routing_rule",
+    params(
+        ("rule_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete routing rule"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_routing_rule(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

@@ -1,10 +1,8 @@
 //! Configuration for the Rust service (Phase 1).
 //!
-//! Reads the same env keys as `backend/app/core/config.py` for the keys this
-//! crate consults, plus the Rust-only keys documented in `.env.example`
-//! (`RUST_BIND`, `RUST_API_PREFIXES`). Python remains the source of truth
-//! for keys the Rust service does not read yet; keys added here mirror
-//! Python's defaults and validation posture:
+//! Reads the env keys documented in `.env.example`, plus the Rust-only
+//! keys (`RUST_BIND`, `RUST_API_PREFIXES`). Keys added here mirror the
+//! defaults and validation posture the retired Python config enforced:
 //!
 //! - `SECRET_KEY` is rejected outside development when empty, a known
 //!   placeholder, or shorter than 32 characters (mirrors #178).
@@ -51,12 +49,13 @@ pub struct Config {
     pub log_format: String,
     /// Listen address from `RUST_BIND`.
     pub bind: SocketAddr,
-    /// Comma-separated nginx prefixes routed to Rust (from
-    /// `RUST_API_PREFIXES`). Empty in Phase 0: nothing is routed.
+    /// Comma-separated API prefixes routed to Rust (from
+    /// `RUST_API_PREFIXES`). Kept for compatibility; nginx routes
+    /// every `/api/*` prefix to this service.
     pub api_prefixes: Vec<String>,
     /// `DATABASE_URL` — `postgres://`/`postgresql://` only; any other
-    /// scheme (e.g. the SQLite URL the parity harness sets for Python)
-    /// leaves the pool unset and ready reports the database down.
+    /// scheme leaves the pool unset and ready reports the database
+    /// down.
     pub database_url: Option<String>,
     /// `REDIS_URL` — consumed by the ready probe and the rate limiter.
     pub redis_url: Option<String>,

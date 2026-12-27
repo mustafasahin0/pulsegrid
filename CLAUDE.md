@@ -48,7 +48,7 @@ Before adding, changing, or fixing any feature, read the relevant files in `.cla
 
 - The `Protect main` ruleset intentionally has `strict_required_status_checks_policy: false`. GitHub merge queues are only available on organization-owned repositories, and this repo is personal-account owned — the `merge_queue` ruleset rule returns 422 here. Do not re-enable strict up-to-date checks to simulate a queue. (The `merge_group` trigger in `ci.yml` is retained so a queue can be enabled unchanged if the repo ever moves to an organization.)
 - **BEHIND alone is not a blocker.** A PR that is conflict-free with all required checks green on its head merges as-is (squash), even if `main` moved since it branched. Never `update-branch`, merge `main` in, re-run gates, or re-request review solely because `main` advanced — that loop is what this policy removes.
-- Integrate `main` before merging only on a real-risk trigger: the PR is conflicted; new `main` commits since the merge-base touch the PR's files or shared contracts (API types, lockfiles, compose, CI, nginx); or a new Alembic migration landed since the merge-base (rechain to keep a single head).
+- Integrate `main` before merging only on a real-risk trigger: the PR is conflicted; new `main` commits since the merge-base touch the PR's files or shared contracts (API types, lockfiles, compose, CI, nginx); or a new sqlx migration landed since the merge-base (rechain to keep a single head).
 - A sync-only integration (PR's own diff unchanged) carries existing review/verdict markers over with a documented comment; a content-changing head gets a delta re-review. Never bypass branch protection (`gh pr merge --admin`).
 
 ## Quality gates (run before pushing)
@@ -56,11 +56,12 @@ Before adding, changing, or fixing any feature, read the relevant files in `.cla
 The GitHub Actions checks in `.github/workflows/ci.yml` mirror these local commands — run them and get zero errors before pushing:
 
 ```bash
-cd backend && pytest --cov=app --cov-report=term-missing --cov-fail-under=70  # in-memory SQLite + dead-port Redis
-cd backend && ruff check .                                                    # lint config: backend/ruff.toml
-cd backend && ruff check --config ruff.toml ../tools
-cd frontend && npm test                                                       # node --test tests/ regression guards
+cd rust && cargo fmt --check
+cd rust && cargo clippy --locked --all-targets -- -D warnings
+cd rust && cargo test --locked          # integration tests need TEST_DATABASE_URL (Postgres)
+cd frontend && npm test                 # node --test tests/ regression guards
 cd frontend && npm run build
+bash scripts/generate-sdks.sh --check   # utoipa export + generated SDK drift
 ```
 
 The CI `docker` job runs `docker compose config --quiet` and `docker compose build` — run those too whenever compose files or Dockerfiles change. The `deployability` job validates `nginx -t` and runs `bash scripts/e2e-smoke.sh ci`.
@@ -68,16 +69,16 @@ The CI `docker` job runs `docker compose config --quiet` and `docker compose bui
 ## Repo & deploy notes
 
 - **Never commit `.env`** (gitignored; only `.env.example` is tracked). Never read or print `.env` values. For local setup, copy `.env.example` to `.env`.
-- **Run Alembic migrations before recreating containers.** The backend runs `Base.metadata.create_all` at startup, so if new-image containers start before migrations run, they create the new tables first and `alembic upgrade head` then fails with `DuplicateTableError` (and rolls back earlier migrations in the same transaction). Safe deploy order (`make up` / `make deploy`):
+- **Run sqlx migrations before recreating containers.** The Rust server never runs DDL at startup, so schema changes are applied beforehand by the one-off `pulsegrid-rust migrate` container. Safe deploy order (`make up` / `make deploy`):
   1. `docker compose build`
-  2. `docker compose run --rm backend alembic upgrade head`
+  2. `docker compose run --rm rust /app/pulsegrid-rust migrate`
   3. `docker compose up -d`
   4. `docker compose restart nginx` — nginx caches the old container IPs and will 502 otherwise.
-- If a migration already collided: verify the extra tables are empty, `DROP TABLE` them, and re-run `alembic upgrade head`. Never `alembic stamp head` over unapplied column migrations.
+- The Python backend and its Alembic chain were retired in Phase 9b (rollback anchor: annotated tag `last-python-state` at `d9d9f70`). Schema source of truth is `rust/migrations/`.
 
 ## Stack
 
-Monorepo: `backend/` (FastAPI, SQLAlchemy async, Alembic, check worker), `frontend/` (Next.js + Tailwind), `nginx/` (reverse proxy), `docker-compose.yml` (db, redis, backend, worker, frontend, nginx).
+Monorepo: `rust/` (Rust API + check worker, sqlx migrations), `browser-service/` (Python browser checks), `frontend/` (Next.js + Tailwind), `nginx/` (reverse proxy), `docker-compose.yml` (db, redis, rust, worker, browser, frontend, nginx).
 
 ## Orchestration skills
 

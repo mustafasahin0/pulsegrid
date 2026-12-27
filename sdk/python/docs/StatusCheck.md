@@ -6,11 +6,11 @@
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **checked_at** | **datetime** |  | 
-**latency_ms** | **int** |  | 
+**latency_ms** | **int** |  | [optional] 
 **monitor_id** | **int** |  | 
 **monitor_name** | **str** |  | 
 **status** | **str** |  | 
-**status_code** | **int** |  | 
+**status_code** | **int** |  | [optional] 
 
 ## Example
 

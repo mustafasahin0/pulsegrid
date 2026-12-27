@@ -569,7 +569,7 @@ fn require_config_object(body: &Value, field: &str) -> Result<Map<String, Value>
         (status = 200, description = "Alert channels for the current org", body = Vec<AlertChannelRead>),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_alert_channels(
     State(state): State<Arc<AppState>>,

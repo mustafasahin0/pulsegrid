@@ -517,7 +517,7 @@ async fn plan_notices(
         (status = 200, description = "Maintenance windows", body = [MaintenanceWindowRead]),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_windows(
     State(state): State<Arc<AppState>>,
@@ -553,7 +553,7 @@ pub async fn list_windows(
         (status = 200, description = "Planned maintenance notices", body = [MaintenanceNoticeRead]),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_notices(
     State(state): State<Arc<AppState>>,
@@ -624,7 +624,7 @@ fn event_status(start: DateTime<Utc>, end: DateTime<Utc>, now: DateTime<Utc>) ->
         (status = 200, description = "Calendar events", body = [MaintenanceCalendarEvent]),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn calendar(
     State(state): State<Arc<AppState>>,
@@ -769,7 +769,7 @@ pub async fn calendar(
         (status = 201, description = "Created", body = MaintenanceWindowRead),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn create_window(
     State(state): State<Arc<AppState>>,
@@ -845,7 +845,7 @@ pub async fn create_window(
         (status = 200, description = "Updated", body = MaintenanceWindowRead),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn patch_window(
     State(state): State<Arc<AppState>>,
@@ -1066,7 +1066,7 @@ pub async fn patch_window(
         (status = 200, description = "Occurrence preview", body = [MaintenanceOccurrencePreview]),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn preview_occurrences(
     State(state): State<Arc<AppState>>,
@@ -1116,7 +1116,7 @@ pub async fn preview_occurrences(
         (status = 204, description = "Deleted"),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delete_window(
     State(state): State<Arc<AppState>>,

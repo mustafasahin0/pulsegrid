@@ -5,9 +5,9 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**external_id** | **str** |  | 
+**external_id** | **str** |  | [optional] 
 **id** | **int** |  | 
-**incident_id** | **int** |  | 
+**incident_id** | **int** |  | [optional] 
 **integration_id** | **int** |  | 
 **org_id** | **int** |  | 
 **payload_json** | **str** |  | 

@@ -1,7 +1,6 @@
 
 # ChaosDrillSummary
 
-Org-wide drill statistics.  ``pass_rate`` is the percent of *completed* drills that passed (rounded to one decimal), or ``None`` when nothing has completed yet — no data, not a zero percent pass rate.
 
 ## Properties
 

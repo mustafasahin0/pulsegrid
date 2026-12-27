@@ -1,7 +1,6 @@
 
 # RunbookRead
 
-Runbook as returned by the API (``steps`` reads the model property).
 
 ## Properties
 

@@ -1,6 +1,5 @@
 # RevisionDiffChange
 
-One field that differs between two revisions.
 
 ## Properties
 

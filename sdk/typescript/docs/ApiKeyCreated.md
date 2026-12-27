@@ -1,7 +1,6 @@
 
 # ApiKeyCreated
 
-Creation response — carries the raw key exactly once.
 
 ## Properties
 
@@ -9,12 +8,12 @@ Name | Type
 ------------ | -------------
 `created_at` | Date
 `id` | number
-`key` | string
 `key_prefix` | string
 `last_used_at` | Date
 `name` | string
 `org_id` | number
 `scopes` | Array&lt;string&gt;
+`key` | string
 
 ## Example
 
@@ -25,12 +24,12 @@ import type { ApiKeyCreated } from '@pulsegrid/sdk'
 const example = {
   "created_at": null,
   "id": null,
-  "key": null,
   "key_prefix": null,
   "last_used_at": null,
   "name": null,
   "org_id": null,
   "scopes": null,
+  "key": null,
 } satisfies ApiKeyCreated
 
 console.log(example)

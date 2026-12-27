@@ -1,7 +1,6 @@
 
 # NotificationDeliveryRead
 
-One alert-channel notification attempt from the V14.2 ledger.
 
 ## Properties
 

@@ -1,18 +1,17 @@
 # MaintenanceNoticeRead
 
-One planned maintenance notice (:func:`GET /maintenance-windows/notices`).
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **created_at** | **datetime** |  | 
-**error_message** | **str** |  | 
+**error_message** | **str** |  | [optional] 
 **id** | **int** |  | 
 **kind** | **str** |  | 
 **org_id** | **int** |  | 
 **scheduled_for** | **datetime** |  | 
-**sent_at** | **datetime** |  | 
+**sent_at** | **datetime** |  | [optional] 
 **status** | **str** |  | 
 **window_id** | **int** |  | 
 

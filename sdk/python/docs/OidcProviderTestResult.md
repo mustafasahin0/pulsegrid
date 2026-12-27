@@ -1,18 +1,17 @@
 # OidcProviderTestResult
 
-Discovery-test result. A failed test is a result (HTTP 200), not an error; ``error`` is a sanitized reason enum, never a URL/body.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**authorization_endpoint_present** | **bool** |  | [optional] [default to False]
+**authorization_endpoint_present** | **bool** |  | [optional] 
 **discovery_verified_at** | **datetime** |  | [optional] 
 **error** | **str** |  | [optional] 
 **issuer** | **str** |  | [optional] 
-**jwks_uri_present** | **bool** |  | [optional] [default to False]
+**jwks_uri_present** | **bool** |  | [optional] 
 **ok** | **bool** |  | 
-**token_endpoint_present** | **bool** |  | [optional] [default to False]
+**token_endpoint_present** | **bool** |  | [optional] 
 
 ## Example
 

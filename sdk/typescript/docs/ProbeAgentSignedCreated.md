@@ -1,7 +1,6 @@
 
 # ProbeAgentSignedCreated
 
-Signed-mode creation response — carries the one-time enrollment token exactly once. The agent exchanges it at POST /probe-agents/enroll for a show-once HMAC signing secret; the enrollment token itself cannot sign anything.
 
 ## Properties
 
@@ -12,7 +11,6 @@ Name | Type
 `created_at` | Date
 `created_by_user_id` | number
 `enrollment_expires_at` | Date
-`enrollment_token` | string
 `id` | number
 `is_active` | boolean
 `is_online` | boolean
@@ -22,6 +20,7 @@ Name | Type
 `org_id` | number
 `signing_secret_prefix` | string
 `token_prefix` | string
+`enrollment_token` | string
 
 ## Example
 
@@ -35,7 +34,6 @@ const example = {
   "created_at": null,
   "created_by_user_id": null,
   "enrollment_expires_at": null,
-  "enrollment_token": null,
   "id": null,
   "is_active": null,
   "is_online": null,
@@ -45,6 +43,7 @@ const example = {
   "org_id": null,
   "signing_secret_prefix": null,
   "token_prefix": null,
+  "enrollment_token": null,
 } satisfies ProbeAgentSignedCreated
 
 console.log(example)

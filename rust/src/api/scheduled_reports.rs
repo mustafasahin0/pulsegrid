@@ -256,7 +256,7 @@ fn deliver_report_email(to_addrs: &[String], subject: &str, body: &str) -> bool 
         (status = 200, description = "Scheduled reports", body = [ScheduledReportRead]),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_scheduled_reports(
     State(state): State<Arc<AppState>>,
@@ -283,7 +283,7 @@ pub async fn list_scheduled_reports(
         (status = 403, description = "Requires role: owner, admin"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn create_scheduled_report(
     State(state): State<Arc<AppState>>,
@@ -344,7 +344,7 @@ pub async fn create_scheduled_report(
         (status = 200, description = "Scheduled report", body = ScheduledReportRead),
         (status = 404, description = "Scheduled report not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn get_scheduled_report(
     State(state): State<Arc<AppState>>,
@@ -368,7 +368,7 @@ pub async fn get_scheduled_report(
         (status = 404, description = "Scheduled report not found"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn patch_scheduled_report(
     State(state): State<Arc<AppState>>,
@@ -473,7 +473,7 @@ pub async fn patch_scheduled_report(
         (status = 403, description = "Requires role: owner, admin"),
         (status = 404, description = "Scheduled report not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delete_scheduled_report(
     State(state): State<Arc<AppState>>,
@@ -518,7 +518,7 @@ pub async fn delete_scheduled_report(
         (status = 404, description = "Scheduled report not found"),
         (status = 502, description = "Failed to deliver the report digest"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn run_scheduled_report(
     State(state): State<Arc<AppState>>,
@@ -598,7 +598,7 @@ pub async fn run_scheduled_report(
         (status = 200, description = "Report runs, newest first", body = [ReportRunRead]),
         (status = 404, description = "Scheduled report not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_report_runs(
     State(state): State<Arc<AppState>>,

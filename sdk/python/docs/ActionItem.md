@@ -5,7 +5,7 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**done** | **bool** |  | [optional] [default to False]
+**done** | **bool** |  | 
 **owner** | **str** |  | [optional] 
 **title** | **str** |  | 
 

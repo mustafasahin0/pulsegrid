@@ -226,6 +226,16 @@ fn today() -> NaiveDate {
     Utc::now().date_naive()
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/action-items",
+    operation_id = "list_action_items",
+    responses(
+        (status = 200, description = "List action items", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_action_items(
     State(state): State<std::sync::Arc<AppState>>,
     membership: crate::api::deps::CurrentMembership,
@@ -277,6 +287,16 @@ pub(crate) struct ActionItemSummary {
     pub overdue: i64,
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/action-items/summary",
+    operation_id = "action_item_summary",
+    responses(
+        (status = 200, description = "Action item summary", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn action_item_summary(
     State(state): State<std::sync::Arc<AppState>>,
     membership: crate::api::deps::CurrentMembership,
@@ -311,6 +331,20 @@ pub(crate) async fn action_item_summary(
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/action-items/{item_id}",
+    operation_id = "get_action_item",
+    params(
+        ("item_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get action item", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_action_item(
     State(state): State<std::sync::Arc<AppState>>,
     Path(item_id): Path<i32>,
@@ -321,6 +355,17 @@ pub(crate) async fn get_action_item(
     Ok(Json(item_read(row)))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/action-items",
+    operation_id = "create_action_item",
+    request_body(content = serde_json::Value, description = "Create action item request"),
+    responses(
+        (status = 200, description = "Create action item"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_action_item(
     State(state): State<std::sync::Arc<AppState>>,
     membership: crate::api::deps::CurrentMembership,
@@ -369,6 +414,21 @@ pub(crate) async fn create_action_item(
     Ok((StatusCode::CREATED, Json(item_read(row))))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/action-items/{item_id}",
+    operation_id = "patch_action_item",
+    params(
+        ("item_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Patch action item request"),
+    responses(
+        (status = 200, description = "Patch action item", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn patch_action_item(
     State(state): State<std::sync::Arc<AppState>>,
     Path(item_id): Path<i32>,
@@ -490,6 +550,20 @@ pub(crate) async fn patch_action_item(
     Ok(Json(item_read(row)))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/action-items/{item_id}",
+    operation_id = "delete_action_item",
+    params(
+        ("item_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete action item"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_action_item(
     State(state): State<std::sync::Arc<AppState>>,
     Path(item_id): Path<i32>,
@@ -506,6 +580,20 @@ pub(crate) async fn delete_action_item(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}/action-items",
+    operation_id = "list_incident_action_items",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List incident action items", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_incident_action_items(
     State(state): State<std::sync::Arc<AppState>>,
     Path(incident_id): Path<i32>,

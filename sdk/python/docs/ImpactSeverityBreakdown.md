@@ -1,6 +1,5 @@
 # ImpactSeverityBreakdown
 
-One severity row of the impact report (fixed critical/major/minor order; zero rows are included so the shape is always complete).
 
 ## Properties
 

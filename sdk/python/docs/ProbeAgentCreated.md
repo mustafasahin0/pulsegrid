@@ -1,26 +1,25 @@
 # ProbeAgentCreated
 
-Creation response — carries the raw token exactly once.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**assigned_monitors** | **int** |  | [optional] [default to 0]
-**auth_mode** | **str** |  | [optional] [default to 'legacy']
+**assigned_monitors** | **int** |  | 
+**auth_mode** | **str** |  | 
 **created_at** | **datetime** |  | 
-**created_by_user_id** | **int** |  | 
+**created_by_user_id** | **int** |  | [optional] 
 **enrollment_expires_at** | **datetime** |  | [optional] 
 **id** | **int** |  | 
 **is_active** | **bool** |  | 
 **is_online** | **bool** |  | 
 **key_id** | **str** |  | [optional] 
-**last_seen_at** | **datetime** |  | 
+**last_seen_at** | **datetime** |  | [optional] 
 **name** | **str** |  | 
 **org_id** | **int** |  | 
 **signing_secret_prefix** | **str** |  | [optional] 
-**token** | **str** |  | 
 **token_prefix** | **str** |  | 
+**token** | **str** | Raw &#x60;pg_agent_...&#x60; token — shown exactly once, on creation. | 
 
 ## Example
 

@@ -1,14 +1,13 @@
 
 # GlobalSearchResponse
 
-GET /search — grouped, org-scoped hits across entity types.  ``results`` contains only the requested types; ``total`` is the sum of the per-type counts (each capped at 50 matches).
 
 ## Properties
 
 Name | Type
 ------------ | -------------
 `query` | string
-`results` | [{ [key: string]: SearchTypeResults; }](SearchTypeResults.md)
+`results` | { [key: string]: any | null; }
 `total` | number
 
 ## Example

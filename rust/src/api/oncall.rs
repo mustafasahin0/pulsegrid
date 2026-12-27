@@ -389,6 +389,16 @@ fn parse_participants_field(
 
 // --- Schedules CRUD -----------------------------------------------------------
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/oncall-schedules",
+    operation_id = "list_schedules",
+    responses(
+        (status = 200, description = "List schedules", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_schedules(
     State(state): State<Arc<AppState>>,
     CurrentMembership { membership, .. }: CurrentMembership,
@@ -404,6 +414,17 @@ pub(crate) async fn list_schedules(
     Ok(axum::Json(rows.iter().map(ScheduleRow::to_read).collect()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/oncall-schedules",
+    operation_id = "create_schedule",
+    request_body(content = serde_json::Value, description = "Create schedule request"),
+    responses(
+        (status = 200, description = "Create schedule"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_schedule(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -457,6 +478,21 @@ pub(crate) async fn create_schedule(
     Ok((StatusCode::CREATED, axum::Json(row.to_read())))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/oncall-schedules/{schedule_id}",
+    operation_id = "update_schedule",
+    params(
+        ("schedule_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update schedule request"),
+    responses(
+        (status = 200, description = "Update schedule"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_schedule(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -541,6 +577,20 @@ pub(crate) async fn update_schedule(
     Ok(axum::Json(row.to_read()))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/oncall-schedules/{schedule_id}",
+    operation_id = "delete_schedule",
+    params(
+        ("schedule_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete schedule"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_schedule(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -576,6 +626,20 @@ pub(crate) async fn delete_schedule(
 
 // --- Overrides ----------------------------------------------------------------
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/oncall-schedules/{schedule_id}/overrides",
+    operation_id = "list_overrides",
+    params(
+        ("schedule_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List overrides", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_overrides(
     State(state): State<Arc<AppState>>,
     Path(schedule_id): Path<i32>,
@@ -586,6 +650,21 @@ pub(crate) async fn list_overrides(
     Ok(axum::Json(list_overrides_for(pool, schedule_id).await?))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/oncall-schedules/{schedule_id}/overrides",
+    operation_id = "create_override",
+    params(
+        ("schedule_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Create override request"),
+    responses(
+        (status = 200, description = "Create override"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_override(
     State(state): State<Arc<AppState>>,
     Path(schedule_id): Path<i32>,
@@ -621,6 +700,21 @@ pub(crate) async fn create_override(
     Ok((StatusCode::CREATED, axum::Json(row)))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/oncall-schedules/{schedule_id}/overrides/{override_id}",
+    operation_id = "delete_override",
+    params(
+        ("schedule_id" = i32, Path),
+        ("override_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete override"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_override(
     State(state): State<Arc<AppState>>,
     Path((schedule_id, override_id)): Path<(i32, i32)>,
@@ -648,6 +742,20 @@ pub(crate) async fn delete_override(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/oncall-schedules/{schedule_id}/current",
+    operation_id = "get_current",
+    params(
+        ("schedule_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get current", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_current(
     State(state): State<Arc<AppState>>,
     Path(schedule_id): Path<i32>,
@@ -754,6 +862,20 @@ fn calendar_events(
     events
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/oncall/schedules/{schedule_id}/calendar-token",
+    operation_id = "mint_calendar_token",
+    params(
+        ("schedule_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Mint calendar token"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn mint_calendar_token(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -801,6 +923,20 @@ pub(crate) async fn mint_calendar_token(
     }))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/oncall/schedules/{schedule_id}/calendar-token",
+    operation_id = "revoke_calendar_token",
+    params(
+        ("schedule_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Revoke calendar token"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn revoke_calendar_token(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -845,6 +981,18 @@ pub(crate) async fn revoke_calendar_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/oncall/calendar/{token}",
+    operation_id = "public_oncall_calendar",
+    params(
+        ("raw" = String, Path),
+    ),
+    responses(
+        (status = 200, description = "Public oncall calendar"),
+        (status = 404, description = "Resource not found"),
+    ),
+)]
 pub(crate) async fn public_oncall_calendar(
     State(state): State<Arc<AppState>>,
     Path(raw): Path<String>,

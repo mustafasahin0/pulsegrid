@@ -1,12 +1,11 @@
 # PublicDashboardResponse
 
-Read-only public view — never carries the share token or org id.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**description** | **str** |  | 
+**description** | **str** |  | [optional] 
 **generated_at** | **datetime** |  | 
 **id** | **int** |  | 
 **name** | **str** |  | 

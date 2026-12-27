@@ -1,6 +1,5 @@
 # OrgQuotaRead
 
-The org's metering limits as stored (response of ``PATCH /usage/quotas``).  Issue #93: no ``plan_tier`` / ``max_monitors`` — the plan tier and the enforced monitor limit live on the billing-owned Organization row and are surfaced by ``GET /usage/summary`` / ``GET /orgs/current``, not by this quotas-row view.
 
 ## Properties
 

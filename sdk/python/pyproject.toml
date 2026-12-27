@@ -5,6 +5,7 @@ description = "PulseGrid API"
 authors = [
   {name = "OpenAPI Generator Community",email = "team@openapitools.org"},
 ]
+license = { text = "Proprietary" }
 readme = "README.md"
 keywords = ["OpenAPI", "OpenAPI-Generator", "PulseGrid API"]
 requires-python = ">=3.11"

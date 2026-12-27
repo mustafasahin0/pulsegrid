@@ -1,6 +1,5 @@
 # DeliveryHealthTotals
 
-Org-wide logical-delivery totals for the window (all sources).
 
 ## Properties
 
@@ -11,7 +10,7 @@ Name | Type | Description | Notes
 **failed** | **int** |  | 
 **last_delivered_at** | **datetime** |  | [optional] 
 **last_error** | **str** |  | [optional] 
-**success_rate** | **float** |  | 
+**success_rate** | **float** |  | [optional] 
 
 ## Example
 

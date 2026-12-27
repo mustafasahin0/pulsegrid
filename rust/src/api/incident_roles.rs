@@ -148,6 +148,20 @@ fn parse_assign_body(body: &[u8]) -> Result<(i32, String), ApiError> {
     Ok((user_id, role))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}/roles",
+    operation_id = "list_incident_roles",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List incident roles"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_incident_roles(
     State(state): State<std::sync::Arc<AppState>>,
     Path(incident_id): Path<i32>,
@@ -170,6 +184,21 @@ pub(crate) async fn list_incident_roles(
     ))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/incidents/{incident_id}/roles",
+    operation_id = "assign_incident_role",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Assign incident role request"),
+    responses(
+        (status = 200, description = "Assign incident role"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn assign_incident_role(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -249,6 +278,21 @@ pub(crate) async fn assign_incident_role(
     Ok((StatusCode::CREATED, axum::Json(role_read(row))))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/incidents/{incident_id}/roles/{role_id}",
+    operation_id = "remove_incident_role",
+    params(
+        ("incident_id" = i32, Path),
+        ("role_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Remove incident role"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn remove_incident_role(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

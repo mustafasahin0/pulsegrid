@@ -5,7 +5,7 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**mfa_enabled** | **bool** |  | [optional] [default to False]
+**mfa_enabled** | **bool** |  | 
 **organization** | [**OrgRead**](OrgRead.md) |  | 
 **role** | **str** |  | 
 **user** | [**UserRead**](UserRead.md) |  | 

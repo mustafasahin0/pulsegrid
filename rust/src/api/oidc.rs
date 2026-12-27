@@ -463,7 +463,7 @@ fn query_range_error(field: &str, msg: &str, typ: &str) -> ApiError {
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Requires role: owner, admin"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_providers(
     State(state): State<Arc<AppState>>,
@@ -535,7 +535,7 @@ pub async fn list_providers(
         (status = 409, description = "Provider slug already exists"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn create_provider(
     State(state): State<Arc<AppState>>,
@@ -645,7 +645,7 @@ pub async fn create_provider(
         (status = 403, description = "Requires role: owner, admin"),
         (status = 404, description = "Provider not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn get_provider(
     State(state): State<Arc<AppState>>,
@@ -674,7 +674,7 @@ pub async fn get_provider(
         (status = 404, description = "Provider not found"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn update_provider(
     State(state): State<Arc<AppState>>,
@@ -771,7 +771,7 @@ pub async fn update_provider(
         (status = 403, description = "Requires role: owner, admin"),
         (status = 404, description = "Provider not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delete_provider(
     State(state): State<Arc<AppState>>,
@@ -820,7 +820,7 @@ pub async fn delete_provider(
         (status = 403, description = "Requires role: owner, admin"),
         (status = 404, description = "Provider not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn test_provider(
     State(state): State<Arc<AppState>>,
@@ -1491,7 +1491,7 @@ pub async fn callback(
         (status = 410, description = "Link token is expired or already used"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn link_identity(
     State(state): State<Arc<AppState>>,
@@ -1615,7 +1615,7 @@ pub async fn link_identity(
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Identity not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn unlink_identity(
     State(state): State<Arc<AppState>>,
@@ -1672,7 +1672,7 @@ pub async fn unlink_identity(
         (status = 200, description = "Linked identities", body = Vec<OidcLinkRead>),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_my_links(
     State(state): State<Arc<AppState>>,

@@ -340,6 +340,16 @@ fn optional_http_url(body: &Value, field: &str, max: usize) -> Result<Option<Str
     Ok(Some(require_http_url(field, text)?))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/services",
+    operation_id = "list_services",
+    responses(
+        (status = 200, description = "List services", body = Vec<ServiceRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_services(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -356,6 +366,17 @@ pub(crate) async fn list_services(
     Ok(Json(rows.iter().map(service_read).collect()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/services",
+    operation_id = "create_service",
+    request_body(content = serde_json::Value, description = "Create service request"),
+    responses(
+        (status = 201, description = "Create service", body = ServiceRead),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_service(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -459,6 +480,20 @@ pub(crate) async fn create_service(
     Ok((StatusCode::CREATED, Json(service_read(&row))))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/services/{service_id}",
+    operation_id = "get_service",
+    params(
+        ("service_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get service", body = ServiceRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_service(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -469,6 +504,21 @@ pub(crate) async fn get_service(
     Ok(Json(service_read(&row)))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/services/{service_id}",
+    operation_id = "update_service",
+    params(
+        ("service_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update service request"),
+    responses(
+        (status = 200, description = "Update service", body = ServiceRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_service(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -663,6 +713,20 @@ pub(crate) async fn update_service(
     Ok(Json(service_read(&row)))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/services/{service_id}",
+    operation_id = "delete_service",
+    params(
+        ("service_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete service"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_service(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -708,6 +772,16 @@ pub(crate) async fn delete_service(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/services/graph",
+    operation_id = "get_service_graph",
+    responses(
+        (status = 200, description = "Get service graph", body = ServiceGraphResponse),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_service_graph(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -851,6 +925,21 @@ pub(crate) async fn get_service_graph(
     }))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/services/{service_id}/monitors/{monitor_id}",
+    operation_id = "link_monitor",
+    params(
+        ("service_id" = i32, Path),
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 201, description = "Link monitor", body = ServiceMonitorRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn link_monitor(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -912,6 +1001,21 @@ pub(crate) async fn link_monitor(
     Ok((StatusCode::CREATED, Json(monitor_read(&monitor))))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/services/{service_id}/monitors/{monitor_id}",
+    operation_id = "unlink_monitor",
+    params(
+        ("service_id" = i32, Path),
+        ("monitor_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Unlink monitor"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn unlink_monitor(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -949,6 +1053,21 @@ pub(crate) async fn unlink_monitor(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/services/{service_id}/dependencies",
+    operation_id = "create_dependency",
+    params(
+        ("service_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Create dependency request"),
+    responses(
+        (status = 201, description = "Create dependency", body = ServiceDependencyRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_dependency(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1100,6 +1219,21 @@ pub(crate) async fn create_dependency(
     ))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/services/{service_id}/dependencies/{dep_id}",
+    operation_id = "delete_dependency",
+    params(
+        ("service_id" = i32, Path),
+        ("dep_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete dependency"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_dependency(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

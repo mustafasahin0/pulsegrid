@@ -1,21 +1,20 @@
 # CustomDashboardRead
 
-Dashboard as returned by the API (``widgets`` reads the model property).
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **created_at** | **datetime** |  | 
-**created_by_id** | **int** |  | 
-**description** | **str** |  | 
+**created_by_id** | **int** |  | [optional] 
+**description** | **str** |  | [optional] 
 **id** | **int** |  | 
 **is_public** | **bool** |  | 
 **name** | **str** |  | 
 **org_id** | **int** |  | 
 **share_token** | **str** |  | 
 **updated_at** | **datetime** |  | 
-**widgets** | [**List[DashboardWidget]**](DashboardWidget.md) |  | 
+**widgets** | [**List[DashboardWidgetRead]**](DashboardWidgetRead.md) |  | 
 
 ## Example
 

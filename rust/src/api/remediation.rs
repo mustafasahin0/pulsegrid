@@ -285,7 +285,7 @@ fn ssrf_check(ssrf: &SsrfConfig, url: &str) -> Result<(), ApiError> {
         (status = 200, description = "Remediation actions", body = Value),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_remediation_actions(
     State(state): State<Arc<AppState>>,
@@ -340,7 +340,7 @@ pub async fn list_remediation_actions(
         (status = 400, description = "Monitor not found in this organization"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn create_remediation_action(
     State(state): State<Arc<AppState>>,
@@ -434,7 +434,7 @@ pub async fn create_remediation_action(
         (status = 401, description = "Unauthenticated"),
         (status = 404, description = "Remediation action not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn get_remediation_action(
     State(state): State<Arc<AppState>>,
@@ -463,7 +463,7 @@ pub async fn get_remediation_action(
         (status = 404, description = "Remediation action not found"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn update_remediation_action(
     State(state): State<Arc<AppState>>,
@@ -575,7 +575,7 @@ pub async fn update_remediation_action(
         (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Remediation action not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delete_remediation_action(
     State(state): State<Arc<AppState>>,
@@ -619,7 +619,7 @@ pub async fn delete_remediation_action(
         (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Remediation action not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn test_remediation_action(
     State(state): State<Arc<AppState>>,
@@ -666,7 +666,7 @@ pub async fn test_remediation_action(
         (status = 401, description = "Unauthenticated"),
         (status = 404, description = "Remediation action not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_remediation_action_runs(
     State(state): State<Arc<AppState>>,

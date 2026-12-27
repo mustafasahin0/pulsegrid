@@ -1,6 +1,5 @@
 # ServiceGraphResponse
 
-Nodes with computed health + edges + per-node downstream impact.
 
 ## Properties
 

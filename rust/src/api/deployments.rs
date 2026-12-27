@@ -140,6 +140,16 @@ fn parse_query_int(
     Ok(Some(value))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/deployments",
+    operation_id = "list_deployments",
+    responses(
+        (status = 200, description = "List deployments"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_deployments(
     State(state): State<std::sync::Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -189,6 +199,17 @@ pub(crate) async fn list_deployments(
     Ok(axum::Json(rows))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/deployments",
+    operation_id = "create_deployment",
+    request_body(content = serde_json::Value, description = "Create deployment request"),
+    responses(
+        (status = 200, description = "Create deployment"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_deployment(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -271,6 +292,20 @@ pub(crate) async fn create_deployment(
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/deployments/correlate/{incident_id}",
+    operation_id = "correlate_deployments",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Correlate deployments"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn correlate_deployments(
     State(state): State<std::sync::Arc<AppState>>,
     Path(incident_id): Path<i32>,
@@ -338,6 +373,20 @@ pub(crate) async fn correlate_deployments(
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/deployments/{deployment_id}",
+    operation_id = "get_deployment",
+    params(
+        ("deployment_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get deployment"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_deployment(
     State(state): State<std::sync::Arc<AppState>>,
     Path(deployment_id): Path<i32>,
@@ -349,6 +398,21 @@ pub(crate) async fn get_deployment(
     ))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/deployments/{deployment_id}",
+    operation_id = "update_deployment",
+    params(
+        ("deployment_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update deployment request"),
+    responses(
+        (status = 200, description = "Update deployment"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_deployment(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -474,6 +538,20 @@ pub(crate) async fn update_deployment(
     ))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/deployments/{deployment_id}",
+    operation_id = "delete_deployment",
+    params(
+        ("deployment_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete deployment"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_deployment(
     State(state): State<std::sync::Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

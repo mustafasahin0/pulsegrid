@@ -1,7 +1,6 @@
 
 # MonitorDependencyGraphNode
 
-One monitor in the org-wide dependency graph.
 
 ## Properties
 

@@ -1,7 +1,6 @@
 
 # StatusUpcomingMaintenance
 
-One upcoming public maintenance window (V13.2).  Used both in the status page payload (``upcoming_maintenance``) and by ``GET /public/status/{slug}/maintenance``.
 
 ## Properties
 

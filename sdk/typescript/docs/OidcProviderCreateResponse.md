@@ -1,14 +1,12 @@
 
 # OidcProviderCreateResponse
 
-Create (and rotation) response — the ONLY form carrying the secret.  ``client_secret`` is returned exactly once, here. Subsequent reads omit it entirely; only ``has_client_secret`` is exposed.
 
 ## Properties
 
 Name | Type
 ------------ | -------------
 `client_id` | string
-`client_secret` | string
 `created_at` | Date
 `discovery_verified_at` | Date
 `display_name` | string
@@ -20,6 +18,7 @@ Name | Type
 `scopes` | string
 `slug` | string
 `updated_at` | Date
+`client_secret` | string
 
 ## Example
 
@@ -29,7 +28,6 @@ import type { OidcProviderCreateResponse } from '@pulsegrid/sdk'
 // TODO: Update the object below with actual values
 const example = {
   "client_id": null,
-  "client_secret": null,
   "created_at": null,
   "discovery_verified_at": null,
   "display_name": null,
@@ -41,6 +39,7 @@ const example = {
   "scopes": null,
   "slug": null,
   "updated_at": null,
+  "client_secret": null,
 } satisfies OidcProviderCreateResponse
 
 console.log(example)

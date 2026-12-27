@@ -4,19 +4,17 @@ All URIs are relative to *http://localhost*
 
 | Method | HTTP request | Description |
 |------------- | ------------- | -------------|
-| [**healthApiHealthGet**](OpsApi.md#healthapihealthget) | **GET** /api/health | Health |
-| [**metricsApiMetricsGet**](OpsApi.md#metricsapimetricsget) | **GET** /api/metrics | Metrics |
-| [**readyApiReadyGet**](OpsApi.md#readyapireadyget) | **GET** /api/ready | Ready |
+| [**health**](OpsApi.md#health) | **GET** /api/health |  |
+| [**metrics**](OpsApi.md#metrics) | **GET** /api/metrics |  |
+| [**ready**](OpsApi.md#ready) | **GET** /api/ready |  |
 
 
 
-## healthApiHealthGet
+## health
 
-> { [key: string]: any | null; } healthApiHealthGet()
+> HealthResponse health()
 
-Health
 
-Liveness probe — process is up.
 
 ### Example
 
@@ -25,14 +23,14 @@ import {
   Configuration,
   OpsApi,
 } from '@pulsegrid/sdk';
-import type { HealthApiHealthGetRequest } from '@pulsegrid/sdk';
+import type { HealthRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
   const api = new OpsApi();
 
   try {
-    const data = await api.healthApiHealthGet();
+    const data = await api.health();
     console.log(data);
   } catch (error) {
     console.error(error);
@@ -49,7 +47,7 @@ This endpoint does not need any parameter.
 
 ### Return type
 
-**{ [key: string]: any | null; }**
+[**HealthResponse**](HealthResponse.md)
 
 ### Authorization
 
@@ -64,18 +62,16 @@ No authorization required
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Successful Response |  -  |
+| **200** | Service health |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
 
-## metricsApiMetricsGet
+## metrics
 
-> any metricsApiMetricsGet(authorization)
+> metrics()
 
-Metrics
 
-Prometheus scrape endpoint — requires &#x60;&#x60;METRICS_TOKEN&#x60;&#x60; (issue #94).  nginx proxies every &#x60;&#x60;/api/&#x60;&#x60; path and the backend port is published on loopback, so an unguarded handler here was reachable anonymously from both entry points and leaked the default collector series (GC counters and &#x60;&#x60;python_info&#x60;&#x60;\&#39;s implementation/version — fingerprinting and capacity-probing material).  The guard lives in the handler rather than in the proxy so a request is checked no matter how it arrived. Unconfigured fails closed (403): an empty &#x60;&#x60;METRICS_TOKEN&#x60;&#x60; disables the endpoint instead of opening it.
 
 ### Example
 
@@ -84,82 +80,20 @@ import {
   Configuration,
   OpsApi,
 } from '@pulsegrid/sdk';
-import type { MetricsApiMetricsGetRequest } from '@pulsegrid/sdk';
+import type { MetricsRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new OpsApi();
-
-  const body = {
-    // string (optional)
-    authorization: authorization_example,
-  } satisfies MetricsApiMetricsGetRequest;
-
-  try {
-    const data = await api.metricsApiMetricsGet(body);
-    console.log(data);
-  } catch (error) {
-    console.error(error);
-  }
-}
-
-// Run the test
-example().catch(console.error);
-```
-
-### Parameters
-
-
-| Name | Type | Description  | Notes |
-|------------- | ------------- | ------------- | -------------|
-| **authorization** | `string` |  | [Optional] [Defaults to `undefined`] |
-
-### Return type
-
-**any**
-
-### Authorization
-
-No authorization required
-
-### HTTP request headers
-
-- **Content-Type**: Not defined
-- **Accept**: `application/json`
-
-
-### HTTP response details
-| Status code | Description | Response headers |
-|-------------|-------------|------------------|
-| **200** | Successful Response |  -  |
-| **422** | Validation Error |  -  |
-
-[[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
-
-
-## readyApiReadyGet
-
-> any readyApiReadyGet()
-
-Ready
-
-Readiness probe — database and Redis reachable.
-
-### Example
-
-```ts
-import {
-  Configuration,
-  OpsApi,
-} from '@pulsegrid/sdk';
-import type { ReadyApiReadyGetRequest } from '@pulsegrid/sdk';
-
-async function example() {
-  console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new OpsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new OpsApi(config);
 
   try {
-    const data = await api.readyApiReadyGet();
+    const data = await api.metrics();
     console.log(data);
   } catch (error) {
     console.error(error);
@@ -176,7 +110,66 @@ This endpoint does not need any parameter.
 
 ### Return type
 
-**any**
+`void` (Empty response body)
+
+### Authorization
+
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
+
+### HTTP request headers
+
+- **Content-Type**: Not defined
+- **Accept**: Not defined
+
+
+### HTTP response details
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+| **200** | Prometheus exposition |  -  |
+| **401** | Missing or invalid token |  -  |
+| **403** | Metrics token not configured |  -  |
+
+[[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
+
+
+## ready
+
+> ReadyResponse ready()
+
+
+
+### Example
+
+```ts
+import {
+  Configuration,
+  OpsApi,
+} from '@pulsegrid/sdk';
+import type { ReadyRequest } from '@pulsegrid/sdk';
+
+async function example() {
+  console.log("🚀 Testing @pulsegrid/sdk SDK...");
+  const api = new OpsApi();
+
+  try {
+    const data = await api.ready();
+    console.log(data);
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+// Run the test
+example().catch(console.error);
+```
+
+### Parameters
+
+This endpoint does not need any parameter.
+
+### Return type
+
+[**ReadyResponse**](ReadyResponse.md)
 
 ### Authorization
 
@@ -191,7 +184,8 @@ No authorization required
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Successful Response |  -  |
+| **200** | Ready |  -  |
+| **503** | Database down |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 

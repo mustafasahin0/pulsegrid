@@ -1,7 +1,6 @@
 
 # CheckoutResponse
 
-Hosted Checkout redirect target — the only Stripe field exposed.
 
 ## Properties
 

@@ -1,6 +1,5 @@
 # AlertChannelTestResult
 
-Result of POST /alert-channels/{id}/test — mirrors WebhookTestResult.  A test fires one *real* trigger against PagerDuty/Opsgenie (single attempt, no retry scheduling); ``delivered``/``status_code`` report that attempt, and ``error`` is a generic reason when nothing was attempted (invalid channel configuration).
 
 ## Properties
 

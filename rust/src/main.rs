@@ -25,6 +25,14 @@ async fn main() {
     if std::env::args().nth(1).as_deref() == Some("migrate") {
         std::process::exit(run_migrations().await);
     }
+    // `pulsegrid-rust openapi` prints the deterministic utoipa
+    // document (`docs/openapi.json` source of truth since Phase 9b)
+    // and exits; scripts/generate-sdks.sh captures it on stdout.
+    // No database, config, or network access needed.
+    if std::env::args().nth(1).as_deref() == Some("openapi") {
+        print!("{}", pulsegrid_rust::openapi::export_openapi_json());
+        return;
+    }
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(message) => {

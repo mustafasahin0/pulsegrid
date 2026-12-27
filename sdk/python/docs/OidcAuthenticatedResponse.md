@@ -7,8 +7,8 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **access_token** | **str** |  | 
 **refresh_token** | **str** |  | 
-**status** | **str** |  | [optional] [default to 'authenticated']
-**token_type** | **str** |  | [optional] [default to 'bearer']
+**status** | **str** |  | 
+**token_type** | **str** |  | 
 
 ## Example
 

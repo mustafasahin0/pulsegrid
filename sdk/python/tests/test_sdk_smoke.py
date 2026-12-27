@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pulsegrid_sdk import ApiClient, Configuration, MonitorsApi
+from pulsegrid_sdk import ApiClient, Configuration, CrateApiMonitorsApi
 
 
 class _StubRest:
@@ -77,7 +77,7 @@ class _StubRest:
 def client(monkeypatch):
     capture = {}
     config = Configuration(host="http://pulsegrid.test")
-    config.api_key = {"APIKeyHeader": "pg_live_testkey"}
+    config.api_key = {"ApiKeyHeader": "pg_live_testkey"}
     api_client = ApiClient(configuration=config)
     monkeypatch.setattr(api_client.rest_client, "pool_manager", _StubRest(capture))
     return api_client, capture
@@ -85,8 +85,8 @@ def client(monkeypatch):
 
 def test_list_monitors_sends_api_key_header(client):
     api_client, capture = client
-    api = MonitorsApi(api_client)
-    monitors = api.list_monitors_api_v1_monitors_get()
+    api = CrateApiMonitorsApi(api_client)
+    monitors = api.list_monitors()
     assert capture["method"] == "GET"
     assert capture["url"].endswith("/api/v1/monitors")
     assert capture["headers"].get("X-API-Key") == "pg_live_testkey"

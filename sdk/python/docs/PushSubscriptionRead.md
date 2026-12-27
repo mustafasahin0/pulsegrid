@@ -1,6 +1,5 @@
 # PushSubscriptionRead
 
-One of the caller's push subscriptions (key material withheld).
 
 ## Properties
 

@@ -1,11 +1,10 @@
-//! PulseGrid Rust service (Phase 1: skeleton + ops endpoints + first
-//! read slice).
+//! PulseGrid Rust service — the sole API backend since Phase 9b
+//! retired the Python backend (strangler-fig cutover via nginx
+//! `location` blocks completed in Phase 8c).
 //!
-//! Coexists with the Python backend against the same PostgreSQL/Redis
-//! (strangler-fig cutover via nginx `location` blocks). Migrated so
-//! far: `GET /api/health`, `GET /api/ready`, `GET /api/metrics`,
-//! `GET /api/v1/auth/me`, `GET /api/v1/auth/orgs`. The Rust service
-//! never runs DDL — Python/Alembic is the sole migration author.
+//! The Rust service never runs DDL; schema changes are sqlx
+//! migrations under `rust/migrations/` applied beforehand by the
+//! `pulsegrid-rust migrate` subcommand.
 //!
 //! Security-critical ports of `backend/app/core/{ssrf,redact,security,
 //! ratelimit}.py` live under `core/`; handlers and auth extractors

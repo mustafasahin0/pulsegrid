@@ -1,6 +1,5 @@
 # BillingPlanRead
 
-One entry in the config-defined plan catalog (``GET /billing/plans``).  ``available`` is False when the plan's Stripe Price ID is not configured — checkout for that plan answers 503. ``seat_limit`` is always null in Phase 1 (per-seat pricing is Phase 2).
 
 ## Properties
 

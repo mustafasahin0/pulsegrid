@@ -85,7 +85,7 @@ fn human_user_id(
         (status = 401, description = "Unauthorized"),
         (status = 503, description = "Web Push is not configured on this deployment"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn vapid_public_key(
     State(state): State<Arc<AppState>>,
@@ -263,7 +263,7 @@ pub async fn create_push_subscription(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "API keys cannot access this endpoint"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_push_subscriptions(
     State(state): State<Arc<AppState>>,

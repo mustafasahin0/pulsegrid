@@ -1,6 +1,5 @@
 # ServiceHealth
 
-Health computed from a service's *active* linked monitors.  ``down`` wins over ``degraded`` wins over ``up``; a service with no linked monitors (or none ever checked) reads as ``unknown``.
 
 ## Properties
 

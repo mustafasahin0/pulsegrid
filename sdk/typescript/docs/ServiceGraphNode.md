@@ -1,7 +1,6 @@
 
 # ServiceGraphNode
 
-One node of the service graph.  ``dependencies`` / ``dependents`` are the outgoing / incoming edge endpoint ids; ``impacted_services`` lists the transitive dependents affected *right now* (non-empty only while the node is down or degraded).
 
 ## Properties
 

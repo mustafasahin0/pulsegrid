@@ -501,6 +501,16 @@ pub(crate) async fn auto_attach_runbooks(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/runbooks",
+    operation_id = "list_runbooks",
+    responses(
+        (status = 200, description = "List runbooks", body = Vec<RunbookRead>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_runbooks(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -516,6 +526,17 @@ pub(crate) async fn list_runbooks(
     Ok(Json(rows.iter().map(runbook_read).collect()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/runbooks",
+    operation_id = "create_runbook",
+    request_body(content = serde_json::Value, description = "Create runbook request"),
+    responses(
+        (status = 201, description = "Create runbook", body = RunbookRead),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn create_runbook(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -626,6 +647,20 @@ pub(crate) async fn create_runbook(
     Ok((StatusCode::CREATED, Json(runbook_read(&row))))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/runbooks/{runbook_id}",
+    operation_id = "get_runbook",
+    params(
+        ("runbook_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Get runbook", body = RunbookRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn get_runbook(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -636,6 +671,21 @@ pub(crate) async fn get_runbook(
     Ok(Json(runbook_read(&row)))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/runbooks/{runbook_id}",
+    operation_id = "update_runbook",
+    params(
+        ("runbook_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update runbook request"),
+    responses(
+        (status = 200, description = "Update runbook", body = RunbookRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_runbook(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -821,6 +871,20 @@ pub(crate) async fn update_runbook(
     Ok(Json(runbook_read(&row)))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/v1/runbooks/{runbook_id}",
+    operation_id = "delete_runbook",
+    params(
+        ("runbook_id" = i32, Path),
+    ),
+    responses(
+        (status = 204, description = "Delete runbook"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn delete_runbook(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -860,6 +924,20 @@ pub(crate) async fn delete_runbook(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/incidents/{incident_id}/runbooks",
+    operation_id = "list_incident_runbooks",
+    params(
+        ("incident_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "List incident runbooks", body = Vec<IncidentRunbookRunRead>),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn list_incident_runbooks(
     State(state): State<Arc<AppState>>,
     membership: CurrentMembership,
@@ -885,6 +963,21 @@ pub(crate) async fn list_incident_runbooks(
     Ok(Json(out))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/incidents/{incident_id}/runbooks/{runbook_id}/attach",
+    operation_id = "attach_incident_runbook",
+    params(
+        ("incident_id" = i32, Path),
+        ("runbook_id" = i32, Path),
+    ),
+    responses(
+        (status = 201, description = "Attach incident runbook", body = IncidentRunbookRunRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn attach_incident_runbook(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -935,6 +1028,22 @@ pub(crate) async fn attach_incident_runbook(
     Ok((StatusCode::CREATED, Json(run_read(&run, Some(&runbook)))))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/incidents/{incident_id}/runbooks/{run_id}",
+    operation_id = "update_incident_runbook_run",
+    params(
+        ("incident_id" = i32, Path),
+        ("run_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update incident runbook run request"),
+    responses(
+        (status = 200, description = "Update incident runbook run", body = IncidentRunbookRunRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
 pub(crate) async fn update_incident_runbook_run(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

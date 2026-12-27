@@ -18,9 +18,9 @@ interpolation handles credentials.
 | Data | Backed up? | Notes |
 | --- | --- | --- |
 | PostgreSQL database (all tenants, monitors, incidents, settings) | **Yes** | `pg_dump --format=custom --compress=6` of `POSTGRES_DB` |
-| Redis | No | Cache / rate limiter / pub-sub with `appendonly yes`; the backend fails open without it. Redis is ephemeral by design. |
+| Redis | No | Cache / rate limiter / pub-sub with `appendonly yes`; the Rust service fails open without it. Redis is ephemeral by design. |
 | Configuration (`.env`) | No — back it up separately | Never commit `.env`. Store a copy in your secret manager / offline. A restored database is useless without the matching `SECRET_KEY` and `DATABASE_URL`. |
-| `nginx`, `frontend`, `backend` images | No | Stateless images, rebuilt from source. |
+| `nginx`, `frontend`, `rust`, `worker` images | No | Stateless images, rebuilt from source. |
 
 ## 2. Prerequisites
 
@@ -98,10 +98,10 @@ The live restore, in order:
 1. Verifies the `.sha256` sidecar **before** touching anything (mismatch
    exits non-zero; a missing sidecar warns but proceeds).
 2. Verifies the dump with `pg_restore --list`.
-3. Stops `backend`, `worker`, and `browser` (the writers holding DB
+3. Stops `rust`, `worker`, and `browser` (the writers holding DB
    connections). `frontend`/`nginx` may 502 on `/api/*` during the window.
 4. Runs `pg_restore --clean --if-exists` into the live database.
-5. Runs `alembic upgrade head` — a dump may predate the current schema.
+5. Runs `pulsegrid-rust migrate` (sqlx) — a dump may predate the current schema.
 6. Runs `docker compose up -d` and `docker compose restart nginx`
    (nginx caches container IPs).
 7. Polls `GET /api/ready` until `components.database == "up"`.
@@ -167,7 +167,8 @@ drill; do not enable it ad hoc.
   may be partially restored. Bring the stack back with `make up`, then
   rehearse with `--scratch-db` and re-run the live restore once the dump
   is fixed.
-- **Never `alembic stamp head` over unapplied migrations.** Restore
-  first, then `alembic upgrade head` (the restore script does this); if a
-  migration already collided with startup `create_all`, verify the extra
-  tables are empty, drop them, and re-run `alembic upgrade head`.
+- **Never stamp the schema as migrated over unapplied migrations.**
+  Restore first, then `pulsegrid-rust migrate` (the restore script does
+  this). The Rust server never runs DDL at startup, so a restored dump
+  behind the current `rust/migrations/` baseline is caught by the
+  migrate step, not by a startup collision.

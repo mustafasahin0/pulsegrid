@@ -4,7 +4,7 @@
 // the package's prepare/build script first).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Configuration, MonitorsApi } from "../dist/index.js";
+import { Configuration, CrateApiMonitorsApi } from "../dist/index.js";
 
 function stubFetch(capture) {
   return async (url, init) => {
@@ -60,8 +60,8 @@ test("list monitors sends X-API-Key and decodes MonitorRead", async () => {
     apiKey: "pg_live_testkey",
     fetchApi: stubFetch(capture),
   });
-  const api = new MonitorsApi(config);
-  const monitors = await api.listMonitorsApiV1MonitorsGet();
+  const api = new CrateApiMonitorsApi(config);
+  const monitors = await api.listMonitors();
   assert.equal(capture.url, "http://pulsegrid.test/api/v1/monitors");
   assert.equal(capture.init.headers["X-API-Key"], "pg_live_testkey");
   assert.equal(monitors.length, 1);

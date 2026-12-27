@@ -508,7 +508,7 @@ pub(crate) fn steps_json_of(steps: &[Value]) -> String {
         (status = 200, description = "Workflows", body = Value),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_workflows(
     State(state): State<Arc<AppState>>,
@@ -539,7 +539,7 @@ pub async fn list_workflows(
         (status = 403, description = "Requires a writer role"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn create_workflow(
     State(state): State<Arc<AppState>>,
@@ -594,7 +594,7 @@ pub async fn create_workflow(
         (status = 401, description = "Unauthenticated"),
         (status = 404, description = "Workflow not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn get_workflow(
     State(state): State<Arc<AppState>>,
@@ -618,7 +618,7 @@ pub async fn get_workflow(
         (status = 404, description = "Workflow not found"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn update_workflow(
     State(state): State<Arc<AppState>>,
@@ -694,7 +694,7 @@ pub async fn update_workflow(
         (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Workflow not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delete_workflow(
     State(state): State<Arc<AppState>>,
@@ -1154,7 +1154,7 @@ pub(crate) async fn run_synthetic_workflow(
         (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Workflow not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn run_workflow_now(
     State(state): State<Arc<AppState>>,
@@ -1210,7 +1210,7 @@ pub async fn run_workflow_now(
         (status = 401, description = "Unauthenticated"),
         (status = 404, description = "Workflow not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_workflow_runs(
     State(state): State<Arc<AppState>>,

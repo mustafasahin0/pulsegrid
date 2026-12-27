@@ -1,6 +1,5 @@
 # RevisionDiffResponse
 
-Field-level diff between two revisions of one monitor.  ``changes`` lists only the fields whose values differ (in ``MONITOR_CONFIG_FIELDS`` order); an empty list means the two revisions describe the same configuration.
 
 ## Properties
 

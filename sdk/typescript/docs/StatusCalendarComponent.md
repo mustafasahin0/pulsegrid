@@ -1,7 +1,6 @@
 
 # StatusCalendarComponent
 
-One public component (monitor) with its daily uptime calendar.
 
 ## Properties
 

@@ -1,7 +1,6 @@
 
 # OidcProviderRead
 
-Admin read form — never carries the client secret.
 
 ## Properties
 

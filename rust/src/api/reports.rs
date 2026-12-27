@@ -121,7 +121,7 @@ struct IncidentCountRow {
         (status = 200, description = "SLA report (JSON body or CSV attachment)"),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn export_sla_report(
     State(state): State<Arc<AppState>>,

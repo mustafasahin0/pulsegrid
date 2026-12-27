@@ -7,7 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **access_token** | **str** |  | 
 **refresh_token** | **str** |  | 
-**token_type** | **str** |  | [optional] [default to 'bearer']
+**token_type** | **str** |  | [optional] 
 
 ## Example
 

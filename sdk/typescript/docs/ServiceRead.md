@@ -1,7 +1,6 @@
 
 # ServiceRead
 
-Service as returned by the API.
 
 ## Properties
 

@@ -328,8 +328,11 @@ async fn per_binary_pool() -> Option<PgPool> {
         .ok()
 }
 
-async fn setup() -> Option<(PgPool, axum::Router)> {
-    let _guard = LOCK.lock().await;
+async fn setup() -> Option<(PgPool, axum::Router, tokio::sync::MutexGuard<'static, ()>)> {
+    // Hold the guard for the whole test, not just the reset: every test
+    // drops and recreates the shared schema, so a second test's setup
+    // interleaved with this test's requests would fail them with 500s.
+    let guard = LOCK.lock().await;
     let pool = per_binary_pool().await?;
     // Reset the schema so reruns against a persistent test database do
     // not keep stale tables from earlier harness revisions.
@@ -356,7 +359,7 @@ async fn setup() -> Option<(PgPool, axum::Router)> {
         ..Config::default()
     };
     let app = build_router(Arc::new(AppState::new(config, Some(pool.clone()))));
-    Some((pool, app))
+    Some((pool, app, guard))
 }
 
 fn token(user_id: i32) -> String {
@@ -473,7 +476,7 @@ fn agent_token_headers(token: &str) -> Vec<(&'static str, String)> {
 
 #[tokio::test]
 async fn billing_plans_visible_to_member_and_subscription_is_none() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -497,7 +500,7 @@ async fn billing_plans_visible_to_member_and_subscription_is_none() {
 
 #[tokio::test]
 async fn legacy_agent_crud_is_org_scoped_and_show_once() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -583,7 +586,7 @@ async fn legacy_agent_crud_is_org_scoped_and_show_once() {
 
 #[tokio::test]
 async fn signed_enrollment_is_single_use_and_pending_until_enrolled() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
@@ -652,7 +655,7 @@ async fn signed_enrollment_is_single_use_and_pending_until_enrolled() {
 
 #[tokio::test]
 async fn result_ingestion_enforces_monotonicity_and_stamps_agent() {
-    let Some((pool, app)) = setup().await else {
+    let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;

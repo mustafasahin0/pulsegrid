@@ -1,6 +1,5 @@
 # MfaEnrollResponse
 
-Show once — only from POST /mfa/enroll.
 
 ## Properties
 

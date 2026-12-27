@@ -1,17 +1,16 @@
 # MonitorRevisionRead
 
-One recorded point in a monitor's configuration history.
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **change_summary** | **str** |  | 
-**changed_by_id** | **int** |  | 
+**changed_by_id** | **int** |  | [optional] 
 **created_at** | **datetime** |  | 
 **id** | **int** |  | 
 **monitor_id** | **int** |  | 
-**snapshot** | **Dict[str, object]** |  | 
+**snapshot** | **object** |  | 
 **version** | **int** |  | 
 
 ## Example

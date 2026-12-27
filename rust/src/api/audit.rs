@@ -153,7 +153,7 @@ fn parse_query_int(
         (status = 403, description = "Requires role: owner, admin"),
         (status = 401, description = "Unauthorized"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_audit_logs(
     State(state): State<Arc<AppState>>,

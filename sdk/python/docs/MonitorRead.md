@@ -5,40 +5,40 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**browser_steps** | [**List[ConfigMonitorExportBrowserStepsInner]**](ConfigMonitorExportBrowserStepsInner.md) |  | [optional] 
+**browser_steps** | **object** |  | [optional] 
 **created_at** | **datetime** |  | 
-**degraded_threshold_ms** | **int** |  | 
-**dns_expected_value** | **str** |  | 
+**degraded_threshold_ms** | **int** |  | [optional] 
+**dns_expected_value** | **str** |  | [optional] 
 **dns_record_type** | **str** |  | 
-**escalation_policy_id** | **int** |  | 
+**escalation_policy_id** | **int** |  | [optional] 
 **expected_status** | **int** |  | 
 **failure_threshold** | **int** |  | 
-**group_id** | **int** |  | 
-**grpc_method** | **str** |  | 
-**grpc_use_tls** | **bool** |  | 
+**group_id** | **int** |  | [optional] 
+**grpc_method** | **str** |  | [optional] 
+**grpc_use_tls** | **bool** |  | [optional] 
 **id** | **int** |  | 
 **interval_seconds** | **int** |  | 
 **is_active** | **bool** |  | 
-**json_path_assertion** | **str** |  | 
-**keyword** | **str** |  | 
-**last_checked_at** | **datetime** |  | 
-**last_latency_ms** | **int** |  | 
-**last_status** | **str** |  | 
+**json_path_assertion** | **str** |  | [optional] 
+**keyword** | **str** |  | [optional] 
+**last_checked_at** | **datetime** |  | [optional] 
+**last_latency_ms** | **int** |  | [optional] 
+**last_status** | **str** |  | [optional] 
 **method** | **str** |  | 
 **monitor_type** | **str** |  | 
 **name** | **str** |  | 
 **org_id** | **int** |  | 
-**probe_agent_id** | **int** |  | 
+**probe_agent_id** | **int** |  | [optional] 
 **probe_agent_name** | **str** |  | [optional] 
 **regions** | **List[str]** |  | 
-**request_body** | **str** |  | 
-**request_headers_json** | **str** |  | 
+**request_body** | **str** |  | [optional] 
+**request_headers_json** | **str** |  | [optional] 
 **ssl_expiry_days** | **int** |  | [optional] 
-**ssl_expiry_warn_days** | **int** |  | 
+**ssl_expiry_warn_days** | **int** |  | [optional] 
 **tags** | **List[str]** |  | 
 **timeout_ms** | **int** |  | 
-**udp_expected_response** | **str** |  | 
-**udp_payload** | **str** |  | 
+**udp_expected_response** | **str** |  | [optional] 
+**udp_payload** | **str** |  | [optional] 
 **url** | **str** |  | 
 
 ## Example

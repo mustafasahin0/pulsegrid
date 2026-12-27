@@ -103,7 +103,7 @@ fn loc(field: &str) -> Vec<Value> {
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "API-key principal"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_api_keys(
     State(state): State<Arc<AppState>>,

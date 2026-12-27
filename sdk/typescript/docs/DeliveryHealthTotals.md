@@ -1,7 +1,6 @@
 
 # DeliveryHealthTotals
 
-Org-wide logical-delivery totals for the window (all sources).
 
 ## Properties
 

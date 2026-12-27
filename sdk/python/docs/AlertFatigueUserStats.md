@@ -1,6 +1,5 @@
 # AlertFatigueUserStats
 
-One team member's page load inside the analysis window.
 
 ## Properties
 

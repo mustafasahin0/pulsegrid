@@ -1,7 +1,6 @@
 
 # MonitorRevisionRead
 
-One recorded point in a monitor\'s configuration history.
 
 ## Properties
 
@@ -12,7 +11,7 @@ Name | Type
 `created_at` | Date
 `id` | number
 `monitor_id` | number
-`snapshot` | { [key: string]: any; }
+`snapshot` | any
 `version` | number
 
 ## Example

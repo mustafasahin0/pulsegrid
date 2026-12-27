@@ -147,7 +147,7 @@ async fn transition_conflict(pool: &sqlx::PgPool, drill_id: i32, from: &str) -> 
         (status = 200, description = "Drill statistics", body = ChaosDrillSummary),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn drill_summary(
     State(state): State<Arc<AppState>>,
@@ -203,7 +203,7 @@ pub async fn drill_summary(
         (status = 200, description = "Drills, newest first", body = Vec<ChaosDrillRow>),
         (status = 401, description = "Unauthenticated"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn list_drills(
     State(state): State<Arc<AppState>>,
@@ -249,7 +249,7 @@ pub async fn list_drills(
         (status = 404, description = "Service not found"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn create_drill(
     State(state): State<Arc<AppState>>,
@@ -313,7 +313,7 @@ pub async fn create_drill(
         (status = 401, description = "Unauthenticated"),
         (status = 404, description = "Chaos drill not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn get_drill(
     State(state): State<Arc<AppState>>,
@@ -338,7 +338,7 @@ pub async fn get_drill(
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn update_drill(
     State(state): State<Arc<AppState>>,
@@ -415,7 +415,7 @@ pub async fn update_drill(
         (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Chaos drill not found"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delete_drill(
     State(state): State<Arc<AppState>>,
@@ -460,7 +460,7 @@ pub async fn delete_drill(
         (status = 404, description = "Chaos drill not found"),
         (status = 409, description = "Drill is not planned"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn start_drill(
     State(state): State<Arc<AppState>>,
@@ -516,7 +516,7 @@ pub async fn start_drill(
         (status = 409, description = "Drill is not running"),
         (status = 422, description = "Validation error"),
     ),
-    security(("BearerAuth" = [])),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn complete_drill(
     State(state): State<Arc<AppState>>,

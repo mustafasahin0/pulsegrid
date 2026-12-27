@@ -5,7 +5,7 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**status** | **str** |  | [optional] [default to 'linked']
+**status** | **str** |  | 
 
 ## Example
 
