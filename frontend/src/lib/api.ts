@@ -24,6 +24,7 @@ import type {
   AnomalyEvaluateResponse,
   AnomalyEvent,
   AnomalyEventListResponse,
+  AnomalySuppressionProposalListResponse,
   AnomalyEventStatus,
   AnomalyMetric,
   AnomalyRule,
@@ -1739,6 +1740,20 @@ export const api = {
   },
   acknowledgeAnomalyEvent: (id: number) =>
     request<AnomalyEvent>(`/anomalies/events/${id}/ack`, { method: "POST" }),
+  listAnomalySuppressionProposals: (params: {
+    status?: string;
+    limit?: number;
+    offset?: number;
+  } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set("status", params.status);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const query = qs.toString();
+    return request<AnomalySuppressionProposalListResponse>(
+      `/anomalies/suppression-proposals${query ? `?${query}` : ""}`
+    );
+  },
 
   // External dependencies & third-party status tracking (V8.2)
   listExternalDependencies: () =>

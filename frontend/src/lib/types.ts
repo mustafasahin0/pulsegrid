@@ -1797,7 +1797,10 @@ export interface AnomalyRule {
 }
 
 /** One detected anomaly, with the baseline statistics it was compared
- * against. */
+ * against. The explanation fields are null for events predating M4; newer
+ * events always carry an explanation — an LLM one when configured, else a
+ * deterministic fallback (``explanation_source: "deterministic"`` with a
+ * ``explanation_fallback_reason``). */
 export interface AnomalyEvent {
   id: number;
   org_id: number;
@@ -1809,6 +1812,41 @@ export interface AnomalyEvent {
   z_score: number;
   status: AnomalyEventStatus;
   detected_at: string;
+  explanation: string | null;
+  explanation_model: string | null;
+  explanation_confidence: number | null;
+  explanation_source: "deterministic" | "llm" | null;
+  explanation_evidence_hash: string | null;
+  explanation_fallback_reason: string | null;
+  explained_at: string | null;
+}
+
+/** AI-proposed silence for a noisy monitor/rule, awaiting owner/admin
+ * approval. Approval executes through the existing
+ * ``/agent-proposed-actions/{id}/approve`` flow; members get 403. */
+export interface AnomalySuppressionProposal {
+  id: number;
+  org_id: number;
+  investigation_id: number;
+  monitor_id: number | null;
+  rule_id: number | null;
+  action_type: string;
+  title: string;
+  rationale: string;
+  payload: Record<string, unknown>;
+  status: "pending" | "approved" | "rejected" | "failed" | string;
+  decided_by_user_id: number | null;
+  decided_at: string | null;
+  execution_result: string | null;
+  executed_resource_id: number | null;
+  created_at: string;
+}
+
+export interface AnomalySuppressionProposalListResponse {
+  items: AnomalySuppressionProposal[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 /** Paginated anomaly event history — mirrors ``AuditLogListResponse``. */
@@ -2766,7 +2804,8 @@ export interface AgentProposedAction {
 export interface AgentInvestigation {
   id: number;
   org_id: number;
-  incident_id: number;
+  /** Null for non-incident sources (e.g. anomaly suppression proposals). */
+  incident_id: number | null;
   /** Resolved server-side; null when the incident is gone. */
   incident_title: string | null;
   triggered_by_user_id: number | null;

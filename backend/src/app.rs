@@ -1032,6 +1032,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(anomalies::list_anomaly_events),
         )
         .route(
+            "/api/v1/anomalies/suppression-proposals",
+            get(anomalies::list_suppression_proposals),
+        )
+        .route(
+            "/api/v1/anomalies/suppression-proposals/",
+            get(anomalies::list_suppression_proposals),
+        )
+        .route(
             "/api/v1/anomalies/events/{event_id}/ack",
             post(anomalies::acknowledge_anomaly_event),
         )

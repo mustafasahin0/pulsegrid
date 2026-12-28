@@ -215,8 +215,23 @@ CREATE TABLE IF NOT EXISTS anomaly_events (
     baseline_stddev DOUBLE PRECISION NOT NULL,
     z_score DOUBLE PRECISION NOT NULL,
     status TEXT NOT NULL DEFAULT 'open',
-    detected_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    detected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    explanation TEXT,
+    explanation_model VARCHAR(128),
+    explanation_confidence INTEGER,
+    explanation_source VARCHAR(16) NOT NULL DEFAULT 'deterministic',
+    explanation_evidence_hash VARCHAR(64),
+    explanation_fallback_reason VARCHAR(255),
+    explained_at TIMESTAMPTZ
 );
+-- Idempotent backfill for databases created by older fixtures.
+ALTER TABLE anomaly_events ADD COLUMN IF NOT EXISTS explanation TEXT;
+ALTER TABLE anomaly_events ADD COLUMN IF NOT EXISTS explanation_model VARCHAR(128);
+ALTER TABLE anomaly_events ADD COLUMN IF NOT EXISTS explanation_confidence INTEGER;
+ALTER TABLE anomaly_events ADD COLUMN IF NOT EXISTS explanation_source VARCHAR(16) NOT NULL DEFAULT 'deterministic';
+ALTER TABLE anomaly_events ADD COLUMN IF NOT EXISTS explanation_evidence_hash VARCHAR(64);
+ALTER TABLE anomaly_events ADD COLUMN IF NOT EXISTS explanation_fallback_reason VARCHAR(255);
+ALTER TABLE anomaly_events ADD COLUMN IF NOT EXISTS explained_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS oncall_schedules (
     id SERIAL PRIMARY KEY,
     org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,

@@ -123,7 +123,9 @@ fn parse_optional_incident_id(params: &HashMap<String, String>) -> Result<Option
 pub struct InvestigationRead {
     pub id: i32,
     pub org_id: i32,
-    pub incident_id: i32,
+    /// NULL for investigations created by non-incident sources (anomaly
+    /// suppression proposals); the title lookup is skipped in that case.
+    pub incident_id: Option<i32>,
     pub incident_title: Option<String>,
     pub triggered_by_user_id: Option<i32>,
     pub status: String,
@@ -193,7 +195,7 @@ pub struct InvestigationListResponse {
 struct InvestigationRow {
     id: i32,
     org_id: i32,
-    incident_id: i32,
+    incident_id: Option<i32>,
     triggered_by_user_id: Option<i32>,
     status: String,
     provider: String,
@@ -482,7 +484,7 @@ async fn list_response(
 
     let investigation_ids: Vec<i32> = rows.iter().map(|r| r.id).collect();
     let counts = derived_counts(pool, org_id, &investigation_ids).await?;
-    let mut incident_id_set: Vec<i32> = rows.iter().map(|r| r.incident_id).collect();
+    let mut incident_id_set: Vec<i32> = rows.iter().filter_map(|r| r.incident_id).collect();
     incident_id_set.sort_unstable();
     incident_id_set.dedup();
     let titles = incident_titles(pool, org_id, &incident_id_set).await?;
@@ -492,7 +494,7 @@ async fn list_response(
             let (step_count, pending) = counts.get(&row.id).copied().unwrap_or((0, 0));
             investigation_read(
                 row,
-                titles.get(&row.incident_id).cloned(),
+                row.incident_id.and_then(|id| titles.get(&id).cloned()),
                 step_count,
                 pending,
             )
@@ -536,14 +538,19 @@ async fn investigation_detail(
     .fetch_all(pool)
     .await
     .map_err(|_| ApiError::Internal)?;
-    let incident_title = sqlx::query_scalar::<_, String>(
-        "SELECT title FROM incidents WHERE id = $1 AND org_id = $2",
-    )
-    .bind(row.incident_id)
-    .bind(org_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| ApiError::Internal)?;
+    // Non-incident investigations (anomaly suppression) carry NULL
+    // incident_id and have no incident title to resolve.
+    let incident_title = match row.incident_id {
+        Some(incident_id) => sqlx::query_scalar::<_, String>(
+            "SELECT title FROM incidents WHERE id = $1 AND org_id = $2",
+        )
+        .bind(incident_id)
+        .bind(org_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| ApiError::Internal)?,
+        None => None,
+    };
     let pending = actions.iter().filter(|a| a.status == "pending").count() as i64;
     Ok(InvestigationDetailRead {
         base: investigation_read(&row, incident_title, steps.len() as i64, pending),
@@ -746,7 +753,9 @@ pub(crate) async fn approve_agent_action(
             return Err(ApiError::Internal);
         }
     };
-    let incident_id: Option<i32> = sqlx::query_scalar(
+    // Anomaly-sourced investigations have a NULL `incident_id`;
+    // decode as `Option<Option<i32>>` so that row does not 500.
+    let incident_id: Option<Option<i32>> = sqlx::query_scalar(
         "SELECT incident_id FROM agent_investigations WHERE id = $1 AND org_id = $2",
     )
     .bind(outcome.action.investigation_id)
@@ -754,6 +763,7 @@ pub(crate) async fn approve_agent_action(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|_| ApiError::Internal)?;
+    let incident_id = incident_id.flatten();
     record_audit(
         &mut *tx,
         org_id,

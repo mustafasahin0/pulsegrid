@@ -89,6 +89,7 @@ All URIs are relative to *http://localhost*
 *CrateApiAnomaliesApi* | [**getAnomalyRule**](docs/CrateApiAnomaliesApi.md#getanomalyrule) | **GET** /api/v1/anomalies/rules/{rule_id} | 
 *CrateApiAnomaliesApi* | [**listAnomalyEvents**](docs/CrateApiAnomaliesApi.md#listanomalyevents) | **GET** /api/v1/anomalies/events | 
 *CrateApiAnomaliesApi* | [**listAnomalyRules**](docs/CrateApiAnomaliesApi.md#listanomalyrules) | **GET** /api/v1/anomalies/rules | 
+*CrateApiAnomaliesApi* | [**listAnomalySuppressionProposals**](docs/CrateApiAnomaliesApi.md#listanomalysuppressionproposals) | **GET** /api/v1/anomalies/suppression-proposals | 
 *CrateApiAnomaliesApi* | [**patchAnomalyRule**](docs/CrateApiAnomaliesApi.md#patchanomalyrule) | **PATCH** /api/v1/anomalies/rules/{rule_id} | 
 *CrateApiApiKeysApi* | [**createApiKey**](docs/CrateApiApiKeysApi.md#createapikey) | **POST** /api/v1/api-keys | 
 *CrateApiApiKeysApi* | [**deleteApiKey**](docs/CrateApiApiKeysApi.md#deleteapikey) | **DELETE** /api/v1/api-keys/{key_id} | 

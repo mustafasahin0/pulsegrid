@@ -26,7 +26,7 @@ use axum::response::IntoResponse;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::FromRow;
+use sqlx::{FromRow, Row};
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
@@ -36,6 +36,11 @@ use crate::api::validation::{
     field_present, opt_bool, opt_enum, opt_float_range, opt_int_range, parse_json_body,
     reject_explicit_nulls, req_int_range, validation_error,
 };
+use crate::core::anomaly_explanation::{
+    evidence_hash, explain_anomaly, AnomalyEvidence, DeploymentFact, SUPPRESSION_EVENT_THRESHOLD,
+    SUPPRESSION_MINUTES, SUPPRESSION_WINDOW_MINUTES,
+};
+use crate::core::llm::estimate_cost_usd;
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -46,8 +51,14 @@ fn audit_ip(headers: &HeaderMap, peer: SocketAddr, state: &Arc<AppState>) -> Opt
 const RULE_COLUMNS: &str =
     "id, org_id, monitor_id, metric, z_score_threshold, baseline_window_hours, is_active, created_at";
 
-const EVENT_COLUMNS: &str =
-    "id, org_id, rule_id, monitor_id, observed_value, baseline_mean, baseline_stddev, z_score, status, detected_at";
+const EVENT_COLUMNS: &str = "id, org_id, rule_id, monitor_id, observed_value, baseline_mean, \
+     baseline_stddev, z_score, status, detected_at, explanation, explanation_model, \
+     explanation_confidence, explanation_source, explanation_evidence_hash, \
+     explanation_fallback_reason, explained_at";
+
+const PROPOSAL_COLUMNS: &str = "id, investigation_id, org_id, monitor_id, rule_id, action_type, \
+     title, rationale, payload_json, status, decided_by_user_id, decided_at, \
+     execution_result, executed_resource_id, created_at";
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct AnomalyRuleRow {
@@ -73,6 +84,44 @@ pub struct AnomalyEventRead {
     pub z_score: f64,
     pub status: String,
     pub detected_at: DateTime<Utc>,
+    pub explanation: Option<String>,
+    pub explanation_model: Option<String>,
+    pub explanation_confidence: Option<i32>,
+    pub explanation_source: Option<String>,
+    pub explanation_evidence_hash: Option<String>,
+    pub explanation_fallback_reason: Option<String>,
+    pub explained_at: Option<DateTime<Utc>>,
+}
+
+/// One pending (or decided) suppression proposal, mirrored from an
+/// `agent_proposed_actions` row of type `propose_anomaly_suppression`.
+/// Approval/rejection reuses the `/agent-proposed-actions/{id}`
+/// endpoints (writer = owner/admin gated).
+#[derive(Debug, Clone, Serialize)]
+pub struct AnomalySuppressionProposal {
+    pub id: i32,
+    pub org_id: i32,
+    pub investigation_id: i32,
+    pub monitor_id: Option<i32>,
+    pub rule_id: Option<i32>,
+    pub action_type: String,
+    pub title: String,
+    pub rationale: String,
+    pub payload: Value,
+    pub status: String,
+    pub decided_by_user_id: Option<i32>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub execution_result: Option<String>,
+    pub executed_resource_id: Option<i32>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnomalySuppressionProposalListResponse {
+    items: Vec<AnomalySuppressionProposal>,
+    total: i64,
+    limit: i64,
+    offset: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -493,6 +542,177 @@ async fn baseline_values(pool: &sqlx::PgPool, rule: &AnomalyRuleRow) -> Result<V
     Ok(rows.into_iter().flatten().map(|v| v as f64).collect())
 }
 
+/// Most recent deployment in this org inside the rule's baseline
+/// window, for explanation evidence only. Monitors carry no
+/// `service_id`, so correlation is org + recency, never a claim that
+/// the deployment touched this monitor.
+async fn correlated_deployment(
+    pool: &sqlx::PgPool,
+    org_id: i32,
+    rule: &AnomalyRuleRow,
+) -> Result<Option<DeploymentFact>, ApiError> {
+    let cutoff = Utc::now() - Duration::hours(i64::from(rule.baseline_window_hours));
+    let row: Option<(String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT version, deployed_at FROM deployments \
+         WHERE org_id = $1 AND deployed_at >= $2 AND deployed_at <= now() \
+         ORDER BY deployed_at DESC LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(cutoff)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    Ok(row.map(|(version, deployed_at)| DeploymentFact {
+        version,
+        deployed_hours_ago: (((Utc::now() - deployed_at).num_seconds() as f64 / 360.0)
+            .round()
+            .max(0.0)
+            / 10.0),
+    }))
+}
+
+/// Best-effort `ai_runs` metering for one explanation attempt
+/// (kind `anomaly_explanation`); a metering failure never fails
+/// evaluation, mirroring `copilot::record_ai_run`.
+async fn record_anomaly_ai_run(
+    pool: &sqlx::PgPool,
+    org_id: i32,
+    outcome: &crate::core::anomaly_explanation::ExplanationOutcome,
+) {
+    let cost = outcome.model.as_deref().and_then(|model| {
+        estimate_cost_usd(model, outcome.prompt_tokens, outcome.completion_tokens)
+    });
+    let _ = sqlx::query(
+        "INSERT INTO ai_runs (org_id, kind, model, prompt_tokens, completion_tokens, \
+         total_tokens, cost_estimate, fallback_reason) \
+         VALUES ($1, 'anomaly_explanation', $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(org_id)
+    .bind(&outcome.model)
+    .bind(outcome.prompt_tokens.unwrap_or(0))
+    .bind(outcome.completion_tokens.unwrap_or(0))
+    .bind(outcome.total_tokens.unwrap_or(0))
+    .bind(cost)
+    .bind(&outcome.fallback_reason)
+    .execute(pool)
+    .await;
+}
+
+/// Propose a silence when repeated noise crosses the threshold:
+/// [`SUPPRESSION_EVENT_THRESHOLD`] events for this org/monitor/rule
+/// within [`SUPPRESSION_WINDOW_MINUTES`]. The proposal is created
+/// `pending` in the `agent_proposed_actions` approval flow and is
+/// never executed without an explicit owner/admin approval (D2).
+/// Best-effort: proposal failures never fail evaluation.
+async fn maybe_propose_suppression(
+    pool: &sqlx::PgPool,
+    org_id: i32,
+    monitor_id: i32,
+    rule_id: i32,
+) {
+    let cutoff = Utc::now() - Duration::minutes(SUPPRESSION_WINDOW_MINUTES);
+    let count: i64 = match sqlx::query_scalar(
+        "SELECT COUNT(*) FROM anomaly_events \
+         WHERE org_id = $1 AND monitor_id = $2 AND rule_id = $3 AND detected_at >= $4",
+    )
+    .bind(org_id)
+    .bind(monitor_id)
+    .bind(rule_id)
+    .bind(cutoff)
+    .fetch_one(pool)
+    .await
+    {
+        Ok(count) => count,
+        Err(_) => return,
+    };
+    if count < SUPPRESSION_EVENT_THRESHOLD {
+        return;
+    }
+    let pending: Option<i32> = match sqlx::query_scalar(
+        "SELECT id FROM agent_proposed_actions \
+         WHERE org_id = $1 AND monitor_id = $2 AND rule_id = $3 \
+           AND action_type = 'propose_anomaly_suppression' AND status = 'pending' LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(monitor_id)
+    .bind(rule_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(pending) => pending,
+        Err(_) => return,
+    };
+    if pending.is_some() {
+        return;
+    }
+    let mut tx = match begin(pool).await {
+        Ok(tx) => tx,
+        Err(_) => return,
+    };
+    let investigation_id: i32 = match sqlx::query_scalar(
+        "INSERT INTO agent_investigations \
+         (org_id, incident_id, source_type, source_id, status, provider, model_name, summary) \
+         VALUES ($1, NULL, 'anomaly', $2, 'completed', 'anomaly_suppression', 'deterministic', $3) \
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind(monitor_id)
+    .bind(format!(
+        "Anomaly suppression proposal for monitor #{monitor_id} rule #{rule_id}"
+    ))
+    .fetch_one(&mut *tx)
+    .await
+    {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    let rationale = format!(
+        "{count} anomaly events for monitor #{monitor_id} under rule #{rule_id} in the last \
+         {SUPPRESSION_WINDOW_MINUTES} minutes. Silencing this monitor for {SUPPRESSION_MINUTES} \
+         minutes reduces alert noise; a human owner/admin must approve before any silence is applied."
+    );
+    let payload = json!({
+        "monitor_id": monitor_id,
+        "rule_id": rule_id,
+        "minutes": SUPPRESSION_MINUTES,
+        "reason": rationale,
+        "event_count": count,
+        "window_minutes": SUPPRESSION_WINDOW_MINUTES,
+    });
+    // The partial unique index on pending suppressions (migration
+    // 20260105000000) makes this atomic: a concurrent evaluate that
+    // passed the pre-check above inserts no row, and dropping `tx`
+    // rolls back the companion investigation so no orphan remains.
+    let inserted: Option<i32> = match sqlx::query_scalar(
+        "INSERT INTO agent_proposed_actions \
+         (investigation_id, org_id, action_type, title, rationale, payload_json, status, \
+          monitor_id, rule_id) \
+         VALUES ($1, $2, 'propose_anomaly_suppression', $3, $4, $5, 'pending', $6, $7) \
+         ON CONFLICT (org_id, monitor_id, rule_id) \
+         WHERE (action_type = 'propose_anomaly_suppression' AND status = 'pending') \
+         DO NOTHING RETURNING id",
+    )
+    .bind(investigation_id)
+    .bind(org_id)
+    .bind(format!(
+        "Suppress repeated anomaly noise: monitor #{monitor_id} rule #{rule_id}"
+    ))
+    .bind(&rationale)
+    .bind(serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()))
+    .bind(monitor_id)
+    .bind(rule_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(inserted) => inserted,
+        Err(_) => return,
+    };
+    if inserted.is_none() {
+        return;
+    }
+    let _ = tx.commit().await;
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/anomalies/evaluate/{monitor_id}",
@@ -551,7 +771,20 @@ pub(crate) async fn evaluate_monitor(
     let observed: Option<f64>;
     if !rules.is_empty() {
         observed = Some(resolve_observed_value(pool, &monitor, observed_explicit).await?);
-        let mut tx = begin(pool).await?;
+        // Plan every rule first, generating explanations (and metering
+        // them) before opening the write transaction, so no LLM
+        // network call is ever held open inside a transaction.
+        struct PlannedRule {
+            rule: AnomalyRuleRow,
+            baseline_mean: Option<f64>,
+            baseline_stddev: Option<f64>,
+            z_score: Option<f64>,
+            sample_count: i64,
+            is_anomaly: bool,
+            explanation: Option<crate::core::anomaly_explanation::ExplanationOutcome>,
+            evidence_hash: Option<String>,
+        }
+        let mut planned: Vec<PlannedRule> = Vec::new();
         for rule in &rules {
             let values = baseline_values(pool, rule).await?;
             let sample_count = values.len() as i64;
@@ -568,21 +801,67 @@ pub(crate) async fn evaluate_monitor(
                         )
                     }
                 };
+            let (explanation, evidence_hash) = if is_anomaly {
+                let evidence = AnomalyEvidence {
+                    monitor_id: rule.monitor_id,
+                    rule_id: rule.id,
+                    metric: rule.metric.clone(),
+                    observed_value: observed.unwrap(),
+                    baseline_mean: baseline_mean.unwrap(),
+                    baseline_stddev: baseline_stddev.unwrap(),
+                    z_score: z_score.unwrap(),
+                    z_score_threshold: rule.z_score_threshold,
+                    baseline_window_hours: rule.baseline_window_hours,
+                    sample_count,
+                    correlated_deployment: correlated_deployment(pool, org_id, rule)
+                        .await
+                        .unwrap_or_default(),
+                };
+                let hash = evidence_hash(&evidence);
+                let outcome = explain_anomaly(&state.config, &evidence).await;
+                record_anomaly_ai_run(pool, org_id, &outcome).await;
+                (Some(outcome), Some(hash))
+            } else {
+                (None, None)
+            };
+            planned.push(PlannedRule {
+                rule: rule.clone(),
+                baseline_mean,
+                baseline_stddev,
+                z_score,
+                sample_count,
+                is_anomaly,
+                explanation,
+                evidence_hash,
+            });
+        }
+        let mut tx = begin(pool).await?;
+        for plan in &planned {
             let mut event = None;
-            if is_anomaly {
+            if plan.is_anomaly {
+                let outcome = plan.explanation.as_ref().expect("anomaly has explanation");
                 let created: AnomalyEventRead = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO anomaly_events \
                      (org_id, rule_id, monitor_id, observed_value, baseline_mean, \
-                      baseline_stddev, z_score, status) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'open') RETURNING {EVENT_COLUMNS}"
+                      baseline_stddev, z_score, status, explanation, explanation_model, \
+                      explanation_confidence, explanation_source, explanation_evidence_hash, \
+                      explanation_fallback_reason, explained_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10, $11, $12, $13, now()) \
+                     RETURNING {EVENT_COLUMNS}"
                 )))
                 .bind(org_id)
-                .bind(rule.id)
-                .bind(rule.monitor_id)
+                .bind(plan.rule.id)
+                .bind(plan.rule.monitor_id)
                 .bind(observed.unwrap())
-                .bind(baseline_mean)
-                .bind(baseline_stddev)
-                .bind(z_score)
+                .bind(plan.baseline_mean)
+                .bind(plan.baseline_stddev)
+                .bind(plan.z_score)
+                .bind(&outcome.text)
+                .bind(&outcome.model)
+                .bind(outcome.confidence)
+                .bind(outcome.source)
+                .bind(&plan.evidence_hash)
+                .bind(&outcome.fallback_reason)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(|_| ApiError::Internal)?;
@@ -590,16 +869,16 @@ pub(crate) async fn evaluate_monitor(
                 events.push(created);
             }
             results.push(AnomalyEvaluationResult {
-                rule_id: rule.id,
-                monitor_id: rule.monitor_id,
-                metric: rule.metric.clone(),
+                rule_id: plan.rule.id,
+                monitor_id: plan.rule.monitor_id,
+                metric: plan.rule.metric.clone(),
                 observed_value: observed,
-                baseline_mean,
-                baseline_stddev,
-                z_score,
-                z_score_threshold: rule.z_score_threshold,
-                sample_count,
-                is_anomaly,
+                baseline_mean: plan.baseline_mean,
+                baseline_stddev: plan.baseline_stddev,
+                z_score: plan.z_score,
+                z_score_threshold: plan.rule.z_score_threshold,
+                sample_count: plan.sample_count,
+                is_anomaly: plan.is_anomaly,
                 event,
             });
         }
@@ -620,6 +899,13 @@ pub(crate) async fn evaluate_monitor(
         )
         .await?;
         tx.commit().await.map_err(|_| ApiError::Internal)?;
+        // Suppression proposals are evaluated against the committed
+        // event set; they are pending-only and never auto-executed.
+        for plan in &planned {
+            if plan.is_anomaly {
+                maybe_propose_suppression(pool, org_id, plan.rule.monitor_id, plan.rule.id).await;
+            }
+        }
     } else {
         let mut tx = begin(pool).await?;
         record_audit(
@@ -737,6 +1023,112 @@ pub(crate) async fn list_anomaly_events(
     .map_err(|_| ApiError::Internal)?;
     Ok(axum::Json(AnomalyEventListResponse {
         items: rows,
+        total,
+        limit,
+        offset,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/anomalies/suppression-proposals",
+    operation_id = "list_anomaly_suppression_proposals",
+    responses(
+        (status = 200, description = "List anomaly suppression proposals", body = serde_json::Value),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
+pub(crate) async fn list_suppression_proposals(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+    CurrentMembership { membership, .. }: CurrentMembership,
+) -> Result<axum::Json<AnomalySuppressionProposalListResponse>, ApiError> {
+    let pool = state.require_pool()?;
+    let org_id = membership.org_id;
+    let status_filter: Option<String> = match params.get("status") {
+        None => None,
+        Some(value)
+            if matches!(
+                value.as_str(),
+                "pending" | "approved" | "rejected" | "failed"
+            ) =>
+        {
+            Some(value.clone())
+        }
+        Some(_) => {
+            return Err(query_param_error(
+                "status",
+                "Input should be one of: pending, approved, rejected, failed",
+                "enum",
+            ))
+        }
+    };
+    let limit = parse_query_int(&params, "limit", 50)?;
+    if !(1..=200).contains(&limit) {
+        return Err(query_param_error(
+            "limit",
+            "Input should be between 1 and 200",
+            "greater_than_equal",
+        ));
+    }
+    let offset = parse_query_int(&params, "offset", 0)?;
+    if offset < 0 {
+        return Err(query_param_error(
+            "offset",
+            "Input should be greater than or equal to 0",
+            "greater_than_equal",
+        ));
+    }
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_proposed_actions WHERE org_id = $1 \
+         AND action_type = 'propose_anomaly_suppression' \
+         AND ($2::text IS NULL OR status = $2)",
+    )
+    .bind(org_id)
+    .bind(&status_filter)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {PROPOSAL_COLUMNS} FROM agent_proposed_actions \
+         WHERE org_id = $1 AND action_type = 'propose_anomaly_suppression' \
+         AND ($2::text IS NULL OR status = $2) \
+         ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4"
+    )))
+    .bind(org_id)
+    .bind(&status_filter)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let payload_json: String = row.get("payload_json");
+            AnomalySuppressionProposal {
+                id: row.get("id"),
+                org_id: row.get("org_id"),
+                investigation_id: row.get("investigation_id"),
+                monitor_id: row.get("monitor_id"),
+                rule_id: row.get("rule_id"),
+                action_type: row.get("action_type"),
+                title: row.get("title"),
+                rationale: row.get("rationale"),
+                payload: serde_json::from_str(&payload_json)
+                    .unwrap_or_else(|_| Value::Object(Default::default())),
+                status: row.get("status"),
+                decided_by_user_id: row.get("decided_by_user_id"),
+                decided_at: row.get("decided_at"),
+                execution_result: row.get("execution_result"),
+                executed_resource_id: row.get("executed_resource_id"),
+                created_at: row.get("created_at"),
+            }
+        })
+        .collect();
+    Ok(axum::Json(AnomalySuppressionProposalListResponse {
+        items,
         total,
         limit,
         offset,

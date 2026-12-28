@@ -88,8 +88,8 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        3,
-        "baseline plus the AI settings/usage and copilot migrations"
+        5,
+        "baseline plus the AI settings/usage, copilot, anomaly-explanation and suppression-dedup migrations"
     );
     assert!(
         regclass_exists(&pool, "ai_settings").await,
@@ -107,12 +107,23 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         .expect("re-running migrations on a migrated database succeeds");
     assert_eq!(
         applied_migrations(&pool).await.len(),
-        3,
+        5,
         "second run must not record a duplicate migration"
     );
     assert!(
         regclass_exists(&pool, "copilot_commands").await,
         "copilot migration must create copilot_commands"
+    );
+    let explanation_columns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_name = 'anomaly_events' AND column_name = 'explanation'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        explanation_columns, 1,
+        "anomaly-explanation migration must add the explanation column"
     );
 }
 
@@ -154,6 +165,26 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
         .execute(&pool)
         .await
         .unwrap();
+    // Minimal baseline tables the anomaly-explanation migration
+    // ALTERs in place; a real Alembic-head database has all of them.
+    sqlx::query(
+        "CREATE TABLE anomaly_events (id SERIAL PRIMARY KEY, org_id INTEGER, monitor_id INTEGER, detected_at TIMESTAMPTZ)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE agent_investigations (id SERIAL PRIMARY KEY, incident_id INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE agent_proposed_actions (id SERIAL PRIMARY KEY, org_id INTEGER, action_type VARCHAR(64), status VARCHAR(20))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     apply_migrations(&pool)
         .await
@@ -163,7 +194,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        3,
+        5,
         "adoption records the baseline once and runs newer migrations"
     );
     assert!(applied[0].1, "adopted baseline must be recorded successful");
@@ -186,7 +217,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     apply_migrations(&pool)
         .await
         .expect("re-running adoption must succeed");
-    assert_eq!(applied_migrations(&pool).await.len(), 3);
+    assert_eq!(applied_migrations(&pool).await.len(), 5);
 }
 
 #[tokio::test]

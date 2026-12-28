@@ -459,6 +459,57 @@ export class CrateApiAnomaliesApi extends runtime.BaseAPI {
     }
 
     /**
+     * Creates request options for listAnomalySuppressionProposals without sending the request
+     */
+    async listAnomalySuppressionProposalsRequestOpts(): Promise<runtime.RequestOpts> {
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearer_auth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/v1/anomalies/suppression-proposals`;
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     */
+    async listAnomalySuppressionProposalsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<any>> {
+        const requestOptions = await this.listAnomalySuppressionProposalsRequestOpts();
+        const response = await this.request(requestOptions, initOverrides);
+
+        if (this.isJsonMime(response.headers.get('content-type'))) {
+            return new runtime.JSONApiResponse<any>(response);
+        } else {
+            return new runtime.TextApiResponse(response) as any;
+        }
+    }
+
+    /**
+     */
+    async listAnomalySuppressionProposals(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<any> {
+        const response = await this.listAnomalySuppressionProposalsRaw(initOverrides);
+        return await response.value();
+    }
+
+    /**
      * Creates request options for patchAnomalyRule without sending the request
      */
     async patchAnomalyRuleRequestOpts(requestParameters: PatchAnomalyRuleRequest): Promise<runtime.RequestOpts> {

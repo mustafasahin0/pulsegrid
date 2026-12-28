@@ -11,6 +11,7 @@ All URIs are relative to *http://localhost*
 | [**getAnomalyRule**](CrateApiAnomaliesApi.md#getanomalyrule) | **GET** /api/v1/anomalies/rules/{rule_id} |  |
 | [**listAnomalyEvents**](CrateApiAnomaliesApi.md#listanomalyevents) | **GET** /api/v1/anomalies/events |  |
 | [**listAnomalyRules**](CrateApiAnomaliesApi.md#listanomalyrules) | **GET** /api/v1/anomalies/rules |  |
+| [**listAnomalySuppressionProposals**](CrateApiAnomaliesApi.md#listanomalysuppressionproposals) | **GET** /api/v1/anomalies/suppression-proposals |  |
 | [**patchAnomalyRule**](CrateApiAnomaliesApi.md#patchanomalyrule) | **PATCH** /api/v1/anomalies/rules/{rule_id} |  |
 
 
@@ -505,6 +506,70 @@ This endpoint does not need any parameter.
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 | **200** | List anomaly rules |  -  |
+| **401** | Unauthorized |  -  |
+
+[[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
+
+
+## listAnomalySuppressionProposals
+
+> any listAnomalySuppressionProposals()
+
+
+
+### Example
+
+```ts
+import {
+  Configuration,
+  CrateApiAnomaliesApi,
+} from '@pulsegrid/sdk';
+import type { ListAnomalySuppressionProposalsRequest } from '@pulsegrid/sdk';
+
+async function example() {
+  console.log("🚀 Testing @pulsegrid/sdk SDK...");
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiAnomaliesApi(config);
+
+  try {
+    const data = await api.listAnomalySuppressionProposals();
+    console.log(data);
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+// Run the test
+example().catch(console.error);
+```
+
+### Parameters
+
+This endpoint does not need any parameter.
+
+### Return type
+
+**any**
+
+### Authorization
+
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
+
+### HTTP request headers
+
+- **Content-Type**: Not defined
+- **Accept**: `application/json`
+
+
+### HTTP response details
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+| **200** | List anomaly suppression proposals |  -  |
 | **401** | Unauthorized |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)

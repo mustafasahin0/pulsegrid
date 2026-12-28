@@ -392,7 +392,7 @@ export default function AgentTriagePage() {
               >
                 <div className="flex items-start justify-between gap-2">
                   <p className="min-w-0 flex-1 truncate text-sm font-medium text-zinc-100">
-                    {row.incident_title ?? `Incident #${row.incident_id}`}
+                    {row.incident_title ?? (row.incident_id ? `Incident #${row.incident_id}` : "Anomaly")}
                   </p>
                   <InvestigationStatusBadge status={row.status} />
                 </div>
@@ -458,7 +458,7 @@ export default function AgentTriagePage() {
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-zinc-500">
-                    {detail.incident_title ?? `Incident #${detail.incident_id}`}{" "}
+                    {detail.incident_title ?? (detail.incident_id ? `Incident #${detail.incident_id}` : "Anomaly")}{" "}
                     · {detail.step_count} tool step
                     {detail.step_count === 1 ? "" : "s"}
                   </p>
