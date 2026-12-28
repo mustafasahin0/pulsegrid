@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   CalendarClock,
   Loader2,
@@ -20,6 +21,7 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import type {
   IncidentDigest,
@@ -303,6 +305,11 @@ export default function ReportsPage() {
   } | null>(null);
   // Report the "Run now" action is in flight for.
   const [runningId, setRunningId] = useState<number | null>(null);
+  // M7 R0: when the AI-first UI is on, create/edit/delete/run
+  // controls are hidden behind a deprecation notice (writes are 410
+  // on the backend); the read-only schedule + run-history listing
+  // stays visible. A settings fetch failure fails open.
+  const [deprecated, setDeprecated] = useState(false);
 
   // M5: NL-described briefings.
   const [briefings, setBriefings] = useState<Briefing[]>([]);
@@ -321,6 +328,15 @@ export default function ReportsPage() {
 
   useEffect(() => {
     let cancelled = false;
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!cancelled) setDeprecated(isAiFirstUiEnabled(settings));
+      })
+      .catch(() => {
+        // Settings fetch failure fails open: keep the legacy controls.
+        if (!cancelled) setDeprecated(false);
+      });
     api
       .listBriefings()
       .then((list) => {
@@ -571,13 +587,34 @@ export default function ReportsPage() {
             summaries for your team.
           </p>
         </div>
-        {isWriter && !loading ? (
+        {isWriter && !loading && !deprecated ? (
           <button onClick={openCreate} className={primaryBtnCls}>
             <Plus className="h-4 w-4" />
             New report
           </button>
         ) : null}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Scheduled reports are deprecated and read-only.</p>
+          <p className="mt-2 text-amber-100/80">
+            Describe the cadence and report type in plain language with AI
+            briefings instead of creating, editing, deleting, or running
+            scheduled reports manually. Existing schedules remain readable
+            and keep firing until the API is removed — no data is deleted
+            by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard/reports#ai-briefings"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 font-medium text-zinc-950 transition hover:bg-amber-300"
+            >
+              Create an AI briefing
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -596,10 +633,11 @@ export default function ReportsPage() {
             No scheduled reports yet
           </p>
           <p className="mt-1 text-sm text-zinc-500">
-            Create one to generate an executive digest on a daily, weekly or
-            monthly cadence.
+            {deprecated
+              ? "New schedules are created as AI briefings instead."
+              : "Create one to generate an executive digest on a daily, weekly or monthly cadence."}
           </p>
-          {isWriter ? (
+          {isWriter && !deprecated ? (
             <button onClick={openCreate} className={`${primaryBtnCls} mx-auto mt-4`}>
               <Plus className="h-4 w-4" />
               New report
@@ -657,7 +695,7 @@ export default function ReportsPage() {
                     >
                       Runs
                     </button>
-                    {isWriter ? (
+                    {isWriter && !deprecated ? (
                       <>
                         <button
                           onClick={() => void runNow(report)}
@@ -709,7 +747,9 @@ export default function ReportsPage() {
                       </div>
                     ) : runs.length === 0 ? (
                       <p className="py-2 text-sm text-zinc-600">
-                        No runs yet — trigger one with “Run now”.
+                        {deprecated
+                          ? "No runs yet."
+                          : "No runs yet — trigger one with “Run now”."}
                       </p>
                     ) : (
                       <div className="divide-y divide-zinc-800/60">
@@ -746,7 +786,7 @@ export default function ReportsPage() {
       {/* M5: AI briefings — describe a cadence + report type in plain
           language; the prompt is parsed into a spec and generation
           writes report_runs rows via the shared reports engine. */}
-      <section className="space-y-3">
+      <section id="ai-briefings" className="scroll-mt-24 space-y-3">
         <div className="flex items-baseline justify-between gap-4">
           <h2 className="text-base font-semibold tracking-tight">
             AI briefings
@@ -907,7 +947,7 @@ export default function ReportsPage() {
       </section>
 
       {/* Create / edit report modal */}
-      {reportModal ? (
+      {reportModal && !deprecated ? (
         <Modal
           title={
             reportModal.mode === "create"

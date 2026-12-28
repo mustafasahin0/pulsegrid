@@ -894,7 +894,7 @@ async fn sla_report_csv_and_json() {
 }
 
 #[tokio::test]
-async fn scheduled_reports_crud_run_and_runs() {
+async fn scheduled_reports_reads_still_work_and_writes_are_gone() {
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
         return;
@@ -914,6 +914,28 @@ async fn scheduled_reports_crud_run_and_runs() {
     )
     .await;
 
+    // M7 R1: scheduled-report writes are 410, so seed directly; the
+    // deprecation test (scheduled_reports_deprecation.rs) covers the
+    // 410 matrix. Here, preserve the read paths: get/list/runs 200,
+    // cross-tenant read 404, and no run recorded by the 410 trigger.
+    let report_id: i32 = sqlx::query_scalar(
+        "INSERT INTO scheduled_reports (org_id, name, cadence, report_type, recipients_json) \
+         VALUES ($1, 'Weekly', 'weekly', 'uptime_summary', '[\"ops@example.com\"]') RETURNING id",
+    )
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO report_runs (report_id, period_start, period_end, summary_json, status) \
+         VALUES ($1, now() - interval '7 days', now(), '{}', 'completed')",
+    )
+    .bind(report_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Member writes stay RBAC-gated (403), not 410.
     let (status, _) = post(
         &app,
         "/api/v1/scheduled-reports",
@@ -922,6 +944,7 @@ async fn scheduled_reports_crud_run_and_runs() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    // Owner writes are 410 (gate runs before body validation).
     let (status, _) = post(
         &app,
         "/api/v1/scheduled-reports",
@@ -929,24 +952,27 @@ async fn scheduled_reports_crud_run_and_runs() {
         r#"{"name": "Bad", "cadence": "weekly", "report_type": "uptime_summary", "recipients": ["not-an-email"]}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    let (status, body) = post(
+    assert_eq!(status, StatusCode::GONE);
+    let (status, _) = post(
         &app,
         "/api/v1/scheduled-reports",
         bearer(owner),
         r#"{"name": "Weekly", "cadence": "weekly", "report_type": "uptime_summary", "recipients": ["ops@example.com"]}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let report_id = created["id"].as_i64().unwrap();
-    assert_eq!(created["is_active"], serde_json::json!(true));
-    assert_eq!(
-        created["recipients"],
-        serde_json::json!(["ops@example.com"])
-    );
+    assert_eq!(status, StatusCode::GONE);
 
+    let (status, body) = get(
+        &app,
+        &format!("/api/v1/scheduled-reports/{report_id}"),
+        bearer(owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["name"],
+        serde_json::json!("Weekly")
+    );
     let (status, _) = get(
         &app,
         &format!("/api/v1/scheduled-reports/{report_id}"),
@@ -961,20 +987,33 @@ async fn scheduled_reports_crud_run_and_runs() {
         r#"{"name": null}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::GONE);
+    let (status, _) = patch(
+        &app,
+        &format!("/api/v1/scheduled-reports/{report_id}"),
+        bearer(owner),
+        r#"{"is_active": false}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE);
+    let (status, _) = delete(
+        &app,
+        &format!("/api/v1/scheduled-reports/{report_id}"),
+        bearer(owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE);
 
-    // Run: digest computed, run recorded, last_sent_at stamped.
-    let (status, body) = post(
+    // Manual run is 410 and records nothing new; the seeded run
+    // stays the only one in the history.
+    let (status, _) = post(
         &app,
         &format!("/api/v1/scheduled-reports/{report_id}/run"),
         bearer(owner),
         "",
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let run: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(run["status"], serde_json::json!("completed"));
-
+    assert_eq!(status, StatusCode::GONE);
     let (status, body) = get(
         &app,
         &format!("/api/v1/scheduled-reports/{report_id}/runs"),
@@ -985,22 +1024,6 @@ async fn scheduled_reports_crud_run_and_runs() {
     let runs: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(runs.as_array().unwrap().len(), 1);
     assert_eq!(runs[0]["report_id"], serde_json::json!(report_id));
-
-    let (status, _) = patch(
-        &app,
-        &format!("/api/v1/scheduled-reports/{report_id}"),
-        bearer(owner),
-        r#"{"is_active": false}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = delete(
-        &app,
-        &format!("/api/v1/scheduled-reports/{report_id}"),
-        bearer(owner),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
