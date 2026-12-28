@@ -57,6 +57,7 @@ import type {
   Runbook,
   RunbookRunStatus,
   SimilarIncident,
+  StatusUpdateDraft,
 } from "@/lib/types";
 
 const STATUS_FLOW: IncidentStatus[] = [
@@ -193,6 +194,11 @@ function IncidentsPageInner() {
     action_items: [] as PostmortemActionItem[],
     is_public: false,
   });
+
+  // M5: AI status-update drafts + AI postmortem drafting/publishing.
+  // Drafts never post automatically; approvals require owner/admin.
+  const [statusDrafts, setStatusDrafts] = useState<StatusUpdateDraft[]>([]);
+  const [draftBusy, setDraftBusy] = useState(false);
 
   const selected = incidents.find((i) => i.id === selectedId) ?? null;
   // V7.3: only owners/admins may assign or remove roles (backend 403s members).
@@ -458,6 +464,26 @@ function IncidentsPageInner() {
       cancelled = true;
     };
   }, [selectedId, incidents]);
+
+  // M5: load AI status-update drafts for the selected incident.
+  useEffect(() => {
+    if (selectedId === null) {
+      setStatusDrafts([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listStatusUpdateDrafts(selectedId)
+      .then((drafts) => {
+        if (!cancelled) setStatusDrafts(drafts);
+      })
+      .catch(() => {
+        if (!cancelled) setStatusDrafts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
 
   // Realtime updates: incidents opened/resolved by monitors appear and
   // resolve in place; the timeline effect above refetches on incidents
@@ -745,6 +771,78 @@ function IncidentsPageInner() {
     }
   }
 
+  /** M5: generate an AI status-update draft (stored, never auto-posted). */
+  async function generateStatusDraft() {
+    if (!selected) return;
+    setDraftBusy(true);
+    setError(null);
+    try {
+      const draft = await api.createStatusUpdateDraft(selected.id);
+      setStatusDrafts((prev) => [draft, ...prev]);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDraftBusy(false);
+    }
+  }
+
+  /** M5: approve/reject a draft; approval posts it to the timeline. */
+  async function decideDraft(draft: StatusUpdateDraft, approve: boolean) {
+    if (!selected) return;
+    setDraftBusy(true);
+    setError(null);
+    try {
+      const updated = approve
+        ? await api.approveStatusUpdateDraft(selected.id, draft.id)
+        : await api.rejectStatusUpdateDraft(selected.id, draft.id);
+      setStatusDrafts((prev) =>
+        prev.map((d) => (d.id === draft.id ? updated : d))
+      );
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDraftBusy(false);
+    }
+  }
+
+  /** M5: generate an unpublished AI postmortem draft for a resolved incident. */
+  async function generatePostmortemDraft() {
+    if (!selected) return;
+    setDraftBusy(true);
+    setError(null);
+    try {
+      const pm = await api.draftPostmortem(selected.id);
+      setPostmortem(pm);
+      setPmForm({
+        summary: pm.summary ?? "",
+        root_cause: pm.root_cause ?? "",
+        impact: pm.impact ?? "",
+        action_items: pm.action_items.map((a) => ({ ...a })),
+        is_public: false,
+      });
+      setPmModal(true);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDraftBusy(false);
+    }
+  }
+
+  /** M5: publish the current draft (owner/admin only). */
+  async function publishPostmortem() {
+    if (!selected) return;
+    setDraftBusy(true);
+    setError(null);
+    try {
+      const pm = await api.publishPostmortem(selected.id);
+      setPostmortem(pm);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDraftBusy(false);
+    }
+  }
+
   async function createIncident(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -893,9 +991,99 @@ function IncidentsPageInner() {
                             ? ` ${fmtDateTime(postmortem.published_at)}`
                             : ""}
                         </span>
+                      ) : postmortem ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-400">
+                            AI draft — unpublished
+                          </span>
+                          {isWriter ? (
+                            <button
+                              onClick={() => void publishPostmortem()}
+                              disabled={draftBusy}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-400 transition hover:bg-emerald-500/20 disabled:opacity-50"
+                            >
+                              Publish postmortem
+                            </button>
+                          ) : null}
+                        </>
                       ) : null}
+                      <button
+                        onClick={() => void generatePostmortemDraft()}
+                        disabled={draftBusy || busy}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+                      >
+                        {draftBusy
+                          ? "Generating draft…"
+                          : "Generate AI postmortem draft"}
+                      </button>
                     </div>
                   ) : null}
+
+                  {/* M5: AI status-update drafts. Review/approve before
+                      anything posts to the timeline. */}
+                  <div className="mt-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-xs font-medium uppercase tracking-wider text-zinc-500">
+                        AI status-update drafts
+                      </p>
+                      <button
+                        onClick={() => void generateStatusDraft()}
+                        disabled={draftBusy || busy}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+                      >
+                        {draftBusy
+                          ? "Generating draft…"
+                          : "Generate AI status draft"}
+                      </button>
+                    </div>
+                    {statusDrafts.length === 0 ? (
+                      <p className="mt-2 text-xs text-zinc-500">
+                        No AI drafts yet. Drafts are stored for review and
+                        never post automatically.
+                      </p>
+                    ) : (
+                      <ul className="mt-2 space-y-2">
+                        {statusDrafts.map((draft) => (
+                          <li
+                            key={draft.id}
+                            className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3"
+                          >
+                            <p className="text-xs leading-relaxed text-zinc-200">
+                              {draft.message}
+                            </p>
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] uppercase tracking-wide text-zinc-500">
+                                {draft.status} · {draft.source} ·{" "}
+                                {fmtDateTime(draft.created_at)}
+                              </span>
+                              {draft.status === "draft" && isWriter ? (
+                                <>
+                                  <button
+                                    onClick={() =>
+                                      void decideDraft(draft, true)
+                                    }
+                                    disabled={draftBusy}
+                                    className="inline-flex items-center rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-400 transition hover:bg-emerald-500/20 disabled:opacity-50"
+                                  >
+                                    Approve &amp; post
+                                  </button>
+                                  <button
+                                    onClick={() =>
+                                      void decideDraft(draft, false)
+                                    }
+                                    disabled={draftBusy}
+                                    className="inline-flex items-center rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 disabled:opacity-50"
+                                  >
+                                    Reject
+                                  </button>
+                                </>
+                              ) : null}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                 </div>
 
                 {/* Status pipeline */}

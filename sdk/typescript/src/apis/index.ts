@@ -11,6 +11,7 @@ export * from './CrateApiApiKeysApi';
 export * from './CrateApiAuditApi';
 export * from './CrateApiAuthApi';
 export * from './CrateApiBillingApi';
+export * from './CrateApiBriefingsApi';
 export * from './CrateApiCertificatesApi';
 export * from './CrateApiChaosDrillsApi';
 export * from './CrateApiConfigAsCodeApi';

@@ -19,6 +19,8 @@ docs/AuditLogRead.md
 docs/AuthApi.md
 docs/BillingPlanRead.md
 docs/BillingSubscriptionRead.md
+docs/BriefingRead.md
+docs/BriefingRunRead.md
 docs/CertificateRead.md
 docs/ChaosDrillRow.md
 docs/ChaosDrillSummary.md
@@ -39,6 +41,7 @@ docs/CrateApiApiKeysApi.md
 docs/CrateApiAuditApi.md
 docs/CrateApiAuthApi.md
 docs/CrateApiBillingApi.md
+docs/CrateApiBriefingsApi.md
 docs/CrateApiCertificatesApi.md
 docs/CrateApiChaosDrillsApi.md
 docs/CrateApiConfigAsCodeApi.md
@@ -196,6 +199,7 @@ docs/StatusPageResponse.md
 docs/StatusPostmortem.md
 docs/StatusSubscriberRead.md
 docs/StatusUpcomingMaintenance.md
+docs/StatusUpdateDraftRead.md
 docs/SubscribeResponse.md
 docs/SubscriberNotificationRead.md
 docs/SyntheticRunRow.md
@@ -224,6 +228,7 @@ src/apis/CrateApiApiKeysApi.ts
 src/apis/CrateApiAuditApi.ts
 src/apis/CrateApiAuthApi.ts
 src/apis/CrateApiBillingApi.ts
+src/apis/CrateApiBriefingsApi.ts
 src/apis/CrateApiCertificatesApi.ts
 src/apis/CrateApiChaosDrillsApi.ts
 src/apis/CrateApiConfigAsCodeApi.ts
@@ -288,6 +293,8 @@ src/models/AuditLogListResponse.ts
 src/models/AuditLogRead.ts
 src/models/BillingPlanRead.ts
 src/models/BillingSubscriptionRead.ts
+src/models/BriefingRead.ts
+src/models/BriefingRunRead.ts
 src/models/CertificateRead.ts
 src/models/ChaosDrillRow.ts
 src/models/ChaosDrillSummary.ts
@@ -409,6 +416,7 @@ src/models/StatusPageResponse.ts
 src/models/StatusPostmortem.ts
 src/models/StatusSubscriberRead.ts
 src/models/StatusUpcomingMaintenance.ts
+src/models/StatusUpdateDraftRead.ts
 src/models/SubscribeResponse.ts
 src/models/SubscriberNotificationRead.ts
 src/models/SyntheticRunRow.ts

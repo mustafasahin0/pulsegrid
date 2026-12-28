@@ -114,6 +114,9 @@ import type {
   OrgRetentionSettingsPatch,
   OrgRetentionSettingsRead,
   Postmortem,
+  Briefing,
+  BriefingRun,
+  StatusUpdateDraft,
   ProbeAgent,
   ProbeAgentCreated,
   ProbeAgentRotateResponse,
@@ -1090,6 +1093,38 @@ export const api = {
       `postmortem-${incidentId}.md`
     ),
 
+  // M5: AI status-update drafts (never auto-posted; owner/admin approval
+  // claims the draft and posts it to incident_updates).
+  createStatusUpdateDraft: (incidentId: number) =>
+    request<StatusUpdateDraft>(
+      `/incidents/${incidentId}/status-update-drafts`,
+      { method: "POST" }
+    ),
+  listStatusUpdateDrafts: (incidentId: number) =>
+    request<StatusUpdateDraft[]>(
+      `/incidents/${incidentId}/status-update-drafts`
+    ),
+  approveStatusUpdateDraft: (incidentId: number, draftId: number) =>
+    request<StatusUpdateDraft>(
+      `/incidents/${incidentId}/status-update-drafts/${draftId}/approve`,
+      { method: "POST" }
+    ),
+  rejectStatusUpdateDraft: (incidentId: number, draftId: number) =>
+    request<StatusUpdateDraft>(
+      `/incidents/${incidentId}/status-update-drafts/${draftId}/reject`,
+      { method: "POST" }
+    ),
+
+  // M5: AI postmortem drafting (unpublished draft) and explicit publish.
+  draftPostmortem: (incidentId: number) =>
+    request<Postmortem>(`/incidents/${incidentId}/postmortem/draft`, {
+      method: "POST",
+    }),
+  publishPostmortem: (incidentId: number) =>
+    request<Postmortem>(`/incidents/${incidentId}/postmortem/publish`, {
+      method: "POST",
+    }),
+
   // Action items (V12.4)
   listActionItems: (params?: {
     status?: string;
@@ -1686,6 +1721,39 @@ export const api = {
     request<ReportRun>(`/scheduled-reports/${id}/run`, { method: "POST" }),
   listReportRuns: (id: number) =>
     request<ReportRun[]>(`/scheduled-reports/${id}/runs`),
+
+  // M5: NL-described briefings.
+  createBriefing: (payload: { prompt: string; recipients?: string[] }) =>
+    request<Briefing>("/briefings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listBriefings: () => request<Briefing[]>("/briefings"),
+  getBriefing: (id: number) => request<Briefing>(`/briefings/${id}`),
+  patchBriefing: (
+    id: number,
+    payload: {
+      name?: string;
+      prompt?: string;
+      recipients?: string[];
+      is_active?: boolean;
+    }
+  ) =>
+    request<Briefing>(`/briefings/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteBriefing: (id: number) =>
+    request<void>(`/briefings/${id}`, { method: "DELETE" }),
+  generateBriefing: (id: number) =>
+    request<BriefingRun>(`/briefings/${id}/generate`, { method: "POST" }),
+  listBriefingRuns: (id: number, limit?: number, offset?: number) => {
+    const query = new URLSearchParams();
+    if (limit !== undefined) query.set("limit", String(limit));
+    if (offset !== undefined) query.set("offset", String(offset));
+    const qs = query.toString();
+    return request<BriefingRun[]>(`/briefings/${id}/runs${qs ? `?${qs}` : ""}`);
+  },
 
   // Anomaly detection & latency baseline alerts (V8.1)
   listAnomalyRules: () => request<AnomalyRule[]>("/anomalies/rules"),

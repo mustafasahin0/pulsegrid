@@ -12,6 +12,7 @@ from pulsegrid_sdk.api.crate_api_api_keys_api import CrateApiApiKeysApi
 from pulsegrid_sdk.api.crate_api_audit_api import CrateApiAuditApi
 from pulsegrid_sdk.api.crate_api_auth_api import CrateApiAuthApi
 from pulsegrid_sdk.api.crate_api_billing_api import CrateApiBillingApi
+from pulsegrid_sdk.api.crate_api_briefings_api import CrateApiBriefingsApi
 from pulsegrid_sdk.api.crate_api_certificates_api import CrateApiCertificatesApi
 from pulsegrid_sdk.api.crate_api_chaos_drills_api import CrateApiChaosDrillsApi
 from pulsegrid_sdk.api.crate_api_config_as_code_api import CrateApiConfigAsCodeApi

@@ -694,6 +694,10 @@ pub(crate) async fn patch_incident(
     }
     // #141: a reopen starts a fresh lifecycle — clear the acknowledgement.
     let is_reopen = was_resolved && status != RESOLVED;
+    // M5: this request won the resolve transition (claim rows>0 or a
+    // fresh re-read still shows the transition) — draft a postmortem
+    // after commit, best-effort.
+    let just_resolved = !was_resolved && status == RESOLVED;
     let (acknowledged_at, acknowledged_by) = if is_reopen {
         (None, None)
     } else {
@@ -743,6 +747,17 @@ pub(crate) async fn patch_incident(
     }
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     // incident.resolved / incident.opened dispatch is worker-side; skipped.
+    if just_resolved {
+        // M5: best-effort unpublished postmortem draft; never blocks the
+        // response and never overwrites an existing postmortem.
+        crate::core::drafting::maybe_draft_postmortem_after_resolution(
+            pool,
+            &state.config,
+            org_id,
+            incident_id,
+        )
+        .await;
+    }
     Ok(Json(incident_read(&updated)))
 }
 

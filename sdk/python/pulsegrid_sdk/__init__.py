@@ -29,6 +29,7 @@ __all__ = [
     "CrateApiAuditApi",
     "CrateApiAuthApi",
     "CrateApiBillingApi",
+    "CrateApiBriefingsApi",
     "CrateApiCertificatesApi",
     "CrateApiChaosDrillsApi",
     "CrateApiConfigAsCodeApi",
@@ -100,6 +101,8 @@ __all__ = [
     "AuditLogRead",
     "BillingPlanRead",
     "BillingSubscriptionRead",
+    "BriefingRead",
+    "BriefingRunRead",
     "CertificateRead",
     "ChaosDrillRow",
     "ChaosDrillSummary",
@@ -221,6 +224,7 @@ __all__ = [
     "StatusPostmortem",
     "StatusSubscriberRead",
     "StatusUpcomingMaintenance",
+    "StatusUpdateDraftRead",
     "SubscribeResponse",
     "SubscriberNotificationRead",
     "SyntheticRunRow",
@@ -251,6 +255,7 @@ from pulsegrid_sdk.api.crate_api_api_keys_api import CrateApiApiKeysApi as Crate
 from pulsegrid_sdk.api.crate_api_audit_api import CrateApiAuditApi as CrateApiAuditApi
 from pulsegrid_sdk.api.crate_api_auth_api import CrateApiAuthApi as CrateApiAuthApi
 from pulsegrid_sdk.api.crate_api_billing_api import CrateApiBillingApi as CrateApiBillingApi
+from pulsegrid_sdk.api.crate_api_briefings_api import CrateApiBriefingsApi as CrateApiBriefingsApi
 from pulsegrid_sdk.api.crate_api_certificates_api import CrateApiCertificatesApi as CrateApiCertificatesApi
 from pulsegrid_sdk.api.crate_api_chaos_drills_api import CrateApiChaosDrillsApi as CrateApiChaosDrillsApi
 from pulsegrid_sdk.api.crate_api_config_as_code_api import CrateApiConfigAsCodeApi as CrateApiConfigAsCodeApi
@@ -326,6 +331,8 @@ from pulsegrid_sdk.models.audit_log_list_response import AuditLogListResponse as
 from pulsegrid_sdk.models.audit_log_read import AuditLogRead as AuditLogRead
 from pulsegrid_sdk.models.billing_plan_read import BillingPlanRead as BillingPlanRead
 from pulsegrid_sdk.models.billing_subscription_read import BillingSubscriptionRead as BillingSubscriptionRead
+from pulsegrid_sdk.models.briefing_read import BriefingRead as BriefingRead
+from pulsegrid_sdk.models.briefing_run_read import BriefingRunRead as BriefingRunRead
 from pulsegrid_sdk.models.certificate_read import CertificateRead as CertificateRead
 from pulsegrid_sdk.models.chaos_drill_row import ChaosDrillRow as ChaosDrillRow
 from pulsegrid_sdk.models.chaos_drill_summary import ChaosDrillSummary as ChaosDrillSummary
@@ -447,6 +454,7 @@ from pulsegrid_sdk.models.status_page_response import StatusPageResponse as Stat
 from pulsegrid_sdk.models.status_postmortem import StatusPostmortem as StatusPostmortem
 from pulsegrid_sdk.models.status_subscriber_read import StatusSubscriberRead as StatusSubscriberRead
 from pulsegrid_sdk.models.status_upcoming_maintenance import StatusUpcomingMaintenance as StatusUpcomingMaintenance
+from pulsegrid_sdk.models.status_update_draft_read import StatusUpdateDraftRead as StatusUpdateDraftRead
 from pulsegrid_sdk.models.subscribe_response import SubscribeResponse as SubscribeResponse
 from pulsegrid_sdk.models.subscriber_notification_read import SubscriberNotificationRead as SubscriberNotificationRead
 from pulsegrid_sdk.models.synthetic_run_row import SyntheticRunRow as SyntheticRunRow
