@@ -83,6 +83,7 @@ example().catch(console.error);
 | **201** | Created workflow |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
+| **410** | Workflows are deprecated and read-only; use AI-generated workflow definitions |  -  |
 | **422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
@@ -158,6 +159,7 @@ example().catch(console.error);
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **404** | Workflow not found |  -  |
+| **410** | Workflows are deprecated and read-only; use AI-generated workflow definitions |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -445,6 +447,7 @@ example().catch(console.error);
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **404** | Workflow not found |  -  |
+| **410** | Workflows are deprecated and read-only; use AI-generated workflow definitions |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -522,6 +525,7 @@ example().catch(console.error);
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **404** | Workflow not found |  -  |
+| **410** | Workflows are deprecated and read-only; use AI-generated workflow definitions |  -  |
 | **422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)

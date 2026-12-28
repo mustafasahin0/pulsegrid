@@ -19986,6 +19986,9 @@
           "403": {
             "description": "Requires a writer role"
           },
+          "410": {
+            "description": "Workflows are deprecated and read-only; use AI-generated workflow definitions"
+          },
           "422": {
             "description": "Validation error"
           }
@@ -20029,6 +20032,9 @@
           },
           "404": {
             "description": "Workflow not found"
+          },
+          "410": {
+            "description": "Workflows are deprecated and read-only; use AI-generated workflow definitions"
           }
         },
         "security": [
@@ -20123,6 +20129,9 @@
           "404": {
             "description": "Workflow not found"
           },
+          "410": {
+            "description": "Workflows are deprecated and read-only; use AI-generated workflow definitions"
+          },
           "422": {
             "description": "Validation error"
           }
@@ -20171,6 +20180,9 @@
           },
           "404": {
             "description": "Workflow not found"
+          },
+          "410": {
+            "description": "Workflows are deprecated and read-only; use AI-generated workflow definitions"
           }
         },
         "security": [

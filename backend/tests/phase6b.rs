@@ -446,6 +446,32 @@ async fn seed_org(pool: &PgPool, suffix: &str) -> (i32, i32, i32, i32, i32) {
     (owner, member, outsider, org, other_org)
 }
 
+/// M7 R1: workflow authoring via the API is 410, so tests seed rows
+/// directly. `steps_json` is stored verbatim (masked on read).
+async fn insert_workflow(pool: &PgPool, org_id: i32, name: &str, steps_json: &str) -> i32 {
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO synthetic_workflows (org_id, name, interval_seconds, steps_json) \
+         VALUES ($1, $2, 300, $3) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .bind(steps_json)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_run(pool: &PgPool, workflow_id: i32, status: &str) -> i32 {
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO synthetic_runs (workflow_id, status) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(workflow_id)
+    .bind(status)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 fn rfc3339(ts: chrono::DateTime<Utc>) -> String {
     ts.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -453,10 +479,10 @@ fn rfc3339(ts: chrono::DateTime<Utc>) -> String {
 #[tokio::test]
 async fn workflows_crud_masking_rbac_ssrf_and_cross_tenant() {
     let _guard = LOCK.lock().await;
-    let Some((_pool, app)) = setup().await else {
+    let Some((pool, app)) = setup().await else {
         return;
     };
-    let (owner, member, outsider, _org, _other) = seed_org(&_pool, "wf").await;
+    let (owner, member, outsider, org, _other) = seed_org(&pool, "wf").await;
 
     // Member cannot create.
     let (status, _) = post(
@@ -468,73 +494,48 @@ async fn workflows_crud_masking_rbac_ssrf_and_cross_tenant() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // SSRF: private target rejected at create.
-    let (status, _) = post(
+    // M7 R1: manual authoring is deprecated — a writer gets 410 for a
+    // valid body and for a body that would previously fail SSRF
+    // validation alike (the gate runs before body parsing).
+    let (status, body) = post(
         &app,
         "/api/v1/workflows",
         bearer(owner),
         r#"{"name": "bad", "steps": [{"name": "s1", "url": "http://127.0.0.1/x"}]}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert!(body.contains("/dashboard/config"), "{body}");
 
-    // Owner creates with a credential header and a secret body; the
-    // capture-moment echo reveals the real values.
-    let (status, body) = post(
-        &app,
-        "/api/v1/workflows",
-        bearer(owner),
+    // Seed a workflow carrying credential headers and a secret body;
+    // member reads see masked credentials.
+    let id = insert_workflow(
+        &pool,
+        org,
+        "flow",
         &format!(
-            r#"{{"name": "flow", "interval_seconds": 300, "steps": [{{"name": "s1", "method": "GET", "url": "{PUBLIC_URL}", "headers": {{"Authorization": "Bearer topsecret"}}, "body": "secret-body", "expected_status": 200}}]}}"#
+            r#"[{{"name": "s1", "method": "GET", "url": "{PUBLIC_URL}", "headers": {{"Authorization": "Bearer topsecret"}}, "body": "secret-body", "expected_status": 200}}]"#
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created = parsed(&body);
-    let id = created["id"].as_i64().unwrap() as i32;
-    assert_eq!(
-        created["steps"][0]["headers"]["Authorization"],
-        "Bearer topsecret"
-    );
-    assert_eq!(created["steps"][0]["body"], "secret-body");
-
-    // Member reads see masked credentials.
     let (status, body) = get(&app, &format!("/api/v1/workflows/{id}"), bearer(member)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let read = parsed(&body);
     assert_eq!(read["steps"][0]["headers"]["Authorization"], "********");
     assert_eq!(read["steps"][0]["body"], "********");
 
-    // Masked values submitted back are rejected, not stored.
+    // Patch and delete are 410 for the owner, not mutations.
     let (status, _) = patch(
-        &app,
-        &format!("/api/v1/workflows/{id}"),
-        bearer(owner),
-        &format!(
-            r#"{{"steps": [{{"name": "s1", "url": "{PUBLIC_URL}", "headers": {{"Authorization": "********"}}}}]}}"#
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let (status, _) = patch(
-        &app,
-        &format!("/api/v1/workflows/{id}"),
-        bearer(owner),
-        &format!(r#"{{"steps": [{{"name": "s1", "url": "{PUBLIC_URL}", "body": "********"}}]}}"#),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Plain rename works.
-    let (status, body) = patch(
         &app,
         &format!("/api/v1/workflows/{id}"),
         bearer(owner),
         r#"{"name": "flow-renamed"}"#,
     )
     .await;
+    assert_eq!(status, StatusCode::GONE);
+    let (status, body) = get(&app, &format!("/api/v1/workflows/{id}"), bearer(owner)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(parsed(&body)["name"], "flow-renamed");
+    assert_eq!(parsed(&body)["name"], "flow");
 
     // Cross-tenant: outsider cannot read, mutate, or delete.
     assert_eq!(
@@ -561,40 +562,40 @@ async fn workflows_crud_masking_rbac_ssrf_and_cross_tenant() {
         StatusCode::NOT_FOUND
     );
 
-    // Delete as owner, then it is gone.
+    // Delete as owner is 410 too, and the workflow remains readable.
     assert_eq!(
         delete(&app, &format!("/api/v1/workflows/{id}"), bearer(owner))
             .await
             .0,
-        StatusCode::NO_CONTENT
+        StatusCode::GONE
     );
     assert_eq!(
         get(&app, &format!("/api/v1/workflows/{id}"), bearer(owner))
             .await
             .0,
-        StatusCode::NOT_FOUND
+        StatusCode::OK
     );
 }
 
 #[tokio::test]
-async fn workflows_run_now_records_run_and_stamps_workflow() {
+async fn workflows_run_now_is_deprecated_and_history_stays_readable() {
     let _guard = LOCK.lock().await;
-    let Some((_pool, app)) = setup().await else {
+    let Some((pool, app)) = setup().await else {
         return;
     };
-    let (owner, member, _outsider, _org, _other) = seed_org(&_pool, "run").await;
+    let (owner, member, _outsider, org, _other) = seed_org(&pool, "run").await;
 
-    let (status, body) = post(
-        &app,
-        "/api/v1/workflows",
-        bearer(owner),
+    let id = insert_workflow(
+        &pool,
+        org,
+        "runner",
         &format!(
-            r#"{{"name": "runner", "steps": [{{"name": "only", "method": "GET", "url": "{PUBLIC_URL}", "expected_status": 200}}]}}"#
+            r#"[{{"name": "only", "method": "GET", "url": "{PUBLIC_URL}", "expected_status": 200}}]"#
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let id = parsed(&body)["id"].as_i64().unwrap() as i32;
+    // A pre-existing run row, as the worker sweep would record.
+    insert_run(&pool, id, "up").await;
 
     // Members cannot trigger a run.
     assert_eq!(
@@ -609,6 +610,8 @@ async fn workflows_run_now_records_run_and_stamps_workflow() {
         StatusCode::FORBIDDEN
     );
 
+    // M7 R1: the manual trigger is 410 for writers and executes
+    // nothing — no new run row and the workflow row stays unstamped.
     let (status, body) = post(
         &app,
         &format!("/api/v1/workflows/{id}/run-now"),
@@ -616,24 +619,15 @@ async fn workflows_run_now_records_run_and_stamps_workflow() {
         "",
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let run = parsed(&body);
-    assert!(
-        matches!(run["status"].as_str(), Some("up") | Some("down")),
-        "{run}"
-    );
-    assert_eq!(run["workflow_id"].as_i64().unwrap(), id as i64);
-    assert_eq!(run["step_results"].as_array().unwrap().len(), 1);
-    assert_eq!(run["step_results"][0]["name"], "only");
-
-    // The workflow row is stamped with the run outcome.
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert!(body.contains("/dashboard/config"), "{body}");
     let (status, body) = get(&app, &format!("/api/v1/workflows/{id}"), bearer(owner)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let read = parsed(&body);
-    assert_eq!(read["last_status"], run["status"]);
-    assert!(read["last_run_at"].is_string());
+    assert!(read["last_status"].is_null());
+    assert!(read["last_run_at"].is_null());
 
-    // Run history is readable by members.
+    // Run history is still readable by members.
     let (status, body) = get(
         &app,
         &format!("/api/v1/workflows/{id}/runs"),

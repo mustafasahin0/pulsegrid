@@ -93,6 +93,7 @@ class CrateApiWorkflowsApi:
             '201': "object",
             '401': None,
             '403': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -162,6 +163,7 @@ class CrateApiWorkflowsApi:
             '201': "object",
             '401': None,
             '403': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -231,6 +233,7 @@ class CrateApiWorkflowsApi:
             '201': "object",
             '401': None,
             '403': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -375,6 +378,7 @@ class CrateApiWorkflowsApi:
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -444,6 +448,7 @@ class CrateApiWorkflowsApi:
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -513,6 +518,7 @@ class CrateApiWorkflowsApi:
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1430,6 +1436,7 @@ class CrateApiWorkflowsApi:
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1499,6 +1506,7 @@ class CrateApiWorkflowsApi:
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1568,6 +1576,7 @@ class CrateApiWorkflowsApi:
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1702,6 +1711,7 @@ class CrateApiWorkflowsApi:
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -1776,6 +1786,7 @@ class CrateApiWorkflowsApi:
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -1850,6 +1861,7 @@ class CrateApiWorkflowsApi:
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
