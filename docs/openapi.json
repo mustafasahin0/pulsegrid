@@ -64,6 +64,164 @@
         ],
         "type": "object"
       },
+      "AiClusterProposalRead": {
+        "properties": {
+          "clusters": {},
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fallback": {
+            "type": "boolean"
+          },
+          "fallback_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "org_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "status",
+          "fallback",
+          "clusters",
+          "expires_at",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "AiConfigDiffRead": {
+        "properties": {
+          "changes": {},
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fallback": {
+            "type": "boolean"
+          },
+          "fallback_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "org_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "preview": {
+            "items": {
+              "$ref": "#/components/schemas/DiffPreviewEntry"
+            },
+            "type": "array"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "prompt",
+          "status",
+          "fallback",
+          "changes",
+          "preview",
+          "expires_at",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "AiExplanationRead": {
+        "properties": {
+          "evidence": {},
+          "explanation": {
+            "type": "string"
+          },
+          "fallback": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "risk": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "title",
+          "explanation",
+          "fallback",
+          "evidence"
+        ],
+        "type": "object"
+      },
       "AiRunRead": {
         "properties": {
           "completion_tokens": {
@@ -1707,6 +1865,29 @@
           "degraded",
           "outage",
           "maintenance"
+        ],
+        "type": "object"
+      },
+      "DiffPreviewEntry": {
+        "properties": {
+          "after": {},
+          "before": {},
+          "field": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "field",
+          "before",
+          "after"
         ],
         "type": "object"
       },
@@ -6530,6 +6711,413 @@
         ],
         "tags": [
           "crate::api::agent_triage"
+        ]
+      }
+    },
+    "/api/v1/ai-config/clusters/propose": {
+      "post": {
+        "operationId": "propose_ai_clusters",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiClusterProposalRead"
+                }
+              }
+            },
+            "description": "Propose monitor clusters"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires writer role"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::ai_config"
+        ]
+      }
+    },
+    "/api/v1/ai-config/clusters/{id}/approve": {
+      "post": {
+        "operationId": "approve_ai_cluster",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiClusterProposalRead"
+                }
+              }
+            },
+            "description": "Approve and create services from a cluster proposal"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires owner or admin role"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "409": {
+            "description": "Proposal already approved, discarded, or expired"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::ai_config"
+        ]
+      }
+    },
+    "/api/v1/ai-config/clusters/{id}/discard": {
+      "post": {
+        "operationId": "discard_ai_cluster",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiClusterProposalRead"
+                }
+              }
+            },
+            "description": "Discard a cluster proposal"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires writer role"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::ai_config"
+        ]
+      }
+    },
+    "/api/v1/ai-config/diffs": {
+      "post": {
+        "operationId": "create_ai_config_diff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "description": "AiConfigDiffCreateRequest",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiConfigDiffRead"
+                }
+              }
+            },
+            "description": "Propose an AI config diff"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires writer role"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::ai_config"
+        ]
+      }
+    },
+    "/api/v1/ai-config/diffs/{id}": {
+      "get": {
+        "operationId": "get_ai_config_diff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiConfigDiffRead"
+                }
+              }
+            },
+            "description": "Get AI config diff proposal"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::ai_config"
+        ]
+      }
+    },
+    "/api/v1/ai-config/diffs/{id}/apply": {
+      "post": {
+        "operationId": "apply_ai_config_diff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiConfigDiffRead"
+                }
+              }
+            },
+            "description": "Apply an AI config diff"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires writer role"
+          },
+          "409": {
+            "description": "Proposal already applied, discarded, or expired"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::ai_config"
+        ]
+      }
+    },
+    "/api/v1/ai-config/diffs/{id}/discard": {
+      "post": {
+        "operationId": "discard_ai_config_diff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiConfigDiffRead"
+                }
+              }
+            },
+            "description": "Discard an AI config diff"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires writer role"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::ai_config"
+        ]
+      }
+    },
+    "/api/v1/ai-config/explanations/cost": {
+      "get": {
+        "operationId": "cost_explanation",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiExplanationRead"
+                }
+              }
+            },
+            "description": "AI explanation of downtime cost impact"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "422": {
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::ai_config"
+        ]
+      }
+    },
+    "/api/v1/ai-config/explanations/slo/{slo_id}": {
+      "get": {
+        "operationId": "slo_explanation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slo_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiExplanationRead"
+                }
+              }
+            },
+            "description": "AI explanation of an SLO breach risk"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::ai_config"
         ]
       }
     },

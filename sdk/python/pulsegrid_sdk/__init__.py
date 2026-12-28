@@ -21,6 +21,7 @@ __all__ = [
     "AuthApi",
     "CrateApiActionItemsApi",
     "CrateApiAgentTriageApi",
+    "CrateApiAiConfigApi",
     "CrateApiAiSettingsApi",
     "CrateApiAlertChannelsApi",
     "CrateApiAnalyticsApi",
@@ -88,6 +89,9 @@ __all__ = [
     "AckLatencyStats",
     "ActionItem",
     "AiByokStatus",
+    "AiClusterProposalRead",
+    "AiConfigDiffRead",
+    "AiExplanationRead",
     "AiRunRead",
     "AiSettingsRead",
     "AiUsageSummary",
@@ -124,6 +128,7 @@ __all__ = [
     "DependencyEventRead",
     "DependencyRead",
     "DependencySummary",
+    "DiffPreviewEntry",
     "DowntimeImpactReport",
     "GlobalSearchResponse",
     "HealthResponse",
@@ -247,6 +252,7 @@ __all__ = [
 from pulsegrid_sdk.api.auth_api import AuthApi as AuthApi
 from pulsegrid_sdk.api.crate_api_action_items_api import CrateApiActionItemsApi as CrateApiActionItemsApi
 from pulsegrid_sdk.api.crate_api_agent_triage_api import CrateApiAgentTriageApi as CrateApiAgentTriageApi
+from pulsegrid_sdk.api.crate_api_ai_config_api import CrateApiAiConfigApi as CrateApiAiConfigApi
 from pulsegrid_sdk.api.crate_api_ai_settings_api import CrateApiAiSettingsApi as CrateApiAiSettingsApi
 from pulsegrid_sdk.api.crate_api_alert_channels_api import CrateApiAlertChannelsApi as CrateApiAlertChannelsApi
 from pulsegrid_sdk.api.crate_api_analytics_api import CrateApiAnalyticsApi as CrateApiAnalyticsApi
@@ -318,6 +324,9 @@ from pulsegrid_sdk.exceptions import ApiException as ApiException
 from pulsegrid_sdk.models.ack_latency_stats import AckLatencyStats as AckLatencyStats
 from pulsegrid_sdk.models.action_item import ActionItem as ActionItem
 from pulsegrid_sdk.models.ai_byok_status import AiByokStatus as AiByokStatus
+from pulsegrid_sdk.models.ai_cluster_proposal_read import AiClusterProposalRead as AiClusterProposalRead
+from pulsegrid_sdk.models.ai_config_diff_read import AiConfigDiffRead as AiConfigDiffRead
+from pulsegrid_sdk.models.ai_explanation_read import AiExplanationRead as AiExplanationRead
 from pulsegrid_sdk.models.ai_run_read import AiRunRead as AiRunRead
 from pulsegrid_sdk.models.ai_settings_read import AiSettingsRead as AiSettingsRead
 from pulsegrid_sdk.models.ai_usage_summary import AiUsageSummary as AiUsageSummary
@@ -354,6 +363,7 @@ from pulsegrid_sdk.models.delivery_health_totals import DeliveryHealthTotals as 
 from pulsegrid_sdk.models.dependency_event_read import DependencyEventRead as DependencyEventRead
 from pulsegrid_sdk.models.dependency_read import DependencyRead as DependencyRead
 from pulsegrid_sdk.models.dependency_summary import DependencySummary as DependencySummary
+from pulsegrid_sdk.models.diff_preview_entry import DiffPreviewEntry as DiffPreviewEntry
 from pulsegrid_sdk.models.downtime_impact_report import DowntimeImpactReport as DowntimeImpactReport
 from pulsegrid_sdk.models.global_search_response import GlobalSearchResponse as GlobalSearchResponse
 from pulsegrid_sdk.models.health_response import HealthResponse as HealthResponse

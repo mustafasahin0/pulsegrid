@@ -29,6 +29,9 @@ import type {
   AnomalyMetric,
   AnomalyRule,
   ApiKey,
+  AiClusterProposalRead,
+  AiConfigDiffRead,
+  AiExplanationRead,
   CopilotCommand,
   CopilotConfirmResponse,
   CopilotDraft,
@@ -2135,6 +2138,55 @@ export const api = {
       method: "POST",
       body: JSON.stringify({}),
     }),
+
+  // M6: AI config diffs, clustering & explanations
+  /** Propose a natural-language config change. Returns a diff preview
+   *  only — nothing changes until confirmed. Owner/admin only. */
+  createAiConfigDiff: (prompt: string) =>
+    request<AiConfigDiffRead>("/ai-config/diffs", {
+      method: "POST",
+      body: JSON.stringify({ prompt }),
+    }),
+  /** Fetch one diff proposal (any member, own org only). */
+  getAiConfigDiff: (id: number) =>
+    request<AiConfigDiffRead>(`/ai-config/diffs/${id}`),
+  /** Apply a confirmed diff proposal. Owner/admin only. */
+  applyAiConfigDiff: (id: number) =>
+    request<AiConfigDiffRead>(`/ai-config/diffs/${id}/apply`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  /** Discard a pending diff proposal. Owner/admin only. */
+  discardAiConfigDiff: (id: number) =>
+    request<AiConfigDiffRead>(`/ai-config/diffs/${id}/discard`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  /** Propose monitor clusters from host/tag/dependency evidence.
+   *  Advisory only — nothing is created until approved. Owner/admin only. */
+  proposeAiClusters: () =>
+    request<AiClusterProposalRead>("/ai-config/clusters/propose", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  /** Approve a cluster proposal, creating services + links. Owner/admin only. */
+  approveAiCluster: (id: number) =>
+    request<AiClusterProposalRead>(`/ai-config/clusters/${id}/approve`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  /** Discard a pending cluster proposal. Owner/admin only. */
+  discardAiCluster: (id: number) =>
+    request<AiClusterProposalRead>(`/ai-config/clusters/${id}/discard`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  /** Evidence-scoped explanation of an SLO's breach risk. */
+  getSloExplanation: (sloId: number) =>
+    request<AiExplanationRead>(`/ai-config/explanations/slo/${sloId}`),
+  /** Evidence-scoped explanation of downtime cost impact. */
+  getCostExplanation: (days = 30) =>
+    request<AiExplanationRead>(`/ai-config/explanations/cost?days=${days}`),
 
   /** Adjust the informational metering limits — owner/admin only,
    *  audit-logged. The plan tier and monitors limit are billing-owned

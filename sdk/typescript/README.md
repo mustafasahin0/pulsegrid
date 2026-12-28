@@ -66,6 +66,15 @@ All URIs are relative to *http://localhost*
 *CrateApiAgentTriageApi* | [**listInvestigations**](docs/CrateApiAgentTriageApi.md#listinvestigations) | **GET** /api/v1/agent-investigations | 
 *CrateApiAgentTriageApi* | [**rejectAgentAction**](docs/CrateApiAgentTriageApi.md#rejectagentaction) | **POST** /api/v1/agent-proposed-actions/{action_id}/reject | 
 *CrateApiAgentTriageApi* | [**triggerIncidentInvestigation**](docs/CrateApiAgentTriageApi.md#triggerincidentinvestigation) | **POST** /api/v1/incidents/{incident_id}/investigations | 
+*CrateApiAiConfigApi* | [**applyAiConfigDiff**](docs/CrateApiAiConfigApi.md#applyaiconfigdiff) | **POST** /api/v1/ai-config/diffs/{id}/apply | 
+*CrateApiAiConfigApi* | [**approveAiCluster**](docs/CrateApiAiConfigApi.md#approveaicluster) | **POST** /api/v1/ai-config/clusters/{id}/approve | 
+*CrateApiAiConfigApi* | [**costExplanation**](docs/CrateApiAiConfigApi.md#costexplanation) | **GET** /api/v1/ai-config/explanations/cost | 
+*CrateApiAiConfigApi* | [**createAiConfigDiff**](docs/CrateApiAiConfigApi.md#createaiconfigdiff) | **POST** /api/v1/ai-config/diffs | 
+*CrateApiAiConfigApi* | [**discardAiCluster**](docs/CrateApiAiConfigApi.md#discardaicluster) | **POST** /api/v1/ai-config/clusters/{id}/discard | 
+*CrateApiAiConfigApi* | [**discardAiConfigDiff**](docs/CrateApiAiConfigApi.md#discardaiconfigdiff) | **POST** /api/v1/ai-config/diffs/{id}/discard | 
+*CrateApiAiConfigApi* | [**getAiConfigDiff**](docs/CrateApiAiConfigApi.md#getaiconfigdiff) | **GET** /api/v1/ai-config/diffs/{id} | 
+*CrateApiAiConfigApi* | [**proposeAiClusters**](docs/CrateApiAiConfigApi.md#proposeaiclusters) | **POST** /api/v1/ai-config/clusters/propose | 
+*CrateApiAiConfigApi* | [**sloExplanation**](docs/CrateApiAiConfigApi.md#sloexplanation) | **GET** /api/v1/ai-config/explanations/slo/{slo_id} | 
 *CrateApiAiSettingsApi* | [**clearAiByokKey**](docs/CrateApiAiSettingsApi.md#clearaibyokkey) | **DELETE** /api/v1/ai-settings/byok | 
 *CrateApiAiSettingsApi* | [**getAiSettings**](docs/CrateApiAiSettingsApi.md#getaisettings) | **GET** /api/v1/ai-settings | 
 *CrateApiAiSettingsApi* | [**setAiByokKey**](docs/CrateApiAiSettingsApi.md#setaibyokkey) | **POST** /api/v1/ai-settings/byok | 
@@ -397,6 +406,9 @@ All URIs are relative to *http://localhost*
 - [AckLatencyStats](docs/AckLatencyStats.md)
 - [ActionItem](docs/ActionItem.md)
 - [AiByokStatus](docs/AiByokStatus.md)
+- [AiClusterProposalRead](docs/AiClusterProposalRead.md)
+- [AiConfigDiffRead](docs/AiConfigDiffRead.md)
+- [AiExplanationRead](docs/AiExplanationRead.md)
 - [AiRunRead](docs/AiRunRead.md)
 - [AiSettingsRead](docs/AiSettingsRead.md)
 - [AiUsageSummary](docs/AiUsageSummary.md)
@@ -433,6 +445,7 @@ All URIs are relative to *http://localhost*
 - [DependencyEventRead](docs/DependencyEventRead.md)
 - [DependencyRead](docs/DependencyRead.md)
 - [DependencySummary](docs/DependencySummary.md)
+- [DiffPreviewEntry](docs/DiffPreviewEntry.md)
 - [DowntimeImpactReport](docs/DowntimeImpactReport.md)
 - [GlobalSearchResponse](docs/GlobalSearchResponse.md)
 - [HealthResponse](docs/HealthResponse.md)

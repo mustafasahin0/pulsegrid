@@ -88,8 +88,8 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        6,
-        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup and M5 migrations"
+        7,
+        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5 and M6 migrations"
     );
     assert!(
         regclass_exists(&pool, "ai_settings").await,
@@ -107,7 +107,7 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         .expect("re-running migrations on a migrated database succeeds");
     assert_eq!(
         applied_migrations(&pool).await.len(),
-        6,
+        7,
         "second run must not record a duplicate migration"
     );
     assert!(
@@ -118,6 +118,11 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         regclass_exists(&pool, "status_update_drafts").await
             && regclass_exists(&pool, "briefings").await,
         "M5 migration must create status_update_drafts and briefings"
+    );
+    assert!(
+        regclass_exists(&pool, "ai_config_diffs").await
+            && regclass_exists(&pool, "ai_cluster_proposals").await,
+        "M6 migration must create ai_config_diffs and ai_cluster_proposals"
     );
     let explanation_columns: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM information_schema.columns \
@@ -214,7 +219,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        6,
+        7,
         "adoption records the baseline once and runs newer migrations"
     );
     assert!(applied[0].1, "adopted baseline must be recorded successful");
@@ -237,7 +242,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     apply_migrations(&pool)
         .await
         .expect("re-running adoption must succeed");
-    assert_eq!(applied_migrations(&pool).await.len(), 6);
+    assert_eq!(applied_migrations(&pool).await.len(), 7);
 }
 
 #[tokio::test]

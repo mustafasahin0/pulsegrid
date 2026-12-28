@@ -3,6 +3,7 @@
 export * from './AuthApi';
 export * from './CrateApiActionItemsApi';
 export * from './CrateApiAgentTriageApi';
+export * from './CrateApiAiConfigApi';
 export * from './CrateApiAiSettingsApi';
 export * from './CrateApiAlertChannelsApi';
 export * from './CrateApiAnalyticsApi';

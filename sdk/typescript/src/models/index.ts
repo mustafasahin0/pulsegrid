@@ -3,6 +3,9 @@
 export * from './AckLatencyStats';
 export * from './ActionItem';
 export * from './AiByokStatus';
+export * from './AiClusterProposalRead';
+export * from './AiConfigDiffRead';
+export * from './AiExplanationRead';
 export * from './AiRunRead';
 export * from './AiSettingsRead';
 export * from './AiUsageSummary';
@@ -39,6 +42,7 @@ export * from './DeliveryHealthTotals';
 export * from './DependencyEventRead';
 export * from './DependencyRead';
 export * from './DependencySummary';
+export * from './DiffPreviewEntry';
 export * from './DowntimeImpactReport';
 export * from './GlobalSearchResponse';
 export * from './HealthResponse';
