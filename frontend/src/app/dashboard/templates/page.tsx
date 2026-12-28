@@ -20,6 +20,7 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import type {
   IncidentSeverity,
@@ -77,6 +78,9 @@ export default function TemplatesPage() {
   const [runbooks, setRunbooks] = useState<Runbook[]>([]);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [loading, setLoading] = useState(true);
+  // M7 R0: when the AI-first UI is on, this page shows a deprecation
+  // notice instead of the CRUD UI (writes are 410 on the backend).
+  const [deprecated, setDeprecated] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<TemplateModalState | null>(null);
@@ -101,16 +105,30 @@ export default function TemplatesPage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.me(), refresh()])
-      .then(([meResp]) => {
+    (async () => {
+      // Resolve the AI-first flag first; when on, render the
+      // deprecation notice without fetching templates/runbooks/monitors.
+      try {
+        const settings = await api.getAiSettings();
+        if (cancelled) return;
+        if (isAiFirstUiEnabled(settings)) {
+          setDeprecated(true);
+          setLoading(false);
+          return;
+        }
+      } catch {
+        // Settings fetch failure fails open: keep the legacy UI.
+      }
+      try {
+        const meResp = await api.me();
         if (!cancelled) setMe(meResp);
-      })
-      .catch((err) => {
+        await refresh();
+      } catch (err) {
         if (!cancelled) setError(errorMessage(err));
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };
@@ -246,6 +264,44 @@ export default function TemplatesPage() {
   function runbookName(runbookId: number | null | undefined): string | null {
     if (runbookId == null) return null;
     return runbooks.find((r) => r.id === runbookId)?.name ?? null;
+  }
+
+  if (deprecated) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">
+            Incident templates
+          </h1>
+          <p className="mt-0.5 text-sm text-zinc-500">
+            Incident templates are deprecated.
+          </p>
+        </div>
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Templates have been replaced by the AI Incident Commander.</p>
+          <p className="mt-2 text-amber-100/80">
+            Incidents are now auto-investigated when they open, so
+            hand-authored templates are read-only. Existing templates
+            remain readable and exportable through the API until the
+            templates API is removed — no data is deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard/incidents"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Manage incidents
+            </Link>
+            <Link
+              href="/dashboard/agent-triage"
+              className="rounded-lg border border-amber-500/40 px-4 py-2 font-medium text-amber-100 transition hover:bg-amber-500/10"
+            >
+              Open AI triage
+            </Link>
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (

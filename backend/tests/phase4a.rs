@@ -765,7 +765,10 @@ async fn runbooks_auto_attach_and_run_completion() {
 }
 
 #[tokio::test]
-async fn incident_templates_create_declare_with_runbook() {
+async fn incident_templates_writes_are_gone_reads_still_work() {
+    // M7 R1: template creation and declare are now 410 Gone (see
+    // incident_templates_deprecation.rs for the full matrix); reads
+    // still return seeded rows.
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
         return;
@@ -773,54 +776,44 @@ async fn incident_templates_create_declare_with_runbook() {
     let owner = insert_user(&pool, "tpl-owner@example.com", "Template Owner").await;
     let org = insert_org(&pool, "Template Org", "template-org").await;
     insert_membership(&pool, owner, org, "owner").await;
-    let monitor = insert_monitor(&pool, org, "api").await;
-
-    let (status, body) = post(
-        &app,
-        "/api/v1/runbooks",
-        bearer(owner),
-        r#"{"name": "Tpl runbook", "steps": [{"title": "Step one"}]}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let runbook: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let runbook_id = runbook["id"].as_i64().unwrap();
 
     let (status, body) = post(
         &app,
         "/api/v1/incident-templates",
         bearer(owner),
-        &format!(
-            r#"{{"name": "DB outage", "default_title": "Database outage",
-               "default_severity": "critical", "default_runbook_id": {runbook_id}}}"#
-        ),
+        r#"{"name": "DB outage", "default_title": "Database outage"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let template_id = template["id"].as_i64().unwrap();
-    assert_eq!(template["slug"], serde_json::json!("db-outage"));
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert!(body.contains("AI Incident Commander"), "{body}");
 
-    // Declaring with an explicit monitor opens an incident and starts
-    // the template's default runbook run.
+    let template_id: i32 = sqlx::query_scalar(
+        "INSERT INTO incident_templates          (org_id, name, slug, default_title, default_severity)          VALUES ($1, 'DB outage', 'db-outage', 'Database outage', 'critical')          RETURNING id",
+    )
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
     let (status, body) = post(
         &app,
         &format!("/api/v1/incident-templates/{template_id}/declare"),
         bearer(owner),
-        &format!(r#"{{"monitor_id": {monitor}}}"#),
+        r#"{}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let declared: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status, StatusCode::GONE, "{body}");
+
+    let (status, body) = get(&app, "/api/v1/incident-templates", bearer(owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        declared["incident"]["title"],
-        serde_json::json!("Database outage")
+        serde_json::from_str::<serde_json::Value>(&body)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
-    assert_eq!(
-        declared["incident"]["severity"],
-        serde_json::json!("critical")
-    );
-    assert!(declared["runbook_run_id"].is_number());
 }
 
 #[tokio::test]

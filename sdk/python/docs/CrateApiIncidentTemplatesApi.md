@@ -87,6 +87,7 @@ void (empty response body)
 |-------------|-------------|------------------|
 **200** | Create incident template |  -  |
 **401** | Unauthorized |  -  |
+**410** | Incident templates are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -168,6 +169,7 @@ void (empty response body)
 **200** | Declare incident from template |  -  |
 **401** | Unauthorized |  -  |
 **404** | Resource not found |  -  |
+**410** | Incident templates are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -247,6 +249,7 @@ void (empty response body)
 **204** | Delete incident template |  -  |
 **401** | Unauthorized |  -  |
 **404** | Resource not found |  -  |
+**410** | Incident templates are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -487,6 +490,7 @@ Name | Type | Description  | Notes
 **200** | Update incident template |  -  |
 **401** | Unauthorized |  -  |
 **404** | Resource not found |  -  |
+**410** | Incident templates are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

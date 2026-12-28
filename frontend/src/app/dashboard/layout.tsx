@@ -50,6 +50,7 @@ import {
 
 import { InstallPrompt } from "@/components/install-prompt";
 import { useOrgEvents } from "@/hooks/useOrgEvents";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, clearTokens, isAuthenticated, setActiveOrgSlug } from "@/lib/api";
 import { syncBrowserPushSubscription } from "@/lib/push-subscribe";
 import { bootstrapSession } from "@/lib/session-bootstrap";
@@ -105,6 +106,10 @@ export default function DashboardLayout({
   const pathname = usePathname();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [orgs, setOrgs] = useState<UserOrgRead[]>([]);
+  // R0 deprecation (M7): when the AI-first UI is on, hide retired
+  // surfaces (incident templates) from nav. Non-fatal — a failed
+  // settings fetch keeps the legacy nav.
+  const [aiFirstUi, setAiFirstUi] = useState(false);
   // #200: a non-401 /auth/me failure is a retryable state, not a session
   // rejection. `meError` carries the message for the error shell; `attempt`
   // re-runs the bootstrap when the user hits "Try again".
@@ -129,6 +134,14 @@ export default function DashboardLayout({
       })
       .catch(() => {
         if (active) setOrgs([]);
+      });
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (active) setAiFirstUi(isAiFirstUiEnabled(settings));
+      })
+      .catch(() => {
+        if (active) setAiFirstUi(false);
       });
     // Any failure clears the previous error first, then classifies (#200):
     // only a 401 signs out; 5xx/network/403 failures keep the session and
@@ -242,7 +255,9 @@ export default function DashboardLayout({
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-          {NAV.map((item) => {
+          {NAV.filter(
+            (item) => !(aiFirstUi && item.href === "/dashboard/templates"),
+          ).map((item) => {
             const active =
               item.href === "/dashboard"
                 ? pathname === "/dashboard"
