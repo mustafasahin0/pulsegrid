@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { Layers, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
+
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 
 import {
   Modal,
@@ -25,6 +28,11 @@ const EMPTY_FORM = {
 export default function GroupsPage() {
   const [groups, setGroups] = useState<MonitorGroup[]>([]);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
+  // M7 R0: when the AI-first UI is on, create/edit/delete controls
+  // are hidden behind a deprecation notice (writes are 410 on the
+  // backend); the read-only group listing stays visible. A settings
+  // fetch failure fails open.
+  const [deprecated, setDeprecated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -37,6 +45,15 @@ export default function GroupsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    // Resolve the AI-first flag first; the read-only listing loads
+    // either way, only the management controls are gated.
+    try {
+      const settings = await api.getAiSettings();
+      setDeprecated(isAiFirstUiEnabled(settings));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     try {
       const [groupList, monitorList] = await Promise.all([
         api.listMonitorGroups(),
@@ -132,11 +149,42 @@ export default function GroupsPage() {
             ungroups its monitors — it never deletes them.
           </p>
         </div>
-        <button onClick={openCreate} className={primaryBtnCls}>
-          <Plus className="h-4 w-4" />
-          New group
-        </button>
+        {deprecated ? null : (
+          <button onClick={openCreate} className={primaryBtnCls}>
+            <Plus className="h-4 w-4" />
+            New group
+          </button>
+        )}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">
+            Monitor groups are deprecated and read-only.
+          </p>
+          <p className="mt-2 text-amber-100/80">
+            Monitors are now clustered automatically by AI. Use AI
+            clustering on the Services page instead of creating,
+            editing, or deleting groups manually. Existing groups
+            remain readable and exportable through the API until
+            the API is removed — no data is deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard/services"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Open AI clustering
+            </Link>
+            <Link
+              href="/dashboard/config"
+              className="rounded-lg border border-amber-500/40 px-4 py-2 font-medium text-amber-100 transition hover:bg-amber-500/10"
+            >
+              Open AI config
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -153,8 +201,9 @@ export default function GroupsPage() {
           <Layers className="mx-auto h-6 w-6 text-emerald-400" />
           <p className="mt-3 text-sm text-zinc-300">No groups yet.</p>
           <p className="mt-1 text-xs text-zinc-500">
-            Create groups (e.g. "Production", "Staging") to organize monitors
-            and filter the dashboard by them.
+            {deprecated
+              ? "Use AI clustering on the Services page to organize monitors."
+              : 'Create groups (e.g. "Production", "Staging") to organize monitors and filter the dashboard by them.'}
           </p>
         </div>
       ) : (
@@ -190,27 +239,31 @@ export default function GroupsPage() {
                   </p>
                 ) : null}
               </div>
-              <button
-                onClick={() => openEdit(g)}
-                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-sky-500/40 hover:text-sky-400"
-                title="Edit group"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => void deleteGroup(g)}
-                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
-                title="Delete group"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              {deprecated ? null : (
+                <>
+                  <button
+                    onClick={() => openEdit(g)}
+                    className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-sky-500/40 hover:text-sky-400"
+                    title="Edit group"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => void deleteGroup(g)}
+                    className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
+                    title="Delete group"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
             </li>
           ))}
         </ul>
       )}
 
-      {/* Create / edit modal */}
-      {showForm ? (
+      {/* Create / edit modal (hidden while deprecated) */}
+      {showForm && !deprecated ? (
         <Modal
           title={editing ? `Edit Group — ${editing.name}` : "New Monitor Group"}
           onClose={() => setShowForm(false)}

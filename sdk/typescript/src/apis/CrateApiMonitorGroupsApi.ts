@@ -319,7 +319,6 @@ export class CrateApiMonitorGroupsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null; `description` may be cleared with null.
      */
     async updateGroupRaw(requestParameters: UpdateGroupRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<MonitorGroupRead>> {
         const requestOptions = await this.updateGroupRequestOpts(requestParameters);
@@ -329,7 +328,6 @@ export class CrateApiMonitorGroupsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null; `description` may be cleared with null.
      */
     async updateGroup(requestParameters: UpdateGroupRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<MonitorGroupRead> {
         const response = await this.updateGroupRaw(requestParameters, initOverrides);

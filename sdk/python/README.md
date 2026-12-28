@@ -293,7 +293,7 @@ Class | Method | HTTP request | Description
 *CrateApiMonitorGroupsApi* | [**delete_group**](docs/CrateApiMonitorGroupsApi.md#delete_group) | **DELETE** /api/v1/monitor-groups/{group_id} | 
 *CrateApiMonitorGroupsApi* | [**get_group**](docs/CrateApiMonitorGroupsApi.md#get_group) | **GET** /api/v1/monitor-groups/{group_id} | 
 *CrateApiMonitorGroupsApi* | [**list_groups**](docs/CrateApiMonitorGroupsApi.md#list_groups) | **GET** /api/v1/monitor-groups | 
-*CrateApiMonitorGroupsApi* | [**update_group**](docs/CrateApiMonitorGroupsApi.md#update_group) | **PATCH** /api/v1/monitor-groups/{group_id} | Present-fields-only PATCH. &#x60;name&#x60;/&#x60;slug&#x60;/&#x60;color&#x60; reject explicit null; &#x60;description&#x60; may be cleared with null.
+*CrateApiMonitorGroupsApi* | [**update_group**](docs/CrateApiMonitorGroupsApi.md#update_group) | **PATCH** /api/v1/monitor-groups/{group_id} | 
 *CrateApiMonitorRevisionsApi* | [**diff_revisions**](docs/CrateApiMonitorRevisionsApi.md#diff_revisions) | **GET** /api/v1/monitors/{monitor_id}/revisions/diff | 
 *CrateApiMonitorRevisionsApi* | [**get_revision**](docs/CrateApiMonitorRevisionsApi.md#get_revision) | **GET** /api/v1/monitors/{monitor_id}/revisions/{revision_id} | 
 *CrateApiMonitorRevisionsApi* | [**list_revisions**](docs/CrateApiMonitorRevisionsApi.md#list_revisions) | **GET** /api/v1/monitors/{monitor_id}/revisions | 

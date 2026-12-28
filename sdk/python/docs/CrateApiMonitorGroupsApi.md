@@ -8,7 +8,7 @@ Method | HTTP request | Description
 [**delete_group**](CrateApiMonitorGroupsApi.md#delete_group) | **DELETE** /api/v1/monitor-groups/{group_id} | 
 [**get_group**](CrateApiMonitorGroupsApi.md#get_group) | **GET** /api/v1/monitor-groups/{group_id} | 
 [**list_groups**](CrateApiMonitorGroupsApi.md#list_groups) | **GET** /api/v1/monitor-groups | 
-[**update_group**](CrateApiMonitorGroupsApi.md#update_group) | **PATCH** /api/v1/monitor-groups/{group_id} | Present-fields-only PATCH. &#x60;name&#x60;/&#x60;slug&#x60;/&#x60;color&#x60; reject explicit null; &#x60;description&#x60; may be cleared with null.
+[**update_group**](CrateApiMonitorGroupsApi.md#update_group) | **PATCH** /api/v1/monitor-groups/{group_id} | 
 
 
 # **create_group**
@@ -89,6 +89,7 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **201** | Create group |  -  |
 **401** | Unauthorized |  -  |
+**410** | Monitor groups are deprecated and read-only; use AI clustering |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -168,6 +169,7 @@ void (empty response body)
 **204** | Delete group |  -  |
 **401** | Unauthorized |  -  |
 **404** | Resource not found |  -  |
+**410** | Monitor groups are deprecated and read-only; use AI clustering |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -333,8 +335,6 @@ This endpoint does not need any parameter.
 # **update_group**
 > MonitorGroupRead update_group(group_id, body)
 
-Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null; `description` may be cleared with null.
-
 ### Example
 
 * Api Key Authentication (ApiKeyHeader):
@@ -376,7 +376,6 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Update group request
 
     try:
-        # Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null; `description` may be cleared with null.
         api_response = api_instance.update_group(group_id, body)
         print("The response of CrateApiMonitorGroupsApi->update_group:\n")
         pprint(api_response)
@@ -414,6 +413,7 @@ Name | Type | Description  | Notes
 **200** | Update group |  -  |
 **401** | Unauthorized |  -  |
 **404** | Resource not found |  -  |
+**410** | Monitor groups are deprecated and read-only; use AI clustering |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

@@ -14022,6 +14022,9 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "410": {
+            "description": "Monitor groups are deprecated and read-only; use AI clustering"
           }
         },
         "security": [
@@ -14060,6 +14063,9 @@
           },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Monitor groups are deprecated and read-only; use AI clustering"
           }
         },
         "security": [
@@ -14155,6 +14161,9 @@
           },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Monitor groups are deprecated and read-only; use AI clustering"
           }
         },
         "security": [
@@ -14165,7 +14174,6 @@
             "ApiKeyHeader": []
           }
         ],
-        "summary": "Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null;\n`description` may be cleared with null.",
         "tags": [
           "crate::api::monitor_groups"
         ]

@@ -662,32 +662,42 @@ async fn cross_tenant_isolation_for_monitors_groups_and_dependencies() {
         0
     );
 
-    // Groups: same slug is fine in another org; Org B cannot see A's group.
-    let (status, body) = post(
+    // Groups: M7 R1 makes group writes 410, so seed directly; the
+    // same slug is fine in another org and Org B cannot see A's group.
+    let group_a_id: i32 = sqlx::query_scalar(
+        "INSERT INTO monitor_groups (org_id, name, slug) \
+         VALUES ($1, 'Critical', 'critical') RETURNING id",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, body) = get(
         &app,
-        "/api/v1/monitor-groups",
+        &format!("/api/v1/monitor-groups/{group_a_id}"),
         bearer(owner_a),
-        r#"{"name": "Critical"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let group_a: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(group_a["slug"], serde_json::json!("critical"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["slug"],
+        serde_json::json!("critical")
+    );
     let (status, _) = get(
         &app,
-        &format!("/api/v1/monitor-groups/{}", group_a["id"].as_i64().unwrap()),
+        &format!("/api/v1/monitor-groups/{group_a_id}"),
         bearer(owner_b),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = post(
-        &app,
-        "/api/v1/monitor-groups",
-        bearer(owner_b),
-        r#"{"name": "Critical"}"#,
+    sqlx::query(
+        "INSERT INTO monitor_groups (org_id, name, slug) \
+         VALUES ($1, 'Critical', 'critical')",
     )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
+    .bind(org_b)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // Dependencies: self -> 422, duplicate -> 409, cycle -> 422.
     let (status, _) = post(

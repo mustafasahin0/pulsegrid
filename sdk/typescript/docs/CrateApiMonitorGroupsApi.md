@@ -8,7 +8,7 @@ All URIs are relative to *http://localhost*
 | [**deleteGroup**](CrateApiMonitorGroupsApi.md#deletegroup) | **DELETE** /api/v1/monitor-groups/{group_id} |  |
 | [**getGroup**](CrateApiMonitorGroupsApi.md#getgroup) | **GET** /api/v1/monitor-groups/{group_id} |  |
 | [**listGroups**](CrateApiMonitorGroupsApi.md#listgroups) | **GET** /api/v1/monitor-groups |  |
-| [**updateGroup**](CrateApiMonitorGroupsApi.md#updategroup) | **PATCH** /api/v1/monitor-groups/{group_id} | Present-fields-only PATCH. &#x60;name&#x60;/&#x60;slug&#x60;/&#x60;color&#x60; reject explicit null; &#x60;description&#x60; may be cleared with null. |
+| [**updateGroup**](CrateApiMonitorGroupsApi.md#updategroup) | **PATCH** /api/v1/monitor-groups/{group_id} |  |
 
 
 
@@ -80,6 +80,7 @@ example().catch(console.error);
 |-------------|-------------|------------------|
 | **201** | Create group |  -  |
 | **401** | Unauthorized |  -  |
+| **410** | Monitor groups are deprecated and read-only; use AI clustering |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -153,6 +154,7 @@ example().catch(console.error);
 | **204** | Delete group |  -  |
 | **401** | Unauthorized |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Monitor groups are deprecated and read-only; use AI clustering |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -298,7 +300,7 @@ This endpoint does not need any parameter.
 
 > MonitorGroupRead updateGroup(groupId, body)
 
-Present-fields-only PATCH. &#x60;name&#x60;/&#x60;slug&#x60;/&#x60;color&#x60; reject explicit null; &#x60;description&#x60; may be cleared with null.
+
 
 ### Example
 
@@ -366,6 +368,7 @@ example().catch(console.error);
 | **200** | Update group |  -  |
 | **401** | Unauthorized |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Monitor groups are deprecated and read-only; use AI clustering |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
