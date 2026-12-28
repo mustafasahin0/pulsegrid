@@ -63,6 +63,7 @@ use utoipa::{Modify, OpenApi};
         crate::api::anomalies::delete_anomaly_rule,
         crate::api::anomalies::evaluate_monitor,
         crate::api::anomalies::list_anomaly_events,
+        crate::api::anomalies::list_suppression_proposals,
         crate::api::anomalies::acknowledge_anomaly_event,
         crate::api::api_keys::list_api_keys,
         crate::api::api_keys::create_api_key,
@@ -674,7 +675,7 @@ mod tests {
         // 316 `#[utoipa::path]` handlers over 216 distinct paths; the
         // count pins completeness — a new handler that is not listed
         // in `paths(...)` above fails this test.
-        assert_eq!(doc.paths.paths.len(), 223);
+        assert_eq!(doc.paths.paths.len(), 224);
         let components = doc.components.as_ref().expect("components present");
         assert_eq!(components.schemas.len(), 153);
     }

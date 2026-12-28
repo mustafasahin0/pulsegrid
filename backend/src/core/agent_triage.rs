@@ -2338,6 +2338,106 @@ async fn execute_propose_silence(
     })
 }
 
+async fn execute_propose_anomaly_suppression(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ExecutionContext<'_>,
+) -> Result<ActionOutcome, AgentTriageError> {
+    // Approved suppression for repeated anomaly noise: silence all
+    // severities for one monitor for the proposed window. The monitor
+    // and rule are re-validated org-scoped; either outside this org is
+    // a 404, never a cross-tenant write. This executor never runs
+    // without an explicit approval (the atomic claim in
+    // `approve_proposed_action`), so `low_risk_auto` cannot fire it.
+    let Some(monitor_id) = ctx
+        .action
+        .payload
+        .get("monitor_id")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok())
+    else {
+        return Err(AgentTriageError::Invalid(
+            "Proposal carries no valid monitor id".to_string(),
+        ));
+    };
+    let monitor_in_org: Option<i32> =
+        sqlx::query_scalar("SELECT id FROM monitors WHERE id = $1 AND org_id = $2")
+            .bind(monitor_id)
+            .bind(ctx.org_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if monitor_in_org.is_none() {
+        return Err(AgentTriageError::TargetMissing(
+            "Monitor no longer exists in this organization".to_string(),
+        ));
+    }
+    let rule_id = ctx
+        .action
+        .payload
+        .get("rule_id")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok());
+    if let Some(rule_id) = rule_id {
+        let rule_in_org: Option<i32> =
+            sqlx::query_scalar("SELECT id FROM anomaly_rules WHERE id = $1 AND org_id = $2")
+                .bind(rule_id)
+                .bind(ctx.org_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        if rule_in_org.is_none() {
+            return Err(AgentTriageError::TargetMissing(
+                "Anomaly rule no longer exists in this organization".to_string(),
+            ));
+        }
+    }
+    let minutes = ctx
+        .action
+        .payload
+        .get("minutes")
+        .and_then(Value::as_i64)
+        .filter(|m| (1..=1440).contains(m))
+        .unwrap_or(crate::core::anomaly_explanation::SUPPRESSION_MINUTES);
+    let reason = ctx
+        .action
+        .payload
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(|r| clip(r.trim(), 500))
+        .filter(|r| !r.is_empty());
+    let starts_at = Utc::now();
+    let ends_at = starts_at + chrono::Duration::minutes(minutes);
+    let id: i32 = sqlx::query_scalar(
+        "INSERT INTO alert_silences \
+         (org_id, name, monitor_id, match_severity, reason, starts_at, ends_at, \
+          is_active, suppressed_count, created_by_id) \
+         VALUES ($1, $2, $3, NULL, $4, $5, $6, TRUE, 0, $7) RETURNING id",
+    )
+    .bind(ctx.org_id)
+    .bind(clip(
+        &format!(
+            "AI anomaly suppression: rule #{} on monitor #{}",
+            rule_id
+                .map(|r| r.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            monitor_id
+        ),
+        120,
+    ))
+    .bind(monitor_id)
+    .bind(reason)
+    .bind(starts_at)
+    .bind(ends_at)
+    .bind(ctx.actor_user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(ActionOutcome {
+        action: ctx.action.clone(),
+        execution_result: format!(
+            "anomaly suppression silence #{id} created for monitor #{monitor_id} ({minutes} minutes)"
+        ),
+        executed_resource_id: Some(id),
+    })
+}
+
 async fn execute_propose_escalation(
     tx: &mut Transaction<'_, Postgres>,
     ctx: &ExecutionContext<'_>,
@@ -2616,7 +2716,10 @@ async fn execution_context<'a>(
     actor_user_id: Option<i32>,
     action: &'a ProposedAction,
 ) -> Result<ExecutionContext<'a>, AgentTriageError> {
-    let incident_id: Option<i32> = sqlx::query_scalar(
+    // `fetch_optional` on an `Option<i32>` distinguishes a missing
+    // investigation (outer `None`) from an anomaly-sourced one whose
+    // `incident_id` is NULL (inner `None`).
+    let incident_id: Option<Option<i32>> = sqlx::query_scalar(
         "SELECT incident_id FROM agent_investigations \
          WHERE id = $1 AND org_id = $2",
     )
@@ -2628,6 +2731,38 @@ async fn execution_context<'a>(
         return Err(AgentTriageError::TargetMissing(
             "Parent investigation not found".to_string(),
         ));
+    };
+    let Some(incident_id) = incident_id else {
+        // Anomaly suppression proposals have no incident. Only that
+        // action type may execute without one; every other executor
+        // requires a real incident row.
+        if action.action_type != "propose_anomaly_suppression" {
+            return Err(AgentTriageError::TargetMissing(
+                "Parent incident not found".to_string(),
+            ));
+        }
+        let payload_monitor_id = action
+            .payload
+            .get("monitor_id")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok());
+        return Ok(ExecutionContext {
+            org_id,
+            actor_user_id,
+            action,
+            incident: IncidentInfo {
+                id: 0,
+                org_id,
+                monitor_id: payload_monitor_id,
+                title: "Anomaly suppression proposal".to_string(),
+                severity: "warning".to_string(),
+                status: "open".to_string(),
+                started_at: None,
+                acknowledged_at: None,
+                suppressed_by_dependency: None,
+                fingerprint: None,
+            },
+        });
     };
     let row = sqlx::query(
         "SELECT id, org_id, monitor_id, title, severity, status, started_at, \
@@ -2674,6 +2809,7 @@ async fn execute(
         "create_action_item" => execute_create_action_item(tx, ctx).await,
         "attach_runbook" => execute_attach_runbook(tx, ctx).await,
         "propose_silence" => execute_propose_silence(tx, ctx).await,
+        "propose_anomaly_suppression" => execute_propose_anomaly_suppression(tx, ctx).await,
         "propose_escalation" => execute_propose_escalation(tx, ctx).await,
         "propose_assignment" => execute_propose_assignment(tx, ctx).await,
         "propose_resolution" => execute_propose_resolution(tx, ctx).await,
@@ -2707,6 +2843,7 @@ pub async fn approve_proposed_action(
             | "create_action_item"
             | "attach_runbook"
             | "propose_silence"
+            | "propose_anomaly_suppression"
             | "propose_escalation"
             | "propose_assignment"
             | "propose_resolution"

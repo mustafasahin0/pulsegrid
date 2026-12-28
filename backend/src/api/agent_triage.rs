@@ -746,7 +746,9 @@ pub(crate) async fn approve_agent_action(
             return Err(ApiError::Internal);
         }
     };
-    let incident_id: Option<i32> = sqlx::query_scalar(
+    // Anomaly-sourced investigations have a NULL `incident_id`;
+    // decode as `Option<Option<i32>>` so that row does not 500.
+    let incident_id: Option<Option<i32>> = sqlx::query_scalar(
         "SELECT incident_id FROM agent_investigations WHERE id = $1 AND org_id = $2",
     )
     .bind(outcome.action.investigation_id)
@@ -754,6 +756,7 @@ pub(crate) async fn approve_agent_action(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|_| ApiError::Internal)?;
+    let incident_id = incident_id.flatten();
     record_audit(
         &mut *tx,
         org_id,

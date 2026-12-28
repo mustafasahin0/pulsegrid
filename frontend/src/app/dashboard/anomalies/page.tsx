@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   Loader2,
@@ -24,6 +24,7 @@ import type {
   AnomalyEvent,
   AnomalyEventStatus,
   AnomalyRule,
+  AnomalySuppressionProposal,
   MeResponse,
   Monitor,
 } from "@/lib/types";
@@ -84,6 +85,10 @@ export default function AnomaliesPage() {
   );
   const [ackingId, setAckingId] = useState<number | null>(null);
 
+  // Pending AI suppression proposals awaiting owner/admin approval.
+  const [proposals, setProposals] = useState<AnomalySuppressionProposal[]>([]);
+  const [decidingId, setDecidingId] = useState<number | null>(null);
+
   // Only owners/admins may mutate rules / evaluate / ack (backend 403s members).
   const isWriter = me?.role === "owner" || me?.role === "admin";
 
@@ -93,16 +98,26 @@ export default function AnomaliesPage() {
   );
 
   const refresh = useCallback(async () => {
-    const [ruleList, eventPage, openPage] = await Promise.all([
+    const [ruleList, eventPage, openPage, proposalPage] = await Promise.all([
       api.listAnomalyRules(),
       api.listAnomalyEvents({ limit: ANOMALY_EVENT_PAGE_SIZE, offset: 0 }),
       api.listAnomalyEvents({ status: "open", limit: 1 }),
+      api.listAnomalySuppressionProposals({ status: "pending", limit: 50 }),
     ]);
     setRules(ruleList);
     setEvents(eventPage.items);
     setEventsTotal(eventPage.total);
     setEventsOffset(0);
     setOpenCount(openPage.total);
+    setProposals(proposalPage.items);
+  }, []);
+
+  const refreshProposals = useCallback(async () => {
+    const page = await api.listAnomalySuppressionProposals({
+      status: "pending",
+      limit: 50,
+    });
+    setProposals(page.items);
   }, []);
 
   const refreshEvents = useCallback(async (isStale?: () => boolean) => {
@@ -360,6 +375,28 @@ export default function AnomaliesPage() {
     }
   }
 
+  /** Approve (creates a real silence) or reject an AI suppression proposal.
+   * Reuses the agent-proposed-actions decision flow — owner/admin only. */
+  async function decideProposal(
+    proposal: AnomalySuppressionProposal,
+    approve: boolean
+  ) {
+    setDecidingId(proposal.id);
+    setError(null);
+    try {
+      if (approve) {
+        await api.approveAgentAction(proposal.id);
+      } else {
+        await api.rejectAgentAction(proposal.id);
+      }
+      await refreshProposals();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDecidingId(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex items-start justify-between gap-4">
@@ -608,6 +645,102 @@ export default function AnomaliesPage() {
             </section>
           ) : null}
 
+          {/* Suppression proposals */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900">
+            <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3">
+              <h2 className="text-sm font-medium text-zinc-200">
+                Suppression proposals
+                {proposals.length > 0 ? (
+                  <span className="ml-2 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-400">
+                    {proposals.length} pending approval
+                  </span>
+                ) : null}
+              </h2>
+            </div>
+            {proposals.length === 0 ? (
+              <p className="px-6 py-8 text-center text-sm text-zinc-600">
+                No pending suppression proposals. Repeated anomalies on the
+                same rule are proposed for silencing here — nothing is
+                silenced without owner/admin approval.
+              </p>
+            ) : (
+              <div className="divide-y divide-zinc-800/60">
+                {proposals.map((proposal) => {
+                  const minutes =
+                    typeof proposal.payload.minutes === "number"
+                      ? proposal.payload.minutes
+                      : null;
+                  const eventCount =
+                    typeof proposal.payload.event_count === "number"
+                      ? proposal.payload.event_count
+                      : null;
+                  const windowMinutes =
+                    typeof proposal.payload.window_minutes === "number"
+                      ? proposal.payload.window_minutes
+                      : null;
+                  return (
+                    <div
+                      key={proposal.id}
+                      className="flex flex-wrap items-start justify-between gap-3 px-5 py-4"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-zinc-100">
+                          {proposal.title}
+                        </p>
+                        <p className="mt-1 max-w-2xl text-sm leading-relaxed text-zinc-400">
+                          {proposal.rationale}
+                        </p>
+                        <p className="mt-1.5 text-xs text-zinc-500">
+                          {proposal.monitor_id !== null
+                            ? monitorName(proposal.monitor_id)
+                            : "Unknown monitor"}
+                          {proposal.rule_id !== null
+                            ? ` · rule #${proposal.rule_id}`
+                            : ""}
+                          {minutes !== null ? ` · silence ${minutes} min` : ""}
+                          {eventCount !== null && windowMinutes !== null
+                            ? ` · ${eventCount} events in ${windowMinutes} min`
+                            : ""}
+                          {" · "}
+                          {fmtDateTime(proposal.created_at)}
+                        </p>
+                      </div>
+                      {isWriter ? (
+                        <div className="flex shrink-0 items-center gap-2">
+                          <button
+                            onClick={() => void decideProposal(proposal, true)}
+                            disabled={decidingId === proposal.id}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-400 transition hover:bg-emerald-500/20 disabled:opacity-50"
+                          >
+                            {decidingId === proposal.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Check className="h-3.5 w-3.5" />
+                            )}
+                            Approve
+                          </button>
+                          <button
+                            onClick={() =>
+                              void decideProposal(proposal, false)
+                            }
+                            disabled={decidingId === proposal.id}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1 text-xs font-medium text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="shrink-0 text-xs text-zinc-500">
+                          Owner or admin approval required
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
           {/* Events */}
           <section className="rounded-xl border border-zinc-800 bg-zinc-900">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-5 py-3">
@@ -654,10 +787,8 @@ export default function AnomaliesPage() {
                   </thead>
                   <tbody>
                     {events.map((event) => (
-                      <tr
-                        key={event.id}
-                        className="border-b border-zinc-800/60 last:border-0"
-                      >
+                      <Fragment key={event.id}>
+                      <tr className="border-b border-zinc-800/60">
                         <td className="whitespace-nowrap px-5 py-2.5 text-zinc-400">
                           {fmtDateTime(event.detected_at)}
                         </td>
@@ -704,6 +835,47 @@ export default function AnomaliesPage() {
                           </td>
                         ) : null}
                       </tr>
+                      {event.explanation ? (
+                        <tr className="border-b border-zinc-800/60 bg-zinc-950/40">
+                          <td
+                            colSpan={isWriter ? 7 : 6}
+                            className="px-5 py-3"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                  event.explanation_source === "llm"
+                                    ? "bg-sky-500/10 text-sky-400"
+                                    : "bg-amber-500/10 text-amber-400"
+                                }`}
+                              >
+                                {event.explanation_source === "llm"
+                                  ? "AI explanation"
+                                  : "Deterministic fallback"}
+                              </span>
+                              {event.explanation_source === "llm" &&
+                              event.explanation_model ? (
+                                <span className="text-[11px] text-zinc-500">
+                                  {event.explanation_model}
+                                  {event.explanation_confidence !== null
+                                    ? ` · confidence ${event.explanation_confidence}`
+                                    : ""}
+                                </span>
+                              ) : null}
+                              {event.explanation_source === "deterministic" &&
+                              event.explanation_fallback_reason ? (
+                                <span className="text-[11px] text-zinc-500">
+                                  LLM unavailable: {event.explanation_fallback_reason}
+                                </span>
+                              ) : null}
+                            </div>
+                            <p className="mt-1.5 text-sm leading-relaxed text-zinc-300">
+                              {event.explanation}
+                            </p>
+                          </td>
+                        </tr>
+                      ) : null}
+                      </Fragment>
                     ))}
                   </tbody>
                 </table>

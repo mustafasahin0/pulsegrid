@@ -141,6 +141,7 @@ Class | Method | HTTP request | Description
 *CrateApiAnomaliesApi* | [**get_anomaly_rule**](docs/CrateApiAnomaliesApi.md#get_anomaly_rule) | **GET** /api/v1/anomalies/rules/{rule_id} | 
 *CrateApiAnomaliesApi* | [**list_anomaly_events**](docs/CrateApiAnomaliesApi.md#list_anomaly_events) | **GET** /api/v1/anomalies/events | 
 *CrateApiAnomaliesApi* | [**list_anomaly_rules**](docs/CrateApiAnomaliesApi.md#list_anomaly_rules) | **GET** /api/v1/anomalies/rules | 
+*CrateApiAnomaliesApi* | [**list_anomaly_suppression_proposals**](docs/CrateApiAnomaliesApi.md#list_anomaly_suppression_proposals) | **GET** /api/v1/anomalies/suppression-proposals | 
 *CrateApiAnomaliesApi* | [**patch_anomaly_rule**](docs/CrateApiAnomaliesApi.md#patch_anomaly_rule) | **PATCH** /api/v1/anomalies/rules/{rule_id} | 
 *CrateApiApiKeysApi* | [**create_api_key**](docs/CrateApiApiKeysApi.md#create_api_key) | **POST** /api/v1/api-keys | 
 *CrateApiApiKeysApi* | [**delete_api_key**](docs/CrateApiApiKeysApi.md#delete_api_key) | **DELETE** /api/v1/api-keys/{key_id} | 

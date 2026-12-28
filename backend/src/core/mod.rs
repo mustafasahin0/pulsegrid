@@ -5,6 +5,7 @@
 #[allow(clippy::result_unit_err)]
 pub mod agent_signing;
 pub mod agent_triage;
+pub mod anomaly_explanation;
 pub mod audit;
 pub mod billing;
 #[allow(clippy::result_unit_err)]

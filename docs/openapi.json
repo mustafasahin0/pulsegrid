@@ -7291,6 +7291,35 @@
         ]
       }
     },
+    "/api/v1/anomalies/suppression-proposals": {
+      "get": {
+        "operationId": "list_anomaly_suppression_proposals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "List anomaly suppression proposals"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::anomalies"
+        ]
+      }
+    },
     "/api/v1/api-keys": {
       "get": {
         "operationId": "list_api_keys",
