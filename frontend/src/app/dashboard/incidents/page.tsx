@@ -167,6 +167,10 @@ function IncidentsPageInner() {
 
   // V11.2: similar incidents for the selected incident.
   const [similar, setSimilar] = useState<SimilarIncident[]>([]);
+  // M7 R0: when the AI-first UI is on, the similar-incidents panel is
+  // hidden behind a deprecation notice (the API stays read-only /
+  // exportable). A settings fetch failure fails open (panel visible).
+  const [similarDeprecated, setSimilarDeprecated] = useState(false);
 
   // V7.1: runbook checklists attached to the selected incident.
   const [runbooks, setRunbooks] = useState<Runbook[]>([]);
@@ -265,6 +269,25 @@ function IncidentsPageInner() {
       .then((settings) => {
         if (!cancelled && isAiFirstUiEnabled(settings)) {
           setRolesDeprecated(true);
+        }
+      })
+      .catch(() => {
+        // Settings fetch failure fails open: keep the legacy UI.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // M7 R0: resolve the AI-first flag for the similar-incidents panel.
+  // Fail open on fetch error so the legacy panel stays visible.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!cancelled && isAiFirstUiEnabled(settings)) {
+          setSimilarDeprecated(true);
         }
       })
       .catch(() => {
@@ -400,9 +423,10 @@ function IncidentsPageInner() {
     }
   }
 
-  // V11.2: similar-incident panel for the selected incident.
+  // V11.2: similar-incident panel for the selected incident. Skipped
+  // once the M7 R0 deprecation flag is on.
   useEffect(() => {
-    if (selectedId === null) {
+    if (similarDeprecated || selectedId === null) {
       setSimilar([]);
       return;
     }
@@ -418,7 +442,7 @@ function IncidentsPageInner() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, similarDeprecated]);
 
   // V7.1: runbook runs attached to the selected incident. Keyed on
   // `incidents` like the timeline effect so runs auto-attached at incident
@@ -1134,12 +1158,27 @@ function IncidentsPageInner() {
                   </div>
                 </div>
 
-                {/* Similar incidents (V11.2) — same pattern / similar titles. */}
+                {/* Similar incidents (V11.2) — same pattern / similar titles.
+                    M7 R0: hidden behind a deprecation notice when the
+                    AI-first UI flag is on; the API stays read-only. */}
                 <div>
                   <p className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
                     Similar incidents
                   </p>
-                  {similar.length === 0 ? (
+                  {similarDeprecated ? (
+                    <p className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-400">
+                      Similar incidents are deprecated — recurring
+                      patterns are now clustered automatically by the{" "}
+                      <Link
+                        href="/dashboard/agent-triage"
+                        className="text-zinc-200 underline underline-offset-2 hover:text-zinc-100"
+                      >
+                        AI Incident Commander
+                      </Link>
+                      . Similar-incident lookup stays readable through
+                      the API until it is removed.
+                    </p>
+                  ) : similar.length === 0 ? (
                     <p className="text-sm text-zinc-500">
                       No similar incidents found.
                     </p>

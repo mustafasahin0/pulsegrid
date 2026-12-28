@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ChevronLeft, Loader2, Repeat } from "lucide-react";
 
 import { IncidentStatusBadge } from "@/components/badges";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type { Incident, IncidentCluster } from "@/lib/types";
@@ -24,6 +25,11 @@ export default function RecurringIncidentsPage() {
   const [days, setDays] = useState<number>(90);
   const [clusters, setClusters] = useState<IncidentCluster[]>([]);
   const [loading, setLoading] = useState(true);
+  // M7 R0: when the AI-first UI is on, this page shows a deprecation
+  // notice instead of the cluster list/detail. The API stays
+  // read-only/exportable; the incident_clusters table is kept because
+  // triage still writes it. A settings fetch failure fails open.
+  const [deprecated, setDeprecated] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Detail drill-down: the selected cluster plus every incident sharing its
@@ -44,8 +50,28 @@ export default function RecurringIncidentsPage() {
     }
   }, [days]);
 
+  // Resolve the AI-first flag before fetching clusters (mirrors the
+  // templates page, M7 R0): when on, render the deprecation notice
+  // without calling listIncidentClusters at all.
   useEffect(() => {
-    void load();
+    let cancelled = false;
+    (async () => {
+      try {
+        const settings = await api.getAiSettings();
+        if (cancelled) return;
+        if (isAiFirstUiEnabled(settings)) {
+          setDeprecated(true);
+          setLoading(false);
+          return;
+        }
+      } catch {
+        // Settings fetch failure fails open: keep the legacy list.
+      }
+      if (!cancelled) void load();
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [load]);
 
   const openCluster = useCallback(async (cluster: IncidentCluster) => {
@@ -74,6 +100,48 @@ export default function RecurringIncidentsPage() {
     setSelected(null);
     setMembers([]);
   }, []);
+
+  if (deprecated) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">
+            Recurring incidents
+          </h1>
+          <p className="mt-0.5 text-sm text-zinc-500">
+            Recurring-incident patterns are deprecated.
+          </p>
+        </div>
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">
+            Recurring incidents have been replaced by the AI Incident
+            Commander.
+          </p>
+          <p className="mt-2 text-amber-100/80">
+            Patterns are now clustered automatically as incidents are
+            triaged. Recurring-incident data remains readable and
+            exportable through the API (incident clusters and
+            similar-incident lookup) until the API is removed — no
+            data is deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard/incidents"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Manage incidents
+            </Link>
+            <Link
+              href="/dashboard/agent-triage"
+              className="rounded-lg border border-amber-500/40 px-4 py-2 font-medium text-amber-100 transition hover:bg-amber-500/10"
+            >
+              Open AI triage
+            </Link>
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
