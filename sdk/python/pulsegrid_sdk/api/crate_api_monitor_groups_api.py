@@ -93,6 +93,7 @@ class CrateApiMonitorGroupsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MonitorGroupRead",
             '401': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -160,6 +161,7 @@ class CrateApiMonitorGroupsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MonitorGroupRead",
             '401': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -227,6 +229,7 @@ class CrateApiMonitorGroupsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MonitorGroupRead",
             '401': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -369,6 +372,7 @@ class CrateApiMonitorGroupsApi:
             '204': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -437,6 +441,7 @@ class CrateApiMonitorGroupsApi:
             '204': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -505,6 +510,7 @@ class CrateApiMonitorGroupsApi:
             '204': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1101,7 +1107,7 @@ class CrateApiMonitorGroupsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> MonitorGroupRead:
-        """Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null; `description` may be cleared with null.
+        """update_group
 
 
         :param group_id: (required)
@@ -1143,6 +1149,7 @@ class CrateApiMonitorGroupsApi:
             '200': "MonitorGroupRead",
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1173,7 +1180,7 @@ class CrateApiMonitorGroupsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[MonitorGroupRead]:
-        """Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null; `description` may be cleared with null.
+        """update_group
 
 
         :param group_id: (required)
@@ -1215,6 +1222,7 @@ class CrateApiMonitorGroupsApi:
             '200': "MonitorGroupRead",
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1245,7 +1253,7 @@ class CrateApiMonitorGroupsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """Present-fields-only PATCH. `name`/`slug`/`color` reject explicit null; `description` may be cleared with null.
+        """update_group
 
 
         :param group_id: (required)
@@ -1287,6 +1295,7 @@ class CrateApiMonitorGroupsApi:
             '200': "MonitorGroupRead",
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,

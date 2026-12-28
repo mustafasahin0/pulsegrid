@@ -241,7 +241,7 @@ All URIs are relative to *http://localhost*
 *CrateApiMonitorGroupsApi* | [**deleteGroup**](docs/CrateApiMonitorGroupsApi.md#deletegroup) | **DELETE** /api/v1/monitor-groups/{group_id} | 
 *CrateApiMonitorGroupsApi* | [**getGroup**](docs/CrateApiMonitorGroupsApi.md#getgroup) | **GET** /api/v1/monitor-groups/{group_id} | 
 *CrateApiMonitorGroupsApi* | [**listGroups**](docs/CrateApiMonitorGroupsApi.md#listgroups) | **GET** /api/v1/monitor-groups | 
-*CrateApiMonitorGroupsApi* | [**updateGroup**](docs/CrateApiMonitorGroupsApi.md#updategroup) | **PATCH** /api/v1/monitor-groups/{group_id} | Present-fields-only PATCH. &#x60;name&#x60;/&#x60;slug&#x60;/&#x60;color&#x60; reject explicit null; &#x60;description&#x60; may be cleared with null.
+*CrateApiMonitorGroupsApi* | [**updateGroup**](docs/CrateApiMonitorGroupsApi.md#updategroup) | **PATCH** /api/v1/monitor-groups/{group_id} | 
 *CrateApiMonitorRevisionsApi* | [**diffRevisions**](docs/CrateApiMonitorRevisionsApi.md#diffrevisions) | **GET** /api/v1/monitors/{monitor_id}/revisions/diff | 
 *CrateApiMonitorRevisionsApi* | [**getRevision**](docs/CrateApiMonitorRevisionsApi.md#getrevision) | **GET** /api/v1/monitors/{monitor_id}/revisions/{revision_id} | 
 *CrateApiMonitorRevisionsApi* | [**listRevisions**](docs/CrateApiMonitorRevisionsApi.md#listrevisions) | **GET** /api/v1/monitors/{monitor_id}/revisions | 
