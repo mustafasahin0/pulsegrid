@@ -82,6 +82,7 @@ example().catch(console.error);
 | **200** | Assign incident role |  -  |
 | **401** | Unauthorized |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Incident roles are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -231,6 +232,7 @@ example().catch(console.error);
 | **204** | Remove incident role |  -  |
 | **401** | Unauthorized |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Incident roles are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 

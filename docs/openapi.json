@@ -13056,6 +13056,9 @@
           },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Incident roles are deprecated and read-only; use the AI Incident Commander"
           }
         },
         "security": [
@@ -13103,6 +13106,9 @@
           },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Incident roles are deprecated and read-only; use the AI Incident Commander"
           }
         },
         "security": [

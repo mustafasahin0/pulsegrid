@@ -1,40 +1,39 @@
 //! Port of `backend/app/api/v1/incident_roles.py` (V7.3 incident roles).
 //!
-//! One row per (incident, role) — a duplicate assignment 409s. Only org
-//! members can be assigned (a foreign user 404s). Mutations are
-//! writer-gated and audited.
+//! Org-scoped incident role reads plus read-only write stubs.
+//!
+//! M7 R1 (deprecation wave 1): writes (assign and remove) return
+//! `410 Gone` pointing at the AI Incident Commander; reads keep
+//! working so existing assignments stay exportable until M8 removes
+//! the API. The `incident_roles` table is untouched.
 
-use std::net::SocketAddr;
-
-use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use serde_json::{json, Value};
 use sqlx::FromRow;
 
-use crate::api::audit::record_audit;
-use crate::api::auth_common::{actor_id, begin, is_unique_violation, request_client_ip};
 use crate::api::deps::CurrentMembership;
-use crate::api::incidents::{get_org_incident, IncidentRow};
+use crate::api::incidents::get_org_incident;
 use crate::api::monitors::require_writer;
-use crate::api::validation::{as_integer, as_object, parse_json_body, validation_error};
 use crate::error::ApiError;
 use crate::state::AppState;
 
-const ROLES: [&str; 4] = ["commander", "comms", "scribe", "responder"];
-
-fn loc(field: &str) -> Vec<Value> {
-    vec![json!("body"), json!(field)]
-}
-
-fn audit_ip(
-    headers: &HeaderMap,
-    peer: SocketAddr,
-    state: &std::sync::Arc<AppState>,
-) -> Option<String> {
-    request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
+/// M7 R1 (deprecation wave 1): incident roles are read-only. Writes
+/// return `410 Gone` pointing at the AI Incident Commander replacement;
+/// existing assignments stay readable via the GET endpoint until M8
+/// removes the API. Id-scoped writes resolve the org-owned incident
+/// first, so a cross-tenant write still gets 404 rather than leaking
+/// existence via a 410 ordering difference.
+pub(crate) fn roles_deprecated() -> ApiError {
+    ApiError::gone(
+        "Incident roles are deprecated and read-only: incident \
+         command is now handled by the AI Incident Commander. Manage \
+         incidents from /dashboard/incidents instead of assigning or \
+         removing roles manually. Existing role assignments remain \
+         readable until the API is removed.",
+    )
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,60 +93,6 @@ where
     .ok_or_else(|| ApiError::not_found("Role assignment not found"))
 }
 
-async fn fetch_role_by_pair<E>(
-    executor: E,
-    incident_id: i32,
-    role: &str,
-) -> Result<Option<RoleRow>, ApiError>
-where
-    E: sqlx::PgExecutor<'static>,
-{
-    sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!(
-        "SELECT {ROLE_COLUMNS} FROM incident_roles ir \
-         LEFT JOIN users u ON u.id = ir.user_id \
-         WHERE ir.incident_id = $1 AND ir.role = $2"
-    )))
-    .bind(incident_id)
-    .bind(role)
-    .fetch_optional(executor)
-    .await
-    .map_err(|_| ApiError::Internal)
-}
-
-fn validate_role(value: Option<&Value>) -> Result<String, ApiError> {
-    match value {
-        Some(Value::String(role)) if ROLES.contains(&role.as_str()) => Ok(role.clone()),
-        Some(Value::String(_other)) => Err(validation_error(
-            loc("role"),
-            &format!("Input should be one of: {}", ROLES.join(", ")),
-            "enum",
-        )),
-        Some(_) => Err(validation_error(
-            loc("role"),
-            "Input should be a valid string",
-            "string_type",
-        )),
-        None => Err(validation_error(loc("role"), "Field required", "missing")),
-    }
-}
-
-fn parse_assign_body(body: &[u8]) -> Result<(i32, String), ApiError> {
-    let parsed = parse_json_body(body)?;
-    let object = as_object(&parsed)?;
-    let user_id = match object.get("user_id") {
-        Some(value) => as_integer(value, "user_id")? as i32,
-        None => {
-            return Err(validation_error(
-                loc("user_id"),
-                "Field required",
-                "missing",
-            ))
-        }
-    };
-    let role = validate_role(object.get("role"))?;
-    Ok((user_id, role))
-}
-
 #[utoipa::path(
     get,
     path = "/api/v1/incidents/{incident_id}/roles",
@@ -196,86 +141,23 @@ pub(crate) async fn list_incident_roles(
         (status = 200, description = "Assign incident role"),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Incident roles are deprecated and read-only; use the AI Incident Commander"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn assign_incident_role(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path(incident_id): Path<i32>,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
+    _body: axum::body::Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
     require_writer(&membership).await?;
-    let (user_id, role) = parse_assign_body(&body)?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let incident: IncidentRow = get_org_incident(pool, org_id, incident_id).await?;
-    let is_member: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM memberships \
-         WHERE user_id = $1 AND org_id = $2)",
-    )
-    .bind(user_id)
-    .bind(org_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    if !is_member.unwrap_or(false) {
-        return Err(ApiError::not_found("User not found"));
-    }
-    if fetch_role_by_pair(pool, incident.id, &role)
-        .await?
-        .is_some()
-    {
-        return Err(ApiError::conflict(format!(
-            "Role '{role}' is already assigned"
-        )));
-    }
-    let mut tx = begin(pool).await?;
-    let insert_result = sqlx::query_scalar::<_, i32>(
-        "INSERT INTO incident_roles (incident_id, user_id, role) \
-         VALUES ($1, $2, $3) RETURNING id",
-    )
-    .bind(incident.id)
-    .bind(user_id)
-    .bind(&role)
-    .fetch_one(&mut *tx)
-    .await;
-    let row_id = match insert_result {
-        Ok(id) => id,
-        Err(err) if is_unique_violation(&err) => {
-            tx.rollback().await.map_err(|_| ApiError::Internal)?;
-            if fetch_role_by_pair(pool, incident.id, &role)
-                .await?
-                .is_some()
-            {
-                return Err(ApiError::conflict(format!(
-                    "Role '{role}' is already assigned"
-                )));
-            }
-            return Err(ApiError::Internal);
-        }
-        Err(_err) => return Err(ApiError::Internal),
-    };
-    record_audit(
-        &mut *tx,
-        org_id,
-        "incident_role.assign",
-        "incident_role",
-        Some(&row_id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "incident_id": incident.id,
-            "user_id": user_id,
-            "role": role,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    let row = fetch_role_row(pool, row_id).await?;
-    Ok((StatusCode::CREATED, axum::Json(role_read(row))))
+    // Resolve the org-owned incident first so a cross-tenant write is
+    // 404, not 410; only then refuse the (read-only) mutation. No
+    // body validation, membership check, insert, or audit row follows.
+    let _incident = get_org_incident(pool, membership.membership.org_id, incident_id).await?;
+    Err::<StatusCode, _>(roles_deprecated())
 }
 
 #[utoipa::path(
@@ -290,62 +172,32 @@ pub(crate) async fn assign_incident_role(
         (status = 204, description = "Remove incident role"),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Incident roles are deprecated and read-only; use the AI Incident Commander"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn remove_incident_role(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path((incident_id, role_id)): Path<(i32, i32)>,
     membership: CurrentMembership,
 ) -> Result<impl IntoResponse, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let incident: IncidentRow = get_org_incident(pool, org_id, incident_id).await?;
+    // Resolve the org-owned incident and the role assignment first so
+    // a cross-tenant write (or a role_id that does not belong to this
+    // incident) is 404, not 410; only then refuse the (read-only)
+    // mutation. No delete or audit row follows.
+    let incident = get_org_incident(pool, membership.membership.org_id, incident_id).await?;
     let row = fetch_role_row(pool, role_id).await?;
     if row.incident_id != incident.id {
         return Err(ApiError::not_found("Role assignment not found"));
     }
-    let mut tx = begin(pool).await?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "incident_role.remove",
-        "incident_role",
-        Some(&row.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "incident_id": incident.id,
-            "user_id": row.user_id,
-            "role": row.role,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    sqlx::query("DELETE FROM incident_roles WHERE id = $1")
-        .bind(row.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    Err::<StatusCode, _>(roles_deprecated())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn role_validation() {
-        assert_eq!(
-            validate_role(Some(&json!("commander"))).unwrap(),
-            "commander"
-        );
-        assert!(validate_role(Some(&json!("lead"))).is_err());
-        assert!(validate_role(None).is_err());
-    }
 
     #[test]
     fn role_read_falls_back_to_question_mark() {
