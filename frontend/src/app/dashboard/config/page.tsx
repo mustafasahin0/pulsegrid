@@ -12,6 +12,7 @@ import {
   Loader2,
   MonitorCheck,
   RotateCw,
+  Sparkles,
   Target,
   Upload,
 } from "lucide-react";
@@ -26,6 +27,7 @@ import {
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type {
+  AiConfigDiffRead,
   ConfigExport,
   ConfigImportItem,
   ConfigImportResult,
@@ -80,6 +82,12 @@ export default function ConfigAsCodePage() {
   const [importResult, setImportResult] = useState<ConfigImportResult | null>(
     null
   );
+  // AI config diff state — proposals preview exactly what changes and
+  // nothing applies until explicitly confirmed.
+  const [diffPrompt, setDiffPrompt] = useState("");
+  const [diffProposal, setDiffProposal] = useState<AiConfigDiffRead | null>(null);
+  const [diffBusy, setDiffBusy] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
 
   // Only owners/admins may import (backend 403s members, even dry runs).
   const isWriter = me?.role === "owner" || me?.role === "admin";
@@ -234,6 +242,58 @@ export default function ConfigAsCodePage() {
     }
   }
 
+  async function proposeDiff() {
+    const prompt = diffPrompt.trim();
+    if (!prompt) {
+      setDiffError("Describe the change in plain language first.");
+      return;
+    }
+    setDiffBusy(true);
+    setDiffError(null);
+    try {
+      setDiffProposal(await api.createAiConfigDiff(prompt));
+    } catch (err) {
+      setDiffError(errorMessage(err));
+    } finally {
+      setDiffBusy(false);
+    }
+  }
+
+  async function applyDiff() {
+    if (!diffProposal) return;
+    setDiffBusy(true);
+    setDiffError(null);
+    try {
+      setDiffProposal(await api.applyAiConfigDiff(diffProposal.id));
+      await refresh();
+    } catch (err) {
+      setDiffError(errorMessage(err));
+    } finally {
+      setDiffBusy(false);
+    }
+  }
+
+  async function discardDiff() {
+    if (!diffProposal) return;
+    setDiffBusy(true);
+    setDiffError(null);
+    try {
+      await api.discardAiConfigDiff(diffProposal.id);
+      setDiffProposal(null);
+      setDiffPrompt("");
+    } catch (err) {
+      setDiffError(errorMessage(err));
+    } finally {
+      setDiffBusy(false);
+    }
+  }
+
+  function fmtDiffValue(v: unknown): string {
+    if (v === null || v === undefined) return "—";
+    if (typeof v === "string") return v;
+    return JSON.stringify(v);
+  }
+
   const counts = importResult
     ? importResult.items.reduce(
         (acc, item) => {
@@ -369,6 +429,133 @@ export default function ConfigAsCodePage() {
           </p>
         )}
       </div>
+
+      {/* AI config diff — owner/admin only; proposals never auto-apply */}
+      {isWriter && !loading ? (
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="h-4 w-4 text-violet-400" />
+            <div>
+              <p className="text-sm font-medium text-zinc-100">
+                AI config change
+              </p>
+              <p className="text-xs text-zinc-500">
+                Describe a change in plain language. You will see exactly
+                what changes before anything is applied. Secrets are never
+                proposed or changed by a diff.
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 flex gap-2">
+            <input
+              className={`${inputCls} flex-1`}
+              value={diffPrompt}
+              onChange={(e) => setDiffPrompt(e.target.value)}
+              placeholder='e.g. Set the api monitor interval to 120 seconds'
+              maxLength={1000}
+            />
+            <button
+              onClick={() => void proposeDiff()}
+              disabled={diffBusy}
+              className={primaryBtnCls}
+            >
+              {diffBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Sparkles className="h-4 w-4" />
+              )}
+              Propose diff
+            </button>
+          </div>
+          {diffError ? (
+            <p className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
+              {diffError}
+            </p>
+          ) : null}
+          {diffProposal ? (
+            <div className="mt-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-full border border-zinc-700 bg-zinc-800/60 px-2 py-0.5 font-semibold text-zinc-300">
+                  {diffProposal.status}
+                </span>
+                {diffProposal.fallback ? (
+                  <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-400">
+                    deterministic fallback
+                  </span>
+                ) : null}
+              </div>
+              {diffProposal.hint ? (
+                <p className="mt-2 text-xs text-amber-400">{diffProposal.hint}</p>
+              ) : null}
+              {diffProposal.preview.length === 0 ? (
+                <p className="mt-3 text-sm text-zinc-500">
+                  No changes could be derived from this prompt. Try naming a
+                  monitor and a field (interval, timeout, expected status,
+                  pause/enable).
+                </p>
+              ) : (
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="text-xs uppercase tracking-wide text-zinc-500">
+                        <th className="py-1.5 pr-3">Type</th>
+                        <th className="py-1.5 pr-3">Name</th>
+                        <th className="py-1.5 pr-3">Field</th>
+                        <th className="py-1.5 pr-3">Before</th>
+                        <th className="py-1.5 pr-3">After</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {diffProposal.preview.map((entry, i) => (
+                        <tr
+                          key={`${entry.kind}-${entry.name}-${entry.field}-${i}`}
+                          className="border-t border-zinc-800"
+                        >
+                          <td className="py-1.5 pr-3 text-zinc-400">{entry.kind}</td>
+                          <td className="py-1.5 pr-3 text-zinc-200">{entry.name}</td>
+                          <td className="py-1.5 pr-3 font-mono text-xs text-zinc-400">
+                            {entry.field}
+                          </td>
+                          <td className="py-1.5 pr-3 text-zinc-400">
+                            {fmtDiffValue(entry.before)}
+                          </td>
+                          <td className="py-1.5 pr-3 text-emerald-400">
+                            {fmtDiffValue(entry.after)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {diffProposal.status === "draft" &&
+              diffProposal.preview.length > 0 ? (
+                <div className="mt-4 flex gap-2">
+                  <button
+                    onClick={() => void applyDiff()}
+                    disabled={diffBusy}
+                    className={primaryBtnCls}
+                  >
+                    {diffBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Check className="h-4 w-4" />
+                    )}
+                    Apply diff
+                  </button>
+                  <button
+                    onClick={() => void discardDiff()}
+                    disabled={diffBusy}
+                    className={secondaryBtnCls}
+                  >
+                    Discard
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Import — owner/admin only (the backend 403s members) */}
       {isWriter && !loading ? (

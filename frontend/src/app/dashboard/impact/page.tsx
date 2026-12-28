@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 
@@ -24,6 +25,7 @@ import {
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type {
+  AiExplanationRead,
   DowntimeImpactReport,
   MeResponse,
   Service,
@@ -97,6 +99,23 @@ export default function ImpactPage() {
   const [editing, setEditing] = useState<ServiceCostProfile | null>(null);
   const [form, setForm] = useState<ProfileForm>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  // AI cost explanation for the 30-day window shown by the report.
+  const [costExplanation, setCostExplanation] =
+    useState<AiExplanationRead | null>(null);
+  const [explaining, setExplaining] = useState(false);
+  const [explainError, setExplainError] = useState<string | null>(null);
+
+  async function explainCost() {
+    setExplaining(true);
+    setExplainError(null);
+    try {
+      setCostExplanation(await api.getCostExplanation(30));
+    } catch {
+      setExplainError("Cost explanation could not be loaded.");
+    } finally {
+      setExplaining(false);
+    }
+  }
 
   const isWriter = me?.role === "owner" || me?.role === "admin";
 
@@ -288,6 +307,60 @@ export default function ImpactPage() {
               icon={Layers}
               accent="text-violet-400"
             />
+          </div>
+
+          {/* AI cost explanation */}
+          <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Sparkles className="h-4 w-4 text-violet-400" />
+                <div>
+                  <p className="text-sm font-medium text-zinc-100">
+                    AI cost explanation
+                  </p>
+                  <p className="text-xs text-zinc-500">
+                    Plain-language summary of the last 30 days&apos; impact,
+                    scoped to your cost profiles.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => void explainCost()}
+                disabled={explaining}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-xs font-medium text-violet-300 transition hover:border-violet-500/60 disabled:opacity-50"
+              >
+                {explaining ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                Explain impact
+              </button>
+            </div>
+            {explainError ? (
+              <p className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
+                {explainError}
+              </p>
+            ) : null}
+            {costExplanation ? (
+              <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  {costExplanation.risk ? (
+                    <span className="rounded-full border border-zinc-700 bg-zinc-800/60 px-2 py-0.5 font-semibold capitalize text-zinc-300">
+                      {costExplanation.risk} risk
+                    </span>
+                  ) : null}
+                  {costExplanation.fallback ? (
+                    <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-400">
+                      deterministic fallback
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-1.5 text-sm leading-relaxed text-zinc-300">
+                  {costExplanation.explanation}
+                </p>
+              </div>
+            ) : null}
           </div>
 
           {/* Severity breakdown */}

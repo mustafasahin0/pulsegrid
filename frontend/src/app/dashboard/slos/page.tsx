@@ -1,7 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, Pencil, Plus, RefreshCw, Target, Trash2 } from "lucide-react";
+import {
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Target,
+  Trash2,
+} from "lucide-react";
 
 import {
   Modal,
@@ -11,7 +19,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
-import type { Monitor, SloStatus, SloTarget } from "@/lib/types";
+import type { AiExplanationRead, Monitor, SloStatus, SloTarget } from "@/lib/types";
 
 // --- Status presentation ---------------------------------------------------------
 const STATUS_META: Record<
@@ -91,6 +99,21 @@ export default function SlosPage() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  // AI breach-risk explanations, keyed by SLO id; null value = error.
+  const [explanations, setExplanations] = useState<Record<number, AiExplanationRead | null>>({});
+  const [explainingId, setExplainingId] = useState<number | null>(null);
+
+  async function explain(slo: SloTarget) {
+    setExplainingId(slo.id);
+    try {
+      const result = await api.getSloExplanation(slo.id);
+      setExplanations((prev) => ({ ...prev, [slo.id]: result }));
+    } catch {
+      setExplanations((prev) => ({ ...prev, [slo.id]: null }));
+    } finally {
+      setExplainingId(null);
+    }
+  }
 
   const load = useCallback(async () => {
     setError(null);
@@ -356,6 +379,45 @@ export default function SlosPage() {
                       style={{ width: `${pct}%` }}
                     />
                   </div>
+                </div>
+
+                {/* AI breach-risk explanation */}
+                <div className="mt-4 border-t border-zinc-800 pt-3">
+                  <button
+                    onClick={() => void explain(slo)}
+                    disabled={explainingId === slo.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-xs font-medium text-violet-300 transition hover:border-violet-500/60 disabled:opacity-50"
+                  >
+                    {explainingId === slo.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    Explain breach risk
+                  </button>
+                  {explanations[slo.id] === null ? (
+                    <p className="mt-2 text-xs text-rose-400">
+                      Explanation could not be loaded.
+                    </p>
+                  ) : explanations[slo.id] ? (
+                    <div className="mt-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        {explanations[slo.id]?.risk ? (
+                          <span className="rounded-full border border-zinc-700 bg-zinc-800/60 px-2 py-0.5 font-semibold capitalize text-zinc-300">
+                            {explanations[slo.id]?.risk} risk
+                          </span>
+                        ) : null}
+                        {explanations[slo.id]?.fallback ? (
+                          <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-400">
+                            deterministic fallback
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
+                        {explanations[slo.id]?.explanation}
+                      </p>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             );

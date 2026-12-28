@@ -2301,6 +2301,70 @@ export interface CopilotConfirmResponse {
   route: string | null;
 }
 
+// --- M6: AI config diffs, cluster proposals & explanations -----------------
+
+/** One proposed change in an AI config diff, with the current value
+ *  ("before") and the proposed value ("after"). */
+export interface DiffPreviewEntry {
+  kind: string;
+  name: string;
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+/** POST /ai-config/diffs — a natural-language change proposal. Nothing
+ *  applies until a writer confirms via POST /ai-config/diffs/{id}/apply. */
+export interface AiConfigDiffRead {
+  id: number;
+  org_id: number;
+  created_by: number | null;
+  prompt: string;
+  status: "draft" | "applied" | "discarded";
+  fallback: boolean;
+  fallback_reason: string | null;
+  hint: string | null;
+  changes: unknown[];
+  preview: DiffPreviewEntry[];
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One proposed monitor cluster in an AI cluster proposal. */
+export interface AiClusterProposalCluster {
+  suggested_name: string;
+  monitor_ids: number[];
+  monitor_names: string[];
+  evidence: string[];
+}
+
+/** POST /ai-config/clusters/propose — advisory only; approving creates
+ *  real services. `clusters` is a list of AiClusterProposalCluster. */
+export interface AiClusterProposalRead {
+  id: number;
+  org_id: number;
+  created_by: number | null;
+  status: "draft" | "approved" | "discarded";
+  fallback: boolean;
+  fallback_reason: string | null;
+  clusters: AiClusterProposalCluster[];
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** GET /ai-config/explanations/... — an evidence-scoped, metered AI
+ *  explanation (kind "slo" or "cost"). */
+export interface AiExplanationRead {
+  kind: string;
+  title: string;
+  explanation: string;
+  risk: "low" | "medium" | "high" | string | null;
+  fallback: boolean;
+  evidence: Record<string, unknown>;
+}
+
 // --- Billing (Stripe Checkout, Phase 1) -------------------------------------
 
 /** GET /billing/plans — config-defined plan catalog entry. ``available``

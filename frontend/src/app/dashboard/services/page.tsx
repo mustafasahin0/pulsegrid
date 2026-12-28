@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Boxes,
+  Check,
   ExternalLink,
   Link2,
   Loader2,
   Pencil,
   Plus,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -22,7 +24,9 @@ import {
 import { api, errorMessage } from "@/lib/api";
 import { safeHttpUrl } from "@/lib/safe-url";
 import type {
+  AiClusterProposalRead,
   DependencyRelationship,
+  MeResponse,
   Monitor,
   Service,
   ServiceGraphEdge,
@@ -103,6 +107,13 @@ export default function ServicesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [me, setMe] = useState<MeResponse | null>(null);
+  // AI clustering proposals — advisory until an owner/admin approves.
+  const [clusterProposal, setClusterProposal] =
+    useState<AiClusterProposalRead | null>(null);
+  const [clusterBusy, setClusterBusy] = useState(false);
+  const [clusterError, setClusterError] = useState<string | null>(null);
+  const isWriter = me?.role === "owner" || me?.role === "admin";
 
   // Create / edit modal state.
   const [showForm, setShowForm] = useState(false);
@@ -147,7 +158,48 @@ export default function ServicesPage() {
 
   useEffect(() => {
     void load();
+    api.me().then(setMe).catch(() => undefined);
   }, [load]);
+
+  async function proposeClusters() {
+    setClusterBusy(true);
+    setClusterError(null);
+    try {
+      setClusterProposal(await api.proposeAiClusters());
+    } catch (err) {
+      setClusterError(errorMessage(err));
+    } finally {
+      setClusterBusy(false);
+    }
+  }
+
+  async function approveClusters() {
+    if (!clusterProposal) return;
+    setClusterBusy(true);
+    setClusterError(null);
+    try {
+      setClusterProposal(await api.approveAiCluster(clusterProposal.id));
+      await load();
+    } catch (err) {
+      setClusterError(errorMessage(err));
+    } finally {
+      setClusterBusy(false);
+    }
+  }
+
+  async function discardClusters() {
+    if (!clusterProposal) return;
+    setClusterBusy(true);
+    setClusterError(null);
+    try {
+      await api.discardAiCluster(clusterProposal.id);
+      setClusterProposal(null);
+    } catch (err) {
+      setClusterError(errorMessage(err));
+    } finally {
+      setClusterBusy(false);
+    }
+  }
 
   const nodesById = new Map(nodes.map((n) => [n.id, n]));
   const selected = selectedId != null ? nodesById.get(selectedId) ?? null : null;
@@ -319,6 +371,104 @@ export default function ServicesPage() {
       {error ? (
         <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
           {error}
+        </div>
+      ) : null}
+
+      {/* AI clustering — advisory only until approved */}
+      {isWriter && !loading ? (
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="h-4 w-4 text-violet-400" />
+              <div>
+                <p className="text-sm font-medium text-zinc-100">
+                  AI clustering suggestions
+                </p>
+                <p className="text-xs text-zinc-500">
+                  Monitors grouped by shared host, tags and dependencies.
+                  Nothing is created until you approve.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => void proposeClusters()}
+              disabled={clusterBusy}
+              className={primaryBtnCls}
+            >
+              {clusterBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Sparkles className="h-4 w-4" />
+              )}
+              Propose clusters
+            </button>
+          </div>
+          {clusterError ? (
+            <p className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
+              {clusterError}
+            </p>
+          ) : null}
+          {clusterProposal ? (
+            <div className="mt-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-full border border-zinc-700 bg-zinc-800/60 px-2 py-0.5 font-semibold text-zinc-300">
+                  {clusterProposal.status}
+                </span>
+                {clusterProposal.fallback ? (
+                  <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-400">
+                    deterministic fallback
+                  </span>
+                ) : null}
+              </div>
+              {clusterProposal.clusters.length === 0 ? (
+                <p className="text-sm text-zinc-500">
+                  No cluster suggestions — monitors already share a service,
+                  or there are not enough related monitors yet.
+                </p>
+              ) : (
+                clusterProposal.clusters.map((cluster, i) => (
+                  <div
+                    key={`${cluster.suggested_name}-${i}`}
+                    className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-4 py-3"
+                  >
+                    <p className="text-sm font-medium text-zinc-100">
+                      {cluster.suggested_name}
+                    </p>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      {cluster.monitor_names.join(", ")}
+                    </p>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      Evidence: {cluster.evidence.join("; ")}
+                    </p>
+                  </div>
+                ))
+              )}
+              {clusterProposal.status === "draft" &&
+              clusterProposal.clusters.length > 0 ? (
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => void approveClusters()}
+                    disabled={clusterBusy}
+                    className={primaryBtnCls}
+                  >
+                    {clusterBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Check className="h-4 w-4" />
+                    )}
+                    Approve &amp; create services
+                  </button>
+                  <button
+                    onClick={() => void discardClusters()}
+                    disabled={clusterBusy}
+                    className={secondaryBtnCls}
+                  >
+                    Discard
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

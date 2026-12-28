@@ -20,14 +20,15 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    action_items, agent_triage, ai_settings, alert_channels, analytics, anomalies, api_keys, audit,
-    auth, auth_me, billing, briefings, certificates, chaos_drills, config_as_code, copilot,
-    cost_profiles, dashboard, dashboards, deployments, escalation_policies, external_dependencies,
-    health, heartbeats, inbound, incident_comments, incident_recurrence, incident_roles,
-    incident_templates, incidents, maintenance, mfa, monitor_dependencies, monitor_groups,
-    monitor_revisions, monitors, oidc, oncall, orgs, probe_agents, push_subscriptions, remediation,
-    reports, retention, routing_rules, runbooks, scheduled_reports, scorecards, search, services,
-    silences, sla_policies, slos, status, status_subscribers, usage, webhooks, workflows, ws,
+    action_items, agent_triage, ai_config, ai_settings, alert_channels, analytics, anomalies,
+    api_keys, audit, auth, auth_me, billing, briefings, certificates, chaos_drills, config_as_code,
+    copilot, cost_profiles, dashboard, dashboards, deployments, escalation_policies,
+    external_dependencies, health, heartbeats, inbound, incident_comments, incident_recurrence,
+    incident_roles, incident_templates, incidents, maintenance, mfa, monitor_dependencies,
+    monitor_groups, monitor_revisions, monitors, oidc, oncall, orgs, probe_agents,
+    push_subscriptions, remediation, reports, retention, routing_rules, runbooks,
+    scheduled_reports, scorecards, search, services, silences, sla_policies, slos, status,
+    status_subscribers, usage, webhooks, workflows, ws,
 };
 use crate::core::logging::is_credential_path;
 use crate::core::ratelimit::{resolve_client_ip, LimitDecision};
@@ -1276,6 +1277,78 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/copilot/commands/{id}/discard/",
             post(copilot::discard_copilot_command),
+        )
+        .route(
+            "/api/v1/ai-config/diffs",
+            post(ai_config::create_ai_config_diff),
+        )
+        .route(
+            "/api/v1/ai-config/diffs/",
+            post(ai_config::create_ai_config_diff),
+        )
+        .route(
+            "/api/v1/ai-config/diffs/{id}",
+            get(ai_config::get_ai_config_diff),
+        )
+        .route(
+            "/api/v1/ai-config/diffs/{id}/",
+            get(ai_config::get_ai_config_diff),
+        )
+        .route(
+            "/api/v1/ai-config/diffs/{id}/apply",
+            post(ai_config::apply_ai_config_diff),
+        )
+        .route(
+            "/api/v1/ai-config/diffs/{id}/apply/",
+            post(ai_config::apply_ai_config_diff),
+        )
+        .route(
+            "/api/v1/ai-config/diffs/{id}/discard",
+            post(ai_config::discard_ai_config_diff),
+        )
+        .route(
+            "/api/v1/ai-config/diffs/{id}/discard/",
+            post(ai_config::discard_ai_config_diff),
+        )
+        .route(
+            "/api/v1/ai-config/clusters/propose",
+            post(ai_config::propose_ai_clusters),
+        )
+        .route(
+            "/api/v1/ai-config/clusters/propose/",
+            post(ai_config::propose_ai_clusters),
+        )
+        .route(
+            "/api/v1/ai-config/clusters/{id}/approve",
+            post(ai_config::approve_ai_cluster),
+        )
+        .route(
+            "/api/v1/ai-config/clusters/{id}/approve/",
+            post(ai_config::approve_ai_cluster),
+        )
+        .route(
+            "/api/v1/ai-config/clusters/{id}/discard",
+            post(ai_config::discard_ai_cluster),
+        )
+        .route(
+            "/api/v1/ai-config/clusters/{id}/discard/",
+            post(ai_config::discard_ai_cluster),
+        )
+        .route(
+            "/api/v1/ai-config/explanations/slo/{slo_id}",
+            get(ai_config::slo_explanation),
+        )
+        .route(
+            "/api/v1/ai-config/explanations/slo/{slo_id}/",
+            get(ai_config::slo_explanation),
+        )
+        .route(
+            "/api/v1/ai-config/explanations/cost",
+            get(ai_config::cost_explanation),
+        )
+        .route(
+            "/api/v1/ai-config/explanations/cost/",
+            get(ai_config::cost_explanation),
         )
         .route("/api/v1/reports/sla", get(reports::export_sla_report))
         .route("/api/v1/reports/sla/", get(reports::export_sla_report))

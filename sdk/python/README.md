@@ -118,6 +118,15 @@ Class | Method | HTTP request | Description
 *CrateApiAgentTriageApi* | [**list_investigations**](docs/CrateApiAgentTriageApi.md#list_investigations) | **GET** /api/v1/agent-investigations | 
 *CrateApiAgentTriageApi* | [**reject_agent_action**](docs/CrateApiAgentTriageApi.md#reject_agent_action) | **POST** /api/v1/agent-proposed-actions/{action_id}/reject | 
 *CrateApiAgentTriageApi* | [**trigger_incident_investigation**](docs/CrateApiAgentTriageApi.md#trigger_incident_investigation) | **POST** /api/v1/incidents/{incident_id}/investigations | 
+*CrateApiAiConfigApi* | [**apply_ai_config_diff**](docs/CrateApiAiConfigApi.md#apply_ai_config_diff) | **POST** /api/v1/ai-config/diffs/{id}/apply | 
+*CrateApiAiConfigApi* | [**approve_ai_cluster**](docs/CrateApiAiConfigApi.md#approve_ai_cluster) | **POST** /api/v1/ai-config/clusters/{id}/approve | 
+*CrateApiAiConfigApi* | [**cost_explanation**](docs/CrateApiAiConfigApi.md#cost_explanation) | **GET** /api/v1/ai-config/explanations/cost | 
+*CrateApiAiConfigApi* | [**create_ai_config_diff**](docs/CrateApiAiConfigApi.md#create_ai_config_diff) | **POST** /api/v1/ai-config/diffs | 
+*CrateApiAiConfigApi* | [**discard_ai_cluster**](docs/CrateApiAiConfigApi.md#discard_ai_cluster) | **POST** /api/v1/ai-config/clusters/{id}/discard | 
+*CrateApiAiConfigApi* | [**discard_ai_config_diff**](docs/CrateApiAiConfigApi.md#discard_ai_config_diff) | **POST** /api/v1/ai-config/diffs/{id}/discard | 
+*CrateApiAiConfigApi* | [**get_ai_config_diff**](docs/CrateApiAiConfigApi.md#get_ai_config_diff) | **GET** /api/v1/ai-config/diffs/{id} | 
+*CrateApiAiConfigApi* | [**propose_ai_clusters**](docs/CrateApiAiConfigApi.md#propose_ai_clusters) | **POST** /api/v1/ai-config/clusters/propose | 
+*CrateApiAiConfigApi* | [**slo_explanation**](docs/CrateApiAiConfigApi.md#slo_explanation) | **GET** /api/v1/ai-config/explanations/slo/{slo_id} | 
 *CrateApiAiSettingsApi* | [**clear_ai_byok_key**](docs/CrateApiAiSettingsApi.md#clear_ai_byok_key) | **DELETE** /api/v1/ai-settings/byok | 
 *CrateApiAiSettingsApi* | [**get_ai_settings**](docs/CrateApiAiSettingsApi.md#get_ai_settings) | **GET** /api/v1/ai-settings | 
 *CrateApiAiSettingsApi* | [**set_ai_byok_key**](docs/CrateApiAiSettingsApi.md#set_ai_byok_key) | **POST** /api/v1/ai-settings/byok | 
@@ -449,6 +458,9 @@ Class | Method | HTTP request | Description
  - [AckLatencyStats](docs/AckLatencyStats.md)
  - [ActionItem](docs/ActionItem.md)
  - [AiByokStatus](docs/AiByokStatus.md)
+ - [AiClusterProposalRead](docs/AiClusterProposalRead.md)
+ - [AiConfigDiffRead](docs/AiConfigDiffRead.md)
+ - [AiExplanationRead](docs/AiExplanationRead.md)
  - [AiRunRead](docs/AiRunRead.md)
  - [AiSettingsRead](docs/AiSettingsRead.md)
  - [AiUsageSummary](docs/AiUsageSummary.md)
@@ -485,6 +497,7 @@ Class | Method | HTTP request | Description
  - [DependencyEventRead](docs/DependencyEventRead.md)
  - [DependencyRead](docs/DependencyRead.md)
  - [DependencySummary](docs/DependencySummary.md)
+ - [DiffPreviewEntry](docs/DiffPreviewEntry.md)
  - [DowntimeImpactReport](docs/DowntimeImpactReport.md)
  - [GlobalSearchResponse](docs/GlobalSearchResponse.md)
  - [HealthResponse](docs/HealthResponse.md)

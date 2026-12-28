@@ -16,6 +16,9 @@
 from pulsegrid_sdk.models.ack_latency_stats import AckLatencyStats
 from pulsegrid_sdk.models.action_item import ActionItem
 from pulsegrid_sdk.models.ai_byok_status import AiByokStatus
+from pulsegrid_sdk.models.ai_cluster_proposal_read import AiClusterProposalRead
+from pulsegrid_sdk.models.ai_config_diff_read import AiConfigDiffRead
+from pulsegrid_sdk.models.ai_explanation_read import AiExplanationRead
 from pulsegrid_sdk.models.ai_run_read import AiRunRead
 from pulsegrid_sdk.models.ai_settings_read import AiSettingsRead
 from pulsegrid_sdk.models.ai_usage_summary import AiUsageSummary
@@ -52,6 +55,7 @@ from pulsegrid_sdk.models.delivery_health_totals import DeliveryHealthTotals
 from pulsegrid_sdk.models.dependency_event_read import DependencyEventRead
 from pulsegrid_sdk.models.dependency_read import DependencyRead
 from pulsegrid_sdk.models.dependency_summary import DependencySummary
+from pulsegrid_sdk.models.diff_preview_entry import DiffPreviewEntry
 from pulsegrid_sdk.models.downtime_impact_report import DowntimeImpactReport
 from pulsegrid_sdk.models.global_search_response import GlobalSearchResponse
 from pulsegrid_sdk.models.health_response import HealthResponse

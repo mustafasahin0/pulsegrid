@@ -7,6 +7,9 @@ README.md
 docs/AckLatencyStats.md
 docs/ActionItem.md
 docs/AiByokStatus.md
+docs/AiClusterProposalRead.md
+docs/AiConfigDiffRead.md
+docs/AiExplanationRead.md
 docs/AiRunRead.md
 docs/AiSettingsRead.md
 docs/AiUsageSummary.md
@@ -35,6 +38,7 @@ docs/CopilotCommandRead.md
 docs/CopilotConfirmResponse.md
 docs/CrateApiActionItemsApi.md
 docs/CrateApiAgentTriageApi.md
+docs/CrateApiAiConfigApi.md
 docs/CrateApiAiSettingsApi.md
 docs/CrateApiAlertChannelsApi.md
 docs/CrateApiAnalyticsApi.md
@@ -100,6 +104,7 @@ docs/DeliveryHealthTotals.md
 docs/DependencyEventRead.md
 docs/DependencyRead.md
 docs/DependencySummary.md
+docs/DiffPreviewEntry.md
 docs/DowntimeImpactReport.md
 docs/GlobalSearchResponse.md
 docs/HealthResponse.md
@@ -224,6 +229,7 @@ pulsegrid_sdk/api/__init__.py
 pulsegrid_sdk/api/auth_api.py
 pulsegrid_sdk/api/crate_api_action_items_api.py
 pulsegrid_sdk/api/crate_api_agent_triage_api.py
+pulsegrid_sdk/api/crate_api_ai_config_api.py
 pulsegrid_sdk/api/crate_api_ai_settings_api.py
 pulsegrid_sdk/api/crate_api_alert_channels_api.py
 pulsegrid_sdk/api/crate_api_analytics_api.py
@@ -287,6 +293,9 @@ pulsegrid_sdk/models/__init__.py
 pulsegrid_sdk/models/ack_latency_stats.py
 pulsegrid_sdk/models/action_item.py
 pulsegrid_sdk/models/ai_byok_status.py
+pulsegrid_sdk/models/ai_cluster_proposal_read.py
+pulsegrid_sdk/models/ai_config_diff_read.py
+pulsegrid_sdk/models/ai_explanation_read.py
 pulsegrid_sdk/models/ai_run_read.py
 pulsegrid_sdk/models/ai_settings_read.py
 pulsegrid_sdk/models/ai_usage_summary.py
@@ -323,6 +332,7 @@ pulsegrid_sdk/models/delivery_health_totals.py
 pulsegrid_sdk/models/dependency_event_read.py
 pulsegrid_sdk/models/dependency_read.py
 pulsegrid_sdk/models/dependency_summary.py
+pulsegrid_sdk/models/diff_preview_entry.py
 pulsegrid_sdk/models/downtime_impact_report.py
 pulsegrid_sdk/models/global_search_response.py
 pulsegrid_sdk/models/health_response.py
@@ -451,6 +461,9 @@ test/__init__.py
 test/test_ack_latency_stats.py
 test/test_action_item.py
 test/test_ai_byok_status.py
+test/test_ai_cluster_proposal_read.py
+test/test_ai_config_diff_read.py
+test/test_ai_explanation_read.py
 test/test_ai_run_read.py
 test/test_ai_settings_read.py
 test/test_ai_usage_summary.py
@@ -479,6 +492,7 @@ test/test_copilot_command_read.py
 test/test_copilot_confirm_response.py
 test/test_crate_api_action_items_api.py
 test/test_crate_api_agent_triage_api.py
+test/test_crate_api_ai_config_api.py
 test/test_crate_api_ai_settings_api.py
 test/test_crate_api_alert_channels_api.py
 test/test_crate_api_analytics_api.py
@@ -544,6 +558,7 @@ test/test_delivery_health_totals.py
 test/test_dependency_event_read.py
 test/test_dependency_read.py
 test/test_dependency_summary.py
+test/test_diff_preview_entry.py
 test/test_downtime_impact_report.py
 test/test_global_search_response.py
 test/test_health_response.py
