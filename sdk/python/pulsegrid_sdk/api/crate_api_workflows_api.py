@@ -53,7 +53,7 @@ class CrateApiWorkflowsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> object:
+    ) -> None:
         """create_workflow
 
 
@@ -90,11 +90,9 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "object",
             '401': None,
             '403': None,
             '410': None,
-            '422': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -123,7 +121,7 @@ class CrateApiWorkflowsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[object]:
+    ) -> ApiResponse[None]:
         """create_workflow
 
 
@@ -160,11 +158,9 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "object",
             '401': None,
             '403': None,
             '410': None,
-            '422': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -230,11 +226,9 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "object",
             '401': None,
             '403': None,
             '410': None,
-            '422': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -275,13 +269,6 @@ class CrateApiWorkflowsApi:
             _body_params = body
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
         # set the HTTP header `Content-Type`
         if _content_type:
@@ -374,7 +361,6 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '204': None,
             '401': None,
             '403': None,
             '404': None,
@@ -444,7 +430,6 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '204': None,
             '401': None,
             '403': None,
             '404': None,
@@ -514,7 +499,6 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '204': None,
             '401': None,
             '403': None,
             '404': None,
@@ -1395,7 +1379,7 @@ class CrateApiWorkflowsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> object:
+    ) -> None:
         """run_workflow_now
 
 
@@ -1432,7 +1416,6 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "object",
             '401': None,
             '403': None,
             '404': None,
@@ -1465,7 +1448,7 @@ class CrateApiWorkflowsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[object]:
+    ) -> ApiResponse[None]:
         """run_workflow_now
 
 
@@ -1502,7 +1485,6 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "object",
             '401': None,
             '403': None,
             '404': None,
@@ -1572,7 +1554,6 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "object",
             '401': None,
             '403': None,
             '404': None,
@@ -1617,13 +1598,6 @@ class CrateApiWorkflowsApi:
         # process the body parameter
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
 
         # authentication setting
@@ -1667,7 +1641,7 @@ class CrateApiWorkflowsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> object:
+    ) -> None:
         """update_workflow
 
 
@@ -1707,12 +1681,10 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "object",
             '401': None,
             '403': None,
             '404': None,
             '410': None,
-            '422': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1742,7 +1714,7 @@ class CrateApiWorkflowsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[object]:
+    ) -> ApiResponse[None]:
         """update_workflow
 
 
@@ -1782,12 +1754,10 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "object",
             '401': None,
             '403': None,
             '404': None,
             '410': None,
-            '422': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1857,12 +1827,10 @@ class CrateApiWorkflowsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "object",
             '401': None,
             '403': None,
             '404': None,
             '410': None,
-            '422': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1906,13 +1874,6 @@ class CrateApiWorkflowsApi:
             _body_params = body
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
         # set the HTTP header `Content-Type`
         if _content_type:

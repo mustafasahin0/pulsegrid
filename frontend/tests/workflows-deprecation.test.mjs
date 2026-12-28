@@ -92,10 +92,12 @@ test("workflows page renders a deprecation notice and gates write controls", () 
   assert.match(workflowsSrc, /Workflows are deprecated and read-only/);
   assert.match(workflowsSrc, /href="\/dashboard\/config"/);
   assert.match(workflowsSrc, /keep running on\s+schedule until the API is removed/s);
-  // Header New workflow button is gated on the deprecated flag.
+  // Header New workflow button is gated on the deprecated flag, and only
+  // renders after the initial load (flag resolution) completes, so the
+  // create control never flashes for deprecated orgs.
   assert.match(
     workflowsSrc,
-    /\{deprecated \? null : \(\s*<button onClick=\{openCreate\}/
+    /\{!loading && !deprecated \? \(\s*<button onClick=\{openCreate\}/
   );
   // Per-row Run now is gated; run history stays ungated.
   assert.match(

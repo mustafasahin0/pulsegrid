@@ -19972,14 +19972,6 @@
           "required": true
         },
         "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Created workflow"
-          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -19988,9 +19980,6 @@
           },
           "410": {
             "description": "Workflows are deprecated and read-only; use AI-generated workflow definitions"
-          },
-          "422": {
-            "description": "Validation error"
           }
         },
         "security": [
@@ -20021,9 +20010,6 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Deleted"
-          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -20112,14 +20098,6 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Updated workflow"
-          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -20131,9 +20109,6 @@
           },
           "410": {
             "description": "Workflows are deprecated and read-only; use AI-generated workflow definitions"
-          },
-          "422": {
-            "description": "Validation error"
           }
         },
         "security": [
@@ -20164,14 +20139,6 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Run result"
-          },
           "401": {
             "description": "Unauthenticated"
           },

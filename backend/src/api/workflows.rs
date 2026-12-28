@@ -241,11 +241,9 @@ pub async fn list_workflows(
     operation_id = "create_workflow",
     request_body(content = Value, content_type = "application/json"),
     responses(
-        (status = 201, description = "Created workflow", body = Value),
         (status = 401, description = "Unauthenticated"),
         (status = 403, description = "Requires a writer role"),
         (status = 410, description = "Workflows are deprecated and read-only; use AI-generated workflow definitions"),
-        (status = 422, description = "Validation error"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
@@ -288,12 +286,10 @@ pub async fn get_workflow(
     operation_id = "update_workflow",
     request_body(content = Value, content_type = "application/json"),
     responses(
-        (status = 200, description = "Updated workflow", body = Value),
         (status = 401, description = "Unauthenticated"),
         (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Workflow not found"),
         (status = 410, description = "Workflows are deprecated and read-only; use AI-generated workflow definitions"),
-        (status = 422, description = "Validation error"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
@@ -319,7 +315,6 @@ pub async fn update_workflow(
     path = "/api/v1/workflows/{workflow_id}",
     operation_id = "delete_workflow",
     responses(
-        (status = 204, description = "Deleted"),
         (status = 401, description = "Unauthenticated"),
         (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Workflow not found"),
@@ -763,7 +758,6 @@ pub(crate) async fn run_synthetic_workflow(
     path = "/api/v1/workflows/{workflow_id}/run-now",
     operation_id = "run_workflow_now",
     responses(
-        (status = 200, description = "Run result", body = Value),
         (status = 401, description = "Unauthenticated"),
         (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Workflow not found"),

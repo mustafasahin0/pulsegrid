@@ -577,12 +577,12 @@ export default function WorkflowsPage() {
             one response and substitute them into the next.
           </p>
         </div>
-        {deprecated ? null : (
+        {!loading && !deprecated ? (
           <button onClick={openCreate} className={primaryBtnCls}>
             <Plus className="h-4 w-4" />
             New workflow
           </button>
-        )}
+        ) : null}
       </div>
 
       {deprecated ? (

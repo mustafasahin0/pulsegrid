@@ -16,7 +16,7 @@ All URIs are relative to *http://localhost*
 
 ## createWorkflow
 
-> any createWorkflow(body)
+> createWorkflow(body)
 
 
 
@@ -65,7 +65,7 @@ example().catch(console.error);
 
 ### Return type
 
-**any**
+`void` (Empty response body)
 
 ### Authorization
 
@@ -74,17 +74,15 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **201** | Created workflow |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **410** | Workflows are deprecated and read-only; use AI-generated workflow definitions |  -  |
-| **422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -155,7 +153,6 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **204** | Deleted |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **404** | Workflow not found |  -  |
@@ -379,7 +376,7 @@ This endpoint does not need any parameter.
 
 ## runWorkflowNow
 
-> any runWorkflowNow(workflowId)
+> runWorkflowNow(workflowId)
 
 
 
@@ -428,7 +425,7 @@ example().catch(console.error);
 
 ### Return type
 
-**any**
+`void` (Empty response body)
 
 ### Authorization
 
@@ -437,13 +434,12 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: Not defined
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Run result |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **404** | Workflow not found |  -  |
@@ -454,7 +450,7 @@ example().catch(console.error);
 
 ## updateWorkflow
 
-> any updateWorkflow(workflowId, body)
+> updateWorkflow(workflowId, body)
 
 
 
@@ -506,7 +502,7 @@ example().catch(console.error);
 
 ### Return type
 
-**any**
+`void` (Empty response body)
 
 ### Authorization
 
@@ -515,18 +511,16 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Updated workflow |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **404** | Workflow not found |  -  |
 | **410** | Workflows are deprecated and read-only; use AI-generated workflow definitions |  -  |
-| **422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 

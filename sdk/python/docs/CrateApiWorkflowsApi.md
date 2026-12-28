@@ -14,7 +14,7 @@ Method | HTTP request | Description
 
 
 # **create_workflow**
-> object create_workflow(body)
+> create_workflow(body)
 
 ### Example
 
@@ -55,9 +55,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | 
 
     try:
-        api_response = api_instance.create_workflow(body)
-        print("The response of CrateApiWorkflowsApi->create_workflow:\n")
-        pprint(api_response)
+        api_instance.create_workflow(body)
     except Exception as e:
         print("Exception when calling CrateApiWorkflowsApi->create_workflow: %s\n" % e)
 ```
@@ -73,7 +71,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-**object**
+void (empty response body)
 
 ### Authorization
 
@@ -82,17 +80,15 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Created workflow |  -  |
 **401** | Unauthenticated |  -  |
 **403** | Requires a writer role |  -  |
 **410** | Workflows are deprecated and read-only; use AI-generated workflow definitions |  -  |
-**422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -169,7 +165,6 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**204** | Deleted |  -  |
 **401** | Unauthenticated |  -  |
 **403** | Requires a writer role |  -  |
 **404** | Workflow not found |  -  |
@@ -418,7 +413,7 @@ This endpoint does not need any parameter.
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **run_workflow_now**
-> object run_workflow_now(workflow_id)
+> run_workflow_now(workflow_id)
 
 ### Example
 
@@ -459,9 +454,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     workflow_id = 56 # int | 
 
     try:
-        api_response = api_instance.run_workflow_now(workflow_id)
-        print("The response of CrateApiWorkflowsApi->run_workflow_now:\n")
-        pprint(api_response)
+        api_instance.run_workflow_now(workflow_id)
     except Exception as e:
         print("Exception when calling CrateApiWorkflowsApi->run_workflow_now: %s\n" % e)
 ```
@@ -477,7 +470,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-**object**
+void (empty response body)
 
 ### Authorization
 
@@ -486,13 +479,12 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: Not defined
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Run result |  -  |
 **401** | Unauthenticated |  -  |
 **403** | Requires a writer role |  -  |
 **404** | Workflow not found |  -  |
@@ -501,7 +493,7 @@ Name | Type | Description  | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **update_workflow**
-> object update_workflow(workflow_id, body)
+> update_workflow(workflow_id, body)
 
 ### Example
 
@@ -543,9 +535,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | 
 
     try:
-        api_response = api_instance.update_workflow(workflow_id, body)
-        print("The response of CrateApiWorkflowsApi->update_workflow:\n")
-        pprint(api_response)
+        api_instance.update_workflow(workflow_id, body)
     except Exception as e:
         print("Exception when calling CrateApiWorkflowsApi->update_workflow: %s\n" % e)
 ```
@@ -562,7 +552,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-**object**
+void (empty response body)
 
 ### Authorization
 
@@ -571,18 +561,16 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Updated workflow |  -  |
 **401** | Unauthenticated |  -  |
 **403** | Requires a writer role |  -  |
 **404** | Workflow not found |  -  |
 **410** | Workflows are deprecated and read-only; use AI-generated workflow definitions |  -  |
-**422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
