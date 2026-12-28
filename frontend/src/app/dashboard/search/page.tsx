@@ -253,7 +253,7 @@ export default function SearchPage() {
         </div>
       )}
 
-      <CopilotCommandBar onConfirmed={(result) => {
+      <CopilotCommandBar onExecuted={(result) => {
         if (result.kind === "search" && result.query) {
           setInput(result.query);
           void runSearch(result.query, types);

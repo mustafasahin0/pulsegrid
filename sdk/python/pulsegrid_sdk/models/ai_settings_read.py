@@ -30,7 +30,6 @@ class AiSettingsRead(BaseModel):
     """ # noqa: E501
     ai_first_ui: StrictBool
     ai_first_ui_global: StrictBool = Field(description="Global operator kill switch (`AI_FIRST_UI_ENABLED`).")
-    autonomy: StrictStr
     base_url: Optional[StrictStr] = None
     configured: StrictBool = Field(description="Whether any LLM credential exists for this org: platform key (`AGENT_LLM_*`) or a stored BYOK key.")
     created_at: Optional[datetime] = None
@@ -40,7 +39,7 @@ class AiSettingsRead(BaseModel):
     org_id: StrictInt
     platform_configured: StrictBool
     updated_at: Optional[datetime] = None
-    __properties: ClassVar[List[str]] = ["ai_first_ui", "ai_first_ui_global", "autonomy", "base_url", "configured", "created_at", "enabled", "has_byok_key", "model", "org_id", "platform_configured", "updated_at"]
+    __properties: ClassVar[List[str]] = ["ai_first_ui", "ai_first_ui_global", "base_url", "configured", "created_at", "enabled", "has_byok_key", "model", "org_id", "platform_configured", "updated_at"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -110,7 +109,6 @@ class AiSettingsRead(BaseModel):
         _obj = cls.model_validate({
             "ai_first_ui": obj.get("ai_first_ui"),
             "ai_first_ui_global": obj.get("ai_first_ui_global"),
-            "autonomy": obj.get("autonomy"),
             "base_url": obj.get("base_url"),
             "configured": obj.get("configured"),
             "created_at": obj.get("created_at"),

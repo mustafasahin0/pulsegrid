@@ -16,8 +16,9 @@
 //! Suppression thresholds live here too: repeated noise (at least
 //! [`SUPPRESSION_EVENT_THRESHOLD`] events for the same org/monitor/rule
 //! within [`SUPPRESSION_WINDOW_MINUTES`]) proposes a silence through
-//! the `agent_proposed_actions` approval flow. Proposals are always
-//! `pending`; `low_risk_auto` never auto-executes them (D2).
+//! the `agent_proposed_actions` flow. When the org's AI is enabled
+//! the proposal is claimed and executed immediately; when disabled
+//! no proposal is created.
 
 use sha2::{Digest, Sha256};
 

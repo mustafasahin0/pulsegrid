@@ -4,19 +4,16 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   Bot,
-  Check,
   ChevronDown,
   ChevronRight,
   Loader2,
   Play,
-  X,
 } from "lucide-react";
 import { IncidentStatusBadge } from "@/components/badges";
 import {
   inputCls,
   labelCls,
   primaryBtnCls,
-  secondaryBtnCls,
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
@@ -30,8 +27,6 @@ import type {
 /** Org-wide history page size. The backend caps ``limit`` at 100; 50 keeps the
  *  left pane scannable without a pager for the common case. */
 const HISTORY_LIMIT = 50;
-/** Mirrors ``AgentProposedActionRejectRequest.reason`` max_length server-side. */
-const REASON_MAX = 500;
 
 function fmtTime(iso: string): string {
   return parseIso(iso).toLocaleString([], {
@@ -136,8 +131,6 @@ export default function AgentTriagePage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [triggering, setTriggering] = useState(false);
-  const [decidingId, setDecidingId] = useState<number | null>(null);
-  const [reasons, setReasons] = useState<Record<number, string>>({});
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 
   const loadIncidents = useCallback(async () => {
@@ -239,48 +232,6 @@ export default function AgentTriagePage() {
     }
   }
 
-  async function approve(action: AgentProposedAction) {
-    setDecidingId(action.id);
-    setError(null);
-    setNotice(null);
-    try {
-      const updated = await api.approveAgentAction(action.id);
-      setNotice(
-        updated.executed_resource_id !== null
-          ? `"${updated.title}" was executed (resource #${updated.executed_resource_id}).`
-          : `"${updated.title}" was approved.`
-      );
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      // A 409 here means the row moved on server-side, so reload either way.
-      setDecidingId(null);
-      await refreshDetail();
-      await loadHistory();
-    }
-  }
-
-  async function reject(action: AgentProposedAction) {
-    setDecidingId(action.id);
-    setError(null);
-    setNotice(null);
-    try {
-      await api.rejectAgentAction(action.id, reasons[action.id]);
-      setNotice(`"${action.title}" was declined.`);
-      setReasons((prev) => {
-        const next = { ...prev };
-        delete next[action.id];
-        return next;
-      });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setDecidingId(null);
-      await refreshDetail();
-      await loadHistory();
-    }
-  }
-
   const targetIncident = incidents.find(
     (inc) => String(inc.id) === targetId
   );
@@ -292,8 +243,8 @@ export default function AgentTriagePage() {
         <p className="mt-0.5 text-sm text-zinc-500">
           Run the investigation agent against an incident. It walks a fixed
           telemetry tool trace, writes a root-cause hypothesis, and proposes
-          follow-ups — every proposal needs a human decision before anything is
-          created or changed.
+          follow-ups — when AI is enabled, proposals execute automatically
+          without human approval.
         </p>
       </div>
 
@@ -416,8 +367,9 @@ export default function AgentTriagePage() {
                       className={chipCls(
                         "border-amber-500/30 bg-amber-500/10 text-amber-400"
                       )}
+                      title="Pre-autonomy proposals execute automatically on the next run when AI is enabled"
                     >
-                      {row.pending_action_count} pending
+                      {row.pending_action_count} pre-autonomy pending
                     </span>
                   ) : null}
                   <span className="ml-auto text-[11px] text-zinc-600">
@@ -564,58 +516,15 @@ export default function AgentTriagePage() {
                           ) : null}
 
                           {action.status === "pending" ? (
-                            <div className="mt-3 space-y-2">
-                              <label
-                                className={labelCls}
-                                htmlFor={`reject-reason-${action.id}`}
-                              >
-                                Rejection reason (optional)
-                              </label>
-                              <input
-                                id={`reject-reason-${action.id}`}
-                                className={inputCls}
-                                maxLength={REASON_MAX}
-                                placeholder="Why is this follow-up not needed?"
-                                value={reasons[action.id] ?? ""}
-                                onChange={(e) =>
-                                  setReasons((prev) => ({
-                                    ...prev,
-                                    [action.id]: e.target.value,
-                                  }))
-                                }
-                              />
-                              <div className="flex flex-wrap gap-2">
-                                <button
-                                  onClick={() => approve(action)}
-                                  disabled={decidingId !== null}
-                                  className={primaryBtnCls}
-                                >
-                                  {decidingId === action.id ? (
-                                    <Loader2 className="h-4 w-4 animate-spin" />
-                                  ) : (
-                                    <Check className="h-4 w-4" />
-                                  )}
-                                  Approve &amp; Execute
-                                </button>
-                                <button
-                                  onClick={() => reject(action)}
-                                  disabled={decidingId !== null}
-                                  className={secondaryBtnCls}
-                                >
-                                  {decidingId === action.id ? (
-                                    <Loader2 className="h-4 w-4 animate-spin" />
-                                  ) : (
-                                    <X className="h-4 w-4" />
-                                  )}
-                                  Reject
-                                </button>
-                              </div>
-                            </div>
+                            <p className="mt-2 text-[11px] text-amber-300/80">
+                              Pre-autonomy pending proposal — executes automatically on the
+                              next investigation run when AI is enabled.
+                            </p>
                           ) : (
                             <p className="mt-2 text-[11px] text-zinc-600">
                               {action.decided_at
-                                ? `Decided ${fmtTime(action.decided_at)}`
-                                : "Decided"}
+                                ? `Executed ${fmtTime(action.decided_at)}`
+                                : "Executed"}
                               {action.executed_resource_id !== null
                                 ? ` · resource #${action.executed_resource_id}`
                                 : ""}

@@ -2927,7 +2927,6 @@ function AiSettingsSection({ isWriter }: { isWriter: boolean }) {
         ai_first_ui: settings.ai_first_ui,
         model: settings.model,
         base_url: settings.base_url ?? "",
-        autonomy: settings.autonomy,
       });
       setSettings(updated);
     } catch (err) {
@@ -3053,22 +3052,13 @@ function AiSettingsSection({ isWriter }: { isWriter: boolean }) {
               />
             </div>
           </div>
-          <div>
-            <label htmlFor="ai-autonomy" className="block text-xs font-medium text-zinc-400">
-              Autonomy
-            </label>
-            <select
-              id="ai-autonomy"
-              value={settings.autonomy}
-              disabled={!isWriter}
-              onChange={(e) =>
-                update("autonomy", e.target.value as AiSettings["autonomy"])
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="low_risk_auto">Low-risk auto — safe actions run automatically</option>
-              <option value="always_approve">Always approve — every action needs a human</option>
-            </select>
+          <div className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2">
+            <p className="text-xs font-medium text-zinc-400">Autonomy</p>
+            <p className="mt-1 text-sm text-zinc-300">
+              Fully automatic. When AI is enabled, agent actions and mutating
+              copilot intents execute without human approval. Turn AI off
+              above to pause all automatic execution.
+            </p>
           </div>
           {saveError ? (
             <p className="rounded-lg border border-red-800 bg-red-950 px-3 py-2 text-sm text-red-300">

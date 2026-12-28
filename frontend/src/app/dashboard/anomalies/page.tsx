@@ -85,9 +85,8 @@ export default function AnomaliesPage() {
   );
   const [ackingId, setAckingId] = useState<number | null>(null);
 
-  // Pending AI suppression proposals awaiting owner/admin approval.
+  // AI suppression proposals (executed automatically when AI is enabled).
   const [proposals, setProposals] = useState<AnomalySuppressionProposal[]>([]);
-  const [decidingId, setDecidingId] = useState<number | null>(null);
 
   // Only owners/admins may mutate rules / evaluate / ack (backend 403s members).
   const isWriter = me?.role === "owner" || me?.role === "admin";
@@ -102,7 +101,7 @@ export default function AnomaliesPage() {
       api.listAnomalyRules(),
       api.listAnomalyEvents({ limit: ANOMALY_EVENT_PAGE_SIZE, offset: 0 }),
       api.listAnomalyEvents({ status: "open", limit: 1 }),
-      api.listAnomalySuppressionProposals({ status: "pending", limit: 50 }),
+      api.listAnomalySuppressionProposals({ limit: 50 }),
     ]);
     setRules(ruleList);
     setEvents(eventPage.items);
@@ -113,10 +112,7 @@ export default function AnomaliesPage() {
   }, []);
 
   const refreshProposals = useCallback(async () => {
-    const page = await api.listAnomalySuppressionProposals({
-      status: "pending",
-      limit: 50,
-    });
+    const page = await api.listAnomalySuppressionProposals({ limit: 50 });
     setProposals(page.items);
   }, []);
 
@@ -372,28 +368,6 @@ export default function AnomaliesPage() {
       setError(errorMessage(err));
     } finally {
       setAckingId(null);
-    }
-  }
-
-  /** Approve (creates a real silence) or reject an AI suppression proposal.
-   * Reuses the agent-proposed-actions decision flow — owner/admin only. */
-  async function decideProposal(
-    proposal: AnomalySuppressionProposal,
-    approve: boolean
-  ) {
-    setDecidingId(proposal.id);
-    setError(null);
-    try {
-      if (approve) {
-        await api.approveAgentAction(proposal.id);
-      } else {
-        await api.rejectAgentAction(proposal.id);
-      }
-      await refreshProposals();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setDecidingId(null);
     }
   }
 
@@ -659,9 +633,8 @@ export default function AnomaliesPage() {
             </div>
             {proposals.length === 0 ? (
               <p className="px-6 py-8 text-center text-sm text-zinc-600">
-                No pending suppression proposals. Repeated anomalies on the
-                same rule are proposed for silencing here — nothing is
-                silenced without owner/admin approval.
+                No suppression proposals yet. Repeated anomalies on the same
+                rule are silenced automatically here when AI is enabled.
               </p>
             ) : (
               <div className="divide-y divide-zinc-800/60">
@@ -705,35 +678,9 @@ export default function AnomaliesPage() {
                           {fmtDateTime(proposal.created_at)}
                         </p>
                       </div>
-                      {isWriter ? (
-                        <div className="flex shrink-0 items-center gap-2">
-                          <button
-                            onClick={() => void decideProposal(proposal, true)}
-                            disabled={decidingId === proposal.id}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-400 transition hover:bg-emerald-500/20 disabled:opacity-50"
-                          >
-                            {decidingId === proposal.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Check className="h-3.5 w-3.5" />
-                            )}
-                            Approve
-                          </button>
-                          <button
-                            onClick={() =>
-                              void decideProposal(proposal, false)
-                            }
-                            disabled={decidingId === proposal.id}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1 text-xs font-medium text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-50"
-                          >
-                            Reject
-                          </button>
-                        </div>
-                      ) : (
-                        <p className="shrink-0 text-xs text-zinc-500">
-                          Owner or admin approval required
-                        </p>
-                      )}
+                      <span className="shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
+                        {proposal.status}
+                      </span>
                     </div>
                   );
                 })}

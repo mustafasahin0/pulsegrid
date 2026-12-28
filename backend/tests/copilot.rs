@@ -1,7 +1,9 @@
-//! Integration tests for the AI Copilot command bar (M2): NL draft
-//! creation (deterministic fallback when the LLM is unconfigured),
-//! confirm through the normal monitor validation path, org isolation,
-//! expiry/conflict handling, and RBAC.
+//! Integration tests for the AI Copilot command bar (agentic autonomy
+//! core): execute-on-create intents (monitor, heartbeat, maintenance
+//! window, silence) through the normal write paths, search/navigate
+//! resolution, the `ai_settings.enabled` kill switch, SSRF rejection
+//! before any write, org isolation, and RBAC. No confirm/discard
+//! round-trip exists anymore.
 
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -168,6 +170,78 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     ip_address TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS ai_settings (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL UNIQUE,
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    ai_first_ui BOOLEAN NOT NULL DEFAULT FALSE,
+    model VARCHAR(128) NOT NULL DEFAULT 'gpt-4o-mini',
+    base_url VARCHAR(2048),
+    api_key_hash VARCHAR(128),
+    autonomy VARCHAR(32) NOT NULL DEFAULT 'full_auto',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS heartbeats (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    token VARCHAR(64) NOT NULL,
+    expected_interval_seconds INTEGER NOT NULL DEFAULT 3600,
+    grace_seconds INTEGER NOT NULL DEFAULT 60,
+    status VARCHAR(10) NOT NULL DEFAULT 'pending',
+    last_ping_at TIMESTAMPTZ,
+    last_ping_ip VARCHAR(64),
+    last_payload TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS maintenance_windows (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    monitor_id INTEGER,
+    title VARCHAR(255) NOT NULL,
+    starts_at TIMESTAMPTZ NOT NULL,
+    ends_at TIMESTAMPTZ NOT NULL,
+    created_by INTEGER,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    recurrence VARCHAR(16) NOT NULL DEFAULT 'none',
+    recurrence_interval INTEGER NOT NULL DEFAULT 1,
+    recurrence_days VARCHAR(64),
+    recurrence_until TIMESTAMPTZ,
+    parent_id INTEGER,
+    is_public BOOLEAN NOT NULL DEFAULT TRUE,
+    notify_subscribers BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_maintenance_occurrence_parent_start
+    ON maintenance_windows (parent_id, starts_at);
+CREATE TABLE IF NOT EXISTS maintenance_notices (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    window_id INTEGER NOT NULL,
+    kind VARCHAR(20) NOT NULL,
+    scheduled_for TIMESTAMPTZ NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    sent_at TIMESTAMPTZ,
+    error_message TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (window_id, kind)
+);
+CREATE TABLE IF NOT EXISTS alert_silences (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    monitor_id INTEGER,
+    match_severity VARCHAR(20),
+    reason TEXT,
+    starts_at TIMESTAMPTZ NOT NULL,
+    ends_at TIMESTAMPTZ NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    suppressed_count INTEGER NOT NULL DEFAULT 0,
+    created_by_id INTEGER,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 ";
 
 async fn per_binary_pool() -> Option<PgPool> {
@@ -215,7 +289,8 @@ async fn setup() -> Option<(PgPool, axum::Router)> {
     sqlx::raw_sql(SCHEMA).execute(&pool).await.ok()?;
     sqlx::query(
         "TRUNCATE organizations, users, memberships, monitors, monitor_revisions, \
-         monitor_groups, monitor_dependencies, check_results, probe_agents, copilot_commands, ai_runs, audit_logs \
+         monitor_groups, monitor_dependencies, check_results, probe_agents, copilot_commands, ai_runs, audit_logs, \
+         ai_settings, heartbeats, maintenance_windows, maintenance_notices, alert_silences \
          RESTART IDENTITY CASCADE",
     )
     .execute(&pool)
@@ -353,15 +428,83 @@ async fn monitor_count(pool: &PgPool, org_id: i32) -> i64 {
         .unwrap()
 }
 
+async fn heartbeat_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM heartbeats WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn maintenance_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM maintenance_windows WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn silence_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM alert_silences WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn command_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM copilot_commands WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn executed_command_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM copilot_commands WHERE org_id = $1 AND status = 'executed'",
+    )
+    .bind(org_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn audit_count(pool: &PgPool, org_id: i32, action: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE org_id = $1 AND action = $2")
+        .bind(org_id)
+        .bind(action)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Insert (or upsert) the org's `ai_settings` row. Only `enabled`
+/// matters to the copilot kill switch; the frozen `autonomy` column
+/// keeps its `'full_auto'` default.
+async fn insert_ai_settings(pool: &PgPool, org_id: i32, enabled: bool) {
+    sqlx::query(
+        "INSERT INTO ai_settings (org_id, enabled) VALUES ($1, $2) \
+         ON CONFLICT (org_id) DO UPDATE SET enabled = EXCLUDED.enabled",
+    )
+    .bind(org_id)
+    .bind(enabled)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
-async fn fallback_draft_from_url_prompt_confirms_to_monitor() {
+async fn monitor_url_prompt_executes_to_monitor() {
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
         return;
     };
-    let (_org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
 
-    // LLM unconfigured in tests -> deterministic fallback, no hard fail.
+    // LLM unconfigured in tests -> deterministic fallback executes
+    // immediately, through the same validation path as form creation.
     let (status, body) = post(
         &app,
         "/api/v1/copilot/commands",
@@ -370,30 +513,17 @@ async fn fallback_draft_from_url_prompt_confirms_to_monitor() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let draft: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(draft["kind"], "monitor");
-    assert_eq!(draft["fallback"], true);
-    assert_eq!(draft["fallback_reason"], "not_configured");
-    assert_eq!(draft["draft"]["url"], "https://example.com");
-    assert_eq!(draft["status"], "draft");
-    let id = draft["id"].as_str().unwrap().to_string();
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "monitor");
+    assert_eq!(executed["fallback"], true);
+    assert_eq!(executed["fallback_reason"], "not_configured");
+    assert_eq!(executed["monitor"]["url"], "https://example.com");
+    assert_eq!(executed["monitor"]["method"], "GET");
+    assert_eq!(monitor_count(&pool, org_a).await, 1);
 
-    // Draft creation alone must not write a monitor.
-    assert_eq!(monitor_count(&pool, _org_a).await, 0);
-
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/copilot/commands/{id}/confirm"),
-        bearer(admin_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let confirmed: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(confirmed["kind"], "monitor");
-    assert_eq!(confirmed["monitor"]["url"], "https://example.com");
-    assert_eq!(confirmed["monitor"]["method"], "GET");
-    assert_eq!(monitor_count(&pool, _org_a).await, 1);
+    // The command row is recorded as executed, with audit evidence.
+    assert_eq!(executed_command_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "copilot.executed").await, 1);
 
     // Metering recorded the fallback run.
     let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_runs WHERE kind = 'copilot'")
@@ -404,45 +534,181 @@ async fn fallback_draft_from_url_prompt_confirms_to_monitor() {
 }
 
 #[tokio::test]
+async fn heartbeat_prompt_executes_to_heartbeat() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body(r#"Create a heartbeat for "nightly-backup" every hour"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "heartbeat");
+    assert_eq!(executed["heartbeat"]["name"], "nightly-backup");
+    assert_eq!(executed["heartbeat"]["expected_interval_seconds"], 3600);
+    assert_eq!(executed["heartbeat"]["grace_seconds"], 60);
+    // Token is shown exactly once, in the create response.
+    assert!(!executed["heartbeat"]["token"].as_str().unwrap().is_empty());
+    assert_eq!(heartbeat_count(&pool, org_a).await, 1);
+    assert_eq!(executed_command_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "copilot.executed").await, 1);
+    assert_eq!(audit_count(&pool, org_a, "heartbeat.create").await, 1);
+}
+
+#[tokio::test]
+async fn maintenance_prompt_executes_to_window() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create a maintenance window for the deploy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "maintenance");
+    assert!(executed["maintenance_window"]["id"].is_number());
+    assert_eq!(executed["maintenance_window"]["recurrence"], "none");
+    assert_eq!(maintenance_count(&pool, org_a).await, 1);
+    assert_eq!(executed_command_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "copilot.executed").await, 1);
+}
+
+#[tokio::test]
+async fn silence_prompt_executes_to_silence() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Silence alerts for critical issues"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "silence");
+    assert!(executed["silence"]["id"].is_number());
+    assert_eq!(silence_count(&pool, org_a).await, 1);
+    assert_eq!(executed_command_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "copilot.executed").await, 1);
+}
+
+#[tokio::test]
 async fn ssrf_draft_rejected_422_before_any_write() {
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
         return;
     };
     let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
 
-    let (status, body) = post(
+    // AI enabled, so the kill switch passes and `parse_create` runs:
+    // a private-URL monitor draft is rejected before any write.
+    let (status, _body) = post(
         &app,
         "/api/v1/copilot/commands",
         bearer(admin_a),
         &prompt_body("Watch http://127.0.0.1:8080/internal"),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let draft: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let id = draft["id"].as_str().unwrap().to_string();
-
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/copilot/commands/{id}/confirm"),
-        bearer(admin_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(monitor_count(&pool, org_a).await, 0);
-    // Claim rolled back: draft is still pending, not stuck confirmed.
-    let status_val: String =
-        sqlx::query_scalar("SELECT status FROM copilot_commands WHERE id = $1::uuid")
-            .bind(&id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(status_val, "draft");
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "copilot.executed").await, 0);
 }
 
 #[tokio::test]
-async fn members_forbidden_on_both_endpoints() {
+async fn mutating_intents_503_when_ai_disabled() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+
+    // No `ai_settings` row at all: kill switch fails open to disabled.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Watch https://example.com"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("ai_disabled"), "{body}");
+
+    // Explicitly disabled behaves the same, for every mutating kind.
+    insert_ai_settings(&pool, org_a, false).await;
+    for prompt in [
+        "Watch https://example.com",
+        "Create a heartbeat for nightly backup",
+        "Create a maintenance window",
+        "Silence alerts",
+    ] {
+        let (status, body) = post(
+            &app,
+            "/api/v1/copilot/commands",
+            bearer(admin_a),
+            &prompt_body(prompt),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{prompt}: {body}");
+    }
+    assert_eq!(monitor_count(&pool, org_a).await, 0);
+    assert_eq!(heartbeat_count(&pool, org_a).await, 0);
+    assert_eq!(maintenance_count(&pool, org_a).await, 0);
+    assert_eq!(silence_count(&pool, org_a).await, 0);
+    assert_eq!(command_count(&pool, org_a).await, 0);
+}
+
+#[tokio::test]
+async fn search_works_when_ai_disabled() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+
+    // Read-only intents are exempt from the kill switch.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("show me open incidents"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert_eq!(executed["query"], "show me open incidents");
+    assert!(executed["monitor"].is_null());
+    assert_eq!(executed_command_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "copilot.executed").await, 1);
+}
+
+#[tokio::test]
+async fn members_forbidden_on_create() {
     let _guard = LOCK.lock().await;
     let Some((_pool, app)) = setup().await else {
         return;
@@ -457,150 +723,26 @@ async fn members_forbidden_on_both_endpoints() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-
-    // Confirm with a syntactically valid id is still writer-gated.
-    let (status, _) = post(
-        &app,
-        "/api/v1/copilot/commands/00000000-0000-0000-0000-000000000000/confirm",
-        bearer(member_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
-async fn cross_tenant_confirm_is_404_and_expired_or_confirmed_is_409() {
-    let _guard = LOCK.lock().await;
-    let Some((pool, app)) = setup().await else {
-        return;
-    };
-    let (_org_a, _org_b, admin_a, _member_a, admin_b, _o) = seed(&pool).await;
-
-    let (status, body) = post(
-        &app,
-        "/api/v1/copilot/commands",
-        bearer(admin_a),
-        &prompt_body("Watch https://example.com"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let draft: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let id = draft["id"].as_str().unwrap().to_string();
-
-    // Org B cannot see or confirm Org A's draft.
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/copilot/commands/{id}/confirm"),
-        bearer(admin_b),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    // Expired drafts are 409, not 404.
-    sqlx::query(
-        "UPDATE copilot_commands SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1::uuid",
-    )
-    .bind(&id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/copilot/commands/{id}/confirm"),
-        bearer(admin_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-
-    // Fresh draft: first confirm succeeds, second is 409.
-    let (status, body) = post(
-        &app,
-        "/api/v1/copilot/commands",
-        bearer(admin_a),
-        &prompt_body("Watch https://other.example.com"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let second: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let second_id = second["id"].as_str().unwrap().to_string();
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/copilot/commands/{second_id}/confirm"),
-        bearer(admin_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/copilot/commands/{second_id}/confirm"),
-        bearer(admin_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-}
-
-#[tokio::test]
-async fn search_fallback_confirm_and_discard() {
+async fn confirm_and_discard_routes_404() {
     let _guard = LOCK.lock().await;
     let Some((_pool, app)) = setup().await else {
         return;
     };
     let (_org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&_pool).await;
 
-    let (status, body) = post(
-        &app,
-        "/api/v1/copilot/commands",
-        bearer(admin_a),
-        &prompt_body("show me open incidents"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let draft: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(draft["kind"], "search");
-    let id = draft["id"].as_str().unwrap().to_string();
-
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/copilot/commands/{id}/confirm"),
-        bearer(admin_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let confirmed: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(confirmed["query"], "show me open incidents");
-    assert!(confirmed["monitor"].is_null());
-
-    // Discard flow on a second draft.
-    let (status, body) = post(
-        &app,
-        "/api/v1/copilot/commands",
-        bearer(admin_a),
-        &prompt_body("find slow checks"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let second: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let second_id = second["id"].as_str().unwrap().to_string();
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/copilot/commands/{second_id}/discard"),
-        bearer(admin_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/copilot/commands/{second_id}/confirm"),
-        bearer(admin_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    // Execute-on-create removed the confirm/discard round-trip; the
+    // routes no longer exist for any role.
+    for action in ["confirm", "discard"] {
+        let (status, _) = post(
+            &app,
+            &format!("/api/v1/copilot/commands/00000000-0000-0000-0000-000000000000/{action}"),
+            bearer(admin_a),
+            "{}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
+    }
 }

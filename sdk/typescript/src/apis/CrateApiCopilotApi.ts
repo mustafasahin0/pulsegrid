@@ -14,26 +14,10 @@
 
 import * as runtime from '../runtime';
 import {
-    type CopilotCommandRead,
-    CopilotCommandReadFromJSON,
-    CopilotCommandReadToJSON,
-} from '../models/CopilotCommandRead';
-import {
-    type CopilotConfirmResponse,
-    CopilotConfirmResponseFromJSON,
-    CopilotConfirmResponseToJSON,
-} from '../models/CopilotConfirmResponse';
-
-export interface ConfirmCopilotCommandRequest {
-    /**
-     * Copilot command id
-     */
-    id: string;
-    /**
-     * Optional edited draft
-     */
-    body: any | null;
-}
+    type CopilotExecuteResponse,
+    CopilotExecuteResponseFromJSON,
+    CopilotExecuteResponseToJSON,
+} from '../models/CopilotExecuteResponse';
 
 export interface CreateCopilotCommandRequest {
     /**
@@ -42,82 +26,10 @@ export interface CreateCopilotCommandRequest {
     body: any | null;
 }
 
-export interface DiscardCopilotCommandRequest {
-    /**
-     * Copilot command id
-     */
-    id: string;
-}
-
 /**
  * 
  */
 export class CrateApiCopilotApi extends runtime.BaseAPI {
-
-    /**
-     * Creates request options for confirmCopilotCommand without sending the request
-     */
-    async confirmCopilotCommandRequestOpts(requestParameters: ConfirmCopilotCommandRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling confirmCopilotCommand().'
-            );
-        }
-
-        if (requestParameters['body'] === undefined) {
-            throw new runtime.RequiredError(
-                'body',
-                'Required parameter "body" was undefined when calling confirmCopilotCommand().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("bearer_auth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/v1/copilot/commands/{id}/confirm`;
-        urlPath = urlPath.replace('{id}', encodeURIComponent(String(requestParameters['id'])));
-
-        return {
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-            body: requestParameters['body'] as any,
-        };
-    }
-
-    /**
-     */
-    async confirmCopilotCommandRaw(requestParameters: ConfirmCopilotCommandRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<CopilotConfirmResponse>> {
-        const requestOptions = await this.confirmCopilotCommandRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => CopilotConfirmResponseFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async confirmCopilotCommand(requestParameters: ConfirmCopilotCommandRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<CopilotConfirmResponse> {
-        const response = await this.confirmCopilotCommandRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
 
     /**
      * Creates request options for createCopilotCommand without sending the request
@@ -162,72 +74,17 @@ export class CrateApiCopilotApi extends runtime.BaseAPI {
 
     /**
      */
-    async createCopilotCommandRaw(requestParameters: CreateCopilotCommandRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<CopilotCommandRead>> {
+    async createCopilotCommandRaw(requestParameters: CreateCopilotCommandRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<CopilotExecuteResponse>> {
         const requestOptions = await this.createCopilotCommandRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => CopilotCommandReadFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => CopilotExecuteResponseFromJSON(jsonValue));
     }
 
     /**
      */
-    async createCopilotCommand(requestParameters: CreateCopilotCommandRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<CopilotCommandRead> {
+    async createCopilotCommand(requestParameters: CreateCopilotCommandRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<CopilotExecuteResponse> {
         const response = await this.createCopilotCommandRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for discardCopilotCommand without sending the request
-     */
-    async discardCopilotCommandRequestOpts(requestParameters: DiscardCopilotCommandRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['id'] == null) {
-            throw new runtime.RequiredError(
-                'id',
-                'Required parameter "id" was null or undefined when calling discardCopilotCommand().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("bearer_auth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/v1/copilot/commands/{id}/discard`;
-        urlPath = urlPath.replace('{id}', encodeURIComponent(String(requestParameters['id'])));
-
-        return {
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     */
-    async discardCopilotCommandRaw(requestParameters: DiscardCopilotCommandRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<CopilotCommandRead>> {
-        const requestOptions = await this.discardCopilotCommandRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => CopilotCommandReadFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async discardCopilotCommand(requestParameters: DiscardCopilotCommandRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<CopilotCommandRead> {
-        const response = await this.discardCopilotCommandRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

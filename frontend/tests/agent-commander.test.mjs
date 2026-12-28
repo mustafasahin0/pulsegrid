@@ -98,15 +98,14 @@ test("describeProposalPayload handles resolution, runbook, action item, and unkn
   assert.equal(describeProposalPayload("some_future_type", {}), "some_future_type");
 });
 
-test("commander component wires list + detail + approve/reject and gates decisions on canWrite", () => {
+test("commander component is read-only: list + detail, no approval UI", () => {
   const src = read(path.join("src", "components", "agent-commander.tsx"));
   assert.match(src, /api\.listIncidentInvestigations\(incidentId, 1\)/);
   assert.match(src, /api\.getAgentInvestigation\(latest\.id\)/);
-  assert.match(src, /api\.approveAgentAction\(action\.id\)/);
-  assert.match(src, /api\.rejectAgentAction\(action\.id, reasons\[action\.id\]\)/);
-  assert.match(src, /isPending && canWrite/);
-  assert.match(src, /REASON_MAX = 500/);
+  assert.doesNotMatch(src, /approveAgentAction|rejectAgentAction/);
+  assert.doesNotMatch(src, /Approve|Reject/);
   assert.match(src, /describeProposalPayload\(action\.action_type, action\.payload\)/);
+  assert.match(src, /Pre-autonomy pending/);
 });
 
 test("incidents page mounts the commander view in the selected detail pane", () => {

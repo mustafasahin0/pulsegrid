@@ -7,7 +7,6 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **ai_first_ui** | **bool** |  | 
 **ai_first_ui_global** | **bool** | Global operator kill switch (&#x60;AI_FIRST_UI_ENABLED&#x60;). | 
-**autonomy** | **str** |  | 
 **base_url** | **str** |  | [optional] 
 **configured** | **bool** | Whether any LLM credential exists for this org: platform key (&#x60;AGENT_LLM_*&#x60;) or a stored BYOK key. | 
 **created_at** | **datetime** |  | [optional] 

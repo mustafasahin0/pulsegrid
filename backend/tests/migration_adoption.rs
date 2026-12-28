@@ -88,8 +88,8 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        7,
-        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5 and M6 migrations"
+        8,
+        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5, M6 and agentic-autonomy migrations"
     );
     assert!(
         regclass_exists(&pool, "ai_settings").await,
@@ -107,7 +107,7 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         .expect("re-running migrations on a migrated database succeeds");
     assert_eq!(
         applied_migrations(&pool).await.len(),
-        7,
+        8,
         "second run must not record a duplicate migration"
     );
     assert!(
@@ -123,6 +123,55 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         regclass_exists(&pool, "ai_config_diffs").await
             && regclass_exists(&pool, "ai_cluster_proposals").await,
         "M6 migration must create ai_config_diffs and ai_cluster_proposals"
+    );
+    // Agentic autonomy migration: execution_source column, frozen
+    // autonomy CHECK, widened copilot kind/status CHECKs.
+    let execution_source_columns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_name = 'agent_proposed_actions' AND column_name = 'execution_source'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        execution_source_columns, 1,
+        "autonomy migration must add execution_source"
+    );
+    let autonomy_check: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_constraint \
+         WHERE conrelid = 'public.ai_settings'::regclass AND conname = 'ai_settings_autonomy_check' \
+           AND pg_get_constraintdef(oid) LIKE '%full_auto%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        autonomy_check, 1,
+        "autonomy column must be frozen to 'full_auto'"
+    );
+    let copilot_kind_check: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_constraint \
+         WHERE conrelid = 'public.copilot_commands'::regclass AND conname = 'copilot_commands_kind_check' \
+           AND pg_get_constraintdef(oid) LIKE '%heartbeat%' AND pg_get_constraintdef(oid) LIKE '%silence%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        copilot_kind_check, 1,
+        "copilot kind CHECK must admit the new intents"
+    );
+    let copilot_status_check: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_constraint \
+         WHERE conrelid = 'public.copilot_commands'::regclass AND conname = 'copilot_commands_status_check' \
+           AND pg_get_constraintdef(oid) LIKE '%executed%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        copilot_status_check, 1,
+        "copilot status CHECK must admit 'executed'"
     );
     let explanation_columns: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM information_schema.columns \
@@ -219,7 +268,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        7,
+        8,
         "adoption records the baseline once and runs newer migrations"
     );
     assert!(applied[0].1, "adopted baseline must be recorded successful");
@@ -242,7 +291,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     apply_migrations(&pool)
         .await
         .expect("re-running adoption must succeed");
-    assert_eq!(applied_migrations(&pool).await.len(), 7);
+    assert_eq!(applied_migrations(&pool).await.len(), 8);
 }
 
 #[tokio::test]
@@ -357,4 +406,84 @@ async fn alembic_head_without_application_schema_is_refused() {
         "error must name the missing table: {error}"
     );
     assert!(!regclass_exists(&pool, "_sqlx_migrations").await);
+}
+
+#[tokio::test]
+async fn agentic_autonomy_migration_enforces_frozen_autonomy_and_new_intents() {
+    let Some(pool) = fresh_pool("agentic_autonomy").await else {
+        return;
+    };
+    apply_migrations(&pool)
+        .await
+        .expect("fresh database migrates");
+
+    let org_id: i32 = sqlx::query_scalar(
+        "INSERT INTO organizations (name, slug) VALUES ('Autonomy Org', 'autonomy-org') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Default autonomy is the frozen value; legacy tiers are rejected.
+    let autonomy: String =
+        sqlx::query_scalar("INSERT INTO ai_settings (org_id) VALUES ($1) RETURNING autonomy")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(autonomy, "full_auto");
+    let legacy = sqlx::query("UPDATE ai_settings SET autonomy = 'low_risk_auto' WHERE org_id = $1")
+        .bind(org_id)
+        .execute(&pool)
+        .await;
+    assert!(legacy.is_err(), "frozen CHECK must reject legacy tiers");
+
+    // execution_source defaults to 'human' and accepts only human/agent.
+    let incident_id: i32 = sqlx::query_scalar(
+        "INSERT INTO incidents (org_id, title) VALUES ($1, 'Test incident') RETURNING id",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let investigation_id: i32 = sqlx::query_scalar(
+        "INSERT INTO agent_investigations (org_id, incident_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(incident_id)
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let source: String = sqlx::query_scalar(
+        "INSERT INTO agent_proposed_actions (org_id, action_type, title, status, investigation_id) \
+         VALUES ($1, 'acknowledge_incident', 'Acknowledge', 'pending', $2) RETURNING execution_source",
+    )
+    .bind(org_id)
+    .bind(investigation_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(source, "human");
+
+    // New copilot intents and the executed terminal status are storable.
+    sqlx::query(
+        "INSERT INTO copilot_commands (org_id, kind, prompt, draft, status, expires_at) \
+         VALUES ($1, 'heartbeat', 'ping', '{}'::jsonb, 'executed', now() + interval '24 hours')",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("heartbeat/executed copilot row must be accepted");
+    let bad_status = sqlx::query(
+        "INSERT INTO copilot_commands (org_id, kind, prompt, draft, status, expires_at) \
+         VALUES ($1, 'search', 'q', '{}'::jsonb, 'pending', now() + interval '1 hour')",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await;
+    assert!(
+        bad_status.is_err(),
+        "unknown copilot status must be rejected"
+    );
 }

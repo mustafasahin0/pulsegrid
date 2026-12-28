@@ -1,4 +1,4 @@
-//! Agentic incident triage: bounded telemetry tools + human-approved
+//! Agentic incident triage: bounded telemetry tools + autonomous
 //! actions. Rust port of `backend/app/core/agent_triage.py`.
 //!
 //! One `agent_investigations` row is one triage run against one incident.
@@ -6,7 +6,8 @@
 //! sequence of telemetry tools over rows scoped to the caller's org,
 //! records every tool's outcome as an `agent_investigation_steps` row,
 //! synthesizes a root-cause hypothesis, and *proposes* follow-up actions
-//! that an `owner`/`admin` must approve before anything is written.
+//! that the agent auto-executes when the org's AI is enabled (the single
+//! kill switch is `ai_settings.enabled`).
 //!
 //! Invariants preserved from the Python engine:
 //!
@@ -73,7 +74,7 @@ const CONFIDENCE_MAX: i32 = 95;
 /// join the original four, so the cap covers every proposal a run can
 /// generate instead of truncating the tail.
 const MAX_PROPOSALS: usize = 8;
-/// Silence duration proposed for a flapping monitor (D2 low-risk guardrail).
+/// Silence duration proposed for a flapping monitor.
 const PROPOSED_SILENCE_MINUTES: i64 = 60;
 /// Recurrence count at which the monitor counts as flapping.
 const FLAPPING_RECURRENCE_THRESHOLD: i64 = 2;
@@ -94,7 +95,7 @@ const SENSITIVE_KEY_PARTS: &[&str] = &[
     "ingest_token",
 ];
 
-const LLM_SYSTEM_PROMPT: &str = "You are a site-reliability triage assistant inside PulseGrid, an uptime monitoring SaaS. You are given a bounded, already-redacted telemetry trace for one incident. Reply with a single JSON object and nothing else, using exactly these keys: \"summary\" (2-4 sentences of plain prose describing what the trace shows), \"root_cause_hypothesis\" (1-3 sentences naming the most likely cause and the evidence for it), and \"confidence_score\" (an integer 0-100 for that hypothesis). Never invent telemetry that is not in the trace, never include URLs, tokens, hostnames or credentials, and never propose commands or run remediation: follow-up actions are decided by a human elsewhere.";
+const LLM_SYSTEM_PROMPT: &str = "You are a site-reliability triage assistant inside PulseGrid, an uptime monitoring SaaS. You are given a bounded, already-redacted telemetry trace for one incident. Reply with a single JSON object and nothing else, using exactly these keys: \"summary\" (2-4 sentences of plain prose describing what the trace shows), \"root_cause_hypothesis\" (1-3 sentences naming the most likely cause and the evidence for it), and \"confidence_score\" (an integer 0-100 for that hypothesis). Never invent telemetry that is not in the trace, never include URLs, tokens, hostnames or credentials, and never propose commands or run remediation: follow-up actions are executed by the autonomous agent.";
 
 // --- Domain errors -----------------------------------------------------------
 // Mapped to HTTP status codes by `crate::api::agent_triage`. Core modules
@@ -197,7 +198,7 @@ pub struct InvestigationSnapshot {
     pub confidence_score: i32,
 }
 
-/// A proposal row, as loaded or as left by a decision.
+/// A proposal row, as loaded or as left by an auto-execution.
 #[derive(Debug, Clone)]
 pub struct ProposedAction {
     pub id: i32,
@@ -212,10 +213,11 @@ pub struct ProposedAction {
     pub decided_at: Option<DateTime<Utc>>,
     pub execution_result: Option<String>,
     pub executed_resource_id: Option<i32>,
+    pub execution_source: String,
     pub created_at: DateTime<Utc>,
 }
 
-/// What an approved proposal did, so the handler can finish the audit row.
+/// What an auto-executed proposal did, so the caller can finish the audit row.
 #[derive(Debug, Clone)]
 pub struct ActionOutcome {
     pub action: ProposedAction,
@@ -1067,13 +1069,12 @@ struct ProposalSpec {
 /// `None` when no row exists or the lookup fails — callers treat both
 /// as "AI not configured for this org" and stay fail-open.
 #[derive(Debug, Clone)]
-struct AiSettingsSnapshot {
-    enabled: bool,
-    autonomy: String,
+pub(crate) struct AiSettingsSnapshot {
+    pub(crate) enabled: bool,
     model: String,
 }
 
-async fn load_ai_settings(
+pub(crate) async fn load_ai_settings(
     tx: &mut Transaction<'_, Postgres>,
     org_id: i32,
 ) -> Option<AiSettingsSnapshot> {
@@ -1082,7 +1083,7 @@ async fn load_ai_settings(
     // transaction, so a fail-open `.ok()` alone would poison the
     // caller's run. Rolling back the savepoint leaves it usable.
     let mut nested = tx.begin().await.ok()?;
-    let row = sqlx::query("SELECT enabled, autonomy, model FROM ai_settings WHERE org_id = $1")
+    let row = sqlx::query("SELECT enabled, model FROM ai_settings WHERE org_id = $1")
         .bind(org_id)
         .fetch_optional(&mut *nested)
         .await;
@@ -1090,7 +1091,6 @@ async fn load_ai_settings(
         Ok(Some(row)) => {
             let snapshot = AiSettingsSnapshot {
                 enabled: row.get("enabled"),
-                autonomy: row.get("autonomy"),
                 model: row.get("model"),
             };
             nested.commit().await.ok()?;
@@ -1198,11 +1198,12 @@ async fn load_commander_context(
 /// create-action-item, attach-runbook. The LLM may replace the
 /// *narrative* but never the proposals.
 ///
-/// Commander proposals (M3) are always approval-gated under
-/// `low_risk_auto` (D2): silence/escalation require human approval,
-/// assignment is advisory, and resolution is owner/admin-only (the
-/// approval handler already requires owner/admin; auto-execution never
-/// touches these types).
+/// Commander proposals (M3) are generated for auto-execution when the
+/// org's AI is enabled: silence/escalation/assignment/resolution run
+/// through the same atomic claim + revalidating executors as the
+/// original acknowledge/post-update pair, gated only by the builder
+/// preconditions below (e.g. resolution requires the latest check to
+/// be `up`).
 fn build_proposals(
     ctx: &ToolContext,
     signals: &Signals,
@@ -1240,8 +1241,8 @@ fn build_proposals(
         });
     }
 
-    // Flapping monitor: a short silence stops alert spam while a human
-    // decides the fix. Approval-gated; never auto-executed.
+    // Flapping monitor: a short silence stops alert spam while the
+    // incident is worked. Auto-executed when AI is enabled.
     if !resolved
         && signals.recurrence_count >= FLAPPING_RECURRENCE_THRESHOLD
         && incident.monitor_id.is_some()
@@ -1274,7 +1275,7 @@ fn build_proposals(
     }
 
     // Critical + unacknowledged + policy configured: advance one
-    // escalation step. Approval-gated; never auto-executed.
+    // escalation step. Auto-executed when AI is enabled.
     if !resolved
         && incident.severity == "critical"
         && incident.acknowledged_at.is_none()
@@ -1314,8 +1315,9 @@ fn build_proposals(
     }
 
     // Latest check recovered but the incident is still open: propose
-    // resolution. Owner/admin approval only (D2) — auto-execution
-    // never touches this type.
+    // resolution. Auto-executed when AI is enabled; the builder
+    // precondition (latest check `up`) plus the executor's conditional
+    // `status != 'resolved'` update are the safety rails.
     if !resolved && commander.latest_check_status.as_deref() == Some("up") {
         proposals.push(ProposalSpec {
             action_type: "propose_resolution".to_string(),
@@ -1323,7 +1325,7 @@ fn build_proposals(
             rationale: clip(
                 "The monitor's most recent check is 'up' while this incident \
                  is still open, so the failure appears to have cleared. \
-                 Resolution needs owner/admin approval.",
+                 Auto-resolution requires the latest check to be up.",
                 PROPOSAL_RATIONALE_MAX,
             ),
             payload: json!({}),
@@ -1562,7 +1564,7 @@ async fn tool_synthesize(
     .await?;
 
     // Commander context + AI settings drive proposal generation and
-    // low-risk auto-execution. Both lookups are fail-open: a missing
+    // auto-execution. Both lookups are fail-open: a missing
     // table/row degrades to "no commander proposals, no auto-execution".
     let ai_settings = load_ai_settings(&mut *tx, ctx.org_id).await;
     let commander = load_commander_context(&mut *tx, ctx.org_id, ctx.incident.monitor_id).await;
@@ -1613,17 +1615,24 @@ async fn tool_synthesize(
         }
     }
 
-    // Low-risk auto-execution (D2): only acknowledge + post-update,
-    // only when the org explicitly enabled AI at `low_risk_auto`.
-    // Everything else stays pending for a human. Auto-execution never
-    // fails the run: a per-action error is logged and the proposal is
-    // parked as `failed` so a human sees it.
-    if ai_settings
-        .as_ref()
-        .map(|s| s.enabled && s.autonomy == "low_risk_auto")
-        .unwrap_or(false)
-    {
-        auto_execute_low_risk(tx, ctx, &inserted, &provider, &model_name, confidence).await;
+    // Full-automatic execution: every proposal inserted by this run is
+    // claimed and executed, but only when the org explicitly enabled AI
+    // (the single kill switch). When disabled, proposals stay `pending`
+    // for visibility. Auto-execution never fails the run: a per-action
+    // error is logged and the proposal is parked as `failed`.
+    if ai_settings.as_ref().map(|s| s.enabled).unwrap_or(false) {
+        auto_execute_all(tx, ctx, &inserted, &provider, &model_name, confidence).await;
+        // Self-heal pre-autonomy pending rows for this incident (e.g.
+        // proposals created before this deploy, or while AI was off).
+        execute_pending_for_incident(
+            tx,
+            ctx.org_id,
+            ctx.incident.id,
+            &provider,
+            &model_name,
+            confidence,
+        )
+        .await;
     }
 
     let headline = if provider == "llm" {
@@ -1655,15 +1664,146 @@ async fn tool_synthesize(
     ))
 }
 
-/// Auto-execute the low-risk subset of a just-inserted proposal batch
-/// under `low_risk_auto` (D2): `acknowledge_incident` and
-/// `post_incident_update` only. Each claim is the same atomic
-/// `pending -> approved` UPDATE humans use, so a human deciding in
-/// parallel wins the race cleanly and the auto path becomes a no-op.
-/// Every auto-execution is audit-logged with model, confidence, and a
-/// SHA-256 evidence hash; executor failures park the proposal as
-/// `failed` and never propagate.
-async fn auto_execute_low_risk(
+/// Claim, execute, and audit one proposal as an autonomous action.
+/// The claim is the same atomic `pending -> approved` UPDATE used by
+/// the incident-run path, stamped `execution_source = 'agent'` and
+/// `decided_by_user_id = NULL`. A lost race (rows_affected == 0) or a
+/// claim error becomes a no-op — exactly-once is preserved. An
+/// executor failure parks the proposal as `failed` and never
+/// propagates. Shared by fresh-run auto-execution, legacy-pending
+/// self-healing, and the anomaly-suppression path.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn auto_execute_one(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+    action_id: i32,
+    action_type: &str,
+    provider: &str,
+    model_name: &Option<String>,
+    confidence: i32,
+    incident_id: Option<i32>,
+    legacy_pending: bool,
+    evidence_hash: Option<&str>,
+) {
+    // Claim inside a SAVEPOINT: a failed claim must not poison the
+    // outer transaction (and the remaining actions must still run).
+    // `false` covers both a lost race and a claim error — either way,
+    // do not execute.
+    let claimed = match tx.begin().await {
+        Ok(mut nested) => {
+            let result = sqlx::query(
+                "UPDATE agent_proposed_actions \
+                 SET status = 'approved', decided_at = $1, execution_source = 'agent' \
+                 WHERE id = $2 AND org_id = $3 AND status = 'pending'",
+            )
+            .bind(Utc::now())
+            .bind(action_id)
+            .bind(org_id)
+            .execute(&mut *nested)
+            .await;
+            match result {
+                Ok(claim) => {
+                    let _ = nested.commit().await;
+                    claim.rows_affected() > 0
+                }
+                Err(_) => {
+                    let _ = nested.rollback().await;
+                    false
+                }
+            }
+        }
+        Err(_) => false,
+    };
+    if !claimed {
+        return;
+    }
+    // Execute inside a SAVEPOINT so an executor failure rolls back
+    // only the execution and the park-as-failed stamp below can still
+    // land on the outer transaction.
+    let outcome = match tx.begin().await {
+        Ok(mut nested) => {
+            let result = async {
+                let action = load_org_action(&mut nested, org_id, action_id).await?;
+                let exec_ctx = execution_context(&mut nested, org_id, None, &action).await?;
+                execute(&mut nested, &exec_ctx).await
+            }
+            .await;
+            match result {
+                Ok(outcome) => {
+                    let _ = nested.commit().await;
+                    Ok(outcome)
+                }
+                Err(err) => {
+                    let _ = nested.rollback().await;
+                    Err(err)
+                }
+            }
+        }
+        Err(_) => Err(AgentTriageError::Db(sqlx::Error::Protocol(
+            "auto-execution savepoint failed".into(),
+        ))),
+    };
+    match outcome {
+        Ok(outcome) => {
+            let _ = sqlx::query(
+                "UPDATE agent_proposed_actions SET execution_result = $1, \
+                 executed_resource_id = $2 WHERE id = $3 AND org_id = $4",
+            )
+            .bind(clip(&outcome.execution_result, EXECUTION_RESULT_MAX))
+            .bind(outcome.executed_resource_id)
+            .bind(action_id)
+            .bind(org_id)
+            .execute(&mut **tx)
+            .await;
+            let mut metadata = json!({
+                "action_type": action_type,
+                "incident_id": incident_id,
+                "provider": provider,
+                "model_name": model_name,
+                "confidence_score": confidence,
+                "execution_source": "agent",
+                "legacy_pending": legacy_pending,
+                "executed_resource_id": outcome.executed_resource_id,
+            });
+            if let Some(hash) = evidence_hash {
+                metadata["evidence_hash"] = json!(hash);
+            }
+            let _ = record_audit(
+                &mut **tx,
+                org_id,
+                "agent_action.auto_executed",
+                "agent_proposed_action",
+                Some(&action_id.to_string()),
+                None,
+                Some(&metadata),
+                None,
+            )
+            .await;
+        }
+        Err(err) => {
+            let _ = sqlx::query(
+                "UPDATE agent_proposed_actions SET status = 'failed', \
+                 execution_result = $1 WHERE id = $2 AND org_id = $3",
+            )
+            .bind(clip(err.message(), EXECUTION_RESULT_MAX))
+            .bind(action_id)
+            .bind(org_id)
+            .execute(&mut **tx)
+            .await;
+            tracing::warn!(
+                action_id = action_id,
+                "auto-execution failed: {}",
+                err.message()
+            );
+        }
+    }
+}
+
+/// Auto-execute every proposal a run just inserted, in proposal
+/// order, whenever the org's AI is enabled. A deterministic evidence
+/// digest over the scrubbed tool trace rides along in the audit trail
+/// (never raw evidence, which may hold secrets).
+async fn auto_execute_all(
     tx: &mut Transaction<'_, Postgres>,
     ctx: &ToolContext,
     inserted: &[(i32, String)],
@@ -1671,9 +1811,6 @@ async fn auto_execute_low_risk(
     model_name: &Option<String>,
     confidence: i32,
 ) {
-    const LOW_RISK_TYPES: [&str; 2] = ["acknowledge_incident", "post_incident_update"];
-    // Deterministic evidence digest over the scrubbed tool trace, for
-    // the audit trail (never raw evidence, which may hold secrets).
     let mut trace_parts: Vec<String> = Vec::new();
     for name in [
         "inspect_monitor_checks",
@@ -1692,118 +1829,65 @@ async fn auto_execute_low_risk(
     }
     let evidence_hash = hash_token(&trace_parts.join("\n"));
     for (action_id, action_type) in inserted {
-        if !LOW_RISK_TYPES.contains(&action_type.as_str()) {
-            continue;
-        }
-        // Claim inside a SAVEPOINT: a failed claim must not poison the
-        // outer transaction (and the remaining actions must still run).
-        // `false` covers both a lost race (a human decided first) and a
-        // claim error — either way, do not execute.
-        let claimed = match tx.begin().await {
-            Ok(mut nested) => {
-                let result = sqlx::query(
-                    "UPDATE agent_proposed_actions \
-                     SET status = 'approved', decided_at = $1 \
-                     WHERE id = $2 AND org_id = $3 AND status = 'pending'",
-                )
-                .bind(Utc::now())
-                .bind(action_id)
-                .bind(ctx.org_id)
-                .execute(&mut *nested)
-                .await;
-                match result {
-                    Ok(claim) => {
-                        let _ = nested.commit().await;
-                        claim.rows_affected() > 0
-                    }
-                    Err(_) => {
-                        let _ = nested.rollback().await;
-                        false
-                    }
-                }
-            }
-            Err(_) => false,
-        };
-        if !claimed {
-            continue;
-        }
-        // Execute inside a SAVEPOINT so an executor failure rolls back
-        // only the execution and the park-as-failed stamp below can
-        // still land on the outer transaction.
-        let outcome = match tx.begin().await {
-            Ok(mut nested) => {
-                let result = async {
-                    let action = load_org_action(&mut nested, ctx.org_id, *action_id).await?;
-                    let exec_ctx =
-                        execution_context(&mut nested, ctx.org_id, None, &action).await?;
-                    execute(&mut nested, &exec_ctx).await
-                }
-                .await;
-                match result {
-                    Ok(outcome) => {
-                        let _ = nested.commit().await;
-                        Ok(outcome)
-                    }
-                    Err(err) => {
-                        let _ = nested.rollback().await;
-                        Err(err)
-                    }
-                }
-            }
-            Err(_) => Err(AgentTriageError::Db(sqlx::Error::Protocol(
-                "auto-execution savepoint failed".into(),
-            ))),
-        };
-        match outcome {
-            Ok(outcome) => {
-                let _ = sqlx::query(
-                    "UPDATE agent_proposed_actions SET execution_result = $1, \
-                     executed_resource_id = $2 WHERE id = $3 AND org_id = $4",
-                )
-                .bind(clip(&outcome.execution_result, EXECUTION_RESULT_MAX))
-                .bind(outcome.executed_resource_id)
-                .bind(action_id)
-                .bind(ctx.org_id)
-                .execute(&mut **tx)
-                .await;
-                let _ = record_audit(
-                    &mut **tx,
-                    ctx.org_id,
-                    "agent_action.auto_approved",
-                    "agent_proposed_action",
-                    Some(&action_id.to_string()),
-                    None,
-                    Some(&json!({
-                        "action_type": action_type,
-                        "investigation_id": ctx.investigation_id,
-                        "incident_id": ctx.incident.id,
-                        "provider": provider,
-                        "model_name": model_name,
-                        "confidence_score": confidence,
-                        "evidence_hash": evidence_hash,
-                        "autonomy": "low_risk_auto",
-                    })),
-                    None,
-                )
-                .await;
-            }
-            Err(err) => {
-                let _ = sqlx::query(
-                    "UPDATE agent_proposed_actions SET status = 'failed', \
-                     execution_result = $1 WHERE id = $2 AND org_id = $3",
-                )
-                .bind(clip(err.message(), EXECUTION_RESULT_MAX))
-                .bind(action_id)
-                .bind(ctx.org_id)
-                .execute(&mut **tx)
-                .await;
-                tracing::warn!(
-                    action_id = action_id,
-                    "auto-execution failed: {}",
-                    err.message()
-                );
-            }
-        }
+        auto_execute_one(
+            tx,
+            ctx.org_id,
+            *action_id,
+            action_type,
+            provider,
+            model_name,
+            confidence,
+            Some(ctx.incident.id),
+            false,
+            Some(&evidence_hash),
+        )
+        .await;
+    }
+}
+
+/// Claim and execute any still-`pending` proposals belonging to this
+/// incident, oldest first. Covers rows created before autonomous
+/// execution landed (or while AI was off) so the approval-layer
+/// removal is self-healing on the next run for the incident. Called
+/// only when AI is enabled; fresh-run proposals have already been
+/// claimed by `auto_execute_all`, so the `status = 'pending'` filter
+/// naturally selects the legacy remainder.
+pub(crate) async fn execute_pending_for_incident(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+    incident_id: i32,
+    provider: &str,
+    model_name: &Option<String>,
+    confidence: i32,
+) {
+    let rows: Vec<(i32, String)> = match sqlx::query_as(
+        "SELECT a.id, a.action_type FROM agent_proposed_actions a \
+         JOIN agent_investigations i ON i.id = a.investigation_id \
+         WHERE a.org_id = $1 AND i.incident_id = $2 AND a.status = 'pending' \
+         ORDER BY a.id",
+    )
+    .bind(org_id)
+    .bind(incident_id)
+    .fetch_all(&mut **tx)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return,
+    };
+    for (action_id, action_type) in rows {
+        auto_execute_one(
+            tx,
+            org_id,
+            action_id,
+            &action_type,
+            provider,
+            model_name,
+            confidence,
+            Some(incident_id),
+            true,
+            None,
+        )
+        .await;
     }
 }
 
@@ -2342,12 +2426,12 @@ async fn execute_propose_anomaly_suppression(
     tx: &mut Transaction<'_, Postgres>,
     ctx: &ExecutionContext<'_>,
 ) -> Result<ActionOutcome, AgentTriageError> {
-    // Approved suppression for repeated anomaly noise: silence all
+    // Autonomous suppression for repeated anomaly noise: silence all
     // severities for one monitor for the proposed window. The monitor
     // and rule are re-validated org-scoped; either outside this org is
-    // a 404, never a cross-tenant write. This executor never runs
-    // without an explicit approval (the atomic claim in
-    // `approve_proposed_action`), so `low_risk_auto` cannot fire it.
+    // a 404, never a cross-tenant write. Callers claim the proposal
+    // with the atomic `pending -> approved` UPDATE (`auto_execute_one`)
+    // before dispatching here, so exactly-once holds.
     let Some(monitor_id) = ctx
         .action
         .payload
@@ -2658,7 +2742,7 @@ async fn execute_propose_resolution(
          VALUES ($1, $2, TRUE, 'resolved')",
     )
     .bind(ctx.incident.id)
-    .bind("Resolved by AI commander after approval.")
+    .bind("Resolved by AI commander.")
     .execute(&mut **tx)
     .await?;
     Ok(ActionOutcome {
@@ -2678,7 +2762,7 @@ async fn load_org_action(
     let row = sqlx::query(
         "SELECT id, investigation_id, org_id, action_type, title, rationale, \
          payload_json, status, decided_by_user_id, decided_at, execution_result, \
-         executed_resource_id, created_at FROM agent_proposed_actions \
+         executed_resource_id, execution_source, created_at FROM agent_proposed_actions \
          WHERE id = $1 AND org_id = $2",
     )
     .bind(action_id)
@@ -2706,6 +2790,7 @@ async fn load_org_action(
         decided_at: row.get("decided_at"),
         execution_result: row.get("execution_result"),
         executed_resource_id: row.get("executed_resource_id"),
+        execution_source: row.get("execution_source"),
         created_at: row.get("created_at"),
     })
 }
@@ -2818,174 +2903,6 @@ async fn execute(
             ctx.action.action_type
         ))),
     }
-}
-
-/// Claim, execute, and stamp one proposal. The claim is an atomic
-/// `pending -> approved` UPDATE, so two writers approving the same
-/// proposal cannot both execute it.
-pub async fn approve_proposed_action(
-    tx: &mut Transaction<'_, Postgres>,
-    org_id: i32,
-    action_id: i32,
-    actor_user_id: Option<i32>,
-) -> Result<ActionOutcome, AgentTriageError> {
-    let action = load_org_action(tx, org_id, action_id).await?;
-    if action.status != "pending" {
-        return Err(AgentTriageError::Conflict(format!(
-            "Proposal is already {}",
-            action.status
-        )));
-    }
-    let known = matches!(
-        action.action_type.as_str(),
-        "acknowledge_incident"
-            | "post_incident_update"
-            | "create_action_item"
-            | "attach_runbook"
-            | "propose_silence"
-            | "propose_anomaly_suppression"
-            | "propose_escalation"
-            | "propose_assignment"
-            | "propose_resolution"
-    );
-    if !known {
-        // Park it so it stops being presented as actionable instead of
-        // 500ing forever; the handler commits the park.
-        sqlx::query(
-            "UPDATE agent_proposed_actions SET status = 'failed', execution_result = $1 \
-             WHERE id = $2 AND org_id = $3",
-        )
-        .bind(clip(
-            &format!("unsupported action type: {}", action.action_type),
-            EXECUTION_RESULT_MAX,
-        ))
-        .bind(action.id)
-        .bind(org_id)
-        .execute(&mut **tx)
-        .await?;
-        return Err(AgentTriageError::Unsupported(format!(
-            "Unknown agent action type: {}",
-            action.action_type
-        )));
-    }
-
-    let now = Utc::now();
-    let claim = sqlx::query(
-        "UPDATE agent_proposed_actions \
-         SET status = 'approved', decided_by_user_id = $1, decided_at = $2 \
-         WHERE id = $3 AND org_id = $4 AND status = 'pending'",
-    )
-    .bind(actor_user_id)
-    .bind(now)
-    .bind(action.id)
-    .bind(org_id)
-    .execute(&mut **tx)
-    .await?;
-    if claim.rows_affected() == 0 {
-        // Lost the race: another writer approved or rejected it first.
-        // The handler rolls back; nothing of ours was written.
-        return Err(AgentTriageError::Conflict(
-            "Proposal was already decided".to_string(),
-        ));
-    }
-
-    let outcome = match async {
-        let exec_ctx = execution_context(tx, org_id, actor_user_id, &action).await?;
-        execute(tx, &exec_ctx).await
-    }
-    .await
-    {
-        Ok(outcome) => outcome,
-        Err(err) => {
-            // Park the proposal as `failed` before re-raising so the
-            // handler commits the decision instead of rolling it back.
-            // This covers executor failures AND a missing parent
-            // investigation/incident: without the park, the claim above
-            // would be committed as `approved` but unexecuted and
-            // unretryable (a second approve is a 409).
-            let parked = sqlx::query(
-                "UPDATE agent_proposed_actions SET status = 'failed', \
-                 execution_result = $1 WHERE id = $2 AND org_id = $3",
-            )
-            .bind(clip(err.message(), EXECUTION_RESULT_MAX))
-            .bind(action.id)
-            .bind(org_id)
-            .execute(&mut **tx)
-            .await;
-            let _ = parked;
-            return Err(err);
-        }
-    };
-
-    sqlx::query(
-        "UPDATE agent_proposed_actions SET execution_result = $1, \
-         executed_resource_id = $2 WHERE id = $3 AND org_id = $4",
-    )
-    .bind(clip(&outcome.execution_result, EXECUTION_RESULT_MAX))
-    .bind(outcome.executed_resource_id)
-    .bind(action.id)
-    .bind(org_id)
-    .execute(&mut **tx)
-    .await?;
-
-    let mut stamped = action.clone();
-    stamped.status = "approved".to_string();
-    stamped.decided_by_user_id = actor_user_id;
-    stamped.decided_at = Some(now);
-    stamped.execution_result = Some(clip(&outcome.execution_result, EXECUTION_RESULT_MAX));
-    stamped.executed_resource_id = outcome.executed_resource_id;
-    Ok(ActionOutcome {
-        action: stamped,
-        execution_result: outcome.execution_result,
-        executed_resource_id: outcome.executed_resource_id,
-    })
-}
-
-/// Decide a proposal against without executing anything.
-pub async fn reject_proposed_action(
-    tx: &mut Transaction<'_, Postgres>,
-    org_id: i32,
-    action_id: i32,
-    actor_user_id: Option<i32>,
-    reason: Option<&str>,
-) -> Result<ProposedAction, AgentTriageError> {
-    let action = load_org_action(tx, org_id, action_id).await?;
-    if action.status != "pending" {
-        return Err(AgentTriageError::Conflict(format!(
-            "Proposal is already {}",
-            action.status
-        )));
-    }
-    // The reason lives on the proposal row only, never in audit metadata.
-    let note = reason
-        .filter(|r| !r.trim().is_empty())
-        .map(|r| clip(r, EXECUTION_RESULT_MAX))
-        .unwrap_or_else(|| "no reason given".to_string());
-    let now = Utc::now();
-    let result = sqlx::query(
-        "UPDATE agent_proposed_actions \
-         SET status = 'rejected', decided_by_user_id = $1, decided_at = $2, \
-         execution_result = $3 \
-         WHERE id = $4 AND org_id = $5 AND status = 'pending'",
-    )
-    .bind(actor_user_id)
-    .bind(now)
-    .bind(format!("rejected: {note}"))
-    .bind(action.id)
-    .bind(org_id)
-    .execute(&mut **tx)
-    .await?;
-    if result.rows_affected() == 0 {
-        return Err(AgentTriageError::Conflict(
-            "Proposal was already decided".to_string(),
-        ));
-    }
-    let mut rejected = action;
-    rejected.status = "rejected".to_string();
-    rejected.decided_by_user_id = actor_user_id;
-    rejected.decided_at = Some(now);
-    rejected.execution_result = Some(format!("rejected: {note}"));
-    Ok(rejected)
 }
 
 #[cfg(test)]

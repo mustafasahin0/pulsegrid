@@ -30,10 +30,6 @@ export interface AiSettingsRead {
     /**
      * 
      */
-    autonomy: string;
-    /**
-     * 
-     */
     base_url?: string | null;
     /**
      * Whether any LLM credential exists for this org: platform key
@@ -76,7 +72,6 @@ export interface AiSettingsRead {
 export function instanceOfAiSettingsRead(value: object): value is AiSettingsRead {
     if (!('ai_first_ui' in value) || value['ai_first_ui'] === undefined) return false;
     if (!('ai_first_ui_global' in value) || value['ai_first_ui_global'] === undefined) return false;
-    if (!('autonomy' in value) || value['autonomy'] === undefined) return false;
     if (!('configured' in value) || value['configured'] === undefined) return false;
     if (!('enabled' in value) || value['enabled'] === undefined) return false;
     if (!('has_byok_key' in value) || value['has_byok_key'] === undefined) return false;
@@ -98,7 +93,6 @@ export function AiSettingsReadFromJSONTyped(json: any, ignoreDiscriminator: bool
         
         'ai_first_ui': json['ai_first_ui'],
         'ai_first_ui_global': json['ai_first_ui_global'],
-        'autonomy': json['autonomy'],
         'base_url': json['base_url'] === undefined ? undefined : json['base_url'] === null ? null : json['base_url'],
         'configured': json['configured'],
         'created_at': json['created_at'] === undefined ? undefined : json['created_at'] === null ? null : (parseDateTime(json['created_at'])),
@@ -124,7 +118,6 @@ export function AiSettingsReadToJSONTyped(value?: AiSettingsRead | null, ignoreD
         
         'ai_first_ui': value['ai_first_ui'],
         'ai_first_ui_global': value['ai_first_ui_global'],
-        'autonomy': value['autonomy'],
         'base_url': value['base_url'],
         'configured': value['configured'],
         'created_at': value['created_at'] == null ? value['created_at'] : serializeDateTime(value['created_at']),

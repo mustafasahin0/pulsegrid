@@ -248,7 +248,8 @@ pub fn parse_llm_response(data: &Value) -> LlmOutcome {
 
 /// A copilot draft as parsed from a provider reply, before closed-schema
 /// field validation (which lives in `api::copilot` next to the monitor
-/// constants). `kind` is one of `monitor`, `search`, `navigate`.
+/// constants). `kind` is one of `monitor`, `heartbeat`, `maintenance`,
+/// `silence`, `search`, `navigate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopilotParsed {
     pub kind: String,
@@ -256,8 +257,8 @@ pub struct CopilotParsed {
 }
 
 /// Extract and shallow-validate a copilot reply: the assistant content
-/// must contain a JSON object whose `kind` is one of the three draft
-/// kinds and whose `draft` is a JSON object. Deeper field validation
+/// must contain a JSON object whose `kind` is one of the draft kinds
+/// and whose `draft` is a JSON object. Deeper field validation
 /// (enums, ranges, route allowlist) is the caller's job — a reply that
 /// fails it falls back deterministically.
 pub fn parse_copilot_response(data: &Value) -> Result<CopilotParsed, String> {
@@ -271,7 +272,10 @@ pub fn parse_copilot_response(data: &Value) -> Result<CopilotParsed, String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if !matches!(kind.as_str(), "monitor" | "search" | "navigate") {
+    if !matches!(
+        kind.as_str(),
+        "monitor" | "heartbeat" | "maintenance" | "silence" | "search" | "navigate"
+    ) {
         return Err("invalid_llm_payload".to_string());
     }
     let draft = parsed.get("draft").cloned().unwrap_or(Value::Null);
@@ -552,6 +556,13 @@ mod tests {
         let parsed = parse_copilot_response(&ok).expect("valid");
         assert_eq!(parsed.kind, "monitor");
         assert_eq!(parsed.draft["url"], "https://example.com");
+
+        for kind in ["heartbeat", "maintenance", "silence", "navigate"] {
+            let ok_kind = json!({
+                "choices": [{"message": {"content": json!({ "kind": kind, "draft": {} }).to_string()}}]
+            });
+            assert_eq!(parse_copilot_response(&ok_kind).unwrap().kind, kind);
+        }
 
         let bad_kind = json!({
             "choices": [{"message": {"content": "{\"kind\": \"delete_all\", \"draft\": {}}"}}]

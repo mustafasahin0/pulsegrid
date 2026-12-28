@@ -1,7 +1,8 @@
 //! M4 anomaly explanation + suppression integration tests: the
 //! deterministic fallback path (no LLM configured), deployment
-//! correlation in evidence, repeated-noise suppression proposals,
-//! approval gating (member 403, owner/admin executes a real silence),
+//! correlation in evidence, repeated-noise suppression auto-execution
+//! when AI is enabled (approved + a real silence, no approval route),
+//! the kill switch skipping suppression entirely when AI is disabled,
 //! and cross-tenant isolation. Hand-written per-test DDL (never the
 //! sqlx migration chain), mirroring `incident_commander.rs`.
 
@@ -219,6 +220,7 @@ CREATE TABLE IF NOT EXISTS agent_proposed_actions (
     decided_at TIMESTAMPTZ,
     execution_result TEXT,
     executed_resource_id INTEGER,
+    execution_source VARCHAR(16) NOT NULL DEFAULT 'human',
     monitor_id INTEGER,
     rule_id INTEGER,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -438,6 +440,18 @@ async fn insert_deployment(pool: &PgPool, org_id: i32, version: &str, hours_ago:
     .unwrap();
 }
 
+async fn insert_ai_settings(pool: &PgPool, org_id: i32, enabled: bool) {
+    sqlx::query(
+        "INSERT INTO ai_settings (org_id, enabled) VALUES ($1, $2) \
+         ON CONFLICT (org_id) DO UPDATE SET enabled = EXCLUDED.enabled",
+    )
+    .bind(org_id)
+    .bind(enabled)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn evaluate(
     app: &axum::Router,
     admin: i32,
@@ -527,18 +541,17 @@ async fn explanation_cites_correlated_deployment() {
 }
 
 #[tokio::test]
-async fn suppression_proposal_requires_approval_and_creates_silence() {
+async fn suppression_auto_executes_when_enabled() {
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Org A", "org-a").await;
     let admin = insert_user(&pool, "admin@a.test").await;
-    let member = insert_user(&pool, "member@a.test").await;
     insert_membership(&pool, admin, org_id, "admin").await;
-    insert_membership(&pool, member, org_id, "member").await;
     let monitor_id = insert_monitor(&pool, org_id, "api").await;
     let rule_id = insert_rule(&pool, org_id, monitor_id, 2.0).await;
     seed_baseline(&pool, monitor_id).await;
+    insert_ai_settings(&pool, org_id, true).await;
 
     // Below threshold (4 events / 60 min): no proposal yet.
     for _ in 0..3 {
@@ -549,47 +562,42 @@ async fn suppression_proposal_requires_approval_and_creates_silence() {
     let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(listed["total"], 0);
 
-    // Fourth event crosses the threshold: exactly one pending proposal.
+    // Fourth event crosses the threshold: the proposal is claimed and
+    // executed immediately (approved + execution_source='agent', no
+    // pending pile-up, no approval route).
     evaluate(&app, admin, monitor_id, 140.0).await;
     let (status, body) = get(&app, "/api/v1/anomalies/suppression-proposals", auth(admin)).await;
     assert_eq!(status, StatusCode::OK);
     let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(listed["total"], 1);
     let proposal = &listed["items"][0];
-    assert_eq!(proposal["status"], "pending");
+    assert_eq!(proposal["status"], "approved");
     assert_eq!(proposal["action_type"], "propose_anomaly_suppression");
     assert_eq!(proposal["monitor_id"], monitor_id);
     assert_eq!(proposal["rule_id"], rule_id);
-    let proposal_id = proposal["id"].as_i64().unwrap();
+    let proposal_id = proposal["id"].as_i64().unwrap() as i32;
 
-    // A fifth event while one is pending must not duplicate it.
-    evaluate(&app, admin, monitor_id, 140.0).await;
-    let (_status, body) = get(&app, "/api/v1/anomalies/suppression-proposals", auth(admin)).await;
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap()["total"],
-        1
-    );
-
-    // Member cannot approve (writer gate = owner/admin).
-    let (status, _body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{proposal_id}/approve"),
-        auth(member),
-        "{}",
+    // The claim stamps execution_source='agent' and records an
+    // append-only auto-execution audit.
+    let (status, execution_source): (String, String) =
+        sqlx::query_as("SELECT status, execution_source FROM agent_proposed_actions WHERE id = $1")
+            .bind(proposal_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "approved");
+    assert_eq!(execution_source, "agent");
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE org_id = $1 AND action = 'agent_action.auto_executed'",
     )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit_count, 1);
 
-    // Admin approval executes: a real silence for the monitor, all
+    // The executor created a real silence for the monitor, all
     // severities, 240 minutes.
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{proposal_id}/approve"),
-        auth(admin),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "approve body: {body}");
     let silence_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM alert_silences WHERE org_id = $1 AND monitor_id = $2 \
          AND match_severity IS NULL AND is_active = true",
@@ -600,6 +608,65 @@ async fn suppression_proposal_requires_approval_and_creates_silence() {
     .await
     .unwrap();
     assert_eq!(silence_count, 1);
+
+    // A fifth event must not duplicate the proposal or the silence.
+    evaluate(&app, admin, monitor_id, 140.0).await;
+    let (_status, body) = get(&app, "/api/v1/anomalies/suppression-proposals", auth(admin)).await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["total"],
+        1
+    );
+    let silence_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM alert_silences WHERE org_id = $1 AND monitor_id = $2",
+    )
+    .bind(org_id)
+    .bind(monitor_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(silence_count, 1);
+}
+
+#[tokio::test]
+async fn suppression_skipped_when_ai_disabled() {
+    let Some((pool, app, _guard)) = setup().await else {
+        return;
+    };
+    let org_id = insert_org(&pool, "Org A", "org-a").await;
+    let admin = insert_user(&pool, "admin@a.test").await;
+    insert_membership(&pool, admin, org_id, "admin").await;
+    let monitor_id = insert_monitor(&pool, org_id, "api").await;
+    insert_rule(&pool, org_id, monitor_id, 2.0).await;
+    seed_baseline(&pool, monitor_id).await;
+    // Explicit kill switch: AI disabled.
+    insert_ai_settings(&pool, org_id, false).await;
+
+    // Events past the threshold must create no proposal and no silence:
+    // this path has no incident to re-trigger from, so the kill switch
+    // skips it entirely instead of piling up pending rows.
+    for _ in 0..5 {
+        evaluate(&app, admin, monitor_id, 140.0).await;
+    }
+    let (status, body) = get(&app, "/api/v1/anomalies/suppression-proposals", auth(admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["total"],
+        0
+    );
+    let action_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent_proposed_actions WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(action_count, 0);
+    let silence_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM alert_silences WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(silence_count, 0);
 }
 
 #[tokio::test]
@@ -616,6 +683,7 @@ async fn suppression_proposals_and_events_are_org_scoped() {
     let monitor_a = insert_monitor(&pool, org_a, "api-a").await;
     insert_rule(&pool, org_a, monitor_a, 2.0).await;
     seed_baseline(&pool, monitor_a).await;
+    insert_ai_settings(&pool, org_a, true).await;
     for _ in 0..4 {
         evaluate(&app, admin_a, monitor_a, 140.0).await;
     }
@@ -647,15 +715,18 @@ async fn suppression_proposals_and_events_are_org_scoped() {
         0
     );
 
-    // Org B approving org A's proposal is a 404, not a 403.
-    let (status, _body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{proposal_id}/approve"),
-        auth(admin_b),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    // The decision routes are gone: org B's approve/reject attempts are
+    // 404 (the proposal was already auto-executed for org A).
+    for action in ["approve", "reject"] {
+        let (status, _body) = post(
+            &app,
+            &format!("/api/v1/agent-proposed-actions/{proposal_id}/{action}"),
+            auth(admin_b),
+            "{}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "action: {action}");
+    }
 }
 
 #[tokio::test]
@@ -672,6 +743,7 @@ async fn investigations_list_and_detail_tolerate_null_incident_id() {
     let monitor_id = insert_monitor(&pool, org_id, "api").await;
     insert_rule(&pool, org_id, monitor_id, 2.0).await;
     seed_baseline(&pool, monitor_id).await;
+    insert_ai_settings(&pool, org_id, true).await;
     for _ in 0..4 {
         evaluate(&app, admin, monitor_id, 140.0).await;
     }
@@ -697,10 +769,13 @@ async fn investigations_list_and_detail_tolerate_null_incident_id() {
 }
 
 #[tokio::test]
-async fn approve_revalidates_payload_monitor_and_rule_org_scoped() {
-    // A tampered proposal whose payload points at another org's
-    // monitor/rule must fail at execution (404) and create no silence,
-    // even though the approver legitimately owns the proposal's org.
+async fn cross_org_pending_proposal_is_not_executable() {
+    // A tampered pending proposal whose payload points at another org's
+    // monitor/rule must never execute: the decision routes are gone, so
+    // approve/reject are 404, the row stays pending, and no silence is
+    // created. (Live proposals are auto-executed only from the
+    // server-generated payload, with org-scoped revalidation in the
+    // executor.)
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
@@ -744,14 +819,24 @@ async fn approve_revalidates_payload_monitor_and_rule_org_scoped() {
     .await
     .unwrap();
 
-    let (status, _body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        auth(admin_a),
-        "{}",
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    for action in ["approve", "reject"] {
+        let (status, _body) = post(
+            &app,
+            &format!("/api/v1/agent-proposed-actions/{action_id}/{action}"),
+            auth(admin_a),
+            "{}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "action: {action}");
+    }
+    let (status, execution_source): (String, String) =
+        sqlx::query_as("SELECT status, execution_source FROM agent_proposed_actions WHERE id = $1")
+            .bind(action_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "pending");
+    assert_eq!(execution_source, "human");
     let silence_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM alert_silences WHERE org_id = $1")
             .bind(org_b)

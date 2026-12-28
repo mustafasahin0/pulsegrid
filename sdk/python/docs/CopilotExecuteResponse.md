@@ -1,0 +1,37 @@
+# CopilotExecuteResponse
+
+
+## Properties
+
+Name | Type | Description | Notes
+------------ | ------------- | ------------- | -------------
+**fallback** | **bool** |  | 
+**fallback_reason** | **str** |  | [optional] 
+**heartbeat** | [**HeartbeatRead**](HeartbeatRead.md) |  | [optional] 
+**kind** | **str** |  | 
+**maintenance_window** | [**MaintenanceWindowRead**](MaintenanceWindowRead.md) |  | [optional] 
+**monitor** | [**MonitorRead**](MonitorRead.md) |  | [optional] 
+**query** | **str** |  | [optional] 
+**route** | **str** |  | [optional] 
+**silence** | [**SilenceRow**](SilenceRow.md) |  | [optional] 
+
+## Example
+
+```python
+from pulsegrid_sdk.models.copilot_execute_response import CopilotExecuteResponse
+
+# TODO update the JSON string below
+json = "{}"
+# create an instance of CopilotExecuteResponse from a JSON string
+copilot_execute_response_instance = CopilotExecuteResponse.from_json(json)
+# print the JSON string representation of the object
+print(CopilotExecuteResponse.to_json())
+
+# convert the object into a dict
+copilot_execute_response_dict = copilot_execute_response_instance.to_dict()
+# create an instance of CopilotExecuteResponse from a dict
+copilot_execute_response_from_dict = CopilotExecuteResponse.from_dict(copilot_execute_response_dict)
+```
+[[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
+
+

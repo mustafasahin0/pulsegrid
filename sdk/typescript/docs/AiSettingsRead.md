@@ -8,7 +8,6 @@ Name | Type
 ------------ | -------------
 `ai_first_ui` | boolean
 `ai_first_ui_global` | boolean
-`autonomy` | string
 `base_url` | string
 `configured` | boolean
 `created_at` | Date
@@ -28,7 +27,6 @@ import type { AiSettingsRead } from '@pulsegrid/sdk'
 const example = {
   "ai_first_ui": null,
   "ai_first_ui_global": null,
-  "autonomy": null,
   "base_url": null,
   "configured": null,
   "created_at": null,

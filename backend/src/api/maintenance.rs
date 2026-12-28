@@ -56,22 +56,22 @@ const WINDOW_COLUMNS: &str =
      notify_subscribers";
 
 #[derive(Debug, Clone, FromRow)]
-struct WindowRow {
-    id: i32,
-    org_id: i32,
-    monitor_id: Option<i32>,
-    title: String,
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
-    created_by: Option<i32>,
-    created_at: DateTime<Utc>,
-    recurrence: String,
-    recurrence_interval: i32,
-    recurrence_days: Option<String>,
-    recurrence_until: Option<DateTime<Utc>>,
-    parent_id: Option<i32>,
-    is_public: bool,
-    notify_subscribers: bool,
+pub(crate) struct WindowRow {
+    pub id: i32,
+    pub org_id: i32,
+    pub monitor_id: Option<i32>,
+    pub title: String,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub created_by: Option<i32>,
+    pub created_at: DateTime<Utc>,
+    pub recurrence: String,
+    pub recurrence_interval: i32,
+    pub recurrence_days: Option<String>,
+    pub recurrence_until: Option<DateTime<Utc>>,
+    pub parent_id: Option<i32>,
+    pub is_public: bool,
+    pub notify_subscribers: bool,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -143,7 +143,7 @@ pub struct MaintenanceCalendarEvent {
     status: String,
 }
 
-fn window_read(row: &WindowRow, now: DateTime<Utc>) -> MaintenanceWindowRead {
+pub(crate) fn window_read(row: &WindowRow, now: DateTime<Utc>) -> MaintenanceWindowRead {
     MaintenanceWindowRead {
         id: row.id,
         org_id: row.org_id,
@@ -196,11 +196,14 @@ async fn get_org_window(
     .ok_or_else(|| ApiError::not_found("Maintenance window not found"))
 }
 
-async fn check_monitor(
-    pool: &sqlx::PgPool,
+async fn check_monitor<'a, E>(
+    executor: E,
     org_id: i32,
     monitor_id: Option<i32>,
-) -> Result<(), ApiError> {
+) -> Result<(), ApiError>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Postgres>,
+{
     let Some(monitor_id) = monitor_id else {
         return Ok(());
     };
@@ -208,7 +211,7 @@ async fn check_monitor(
         sqlx::query_scalar("SELECT id FROM monitors WHERE id = $1 AND org_id = $2")
             .bind(monitor_id)
             .bind(org_id)
-            .fetch_optional(pool)
+            .fetch_optional(executor)
             .await
             .map_err(|_| ApiError::Internal)?;
     exists
@@ -329,17 +332,17 @@ fn validate_rules(
 }
 
 #[derive(Debug, Clone)]
-struct CreateParams {
-    title: String,
-    monitor_id: Option<i32>,
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
-    recurrence: String,
-    recurrence_interval: i32,
-    recurrence_days: Option<String>,
-    recurrence_until: Option<DateTime<Utc>>,
-    is_public: bool,
-    notify_subscribers: bool,
+pub(crate) struct CreateParams {
+    pub title: String,
+    pub monitor_id: Option<i32>,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub recurrence: String,
+    pub recurrence_interval: i32,
+    pub recurrence_days: Option<String>,
+    pub recurrence_until: Option<DateTime<Utc>>,
+    pub is_public: bool,
+    pub notify_subscribers: bool,
 }
 
 fn parse_create(body: &Value) -> Result<CreateParams, ApiError> {
@@ -760,6 +763,60 @@ pub async fn calendar(
     Ok(Json(events))
 }
 
+/// Insert one maintenance window inside the caller's transaction,
+/// including the org-scoped monitor check, the audit row, occurrence
+/// materialization and subscriber-notice planning, so the HTTP handler
+/// and the copilot executor share one write path.
+pub(crate) async fn insert_window_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    params: &CreateParams,
+    ip: Option<&str>,
+) -> Result<WindowRow, ApiError> {
+    check_monitor(&mut **tx, org_id, params.monitor_id).await?;
+    let row: WindowRow = sqlx::query_as::<_, WindowRow>(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO maintenance_windows \
+         (org_id, monitor_id, title, starts_at, ends_at, created_by, recurrence, \
+          recurrence_interval, recurrence_days, recurrence_until, is_public, notify_subscribers) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+         RETURNING {WINDOW_COLUMNS}"
+    )))
+    .bind(org_id)
+    .bind(params.monitor_id)
+    .bind(&params.title)
+    .bind(params.starts_at)
+    .bind(params.ends_at)
+    .bind(actor)
+    .bind(&params.recurrence)
+    .bind(params.recurrence_interval)
+    .bind(&params.recurrence_days)
+    .bind(params.recurrence_until)
+    .bind(params.is_public)
+    .bind(params.notify_subscribers)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "maintenance_window.create",
+        "maintenance_window",
+        Some(&row.id.to_string()),
+        actor,
+        Some(&json!({
+            "title": row.title,
+            "monitor_id": row.monitor_id,
+            "recurrence": row.recurrence,
+        })),
+        ip,
+    )
+    .await?;
+    materialize_occurrences(tx, Utc::now()).await?;
+    plan_notices(tx, Utc::now()).await?;
+    Ok(row)
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/maintenance-windows",
@@ -789,49 +846,11 @@ pub async fn create_window(
     let body = parse_json_body(&body_bytes)?;
     let params = parse_create(&body)?;
     let pool = state.require_pool()?;
-    check_monitor(pool, membership.org_id, params.monitor_id).await?;
-    let created_by = principal.human_user().map(|u| u.id);
-    let mut tx = begin(pool).await?;
-    let row: WindowRow = sqlx::query_as::<_, WindowRow>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO maintenance_windows \
-         (org_id, monitor_id, title, starts_at, ends_at, created_by, recurrence, \
-          recurrence_interval, recurrence_days, recurrence_until, is_public, notify_subscribers) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-         RETURNING {WINDOW_COLUMNS}"
-    )))
-    .bind(membership.org_id)
-    .bind(params.monitor_id)
-    .bind(&params.title)
-    .bind(params.starts_at)
-    .bind(params.ends_at)
-    .bind(created_by)
-    .bind(&params.recurrence)
-    .bind(params.recurrence_interval)
-    .bind(&params.recurrence_days)
-    .bind(params.recurrence_until)
-    .bind(params.is_public)
-    .bind(params.notify_subscribers)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
+    let actor = actor_id(&principal);
     let ip = audit_ip(&headers, peer, &state);
-    record_audit(
-        &mut *tx,
-        membership.org_id,
-        "maintenance_window.create",
-        "maintenance_window",
-        Some(&row.id.to_string()),
-        actor_id(&principal),
-        Some(&json!({
-            "title": row.title,
-            "monitor_id": row.monitor_id,
-            "recurrence": row.recurrence,
-        })),
-        ip.as_deref(),
-    )
-    .await?;
-    materialize_occurrences(&mut tx, Utc::now()).await?;
-    plan_notices(&mut tx, Utc::now()).await?;
+    let mut tx = begin(pool).await?;
+    let row =
+        insert_window_in_tx(&mut tx, membership.org_id, actor, &params, ip.as_deref()).await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     Ok((StatusCode::CREATED, Json(window_read(&row, Utc::now()))))
 }

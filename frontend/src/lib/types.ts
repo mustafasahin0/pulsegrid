@@ -2188,7 +2188,6 @@ export interface AiSettings {
   configured: boolean;
   platform_configured: boolean;
   ai_first_ui_global: boolean;
-  autonomy: "always_approve" | "low_risk_auto";
   created_at: string | null;
   updated_at: string | null;
 }
@@ -2200,7 +2199,6 @@ export interface AiSettingsPatch {
   ai_first_ui?: boolean;
   model?: string;
   base_url?: string;
-  autonomy?: "always_approve" | "low_risk_auto";
   api_key?: string;
 }
 
@@ -2263,6 +2261,34 @@ export interface CopilotMonitorDraft {
   is_active?: boolean;
 }
 
+export interface CopilotHeartbeatDraft {
+  name: string;
+  expected_interval_seconds?: number;
+  grace_seconds?: number;
+}
+
+export interface CopilotMaintenanceDraft {
+  title: string;
+  monitor_id?: number;
+  starts_at: string;
+  ends_at: string;
+  recurrence?: string;
+  recurrence_interval?: number;
+  recurrence_days?: string;
+  recurrence_until?: string;
+  is_public?: boolean;
+  notify_subscribers?: boolean;
+}
+
+export interface CopilotSilenceDraft {
+  name: string;
+  monitor_id?: number;
+  match_severity?: "critical" | "major" | "minor";
+  reason?: string;
+  starts_at: string;
+  ends_at: string;
+}
+
 export interface CopilotSearchDraft {
   query: string;
 }
@@ -2271,34 +2297,24 @@ export interface CopilotNavigateDraft {
   route: string;
 }
 
-export type CopilotDraft = CopilotMonitorDraft | CopilotSearchDraft | CopilotNavigateDraft;
+export type CopilotDraft =
+  | CopilotMonitorDraft
+  | CopilotHeartbeatDraft
+  | CopilotMaintenanceDraft
+  | CopilotSilenceDraft
+  | CopilotSearchDraft
+  | CopilotNavigateDraft;
 
-/** POST /copilot/commands — a persisted draft only; never executed
- *  until confirmed. `fallback: true` means the LLM was unconfigured or
- *  unavailable and the draft was built heuristically. */
-export interface CopilotCommand {
-  id: string;
-  org_id: number;
-  created_by: number | null;
-  kind: "monitor" | "search" | "navigate";
-  prompt: string;
-  draft: CopilotDraft;
-  status: "draft" | "confirmed" | "discarded";
+export interface CopilotExecuteResponse {
+  kind: "monitor" | "heartbeat" | "maintenance" | "silence" | "search" | "navigate";
   fallback: boolean;
-  fallback_reason: string | null;
-  hint: string | null;
-  expires_at: string;
-  created_at: string;
-  updated_at: string;
-}
-
-/** POST /copilot/commands/{id}/confirm — the created monitor for a
- *  monitor draft, or the search query / route for other kinds. */
-export interface CopilotConfirmResponse {
-  kind: "monitor" | "search" | "navigate";
-  monitor: Monitor | null;
-  query: string | null;
-  route: string | null;
+  fallback_reason?: string | null;
+  monitor?: Monitor | null;
+  heartbeat?: Heartbeat | null;
+  maintenance_window?: MaintenanceWindow | null;
+  silence?: AlertSilence | null;
+  query?: string | null;
+  route?: string | null;
 }
 
 // --- M6: AI config diffs, cluster proposals & explanations -----------------
@@ -2901,6 +2917,7 @@ export interface AgentProposedAction {
   payload: Record<string, unknown>;
   /** ``pending``, ``approved``, ``rejected`` or ``failed``. */
   status: "pending" | "approved" | "rejected" | "failed";
+  execution_source: "human" | "agent";
   decided_by_user_id: number | null;
   decided_at: string | null;
   /** What the approval did, or why it failed / was declined. */

@@ -737,22 +737,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(agent_triage::get_investigation),
         )
         .route(
-            "/api/v1/agent-proposed-actions/{action_id}/approve",
-            post(agent_triage::approve_agent_action),
-        )
-        .route(
-            "/api/v1/agent-proposed-actions/{action_id}/approve/",
-            post(agent_triage::approve_agent_action),
-        )
-        .route(
-            "/api/v1/agent-proposed-actions/{action_id}/reject",
-            post(agent_triage::reject_agent_action),
-        )
-        .route(
-            "/api/v1/agent-proposed-actions/{action_id}/reject/",
-            post(agent_triage::reject_agent_action),
-        )
-        .route(
             "/api/v1/incidents",
             get(incidents::list_incidents).post(incidents::create_incident),
         )
@@ -1261,22 +1245,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/copilot/commands/",
             post(copilot::create_copilot_command),
-        )
-        .route(
-            "/api/v1/copilot/commands/{id}/confirm",
-            post(copilot::confirm_copilot_command),
-        )
-        .route(
-            "/api/v1/copilot/commands/{id}/confirm/",
-            post(copilot::confirm_copilot_command),
-        )
-        .route(
-            "/api/v1/copilot/commands/{id}/discard",
-            post(copilot::discard_copilot_command),
-        )
-        .route(
-            "/api/v1/copilot/commands/{id}/discard/",
-            post(copilot::discard_copilot_command),
         )
         .route(
             "/api/v1/ai-config/diffs",

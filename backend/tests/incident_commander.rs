@@ -1,6 +1,8 @@
 //! M3 AI incident commander integration tests: auto-trigger on incident
-//! open, the four new proposal executors, `low_risk_auto` auto-execution
-//! bounds, and D4 metering — all on the deterministic (no-LLM) path.
+//! open, full-automatic execution of every proposal type when
+//! `ai_settings.enabled` is the kill switch, pending-when-disabled
+//! behaviour, legacy-pending self-healing, and D4 metering — all on the
+//! deterministic (no-LLM) path.
 //! Hand-written per-test DDL (never the sqlx migration chain), mirroring
 //! `phase8c.rs`, extended with the commander tables.
 
@@ -245,6 +247,7 @@ CREATE TABLE IF NOT EXISTS agent_proposed_actions (
     decided_at TIMESTAMPTZ,
     execution_result TEXT,
     executed_resource_id INTEGER,
+    execution_source VARCHAR(16) NOT NULL DEFAULT 'human',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS ai_settings (
@@ -458,14 +461,13 @@ async fn insert_membership(pool: &PgPool, user_id: i32, org_id: i32, role: &str)
         .unwrap();
 }
 
-async fn insert_ai_settings(pool: &PgPool, org_id: i32, enabled: bool, autonomy: &str) {
+async fn insert_ai_settings(pool: &PgPool, org_id: i32, enabled: bool) {
     sqlx::query(
-        "INSERT INTO ai_settings (org_id, enabled, autonomy) VALUES ($1, $2, $3) \
-         ON CONFLICT (org_id) DO UPDATE SET enabled = EXCLUDED.enabled, autonomy = EXCLUDED.autonomy",
+        "INSERT INTO ai_settings (org_id, enabled) VALUES ($1, $2) \
+         ON CONFLICT (org_id) DO UPDATE SET enabled = EXCLUDED.enabled",
     )
     .bind(org_id)
     .bind(enabled)
-    .bind(autonomy)
     .execute(pool)
     .await
     .unwrap();
@@ -607,16 +609,6 @@ async fn investigation_count(pool: &PgPool, incident_id: i32) -> i64 {
         .unwrap()
 }
 
-async fn approve(app: &axum::Router, user_id: i32, action_id: i32) -> (StatusCode, String) {
-    post(
-        app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(user_id),
-        "",
-    )
-    .await
-}
-
 /// Seed a critical, unacknowledged incident on a policy-backed monitor
 /// with two prior same-fingerprint incidents and a latest `up` check, so
 /// a trigger proposes all four commander actions plus ack/post-update.
@@ -648,6 +640,47 @@ async fn seed_commander_scenario(pool: &PgPool, org_id: i32) -> (i32, i32, i32) 
     (incident_id, monitor_id, policy_id)
 }
 
+async fn action_state(pool: &PgPool, action_id: i32) -> (String, String) {
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT status, execution_source FROM agent_proposed_actions WHERE id = $1",
+    )
+    .bind(action_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn actions_for(pool: &PgPool, investigation_id: i32) -> Vec<(String, String, String)> {
+    sqlx::query_as::<_, (String, String, String)>(
+        "SELECT action_type, status, execution_source FROM agent_proposed_actions \
+         WHERE investigation_id = $1 ORDER BY id",
+    )
+    .bind(investigation_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn incident_status(pool: &PgPool, incident_id: i32) -> String {
+    sqlx::query_scalar::<_, String>("SELECT status FROM incidents WHERE id = $1")
+        .bind(incident_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn insert_runbook(pool: &PgPool, org_id: i32, monitor_id: i32) -> i32 {
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO runbooks (org_id, name, slug, trigger_monitor_id) \
+         VALUES ($1, 'restart edge', 'restart-edge', $2) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(monitor_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn auto_trigger_on_incident_create_when_ai_enabled() {
     let Some((pool, app, _guard)) = setup().await else {
@@ -656,7 +689,7 @@ async fn auto_trigger_on_incident_create_when_ai_enabled() {
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
-    insert_ai_settings(&pool, org_id, true, "low_risk_auto").await;
+    insert_ai_settings(&pool, org_id, true).await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down"), None).await;
 
     let (status, body) = create_incident_via_api(&app, owner_id, monitor_id).await;
@@ -679,38 +712,20 @@ async fn auto_trigger_on_incident_create_when_ai_enabled() {
         serde_json::Value::Null
     );
 
-    // Low-risk proposals auto-executed; commander proposals stay pending.
+    // Full-automatic: every proposal is claimed and executed as agent.
     let investigation_id = list["items"][0]["id"].as_i64().unwrap() as i32;
-    assert_eq!(
-        action_status(
-            &pool,
-            first_action_id(&pool, investigation_id, "acknowledge_incident")
-                .await
-                .unwrap()
-        )
-        .await,
-        "approved"
-    );
-    assert_eq!(
-        action_status(
-            &pool,
-            first_action_id(&pool, investigation_id, "post_incident_update")
-                .await
-                .unwrap()
-        )
-        .await,
-        "approved"
-    );
-    assert_eq!(
-        action_status(
-            &pool,
-            first_action_id(&pool, investigation_id, "propose_assignment")
-                .await
-                .unwrap()
-        )
-        .await,
-        "pending"
-    );
+    for (action_type, status, source) in actions_for(&pool, investigation_id).await {
+        assert_eq!(status, "approved", "{action_type}");
+        assert_eq!(source, "agent", "{action_type}");
+    }
+    let (status, source) = action_state(
+        &pool,
+        first_action_id(&pool, investigation_id, "acknowledge_incident")
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!((status.as_str(), source.as_str()), ("approved", "agent"));
 
     // D4: the no-LLM run is metered with the fixed fallback reason.
     let fallback: Option<String> = sqlx::query_scalar(
@@ -740,7 +755,7 @@ async fn auto_trigger_skipped_when_ai_disabled() {
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
-    insert_ai_settings(&pool, org_id, false, "low_risk_auto").await;
+    insert_ai_settings(&pool, org_id, false).await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down"), None).await;
 
     let (status, body) = create_incident_via_api(&app, owner_id, monitor_id).await;
@@ -755,7 +770,7 @@ async fn auto_trigger_is_idempotent_per_incident() {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
-    insert_ai_settings(&pool, org_id, true, "low_risk_auto").await;
+    insert_ai_settings(&pool, org_id, true).await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down"), None).await;
     let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major", None, 1).await;
     let config = Config::default();
@@ -766,44 +781,45 @@ async fn auto_trigger_is_idempotent_per_incident() {
 }
 
 #[tokio::test]
-async fn commander_executors_silence_escalation_assignment_resolution() {
+async fn full_auto_executes_all_nine_types_when_enabled() {
+    // Covers 8 of the 9 action types here (the 9th,
+    // propose_anomaly_suppression, is exercised in anomalies.rs);
+    // every proposal generated by the run must be auto-executed.
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
-    let member_id = insert_user(&pool, "member@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
-    insert_membership(&pool, member_id, org_id, "member").await;
+    insert_ai_settings(&pool, org_id, true).await;
     let (incident_id, monitor_id, _policy_id) = seed_commander_scenario(&pool, org_id).await;
+    insert_runbook(&pool, org_id, monitor_id).await;
 
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
     let investigation_id = detail["id"].as_i64().unwrap() as i32;
 
-    let silence_id = first_action_id(&pool, investigation_id, "propose_silence").await;
-    let escalation_id = first_action_id(&pool, investigation_id, "propose_escalation").await;
-    let assignment_id = first_action_id(&pool, investigation_id, "propose_assignment").await;
-    let resolution_id = first_action_id(&pool, investigation_id, "propose_resolution").await;
-    assert!(
-        silence_id.is_some(),
-        "flapping incident should propose silence"
-    );
-    assert!(
-        escalation_id.is_some(),
-        "critical + policy should propose escalation"
-    );
-    assert!(
-        assignment_id.is_some(),
-        "membership should propose assignment"
-    );
-    assert!(
-        resolution_id.is_some(),
-        "latest check up should propose resolution"
-    );
+    let actions = actions_for(&pool, investigation_id).await;
+    let types: Vec<&str> = actions.iter().map(|(t, _, _)| t.as_str()).collect();
+    for expected in [
+        "acknowledge_incident",
+        "post_incident_update",
+        "propose_silence",
+        "propose_escalation",
+        "propose_assignment",
+        "propose_resolution",
+        "create_action_item",
+        "attach_runbook",
+    ] {
+        assert!(types.contains(&expected), "missing {expected} in {types:?}");
+    }
+    assert_eq!(actions.len(), 8, "actions: {actions:?}");
+    for (action_type, status, source) in &actions {
+        assert_eq!(status, "approved", "{action_type}");
+        assert_eq!(source, "agent", "{action_type}");
+    }
 
-    let (status, _) = approve(&app, owner_id, silence_id.unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
+    // Side effects of every executor landed without any human decision.
     let silence: (i32, i32, String) = sqlx::query_as(
         "SELECT monitor_id, is_active::int, match_severity FROM alert_silences \
          WHERE org_id = $1 AND monitor_id = $2",
@@ -817,8 +833,6 @@ async fn commander_executors_silence_escalation_assignment_resolution() {
     assert_eq!(silence.1, 1);
     assert_eq!(silence.2, "critical");
 
-    let (status, _) = approve(&app, owner_id, escalation_id.unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
     let step: i32 =
         sqlx::query_scalar("SELECT current_escalation_step FROM incidents WHERE id = $1")
             .bind(incident_id)
@@ -827,8 +841,6 @@ async fn commander_executors_silence_escalation_assignment_resolution() {
             .unwrap();
     assert_eq!(step, 1);
 
-    let (status, _) = approve(&app, owner_id, assignment_id.unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
     let role_row: (i32, String) =
         sqlx::query_as("SELECT user_id, role FROM incident_roles WHERE incident_id = $1")
             .bind(incident_id)
@@ -841,100 +853,190 @@ async fn commander_executors_silence_escalation_assignment_resolution() {
     );
     assert_eq!(role_row.1, "commander");
 
-    let (status, _) = approve(&app, owner_id, resolution_id.unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    let incident_status: String = sqlx::query_scalar("SELECT status FROM incidents WHERE id = $1")
+    assert_eq!(incident_status(&pool, incident_id).await, "resolved");
+    let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM action_items WHERE incident_id = $1")
         .bind(incident_id)
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(incident_status, "resolved");
-}
+    assert_eq!(items, 1);
+    let runs: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM incident_runbook_runs WHERE incident_id = $1")
+            .bind(incident_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(runs, 1);
 
-#[tokio::test]
-async fn concurrent_approves_execute_exactly_once() {
-    let Some((pool, app, _guard)) = setup().await else {
-        return;
-    };
-    let org_id = insert_org(&pool, "Acme", "acme").await;
-    let owner_id = insert_user(&pool, "owner@example.com").await;
-    insert_membership(&pool, owner_id, org_id, "owner").await;
-    let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down"), None).await;
-    let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major", None, 1).await;
-    let (status, detail) = trigger(&app, owner_id, incident_id).await;
-    assert_eq!(status, StatusCode::CREATED, "{detail}");
-    let investigation_id = detail["id"].as_i64().unwrap() as i32;
-    let action_id = first_action_id(&pool, investigation_id, "acknowledge_incident")
-        .await
-        .unwrap();
-
-    let path = format!("/api/v1/agent-proposed-actions/{action_id}/approve");
-    let (first, second) = tokio::join!(
-        post(&app, &path, bearer(owner_id), ""),
-        post(&app, &path, bearer(owner_id), "")
-    );
-    let statuses = [first.0, second.0];
-    assert!(
-        statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::CONFLICT),
-        "expected exactly one 200 and one 409, got {statuses:?}"
-    );
-    assert_eq!(action_status(&pool, action_id).await, "approved");
-    let approvals: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM audit_logs WHERE action = 'agent_action.approved'",
+    let auto_audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'agent_action.auto_executed'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(approvals, 1);
+    assert_eq!(auto_audits, 8, "one auto-execution audit per proposal");
 }
 
 #[tokio::test]
-async fn member_cannot_approve_resolution_under_low_risk_auto() {
+async fn no_execution_when_ai_disabled() {
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
-    let admin_id = insert_user(&pool, "admin@example.com").await;
-    let member_id = insert_user(&pool, "member@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
-    insert_membership(&pool, admin_id, org_id, "admin").await;
-    insert_membership(&pool, member_id, org_id, "member").await;
-    insert_ai_settings(&pool, org_id, true, "low_risk_auto").await;
+    insert_ai_settings(&pool, org_id, false).await;
     let (incident_id, _monitor_id, _policy_id) = seed_commander_scenario(&pool, org_id).await;
 
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
     let investigation_id = detail["id"].as_i64().unwrap() as i32;
-    let resolution_id = first_action_id(&pool, investigation_id, "propose_resolution")
-        .await
-        .unwrap();
-    // Resolution is never auto-executed even under low_risk_auto.
-    assert_eq!(action_status(&pool, resolution_id).await, "pending");
 
-    let (status, _) = approve(&app, member_id, resolution_id).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(action_status(&pool, resolution_id).await, "pending");
-    let incident_status: String = sqlx::query_scalar("SELECT status FROM incidents WHERE id = $1")
-        .bind(incident_id)
+    let actions = actions_for(&pool, investigation_id).await;
+    assert!(!actions.is_empty());
+    for (action_type, status, source) in &actions {
+        assert_eq!(
+            status, "pending",
+            "{action_type} must stay pending when AI is off"
+        );
+        assert_eq!(source, "human", "{action_type}");
+    }
+    // No executor ran.
+    let silences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_silences WHERE org_id = $1")
+        .bind(org_id)
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(incident_status, "investigating");
-
-    // An admin may approve it (owner/admin gate, D2).
-    let (status, _) = approve(&app, admin_id, resolution_id).await;
-    assert_eq!(status, StatusCode::OK);
-    let incident_status: String = sqlx::query_scalar("SELECT status FROM incidents WHERE id = $1")
-        .bind(incident_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(incident_status, "resolved");
+    assert_eq!(silences, 0);
+    let updates: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM incident_updates WHERE incident_id = $1")
+            .bind(incident_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(updates, 0);
+    assert_eq!(incident_status(&pool, incident_id).await, "investigating");
+    let auto_audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'agent_action.auto_executed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(auto_audits, 0);
 }
 
 #[tokio::test]
-async fn cross_tenant_approve_is_404() {
+async fn no_execution_without_ai_settings_row() {
+    let Some((pool, app, _guard)) = setup().await else {
+        return;
+    };
+    let org_id = insert_org(&pool, "Acme", "acme").await;
+    let owner_id = insert_user(&pool, "owner@example.com").await;
+    insert_membership(&pool, owner_id, org_id, "owner").await;
+    // Deliberately no ai_settings row: fail-open means disabled.
+    let (incident_id, _monitor_id, _policy_id) = seed_commander_scenario(&pool, org_id).await;
+
+    let (status, detail) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    let investigation_id = detail["id"].as_i64().unwrap() as i32;
+    let actions = actions_for(&pool, investigation_id).await;
+    assert!(!actions.is_empty());
+    assert!(actions.iter().all(|(_, status, _)| status == "pending"));
+    assert_eq!(incident_status(&pool, incident_id).await, "investigating");
+}
+
+#[tokio::test]
+async fn concurrent_triggers_execute_exactly_once() {
+    let Some((pool, app, _guard)) = setup().await else {
+        return;
+    };
+    let org_id = insert_org(&pool, "Acme", "acme").await;
+    let owner_id = insert_user(&pool, "owner@example.com").await;
+    insert_membership(&pool, owner_id, org_id, "owner").await;
+    insert_ai_settings(&pool, org_id, true).await;
+    let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down"), None).await;
+    let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major", None, 1).await;
+
+    // Two concurrent manual triggers: each creates its own investigation
+    // and proposals, but the atomic pending -> approved claim must still
+    // execute every proposal exactly once.
+    let (first, second) = tokio::join!(
+        trigger(&app, owner_id, incident_id),
+        trigger(&app, owner_id, incident_id)
+    );
+    assert_eq!(first.0, StatusCode::CREATED, "{first:?}");
+    assert_eq!(second.0, StatusCode::CREATED, "{second:?}");
+    assert_eq!(investigation_count(&pool, incident_id).await, 2);
+
+    let (pending, failed, approved): (i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*) FILTER (WHERE status = 'pending'), \
+         COUNT(*) FILTER (WHERE status = 'failed'), \
+         COUNT(*) FILTER (WHERE status = 'approved') \
+         FROM agent_proposed_actions WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((pending, failed), (0, 0));
+    assert!(approved > 0);
+    let auto_audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'agent_action.auto_executed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        auto_audits, approved,
+        "exactly one auto-execution audit per approved proposal"
+    );
+}
+
+#[tokio::test]
+async fn legacy_pending_executed_on_next_run() {
+    let Some((pool, app, _guard)) = setup().await else {
+        return;
+    };
+    let org_id = insert_org(&pool, "Acme", "acme").await;
+    let owner_id = insert_user(&pool, "owner@example.com").await;
+    insert_membership(&pool, owner_id, org_id, "owner").await;
+    insert_ai_settings(&pool, org_id, false).await;
+    let (incident_id, _monitor_id, _policy_id) = seed_commander_scenario(&pool, org_id).await;
+
+    // First run while AI is off: proposals stay pending.
+    let (status, detail) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    let first_investigation = detail["id"].as_i64().unwrap() as i32;
+    assert!(actions_for(&pool, first_investigation)
+        .await
+        .iter()
+        .all(|(_, status, _)| status == "pending"));
+
+    // Flip the kill switch on; the next run must self-heal the legacy
+    // pending rows from the first investigation.
+    insert_ai_settings(&pool, org_id, true).await;
+    let (status, _detail) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    for (action_type, status, source) in actions_for(&pool, first_investigation).await {
+        assert_eq!(status, "approved", "legacy {action_type} self-healed");
+        assert_eq!(source, "agent", "legacy {action_type}");
+    }
+    let legacy_audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'agent_action.auto_executed' \
+         AND metadata_json LIKE '%legacy_pending%' AND metadata_json LIKE '%true%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        legacy_audits >= 1,
+        "legacy executions must be audited as legacy_pending"
+    );
+}
+
+#[tokio::test]
+async fn cross_tenant_read_and_decision_routes_are_404() {
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
@@ -944,6 +1046,8 @@ async fn cross_tenant_approve_is_404() {
     let owner_b = insert_user(&pool, "owner-b@example.com").await;
     insert_membership(&pool, owner_a, org_a, "owner").await;
     insert_membership(&pool, owner_b, org_b, "owner").await;
+    // AI off so the proposal stays pending for the decision-route checks.
+    insert_ai_settings(&pool, org_a, false).await;
     let monitor_id = insert_monitor(&pool, org_a, "edge", Some("down"), None).await;
     let incident_id = insert_incident(&pool, org_a, Some(monitor_id), "major", None, 1).await;
     let (status, detail) = trigger(&app, owner_a, incident_id).await;
@@ -953,60 +1057,28 @@ async fn cross_tenant_approve_is_404() {
         .await
         .unwrap();
 
-    let (status, _) = approve(&app, owner_b, action_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(action_status(&pool, action_id).await, "pending");
-}
-
-#[tokio::test]
-async fn low_risk_auto_auto_executes_only_low_risk_actions() {
-    let Some((pool, app, _guard)) = setup().await else {
-        return;
-    };
-    let org_id = insert_org(&pool, "Acme", "acme").await;
-    let owner_id = insert_user(&pool, "owner@example.com").await;
-    insert_membership(&pool, owner_id, org_id, "owner").await;
-    insert_ai_settings(&pool, org_id, true, "low_risk_auto").await;
-    let (incident_id, _monitor_id, _policy_id) = seed_commander_scenario(&pool, org_id).await;
-
-    let (status, detail) = trigger(&app, owner_id, incident_id).await;
-    assert_eq!(status, StatusCode::CREATED, "{detail}");
-    let investigation_id = detail["id"].as_i64().unwrap() as i32;
-
-    for action_type in ["acknowledge_incident", "post_incident_update"] {
-        let action_id = first_action_id(&pool, investigation_id, action_type)
-            .await
-            .unwrap_or_else(|| panic!("expected {action_type} proposal"));
-        assert_eq!(
-            action_status(&pool, action_id).await,
-            "approved",
-            "{action_type}"
-        );
-    }
-    for action_type in [
-        "propose_silence",
-        "propose_escalation",
-        "propose_assignment",
-        "propose_resolution",
-        "create_action_item",
-    ] {
-        let action_id = first_action_id(&pool, investigation_id, action_type)
-            .await
-            .unwrap_or_else(|| panic!("expected {action_type} proposal"));
-        assert_eq!(
-            action_status(&pool, action_id).await,
-            "pending",
-            "{action_type}"
-        );
-    }
-    let auto_audits: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM audit_logs WHERE action = 'agent_action.auto_approved'",
+    // Cross-tenant read of the investigation detail is 404.
+    let (status, _) = get(
+        &app,
+        &format!("/api/v1/agent-investigations/{investigation_id}"),
+        bearer(owner_b),
     )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        auto_audits, 2,
-        "exactly the two low-risk actions auto-executed"
-    );
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The decision routes no longer exist: approve and reject are 404
+    // for both tenants, and the proposal is untouched.
+    for suffix in ["approve", "reject"] {
+        for user_id in [owner_a, owner_b] {
+            let (status, _) = post(
+                &app,
+                &format!("/api/v1/agent-proposed-actions/{action_id}/{suffix}"),
+                bearer(user_id),
+                "",
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{suffix} as {user_id}");
+        }
+    }
+    assert_eq!(action_status(&pool, action_id).await, "pending");
 }

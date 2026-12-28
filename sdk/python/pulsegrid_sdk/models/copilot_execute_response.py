@@ -17,22 +17,30 @@ import pprint
 import re  # noqa: F401
 import json
 
-from pydantic import BaseModel, ConfigDict, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
+from pulsegrid_sdk.models.heartbeat_read import HeartbeatRead
+from pulsegrid_sdk.models.maintenance_window_read import MaintenanceWindowRead
 from pulsegrid_sdk.models.monitor_read import MonitorRead
+from pulsegrid_sdk.models.silence_row import SilenceRow
 from typing import Optional, Set
 from typing_extensions import Self
 from pydantic_core import to_jsonable_python
 
-class CopilotConfirmResponse(BaseModel):
+class CopilotExecuteResponse(BaseModel):
     """
-    CopilotConfirmResponse
+    CopilotExecuteResponse
     """ # noqa: E501
+    fallback: StrictBool
+    fallback_reason: Optional[StrictStr] = None
+    heartbeat: Optional[HeartbeatRead] = None
     kind: StrictStr
+    maintenance_window: Optional[MaintenanceWindowRead] = None
     monitor: Optional[MonitorRead] = None
     query: Optional[StrictStr] = None
     route: Optional[StrictStr] = None
-    __properties: ClassVar[List[str]] = ["kind", "monitor", "query", "route"]
+    silence: Optional[SilenceRow] = None
+    __properties: ClassVar[List[str]] = ["fallback", "fallback_reason", "heartbeat", "kind", "maintenance_window", "monitor", "query", "route", "silence"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -52,7 +60,7 @@ class CopilotConfirmResponse(BaseModel):
 
     @classmethod
     def from_json(cls, json_str: str) -> Optional[Self]:
-        """Create an instance of CopilotConfirmResponse from a JSON string"""
+        """Create an instance of CopilotExecuteResponse from a JSON string"""
         return cls.from_dict(json.loads(json_str))
 
     def to_dict(self) -> Dict[str, Any]:
@@ -73,9 +81,33 @@ class CopilotConfirmResponse(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
+        # override the default output from pydantic by calling `to_dict()` of heartbeat
+        if self.heartbeat:
+            _dict['heartbeat'] = self.heartbeat.to_dict()
+        # override the default output from pydantic by calling `to_dict()` of maintenance_window
+        if self.maintenance_window:
+            _dict['maintenance_window'] = self.maintenance_window.to_dict()
         # override the default output from pydantic by calling `to_dict()` of monitor
         if self.monitor:
             _dict['monitor'] = self.monitor.to_dict()
+        # override the default output from pydantic by calling `to_dict()` of silence
+        if self.silence:
+            _dict['silence'] = self.silence.to_dict()
+        # set to None if fallback_reason (nullable) is None
+        # and model_fields_set contains the field
+        if self.fallback_reason is None and "fallback_reason" in self.model_fields_set:
+            _dict['fallback_reason'] = None
+
+        # set to None if heartbeat (nullable) is None
+        # and model_fields_set contains the field
+        if self.heartbeat is None and "heartbeat" in self.model_fields_set:
+            _dict['heartbeat'] = None
+
+        # set to None if maintenance_window (nullable) is None
+        # and model_fields_set contains the field
+        if self.maintenance_window is None and "maintenance_window" in self.model_fields_set:
+            _dict['maintenance_window'] = None
+
         # set to None if monitor (nullable) is None
         # and model_fields_set contains the field
         if self.monitor is None and "monitor" in self.model_fields_set:
@@ -91,11 +123,16 @@ class CopilotConfirmResponse(BaseModel):
         if self.route is None and "route" in self.model_fields_set:
             _dict['route'] = None
 
+        # set to None if silence (nullable) is None
+        # and model_fields_set contains the field
+        if self.silence is None and "silence" in self.model_fields_set:
+            _dict['silence'] = None
+
         return _dict
 
     @classmethod
     def from_dict(cls, obj: Optional[Dict[str, Any]]) -> Optional[Self]:
-        """Create an instance of CopilotConfirmResponse from a dict"""
+        """Create an instance of CopilotExecuteResponse from a dict"""
         if obj is None:
             return None
 
@@ -103,10 +140,15 @@ class CopilotConfirmResponse(BaseModel):
             return cls.model_validate(obj)
 
         _obj = cls.model_validate({
+            "fallback": obj.get("fallback"),
+            "fallback_reason": obj.get("fallback_reason"),
+            "heartbeat": HeartbeatRead.from_dict(obj["heartbeat"]) if obj.get("heartbeat") is not None else None,
             "kind": obj.get("kind"),
+            "maintenance_window": MaintenanceWindowRead.from_dict(obj["maintenance_window"]) if obj.get("maintenance_window") is not None else None,
             "monitor": MonitorRead.from_dict(obj["monitor"]) if obj.get("monitor") is not None else None,
             "query": obj.get("query"),
-            "route": obj.get("route")
+            "route": obj.get("route"),
+            "silence": SilenceRow.from_dict(obj["silence"]) if obj.get("silence") is not None else None
         })
         return _obj
 

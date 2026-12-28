@@ -32,9 +32,7 @@ import type {
   AiClusterProposalRead,
   AiConfigDiffRead,
   AiExplanationRead,
-  CopilotCommand,
-  CopilotConfirmResponse,
-  CopilotDraft,
+  CopilotExecuteResponse,
   ApiKeyCreated,
   AuditLogListResponse,
   CertificateStatus,
@@ -2117,26 +2115,14 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<AiRun[]>(`/usage/ai/runs${suffix}`);
   },
-  /** Create a copilot draft from a natural-language prompt. Draft
-   *  only — nothing is executed until confirmed. Falls back
-   *  deterministically (fallback: true) when the LLM is unconfigured. */
+  /** Execute a natural-language prompt immediately. Mutating intents
+   *  (monitor, heartbeat, maintenance, silence) are written through the
+   *  normal form validation paths; search/navigate never write. Falls
+   *  back deterministically (fallback: true) when the LLM is unconfigured. */
   createCopilotCommand: (prompt: string) =>
-    request<CopilotCommand>("/copilot/commands", {
+    request<CopilotExecuteResponse>("/copilot/commands", {
       method: "POST",
       body: JSON.stringify({ prompt }),
-    }),
-  /** Confirm a copilot draft, optionally with edited fields. Monitor
-   *  drafts execute through normal monitor validation (SSRF/quota). */
-  confirmCopilotCommand: (id: string, draft?: CopilotDraft) =>
-    request<CopilotConfirmResponse>(`/copilot/commands/${encodeURIComponent(id)}/confirm`, {
-      method: "POST",
-      body: JSON.stringify(draft ? { draft } : {}),
-    }),
-  /** Discard a pending copilot draft. */
-  discardCopilotCommand: (id: string) =>
-    request<CopilotCommand>(`/copilot/commands/${encodeURIComponent(id)}/discard`, {
-      method: "POST",
-      body: JSON.stringify({}),
     }),
 
   // M6: AI config diffs, clustering & explanations
@@ -2454,20 +2440,5 @@ export const api = {
     request<AgentInvestigationDetail>(
       `/incidents/${incidentId}/investigations`,
       { method: "POST" }
-    ),
-  approveAgentAction: (id: number) =>
-    request<AgentProposedAction>(
-      `/agent-proposed-actions/${id}/approve`,
-      { method: "POST" }
-    ),
-  rejectAgentAction: (id: number, reason?: string) =>
-    request<AgentProposedAction>(
-      `/agent-proposed-actions/${id}/reject`,
-      {
-        method: "POST",
-        // ``reason`` is optional server-side; sending an explicit null keeps
-        // the request shape identical whether or not the on-call typed one.
-        body: JSON.stringify({ reason: reason?.trim() || null }),
-      }
     ),
 };

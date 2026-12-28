@@ -42,8 +42,6 @@ use utoipa::{Modify, OpenApi};
         crate::api::agent_triage::list_investigations,
         crate::api::agent_triage::get_investigation,
         crate::api::agent_triage::trigger_incident_investigation,
-        crate::api::agent_triage::approve_agent_action,
-        crate::api::agent_triage::reject_agent_action,
         crate::api::alert_channels::list_alert_channels,
         crate::api::alert_channels::create_alert_channel,
         crate::api::alert_channels::list_channel_deliveries,
@@ -353,8 +351,6 @@ use utoipa::{Modify, OpenApi};
         crate::api::ai_settings::set_ai_byok_key,
         crate::api::ai_settings::clear_ai_byok_key,
         crate::api::copilot::create_copilot_command,
-        crate::api::copilot::confirm_copilot_command,
-        crate::api::copilot::discard_copilot_command,
         crate::api::ai_config::create_ai_config_diff,
         crate::api::ai_config::get_ai_config_diff,
         crate::api::ai_config::apply_ai_config_diff,
@@ -529,8 +525,7 @@ use utoipa::{Modify, OpenApi};
         crate::api::usage::AiRunRead,
         crate::api::ai_settings::AiSettingsRead,
         crate::api::ai_settings::AiByokStatus,
-        crate::api::copilot::CopilotCommandRead,
-        crate::api::copilot::CopilotConfirmResponse,
+        crate::api::copilot::CopilotExecuteResponse,
         crate::api::ai_config::AiConfigDiffRead,
         crate::api::ai_config::AiClusterProposalRead,
         crate::api::ai_config::AiExplanationRead,
@@ -701,10 +696,12 @@ mod tests {
     #[test]
     fn openapi_covers_all_handlers() {
         let doc = ApiDoc::openapi();
-        // 316 `#[utoipa::path]` handlers over 216 distinct paths; the
-        // count pins completeness — a new handler that is not listed
-        // in `paths(...)` above fails this test.
-        assert_eq!(doc.paths.paths.len(), 242);
+        // 312 `#[utoipa::path]` handlers over 216 distinct paths
+        // (agentic-autonomy-core removed the approve/reject and
+        // confirm/discard handlers); the count pins completeness — a
+        // new handler that is not listed in `paths(...)` above fails
+        // this test.
+        assert_eq!(doc.paths.paths.len(), 238);
         let components = doc.components.as_ref().expect("components present");
         assert_eq!(components.schemas.len(), 160);
     }
