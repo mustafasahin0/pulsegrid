@@ -130,18 +130,17 @@ export class CrateApiChaosDrillsApi extends runtime.BaseAPI {
 
     /**
      */
-    async completeDrillRaw(requestParameters: CompleteDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ChaosDrillRow>> {
+    async completeDrillRaw(requestParameters: CompleteDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.completeDrillRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => ChaosDrillRowFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async completeDrill(requestParameters: CompleteDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ChaosDrillRow> {
-        const response = await this.completeDrillRaw(requestParameters, initOverrides);
-        return await response.value();
+    async completeDrill(requestParameters: CompleteDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.completeDrillRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -187,18 +186,17 @@ export class CrateApiChaosDrillsApi extends runtime.BaseAPI {
 
     /**
      */
-    async createDrillRaw(requestParameters: CreateDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ChaosDrillRow>> {
+    async createDrillRaw(requestParameters: CreateDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.createDrillRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => ChaosDrillRowFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async createDrill(requestParameters: CreateDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ChaosDrillRow> {
-        const response = await this.createDrillRaw(requestParameters, initOverrides);
-        return await response.value();
+    async createDrill(requestParameters: CreateDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.createDrillRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -445,18 +443,17 @@ export class CrateApiChaosDrillsApi extends runtime.BaseAPI {
 
     /**
      */
-    async startDrillRaw(requestParameters: StartDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ChaosDrillRow>> {
+    async startDrillRaw(requestParameters: StartDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.startDrillRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => ChaosDrillRowFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async startDrill(requestParameters: StartDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ChaosDrillRow> {
-        const response = await this.startDrillRaw(requestParameters, initOverrides);
-        return await response.value();
+    async startDrill(requestParameters: StartDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.startDrillRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -510,18 +507,17 @@ export class CrateApiChaosDrillsApi extends runtime.BaseAPI {
 
     /**
      */
-    async updateDrillRaw(requestParameters: UpdateDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ChaosDrillRow>> {
+    async updateDrillRaw(requestParameters: UpdateDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.updateDrillRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => ChaosDrillRowFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async updateDrill(requestParameters: UpdateDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ChaosDrillRow> {
-        const response = await this.updateDrillRaw(requestParameters, initOverrides);
-        return await response.value();
+    async updateDrill(requestParameters: UpdateDrillRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.updateDrillRaw(requestParameters, initOverrides);
     }
 
 }

@@ -15,7 +15,7 @@ Method | HTTP request | Description
 
 
 # **complete_drill**
-> ChaosDrillRow complete_drill(drill_id, body)
+> complete_drill(drill_id, body)
 
 ### Example
 
@@ -24,7 +24,6 @@ Method | HTTP request | Description
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.chaos_drill_row import ChaosDrillRow
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -58,9 +57,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | 
 
     try:
-        api_response = api_instance.complete_drill(drill_id, body)
-        print("The response of CrateApiChaosDrillsApi->complete_drill:\n")
-        pprint(api_response)
+        api_instance.complete_drill(drill_id, body)
     except Exception as e:
         print("Exception when calling CrateApiChaosDrillsApi->complete_drill: %s\n" % e)
 ```
@@ -77,7 +74,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**ChaosDrillRow**](ChaosDrillRow.md)
+void (empty response body)
 
 ### Authorization
 
@@ -86,23 +83,21 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Completed drill |  -  |
 **401** | Unauthenticated |  -  |
 **403** | Requires a writer role |  -  |
 **404** | Chaos drill not found |  -  |
-**409** | Drill is not running |  -  |
-**422** | Validation error |  -  |
+**410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **create_drill**
-> ChaosDrillRow create_drill(body)
+> create_drill(body)
 
 ### Example
 
@@ -111,7 +106,6 @@ Name | Type | Description  | Notes
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.chaos_drill_row import ChaosDrillRow
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -144,9 +138,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | 
 
     try:
-        api_response = api_instance.create_drill(body)
-        print("The response of CrateApiChaosDrillsApi->create_drill:\n")
-        pprint(api_response)
+        api_instance.create_drill(body)
     except Exception as e:
         print("Exception when calling CrateApiChaosDrillsApi->create_drill: %s\n" % e)
 ```
@@ -162,7 +154,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**ChaosDrillRow**](ChaosDrillRow.md)
+void (empty response body)
 
 ### Authorization
 
@@ -171,17 +163,15 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Created drill |  -  |
 **401** | Unauthenticated |  -  |
 **403** | Requires a writer role |  -  |
-**404** | Service not found |  -  |
-**422** | Validation error |  -  |
+**410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -258,10 +248,10 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**204** | Deleted |  -  |
 **401** | Unauthenticated |  -  |
 **403** | Requires a writer role |  -  |
 **404** | Chaos drill not found |  -  |
+**410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -502,7 +492,7 @@ This endpoint does not need any parameter.
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **start_drill**
-> ChaosDrillRow start_drill(drill_id)
+> start_drill(drill_id)
 
 ### Example
 
@@ -511,7 +501,6 @@ This endpoint does not need any parameter.
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.chaos_drill_row import ChaosDrillRow
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -544,9 +533,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     drill_id = 56 # int | 
 
     try:
-        api_response = api_instance.start_drill(drill_id)
-        print("The response of CrateApiChaosDrillsApi->start_drill:\n")
-        pprint(api_response)
+        api_instance.start_drill(drill_id)
     except Exception as e:
         print("Exception when calling CrateApiChaosDrillsApi->start_drill: %s\n" % e)
 ```
@@ -562,7 +549,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**ChaosDrillRow**](ChaosDrillRow.md)
+void (empty response body)
 
 ### Authorization
 
@@ -571,22 +558,21 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: Not defined
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Running drill |  -  |
 **401** | Unauthenticated |  -  |
 **403** | Requires a writer role |  -  |
 **404** | Chaos drill not found |  -  |
-**409** | Drill is not planned |  -  |
+**410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **update_drill**
-> ChaosDrillRow update_drill(drill_id, body)
+> update_drill(drill_id, body)
 
 ### Example
 
@@ -595,7 +581,6 @@ Name | Type | Description  | Notes
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.chaos_drill_row import ChaosDrillRow
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -629,9 +614,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | 
 
     try:
-        api_response = api_instance.update_drill(drill_id, body)
-        print("The response of CrateApiChaosDrillsApi->update_drill:\n")
-        pprint(api_response)
+        api_instance.update_drill(drill_id, body)
     except Exception as e:
         print("Exception when calling CrateApiChaosDrillsApi->update_drill: %s\n" % e)
 ```
@@ -648,7 +631,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**ChaosDrillRow**](ChaosDrillRow.md)
+void (empty response body)
 
 ### Authorization
 
@@ -657,17 +640,16 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Updated drill |  -  |
 **401** | Unauthenticated |  -  |
 **403** | Requires a writer role |  -  |
-**404** | Not found |  -  |
-**422** | Validation error |  -  |
+**404** | Chaos drill not found |  -  |
+**410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

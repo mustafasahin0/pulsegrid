@@ -5,7 +5,7 @@
 //! preservation, snapshots), retention settings (auto-provisioning,
 //! effective-day fallback, bounds), maintenance windows (recurrence,
 //! occurrence materialization, notices, calendar), and chaos drills
-//! (lifecycle transitions, summary). All assert RBAC and cross-tenant
+//! (M7 R1: read-only summary/detail, manual writes gated 410). All assert RBAC and cross-tenant
 //! isolation (403 for member writes, 404 for other-org resources).
 //!
 //! Postgres-gated: tests no-op unless `TEST_DATABASE_URL` is set, using a
@@ -444,6 +444,20 @@ async fn seed_org(pool: &PgPool, suffix: &str) -> (i32, i32, i32, i32, i32) {
     insert_membership(pool, member, org, "member").await;
     insert_membership(pool, outsider, other_org, "owner").await;
     (owner, member, outsider, org, other_org)
+}
+
+/// M7 R1: chaos drills are read-only via the API (manual writes are 410),
+/// so tests seed rows directly.
+async fn insert_drill(pool: &PgPool, org_id: i32, name: &str) -> i32 {
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO chaos_drills (org_id, name, drill_type, hypothesis, status) \
+         VALUES ($1, $2, 'failover', 'failover succeeds', 'planned') RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 /// M7 R1: workflow authoring via the API is 410, so tests seed rows
@@ -1143,9 +1157,11 @@ async fn chaos_drills_lifecycle_and_cross_tenant() {
     let Some((_pool, app)) = setup().await else {
         return;
     };
-    let (owner, member, outsider, _org, _other) = seed_org(&_pool, "drill").await;
+    let (owner, member, outsider, org, _other) = seed_org(&_pool, "drill").await;
+    let id = insert_drill(&_pool, org, "primary failover").await;
 
-    // Member cannot create; invalid drill_type is rejected.
+    // M7 R1: manual writes are 410 for writers (no body validation on the
+    // gated path), 403 for members. Reads keep working.
     assert_eq!(
         post(
             &app,
@@ -1157,89 +1173,81 @@ async fn chaos_drills_lifecycle_and_cross_tenant() {
         .0,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(
-        post(
-            &app,
-            "/api/v1/chaos-drills",
-            bearer(owner),
-            r#"{"name": "d", "drill_type": "explode"}"#,
-        )
-        .await
-        .0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
+    for payload in [
+        r#"{"name": "d", "drill_type": "failover"}"#,
+        r#"{"name": "d", "drill_type": "explode"}"#,
+    ] {
+        assert_eq!(
+            post(&app, "/api/v1/chaos-drills", bearer(owner), payload)
+                .await
+                .0,
+            StatusCode::GONE,
+            "create should be 410 for payload {payload}"
+        );
+    }
 
-    let (status, body) = post(
-        &app,
-        "/api/v1/chaos-drills",
-        bearer(owner),
-        r#"{"name": "primary failover", "drill_type": "failover", "hypothesis": "failover succeeds"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created = parsed(&body);
-    let id = created["id"].as_i64().unwrap() as i32;
-    assert_eq!(created["status"], "planned");
-    assert!(created["passed"].is_null());
-
-    // Summary counts the planned drill.
+    // Reads still work: summary counts the seeded planned drill and the
+    // detail endpoint returns it.
     let (status, body) = get(&app, "/api/v1/chaos-drills/summary", bearer(member)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let summary = parsed(&body);
     assert_eq!(summary["total"], 1);
     assert_eq!(summary["planned"], 1);
-
-    // Start transitions planned -> running; a second start conflicts.
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/chaos-drills/{id}/start"),
-        bearer(owner),
-        "",
-    )
-    .await;
+    let (status, body) = get(&app, &format!("/api/v1/chaos-drills/{id}"), bearer(owner)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(parsed(&body)["status"], "running");
-    assert_eq!(
-        post(
-            &app,
-            &format!("/api/v1/chaos-drills/{id}/start"),
-            bearer(owner),
-            ""
-        )
-        .await
-        .0,
-        StatusCode::CONFLICT
-    );
+    assert_eq!(parsed(&body)["status"], "planned");
+    assert!(parsed(&body)["passed"].is_null());
 
-    // Completion requires the verdict.
+    // Every id-scoped manual write is 410 for the owner, and the gated
+    // paths have no side effects.
+    for (method, path, body) in [
+        ("start", format!("/api/v1/chaos-drills/{id}/start"), ""),
+        (
+            "complete",
+            format!("/api/v1/chaos-drills/{id}/complete"),
+            r#"{"passed": true, "outcome_notes": "failover worked"}"#,
+        ),
+        (
+            "patch",
+            format!("/api/v1/chaos-drills/{id}"),
+            r#"{"name": "renamed"}"#,
+        ),
+    ] {
+        let status = if method == "patch" {
+            patch(&app, &path, bearer(owner), body).await.0
+        } else {
+            post(&app, &path, bearer(owner), body).await.0
+        };
+        assert_eq!(status, StatusCode::GONE, "{method} should be 410");
+    }
     assert_eq!(
-        post(
-            &app,
-            &format!("/api/v1/chaos-drills/{id}/complete"),
-            bearer(owner),
-            r#"{"outcome_notes": "no verdict"}"#
-        )
-        .await
-        .0,
-        StatusCode::UNPROCESSABLE_ENTITY
+        delete(&app, &format!("/api/v1/chaos-drills/{id}"), bearer(owner))
+            .await
+            .0,
+        StatusCode::GONE
     );
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/chaos-drills/{id}/complete"),
-        bearer(owner),
-        r#"{"passed": true, "outcome_notes": "failover worked"}"#,
-    )
-    .await;
+    let (status, body) = get(&app, &format!("/api/v1/chaos-drills/{id}"), bearer(owner)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(parsed(&body)["status"], "completed");
-    assert_eq!(parsed(&body)["passed"], true);
+    assert_eq!(parsed(&body)["status"], "planned");
+    assert_eq!(parsed(&body)["name"], "primary failover");
 
-    // Cross-tenant isolation.
+    // Cross-tenant isolation: reads and writes for another org are 404.
     assert_eq!(
         get(
             &app,
             &format!("/api/v1/chaos-drills/{id}"),
             bearer(outsider)
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        post(
+            &app,
+            &format!("/api/v1/chaos-drills/{id}/start"),
+            bearer(outsider),
+            ""
         )
         .await
         .0,
@@ -1256,9 +1264,9 @@ async fn chaos_drills_lifecycle_and_cross_tenant() {
         StatusCode::NOT_FOUND
     );
 
-    // Summary now reports a passed completion.
+    // Summary is unchanged by the gated writes.
     let (status, body) = get(&app, "/api/v1/chaos-drills/summary", bearer(owner)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(parsed(&body)["completed"], 1);
-    assert_eq!(parsed(&body)["passed"], 1);
+    assert_eq!(parsed(&body)["planned"], 1);
+    assert_eq!(parsed(&body)["completed"], 0);
 }
