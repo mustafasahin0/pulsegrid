@@ -1301,7 +1301,13 @@ async fn apply_monitor_change(
             qb.push(", ");
         }
         first = false;
-        qb.push(field);
+        // The allowlist speaks in API field names; regions is stored
+        // in the `regions_json` JSON-array column (see monitors.rs).
+        qb.push(if field == "regions" {
+            "regions_json"
+        } else {
+            field
+        });
         qb.push(" = ");
         push_bind(&mut qb, value);
     }

@@ -403,6 +403,58 @@ async fn monitor_field(pool: &PgPool, monitor_id: i32, column: &str) -> Option<s
 }
 
 #[tokio::test]
+async fn regions_change_applies_to_regions_json_column() {
+    // Regression: the allowlist field `regions` is stored in the
+    // `regions_json` column; applying must map the name, not emit a
+    // SQL error on the nonexistent `regions` column.
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, owner_a, _member_a, _owner_b) = seed(&pool).await;
+    let monitor_id = insert_monitor(&pool, org_a, "api", "https://api.example.com", None).await;
+
+    let diff_id: i32 = sqlx::query_scalar(
+        "INSERT INTO ai_config_diffs \
+         (org_id, created_by, prompt, changes, preview, status, fallback, expires_at) \
+         VALUES ($1, $2, 'seeded regions proposal', $3, $4, 'draft', TRUE, NOW() + INTERVAL '24 hours') \
+         RETURNING id",
+    )
+    .bind(org_a)
+    .bind(owner_a)
+    .bind(serde_json::json!([{
+        "kind": "monitor",
+        "name": "api",
+        "fields": { "regions": ["eu-west"] }
+    }]))
+    .bind(serde_json::json!([{
+        "kind": "monitor", "name": "api", "field": "regions",
+        "before": ["us-east"], "after": ["eu-west"]
+    }]))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let (status, body) = post(
+        &app,
+        &format!("/api/v1/ai-config/diffs/{diff_id}/apply"),
+        bearer(owner_a),
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        monitor_field(&pool, monitor_id, "regions_json").await,
+        Some(serde_json::json!(["eu-west"]))
+    );
+    // Interval untouched by a regions-only proposal.
+    assert_eq!(
+        monitor_field(&pool, monitor_id, "interval_seconds").await,
+        Some(serde_json::json!(60))
+    );
+}
+
+#[tokio::test]
 async fn fallback_diff_previews_and_applies_only_interval() {
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
