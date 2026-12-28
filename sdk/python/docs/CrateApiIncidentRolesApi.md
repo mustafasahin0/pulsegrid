@@ -87,6 +87,7 @@ void (empty response body)
 **200** | Assign incident role |  -  |
 **401** | Unauthorized |  -  |
 **404** | Resource not found |  -  |
+**410** | Incident roles are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -247,6 +248,7 @@ void (empty response body)
 **204** | Remove incident role |  -  |
 **401** | Unauthorized |  -  |
 **404** | Resource not found |  -  |
+**410** | Incident roles are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

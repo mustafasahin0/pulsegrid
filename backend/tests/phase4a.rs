@@ -643,7 +643,9 @@ async fn incident_recurrence_similar_and_clusters() {
 }
 
 #[tokio::test]
-async fn incident_roles_assign_duplicate_remove() {
+async fn incident_roles_writes_are_gone_and_reads_still_work() {
+    // M7 R1: assign/remove return 410 (read-only deprecation); the
+    // seeded assignment stays readable via GET until M8 removes the API.
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
         return;
@@ -659,53 +661,62 @@ async fn incident_roles_assign_duplicate_remove() {
     let monitor = insert_monitor(&pool, org, "api").await;
     let incident = create_incident(&app, owner, monitor, "Roles incident").await;
     let incident_id = incident["id"].as_i64().unwrap();
-
-    // Foreign user is not assignable.
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/incidents/{incident_id}/roles"),
-        bearer(owner),
-        &format!(r#"{{"user_id": {outsider}, "role": "commander"}}"#),
+    let role_id: i32 = sqlx::query_scalar(
+        "INSERT INTO incident_roles (incident_id, user_id, role) \
+         VALUES ($1, $2, 'commander') RETURNING id",
     )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    .bind(incident_id)
+    .bind(member)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/incidents/{incident_id}/roles"),
-        bearer(owner),
-        &format!(r#"{{"user_id": {member}, "role": "commander"}}"#),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let role: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(role["user_name"], serde_json::json!("Role Member"));
-    let role_id = role["id"].as_i64().unwrap();
+    // Assign: 410 even with a valid body, and even for a foreign user
+    // (the deprecation gate runs before membership/duplicate checks).
+    for (status, body) in [
+        post(
+            &app,
+            &format!("/api/v1/incidents/{incident_id}/roles"),
+            bearer(owner),
+            &format!(r#"{{"user_id": {member}, "role": "comms"}}"#),
+        )
+        .await,
+        post(
+            &app,
+            &format!("/api/v1/incidents/{incident_id}/roles"),
+            bearer(owner),
+            &format!(r#"{{"user_id": {outsider}, "role": "commander"}}"#),
+        )
+        .await,
+    ] {
+        assert_eq!(status, StatusCode::GONE, "{body}");
+        assert!(
+            body.contains("AI Incident Commander"),
+            "410 must point at the AI replacement: {body}"
+        );
+    }
 
-    // Duplicate (incident, role) conflicts.
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/incidents/{incident_id}/roles"),
-        bearer(owner),
-        &format!(r#"{{"user_id": {owner}, "role": "commander"}}"#),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-
-    let (status, _) = delete(
+    // Remove: 410, and the assignment is untouched.
+    let (status, body) = delete(
         &app,
         &format!("/api/v1/incidents/{incident_id}/roles/{role_id}"),
         bearer(owner),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = delete(
+    assert_eq!(status, StatusCode::GONE, "{body}");
+
+    // Reads still work: the seeded assignment is listed.
+    let (status, body) = get(
         &app,
-        &format!("/api/v1/incidents/{incident_id}/roles/{role_id}"),
+        &format!("/api/v1/incidents/{incident_id}/roles"),
         bearer(owner),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let roles: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(roles.as_array().unwrap().len(), 1);
+    assert_eq!(roles[0]["user_name"], serde_json::json!("Role Member"));
+    assert_eq!(roles[0]["role"], serde_json::json!("commander"));
 }
 
 #[tokio::test]

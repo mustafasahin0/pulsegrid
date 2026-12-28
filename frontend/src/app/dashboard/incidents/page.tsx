@@ -35,6 +35,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import {
   mentionPickerQuery,
@@ -183,6 +184,10 @@ function IncidentsPageInner() {
     role: IncidentRoleName;
   }>({ user_id: "", role: "commander" });
   const [roleBusy, setRoleBusy] = useState(false);
+  // M7 R0: when the AI-first UI is on, role assign/remove controls are
+  // hidden (writes are 410 on the backend); the read-only role list
+  // stays visible. A settings fetch failure fails open (flag off).
+  const [rolesDeprecated, setRolesDeprecated] = useState(false);
 
   // V4.4: postmortem editor (resolved incidents only).
   const [postmortem, setPostmortem] = useState<Postmortem | null>(null);
@@ -250,6 +255,25 @@ function IncidentsPageInner() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // M7 R0: resolve the AI-first flag for the role board. Fail open on
+  // fetch error so the legacy assign/remove controls stay visible.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!cancelled && isAiFirstUiEnabled(settings)) {
+          setRolesDeprecated(true);
+        }
+      })
+      .catch(() => {
+        // Settings fetch failure fails open: keep the legacy UI.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (selectedId === null) {
@@ -666,6 +690,7 @@ function IncidentsPageInner() {
 
   /** Open the assign modal with the first unassigned role preselected. */
   function openRoleModal() {
+    if (rolesDeprecated) return;
     const firstFree =
       ROLE_NAMES.find((name) => !roles.some((r) => r.role === name)) ??
       "commander";
@@ -676,7 +701,7 @@ function IncidentsPageInner() {
   /** Assign a member to a role, then refresh the board. */
   async function assignRole(e: React.FormEvent) {
     e.preventDefault();
-    if (!selected || !roleForm.user_id) return;
+    if (rolesDeprecated || !selected || !roleForm.user_id) return;
     setRoleBusy(true);
     setError(null);
     try {
@@ -696,7 +721,7 @@ function IncidentsPageInner() {
 
   /** Unassign a role holder from the selected incident. */
   async function removeRole(role: IncidentRole) {
-    if (!selected) return;
+    if (rolesDeprecated || !selected) return;
     setRoleBusy(true);
     setError(null);
     try {
@@ -1179,7 +1204,7 @@ function IncidentsPageInner() {
                     <p className="text-xs font-medium uppercase tracking-wider text-zinc-500">
                       Incident roles
                     </p>
-                    {isWriter ? (
+                    {isWriter && !rolesDeprecated ? (
                       <button
                         onClick={openRoleModal}
                         disabled={roleBusy}
@@ -1190,10 +1215,25 @@ function IncidentsPageInner() {
                       </button>
                     ) : null}
                   </div>
+                  {rolesDeprecated ? (
+                    <p className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-400">
+                      Incident roles are deprecated — incident command is
+                      now handled by the{" "}
+                      <Link
+                        href="/dashboard/agent-triage"
+                        className="text-zinc-200 underline underline-offset-2 hover:text-zinc-100"
+                      >
+                        AI Incident Commander
+                      </Link>
+                      . Existing assignments stay visible here until the
+                      API is removed.
+                    </p>
+                  ) : null}
                   {roles.length === 0 ? (
                     <p className="text-sm text-zinc-600">
-                      No roles assigned. Assign a commander to get the response
-                      organized.
+                      {rolesDeprecated
+                        ? "No roles assigned."
+                        : "No roles assigned. Assign a commander to get the response organized."}
                     </p>
                   ) : (
                     <div className="grid gap-2 sm:grid-cols-2">
@@ -1220,7 +1260,7 @@ function IncidentsPageInner() {
                                 </p>
                               </div>
                             </div>
-                            {isWriter ? (
+                            {isWriter && !rolesDeprecated ? (
                               <button
                                 onClick={() => void removeRole(role)}
                                 disabled={roleBusy}
@@ -1938,8 +1978,8 @@ function IncidentsPageInner() {
         </Modal>
       ) : null}
 
-      {/* Assign incident role modal (V7.3) */}
-      {showRoleModal && selected ? (
+      {/* Assign incident role modal (V7.3) — hidden when roles are deprecated (M7 R0). */}
+      {showRoleModal && selected && !rolesDeprecated ? (
         <Modal title="Assign incident role" onClose={() => setShowRoleModal(false)}>
           <form onSubmit={assignRole} className="space-y-4">
             <div>

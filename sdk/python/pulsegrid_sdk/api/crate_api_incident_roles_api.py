@@ -97,6 +97,7 @@ class CrateApiIncidentRolesApi:
             '200': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -169,6 +170,7 @@ class CrateApiIncidentRolesApi:
             '200': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -241,6 +243,7 @@ class CrateApiIncidentRolesApi:
             '200': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -641,6 +644,7 @@ class CrateApiIncidentRolesApi:
             '204': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -713,6 +717,7 @@ class CrateApiIncidentRolesApi:
             '204': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -785,6 +790,7 @@ class CrateApiIncidentRolesApi:
             '204': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
