@@ -25,6 +25,8 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool, Transaction};
 
+use crate::config::Config;
+use crate::core::agent_triage::maybe_auto_trigger_incident_investigation;
 use crate::core::recurrence::{incident_fingerprint, record_incident_recurrence};
 
 use super::loop_::MONITOR_COLUMNS;
@@ -328,6 +330,50 @@ pub async fn apply_check_results(
     results: Vec<(String, CheckOutcome, DateTime<Utc>)>,
     claim_token: Option<&str>,
 ) -> Result<CheckEvents, sqlx::Error> {
+    apply_check_results_inner(pool, monitor, results, claim_token, None).await
+}
+
+/// Post-commit hook for M3: for each distinct `incident.opened` event,
+/// run the fail-open auto-trigger so an AI-enabled org gets an
+/// investigation without a manual trigger. Never propagates errors.
+async fn auto_trigger_for_opened(
+    pool: &PgPool,
+    config: Option<&Config>,
+    org_id: i32,
+    events: &CheckEvents,
+) {
+    let Some(config) = config else {
+        return;
+    };
+    let mut seen: Vec<i32> = Vec::new();
+    for event in events.webhook_events.iter().chain(&events.live_events) {
+        if event.name != "incident.opened" {
+            continue;
+        }
+        if let Some(id) = event
+            .payload
+            .get("incident")
+            .and_then(|i| i.get("id"))
+            .and_then(Value::as_i64)
+        {
+            let incident_id = i32::try_from(id).unwrap_or(0);
+            if incident_id != 0 && !seen.contains(&incident_id) {
+                seen.push(incident_id);
+            }
+        }
+    }
+    for incident_id in seen {
+        maybe_auto_trigger_incident_investigation(pool, config, org_id, incident_id).await;
+    }
+}
+
+pub async fn apply_check_results_inner(
+    pool: &PgPool,
+    monitor: &WorkerMonitor,
+    results: Vec<(String, CheckOutcome, DateTime<Utc>)>,
+    claim_token: Option<&str>,
+    config: Option<&Config>,
+) -> Result<CheckEvents, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let locked = sqlx::query("SELECT id FROM monitors WHERE id = $1 FOR UPDATE")
         .bind(monitor.id)
@@ -361,6 +407,7 @@ pub async fn apply_check_results(
     }
     let (events, _) = apply_locked(&mut tx, monitor, results, None).await?;
     tx.commit().await?;
+    auto_trigger_for_opened(pool, config, monitor.org_id, &events).await;
     Ok(events)
 }
 
@@ -637,6 +684,18 @@ pub async fn apply_probe_agent_result(
     checked_at: DateTime<Utc>,
     probe_agent_id: i32,
 ) -> Result<ProbeAgentResultOutcome, sqlx::Error> {
+    apply_probe_agent_result_inner(pool, monitor_id, outcome, checked_at, probe_agent_id, None)
+        .await
+}
+
+pub async fn apply_probe_agent_result_inner(
+    pool: &PgPool,
+    monitor_id: i32,
+    outcome: CheckOutcome,
+    checked_at: DateTime<Utc>,
+    probe_agent_id: i32,
+    config: Option<&Config>,
+) -> Result<ProbeAgentResultOutcome, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let monitor = sqlx::query_as::<_, WorkerMonitor>(sqlx::AssertSqlSafe(format!(
         "SELECT {MONITOR_COLUMNS} FROM monitors WHERE id = $1 FOR UPDATE"
@@ -682,5 +741,6 @@ pub async fn apply_probe_agent_result(
         apply_locked(&mut tx, &monitor, results, Some(probe_agent_id)).await?;
     tx.commit().await?;
     let result_id = inserted_ids.into_iter().next().unwrap_or(0);
+    auto_trigger_for_opened(pool, config, monitor.org_id, &events).await;
     Ok(ProbeAgentResultOutcome::Applied { result_id, events })
 }

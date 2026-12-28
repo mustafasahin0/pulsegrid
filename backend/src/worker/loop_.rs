@@ -157,17 +157,23 @@ pub async fn process_monitor(
     }
     let browser = super::BrowserSettings::from_config(config);
     let results = run_monitor_checks(ssrf, &monitor, &browser).await;
-    let events =
-        match incidents::apply_check_results(pool, &monitor, results, claim_token.as_deref()).await
-        {
-            Ok(events) => events,
-            Err(err) => {
-                if let Some(token) = &claim_token {
-                    let _ = claims::release_monitor_claim(pool, monitor_id, token).await;
-                }
-                return Err(err);
+    let events = match incidents::apply_check_results_inner(
+        pool,
+        &monitor,
+        results,
+        claim_token.as_deref(),
+        Some(config),
+    )
+    .await
+    {
+        Ok(events) => events,
+        Err(err) => {
+            if let Some(token) = &claim_token {
+                let _ = claims::release_monitor_claim(pool, monitor_id, token).await;
             }
-        };
+            return Err(err);
+        }
+    };
     if claim_token.is_some() && events.webhook_events.is_empty() && events.live_events.is_empty() {
         // The claim was taken over in-transaction: the apply was
         // dropped, so there is nothing to deliver.
