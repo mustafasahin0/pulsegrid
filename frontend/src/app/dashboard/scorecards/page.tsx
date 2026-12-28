@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { Award, Download, Loader2, TrendingDown, TrendingUp } from "lucide-react";
 
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import type { ScorecardReport, ServiceScorecard } from "@/lib/types";
 
@@ -114,29 +116,47 @@ export default function ScorecardsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  // M7 R0: when the AI-first UI is on, this page shows a deprecation
+  // notice instead of the scorecard grid. The API stays read-only
+  // (reads and CSV export still work); there are no write endpoints
+  // to gate. A settings fetch failure fails open.
+  const [deprecated, setDeprecated] = useState(false);
 
-  useEffect(() => {
-    let stale = false;
+  const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    api
-      .getScorecards(weeks)
-      .then((data) => {
-        if (!stale) {
-          setReport(data);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (!stale) {
-          setError(errorMessage(err));
-          setLoading(false);
-        }
-      });
-    return () => {
-      stale = true;
-    };
+    try {
+      setReport(await api.getScorecards(weeks));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
   }, [weeks]);
+
+  // Resolve the AI-first flag before fetching scorecards (mirrors the
+  // recurring-incidents page, M7 R0): when on, render the deprecation
+  // notice without calling getScorecards at all.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const settings = await api.getAiSettings();
+        if (cancelled) return;
+        if (isAiFirstUiEnabled(settings)) {
+          setDeprecated(true);
+          setLoading(false);
+          return;
+        }
+      } catch {
+        // Settings fetch failure fails open: keep the legacy grid.
+      }
+      if (!cancelled) void load();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [load]);
 
   const exportCsv = async () => {
     setExporting(true);
@@ -154,6 +174,46 @@ export default function ScorecardsPage() {
   const weightNote = Object.entries(weights)
     .map(([name, weight]) => `${name.replace(/_/g, " ")} ${weight}%`)
     .join(" · ");
+
+  if (deprecated) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">Scorecards</h1>
+          <p className="mt-0.5 text-sm text-zinc-500">
+            Scorecards are deprecated.
+          </p>
+        </div>
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">
+            Scorecards have been replaced by AI-generated SLO and cost
+            explanations.
+          </p>
+          <p className="mt-2 text-amber-100/80">
+            Reliability is now explained in context — breach-risk
+            explanations on each SLO and cost explanations on the
+            downtime impact report. Scorecard reads and CSV export
+            remain available through the API during the deprecation
+            window — no data is deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard/slos"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Open SLOs &amp; error budgets
+            </Link>
+            <Link
+              href="/dashboard/impact"
+              className="rounded-lg border border-amber-500/40 px-4 py-2 font-medium text-amber-100 transition hover:bg-amber-500/10"
+            >
+              Open downtime impact
+            </Link>
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
