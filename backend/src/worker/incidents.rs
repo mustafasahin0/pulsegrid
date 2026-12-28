@@ -27,6 +27,7 @@ use sqlx::{FromRow, PgPool, Transaction};
 
 use crate::config::Config;
 use crate::core::agent_triage::maybe_auto_trigger_incident_investigation;
+use crate::core::drafting::maybe_draft_postmortem_after_resolution;
 use crate::core::recurrence::{incident_fingerprint, record_incident_recurrence};
 
 use super::loop_::MONITOR_COLUMNS;
@@ -367,6 +368,42 @@ async fn auto_trigger_for_opened(
     }
 }
 
+/// Post-commit hook for M5: for each distinct `incident.resolved`
+/// event, draft an unpublished postmortem when the incident is
+/// resolved and has none yet. Best-effort; never propagates errors.
+/// The drafting helper re-checks resolution and existing rows, so a
+/// stale event is harmless.
+async fn draft_postmortems_for_resolved(
+    pool: &PgPool,
+    config: Option<&Config>,
+    org_id: i32,
+    events: &CheckEvents,
+) {
+    let Some(config) = config else {
+        return;
+    };
+    let mut seen: Vec<i32> = Vec::new();
+    for event in events.webhook_events.iter().chain(&events.live_events) {
+        if event.name != "incident.resolved" {
+            continue;
+        }
+        if let Some(id) = event
+            .payload
+            .get("incident")
+            .and_then(|i| i.get("id"))
+            .and_then(Value::as_i64)
+        {
+            let incident_id = i32::try_from(id).unwrap_or(0);
+            if incident_id != 0 && !seen.contains(&incident_id) {
+                seen.push(incident_id);
+            }
+        }
+    }
+    for incident_id in seen {
+        maybe_draft_postmortem_after_resolution(pool, config, org_id, incident_id).await;
+    }
+}
+
 pub async fn apply_check_results_inner(
     pool: &PgPool,
     monitor: &WorkerMonitor,
@@ -408,6 +445,7 @@ pub async fn apply_check_results_inner(
     let (events, _) = apply_locked(&mut tx, monitor, results, None).await?;
     tx.commit().await?;
     auto_trigger_for_opened(pool, config, monitor.org_id, &events).await;
+    draft_postmortems_for_resolved(pool, config, monitor.org_id, &events).await;
     Ok(events)
 }
 
@@ -742,5 +780,6 @@ pub async fn apply_probe_agent_result_inner(
     tx.commit().await?;
     let result_id = inserted_ids.into_iter().next().unwrap_or(0);
     auto_trigger_for_opened(pool, config, monitor.org_id, &events).await;
+    draft_postmortems_for_resolved(pool, config, monitor.org_id, &events).await;
     Ok(ProbeAgentResultOutcome::Applied { result_id, events })
 }

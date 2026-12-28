@@ -104,6 +104,19 @@ All URIs are relative to *http://localhost*
 *CrateApiBillingApi* | [**getSubscription**](docs/CrateApiBillingApi.md#getsubscription) | **GET** /api/v1/billing/subscription | 
 *CrateApiBillingApi* | [**listPlans**](docs/CrateApiBillingApi.md#listplans) | **GET** /api/v1/billing/plans | 
 *CrateApiBillingApi* | [**stripeWebhook**](docs/CrateApiBillingApi.md#stripewebhook) | **POST** /api/v1/billing/webhook | 
+*CrateApiBriefingsApi* | [**approveStatusUpdateDraft**](docs/CrateApiBriefingsApi.md#approvestatusupdatedraft) | **POST** /api/v1/incidents/{incident_id}/status-update-drafts/{draft_id}/approve | 
+*CrateApiBriefingsApi* | [**createBriefing**](docs/CrateApiBriefingsApi.md#createbriefing) | **POST** /api/v1/briefings | 
+*CrateApiBriefingsApi* | [**createStatusUpdateDraft**](docs/CrateApiBriefingsApi.md#createstatusupdatedraft) | **POST** /api/v1/incidents/{incident_id}/status-update-drafts | 
+*CrateApiBriefingsApi* | [**deleteBriefing**](docs/CrateApiBriefingsApi.md#deletebriefing) | **DELETE** /api/v1/briefings/{briefing_id} | 
+*CrateApiBriefingsApi* | [**draftPostmortem**](docs/CrateApiBriefingsApi.md#draftpostmortem) | **POST** /api/v1/incidents/{incident_id}/postmortem/draft | 
+*CrateApiBriefingsApi* | [**generateBriefing**](docs/CrateApiBriefingsApi.md#generatebriefing) | **POST** /api/v1/briefings/{briefing_id}/generate | 
+*CrateApiBriefingsApi* | [**getBriefing**](docs/CrateApiBriefingsApi.md#getbriefing) | **GET** /api/v1/briefings/{briefing_id} | 
+*CrateApiBriefingsApi* | [**listBriefingRuns**](docs/CrateApiBriefingsApi.md#listbriefingruns) | **GET** /api/v1/briefings/{briefing_id}/runs | 
+*CrateApiBriefingsApi* | [**listBriefings**](docs/CrateApiBriefingsApi.md#listbriefings) | **GET** /api/v1/briefings | 
+*CrateApiBriefingsApi* | [**listStatusUpdateDrafts**](docs/CrateApiBriefingsApi.md#liststatusupdatedrafts) | **GET** /api/v1/incidents/{incident_id}/status-update-drafts | 
+*CrateApiBriefingsApi* | [**patchBriefing**](docs/CrateApiBriefingsApi.md#patchbriefing) | **PATCH** /api/v1/briefings/{briefing_id} | 
+*CrateApiBriefingsApi* | [**publishPostmortem**](docs/CrateApiBriefingsApi.md#publishpostmortem) | **POST** /api/v1/incidents/{incident_id}/postmortem/publish | 
+*CrateApiBriefingsApi* | [**rejectStatusUpdateDraft**](docs/CrateApiBriefingsApi.md#rejectstatusupdatedraft) | **POST** /api/v1/incidents/{incident_id}/status-update-drafts/{draft_id}/reject | 
 *CrateApiCertificatesApi* | [**createCertificate**](docs/CrateApiCertificatesApi.md#createcertificate) | **POST** /api/v1/certificates | 
 *CrateApiCertificatesApi* | [**deleteCertificate**](docs/CrateApiCertificatesApi.md#deletecertificate) | **DELETE** /api/v1/certificates/{certificate_id} | 
 *CrateApiCertificatesApi* | [**getCertificate**](docs/CrateApiCertificatesApi.md#getcertificate) | **GET** /api/v1/certificates/{certificate_id} | 
@@ -397,6 +410,8 @@ All URIs are relative to *http://localhost*
 - [AuditLogRead](docs/AuditLogRead.md)
 - [BillingPlanRead](docs/BillingPlanRead.md)
 - [BillingSubscriptionRead](docs/BillingSubscriptionRead.md)
+- [BriefingRead](docs/BriefingRead.md)
+- [BriefingRunRead](docs/BriefingRunRead.md)
 - [CertificateRead](docs/CertificateRead.md)
 - [ChaosDrillRow](docs/ChaosDrillRow.md)
 - [ChaosDrillSummary](docs/ChaosDrillSummary.md)
@@ -518,6 +533,7 @@ All URIs are relative to *http://localhost*
 - [StatusPostmortem](docs/StatusPostmortem.md)
 - [StatusSubscriberRead](docs/StatusSubscriberRead.md)
 - [StatusUpcomingMaintenance](docs/StatusUpcomingMaintenance.md)
+- [StatusUpdateDraftRead](docs/StatusUpdateDraftRead.md)
 - [SubscribeResponse](docs/SubscribeResponse.md)
 - [SubscriberNotificationRead](docs/SubscriberNotificationRead.md)
 - [SyntheticRunRow](docs/SyntheticRunRow.md)

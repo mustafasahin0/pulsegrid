@@ -29,6 +29,8 @@ from pulsegrid_sdk.models.audit_log_list_response import AuditLogListResponse
 from pulsegrid_sdk.models.audit_log_read import AuditLogRead
 from pulsegrid_sdk.models.billing_plan_read import BillingPlanRead
 from pulsegrid_sdk.models.billing_subscription_read import BillingSubscriptionRead
+from pulsegrid_sdk.models.briefing_read import BriefingRead
+from pulsegrid_sdk.models.briefing_run_read import BriefingRunRead
 from pulsegrid_sdk.models.certificate_read import CertificateRead
 from pulsegrid_sdk.models.chaos_drill_row import ChaosDrillRow
 from pulsegrid_sdk.models.chaos_drill_summary import ChaosDrillSummary
@@ -150,6 +152,7 @@ from pulsegrid_sdk.models.status_page_response import StatusPageResponse
 from pulsegrid_sdk.models.status_postmortem import StatusPostmortem
 from pulsegrid_sdk.models.status_subscriber_read import StatusSubscriberRead
 from pulsegrid_sdk.models.status_upcoming_maintenance import StatusUpcomingMaintenance
+from pulsegrid_sdk.models.status_update_draft_read import StatusUpdateDraftRead
 from pulsegrid_sdk.models.subscribe_response import SubscribeResponse
 from pulsegrid_sdk.models.subscriber_notification_read import SubscriberNotificationRead
 from pulsegrid_sdk.models.synthetic_run_row import SyntheticRunRow

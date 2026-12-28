@@ -174,6 +174,19 @@ use utoipa::{Modify, OpenApi};
         crate::api::incidents::get_postmortem,
         crate::api::incidents::put_postmortem,
         crate::api::incidents::get_postmortem_markdown,
+        crate::api::briefings::create_status_update_draft,
+        crate::api::briefings::list_status_update_drafts,
+        crate::api::briefings::approve_status_update_draft,
+        crate::api::briefings::reject_status_update_draft,
+        crate::api::briefings::draft_postmortem_handler,
+        crate::api::briefings::publish_postmortem,
+        crate::api::briefings::create_briefing,
+        crate::api::briefings::list_briefings,
+        crate::api::briefings::get_briefing,
+        crate::api::briefings::patch_briefing,
+        crate::api::briefings::delete_briefing,
+        crate::api::briefings::generate_briefing,
+        crate::api::briefings::list_briefing_runs,
         crate::api::maintenance::list_windows,
         crate::api::maintenance::list_notices,
         crate::api::maintenance::calendar,
@@ -465,6 +478,9 @@ use utoipa::{Modify, OpenApi};
         crate::api::runbooks::RunbookStep,
         crate::api::runbooks::RunbookRead,
         crate::api::runbooks::IncidentRunbookRunRead,
+        crate::api::briefings::StatusUpdateDraftRead,
+        crate::api::briefings::BriefingRead,
+        crate::api::briefings::BriefingRunRead,
         crate::api::scheduled_reports::ScheduledReportRead,
         crate::api::scheduled_reports::ReportRunRead,
         crate::api::search::SearchResultItem,
@@ -675,9 +691,9 @@ mod tests {
         // 316 `#[utoipa::path]` handlers over 216 distinct paths; the
         // count pins completeness — a new handler that is not listed
         // in `paths(...)` above fails this test.
-        assert_eq!(doc.paths.paths.len(), 224);
+        assert_eq!(doc.paths.paths.len(), 233);
         let components = doc.components.as_ref().expect("components present");
-        assert_eq!(components.schemas.len(), 153);
+        assert_eq!(components.schemas.len(), 156);
     }
 
     #[test]

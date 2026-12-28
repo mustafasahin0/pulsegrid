@@ -21,9 +21,9 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
     action_items, agent_triage, ai_settings, alert_channels, analytics, anomalies, api_keys, audit,
-    auth, auth_me, billing, certificates, chaos_drills, config_as_code, copilot, cost_profiles,
-    dashboard, dashboards, deployments, escalation_policies, external_dependencies, health,
-    heartbeats, inbound, incident_comments, incident_recurrence, incident_roles,
+    auth, auth_me, billing, briefings, certificates, chaos_drills, config_as_code, copilot,
+    cost_profiles, dashboard, dashboards, deployments, escalation_policies, external_dependencies,
+    health, heartbeats, inbound, incident_comments, incident_recurrence, incident_roles,
     incident_templates, incidents, maintenance, mfa, monitor_dependencies, monitor_groups,
     monitor_revisions, monitors, oidc, oncall, orgs, probe_agents, push_subscriptions, remediation,
     reports, retention, routing_rules, runbooks, scheduled_reports, scorecards, search, services,
@@ -800,6 +800,46 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(incidents::get_postmortem).put(incidents::put_postmortem),
         )
         .route(
+            "/api/v1/incidents/{incident_id}/status-update-drafts",
+            get(briefings::list_status_update_drafts).post(briefings::create_status_update_draft),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/status-update-drafts/",
+            get(briefings::list_status_update_drafts).post(briefings::create_status_update_draft),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/status-update-drafts/{draft_id}/approve",
+            post(briefings::approve_status_update_draft),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/status-update-drafts/{draft_id}/approve/",
+            post(briefings::approve_status_update_draft),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/status-update-drafts/{draft_id}/reject",
+            post(briefings::reject_status_update_draft),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/status-update-drafts/{draft_id}/reject/",
+            post(briefings::reject_status_update_draft),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/postmortem/draft",
+            post(briefings::draft_postmortem_handler),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/postmortem/draft/",
+            post(briefings::draft_postmortem_handler),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/postmortem/publish",
+            post(briefings::publish_postmortem),
+        )
+        .route(
+            "/api/v1/incidents/{incident_id}/postmortem/publish/",
+            post(briefings::publish_postmortem),
+        )
+        .route(
             "/api/v1/incidents/{incident_id}/postmortem.md",
             get(incidents::get_postmortem_markdown),
         )
@@ -1394,6 +1434,42 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/scheduled-reports/{report_id}/runs",
             get(scheduled_reports::list_report_runs),
+        )
+        .route(
+            "/api/v1/briefings",
+            get(briefings::list_briefings).post(briefings::create_briefing),
+        )
+        .route(
+            "/api/v1/briefings/",
+            get(briefings::list_briefings).post(briefings::create_briefing),
+        )
+        .route(
+            "/api/v1/briefings/{briefing_id}",
+            get(briefings::get_briefing)
+                .patch(briefings::patch_briefing)
+                .delete(briefings::delete_briefing),
+        )
+        .route(
+            "/api/v1/briefings/{briefing_id}/",
+            get(briefings::get_briefing)
+                .patch(briefings::patch_briefing)
+                .delete(briefings::delete_briefing),
+        )
+        .route(
+            "/api/v1/briefings/{briefing_id}/generate",
+            post(briefings::generate_briefing),
+        )
+        .route(
+            "/api/v1/briefings/{briefing_id}/generate/",
+            post(briefings::generate_briefing),
+        )
+        .route(
+            "/api/v1/briefings/{briefing_id}/runs",
+            get(briefings::list_briefing_runs),
+        )
+        .route(
+            "/api/v1/briefings/{briefing_id}/runs/",
+            get(briefings::list_briefing_runs),
         )
         .with_state(state.clone());
     // Innermost first: request-id/logging, then rate limiting, then

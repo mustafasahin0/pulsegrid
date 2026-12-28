@@ -156,6 +156,19 @@ Class | Method | HTTP request | Description
 *CrateApiBillingApi* | [**get_subscription**](docs/CrateApiBillingApi.md#get_subscription) | **GET** /api/v1/billing/subscription | 
 *CrateApiBillingApi* | [**list_plans**](docs/CrateApiBillingApi.md#list_plans) | **GET** /api/v1/billing/plans | 
 *CrateApiBillingApi* | [**stripe_webhook**](docs/CrateApiBillingApi.md#stripe_webhook) | **POST** /api/v1/billing/webhook | 
+*CrateApiBriefingsApi* | [**approve_status_update_draft**](docs/CrateApiBriefingsApi.md#approve_status_update_draft) | **POST** /api/v1/incidents/{incident_id}/status-update-drafts/{draft_id}/approve | 
+*CrateApiBriefingsApi* | [**create_briefing**](docs/CrateApiBriefingsApi.md#create_briefing) | **POST** /api/v1/briefings | 
+*CrateApiBriefingsApi* | [**create_status_update_draft**](docs/CrateApiBriefingsApi.md#create_status_update_draft) | **POST** /api/v1/incidents/{incident_id}/status-update-drafts | 
+*CrateApiBriefingsApi* | [**delete_briefing**](docs/CrateApiBriefingsApi.md#delete_briefing) | **DELETE** /api/v1/briefings/{briefing_id} | 
+*CrateApiBriefingsApi* | [**draft_postmortem**](docs/CrateApiBriefingsApi.md#draft_postmortem) | **POST** /api/v1/incidents/{incident_id}/postmortem/draft | 
+*CrateApiBriefingsApi* | [**generate_briefing**](docs/CrateApiBriefingsApi.md#generate_briefing) | **POST** /api/v1/briefings/{briefing_id}/generate | 
+*CrateApiBriefingsApi* | [**get_briefing**](docs/CrateApiBriefingsApi.md#get_briefing) | **GET** /api/v1/briefings/{briefing_id} | 
+*CrateApiBriefingsApi* | [**list_briefing_runs**](docs/CrateApiBriefingsApi.md#list_briefing_runs) | **GET** /api/v1/briefings/{briefing_id}/runs | 
+*CrateApiBriefingsApi* | [**list_briefings**](docs/CrateApiBriefingsApi.md#list_briefings) | **GET** /api/v1/briefings | 
+*CrateApiBriefingsApi* | [**list_status_update_drafts**](docs/CrateApiBriefingsApi.md#list_status_update_drafts) | **GET** /api/v1/incidents/{incident_id}/status-update-drafts | 
+*CrateApiBriefingsApi* | [**patch_briefing**](docs/CrateApiBriefingsApi.md#patch_briefing) | **PATCH** /api/v1/briefings/{briefing_id} | 
+*CrateApiBriefingsApi* | [**publish_postmortem**](docs/CrateApiBriefingsApi.md#publish_postmortem) | **POST** /api/v1/incidents/{incident_id}/postmortem/publish | 
+*CrateApiBriefingsApi* | [**reject_status_update_draft**](docs/CrateApiBriefingsApi.md#reject_status_update_draft) | **POST** /api/v1/incidents/{incident_id}/status-update-drafts/{draft_id}/reject | 
 *CrateApiCertificatesApi* | [**create_certificate**](docs/CrateApiCertificatesApi.md#create_certificate) | **POST** /api/v1/certificates | 
 *CrateApiCertificatesApi* | [**delete_certificate**](docs/CrateApiCertificatesApi.md#delete_certificate) | **DELETE** /api/v1/certificates/{certificate_id} | 
 *CrateApiCertificatesApi* | [**get_certificate**](docs/CrateApiCertificatesApi.md#get_certificate) | **GET** /api/v1/certificates/{certificate_id} | 
@@ -449,6 +462,8 @@ Class | Method | HTTP request | Description
  - [AuditLogRead](docs/AuditLogRead.md)
  - [BillingPlanRead](docs/BillingPlanRead.md)
  - [BillingSubscriptionRead](docs/BillingSubscriptionRead.md)
+ - [BriefingRead](docs/BriefingRead.md)
+ - [BriefingRunRead](docs/BriefingRunRead.md)
  - [CertificateRead](docs/CertificateRead.md)
  - [ChaosDrillRow](docs/ChaosDrillRow.md)
  - [ChaosDrillSummary](docs/ChaosDrillSummary.md)
@@ -570,6 +585,7 @@ Class | Method | HTTP request | Description
  - [StatusPostmortem](docs/StatusPostmortem.md)
  - [StatusSubscriberRead](docs/StatusSubscriberRead.md)
  - [StatusUpcomingMaintenance](docs/StatusUpcomingMaintenance.md)
+ - [StatusUpdateDraftRead](docs/StatusUpdateDraftRead.md)
  - [SubscribeResponse](docs/SubscribeResponse.md)
  - [SubscriberNotificationRead](docs/SubscriberNotificationRead.md)
  - [SyntheticRunRow](docs/SyntheticRunRow.md)

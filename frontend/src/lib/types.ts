@@ -623,6 +623,22 @@ export interface Postmortem {
   updated_at: string;
 }
 
+/** M5: AI-drafted incident status update. Drafts never post until an
+ * owner/admin approves them; `status` moves draft -> approved -> posted
+ * (or rejected). */
+export interface StatusUpdateDraft {
+  id: number;
+  org_id: number;
+  incident_id: number;
+  message: string;
+  is_public: boolean;
+  status: "draft" | "approved" | "rejected" | "posted";
+  source: "llm" | "fallback";
+  created_by: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
 // --- Maintenance windows (V3.2, recurring V13.1) --------------------------------
 export type MaintenanceRecurrence = "none" | "daily" | "weekly" | "monthly";
 
@@ -1769,6 +1785,35 @@ export type ReportDigest =
 export interface ReportRun {
   id: number;
   report_id: number;
+  period_start: string;
+  period_end: string;
+  summary: ReportDigest;
+  status: string;
+  created_at: string;
+}
+
+/** M5: NL-described briefing. The prompt is parsed into a cadence x
+ * report-type spec (LLM when configured, keyword fallback otherwise);
+ * generation writes `report_runs` rows via the shared reports engine. */
+export interface Briefing {
+  id: number;
+  org_id: number;
+  name: string;
+  prompt: string;
+  cadence: ReportCadence;
+  report_type: ReportType;
+  recipients: string[];
+  is_active: boolean;
+  last_generated_at: string | null;
+  created_by: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** M5: a briefing generation run (report_runs row keyed by briefing). */
+export interface BriefingRun {
+  id: number;
+  briefing_id: number | null;
   period_start: string;
   period_end: string;
   summary: ReportDigest;
