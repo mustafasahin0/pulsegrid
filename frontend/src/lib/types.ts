@@ -2804,7 +2804,8 @@ export interface AgentProposedAction {
 export interface AgentInvestigation {
   id: number;
   org_id: number;
-  incident_id: number;
+  /** Null for non-incident sources (e.g. anomaly suppression proposals). */
+  incident_id: number | null;
   /** Resolved server-side; null when the incident is gone. */
   incident_title: string | null;
   triggered_by_user_id: number | null;

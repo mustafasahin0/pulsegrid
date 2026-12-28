@@ -679,11 +679,18 @@ async fn maybe_propose_suppression(
         "event_count": count,
         "window_minutes": SUPPRESSION_WINDOW_MINUTES,
     });
-    if sqlx::query(
+    // The partial unique index on pending suppressions (migration
+    // 20260105000000) makes this atomic: a concurrent evaluate that
+    // passed the pre-check above inserts no row, and dropping `tx`
+    // rolls back the companion investigation so no orphan remains.
+    let inserted: Option<i32> = match sqlx::query_scalar(
         "INSERT INTO agent_proposed_actions \
          (investigation_id, org_id, action_type, title, rationale, payload_json, status, \
           monitor_id, rule_id) \
-         VALUES ($1, $2, 'propose_anomaly_suppression', $3, $4, $5, 'pending', $6, $7)",
+         VALUES ($1, $2, 'propose_anomaly_suppression', $3, $4, $5, 'pending', $6, $7) \
+         ON CONFLICT (org_id, monitor_id, rule_id) \
+         WHERE (action_type = 'propose_anomaly_suppression' AND status = 'pending') \
+         DO NOTHING RETURNING id",
     )
     .bind(investigation_id)
     .bind(org_id)
@@ -694,10 +701,13 @@ async fn maybe_propose_suppression(
     .bind(serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()))
     .bind(monitor_id)
     .bind(rule_id)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
-    .is_err()
     {
+        Ok(inserted) => inserted,
+        Err(_) => return,
+    };
+    if inserted.is_none() {
         return;
     }
     let _ = tx.commit().await;

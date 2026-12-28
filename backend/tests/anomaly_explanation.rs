@@ -223,6 +223,23 @@ CREATE TABLE IF NOT EXISTS agent_proposed_actions (
     rule_id INTEGER,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS agent_investigation_steps (
+    id SERIAL PRIMARY KEY,
+    investigation_id INTEGER NOT NULL REFERENCES agent_investigations(id) ON DELETE CASCADE,
+    org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    step_order INTEGER NOT NULL,
+    tool_name VARCHAR(64) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'completed',
+    summary TEXT NOT NULL DEFAULT '',
+    evidence_json TEXT NOT NULL DEFAULT '{}',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+-- Mirror the production partial unique index: the proposer's
+-- ON CONFLICT arbiter must exist or inserts fail in tests too.
+CREATE UNIQUE INDEX IF NOT EXISTS agent_proposed_actions_pending_suppression_idx
+    ON agent_proposed_actions (org_id, monitor_id, rule_id)
+    WHERE action_type = 'propose_anomaly_suppression' AND status = 'pending';
 ";
 
 async fn per_binary_pool() -> Option<PgPool> {
@@ -639,4 +656,107 @@ async fn suppression_proposals_and_events_are_org_scoped() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn investigations_list_and_detail_tolerate_null_incident_id() {
+    // Regression: suppression proposals create investigations with a NULL
+    // incident_id; the list/detail read paths must serialize `null`
+    // instead of 500ing on a non-nullable decode.
+    let Some((pool, app, _guard)) = setup().await else {
+        return;
+    };
+    let org_id = insert_org(&pool, "Org A", "org-a").await;
+    let admin = insert_user(&pool, "admin@a.test").await;
+    insert_membership(&pool, admin, org_id, "admin").await;
+    let monitor_id = insert_monitor(&pool, org_id, "api").await;
+    insert_rule(&pool, org_id, monitor_id, 2.0).await;
+    seed_baseline(&pool, monitor_id).await;
+    for _ in 0..4 {
+        evaluate(&app, admin, monitor_id, 140.0).await;
+    }
+
+    let (status, body) = get(&app, "/api/v1/agent-investigations", auth(admin)).await;
+    assert_eq!(status, StatusCode::OK, "list body: {body}");
+    let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(listed["total"], 1);
+    let investigation = &listed["items"][0];
+    assert!(investigation["incident_id"].is_null());
+    assert_eq!(investigation["provider"], "anomaly_suppression");
+    let investigation_id = investigation["id"].as_i64().unwrap();
+
+    let (status, body) = get(
+        &app,
+        &format!("/api/v1/agent-investigations/{investigation_id}"),
+        auth(admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "detail body: {body}");
+    let detail: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(detail["incident_id"].is_null());
+}
+
+#[tokio::test]
+async fn approve_revalidates_payload_monitor_and_rule_org_scoped() {
+    // A tampered proposal whose payload points at another org's
+    // monitor/rule must fail at execution (404) and create no silence,
+    // even though the approver legitimately owns the proposal's org.
+    let Some((pool, app, _guard)) = setup().await else {
+        return;
+    };
+    let org_a = insert_org(&pool, "Org A", "org-a").await;
+    let org_b = insert_org(&pool, "Org B", "org-b").await;
+    let admin_a = insert_user(&pool, "admin@a.test").await;
+    insert_membership(&pool, admin_a, org_a, "admin").await;
+    let monitor_b = insert_monitor(&pool, org_b, "api-b").await;
+    let rule_b = insert_rule(&pool, org_b, monitor_b, 2.0).await;
+
+    let investigation_id: i32 = sqlx::query_scalar(
+        "INSERT INTO agent_investigations \
+         (org_id, incident_id, status, provider, model_name, summary, root_cause_hypothesis, confidence_score) \
+         VALUES ($1, NULL, 'completed', 'anomaly_suppression', 'deterministic', '', '', 0) \
+         RETURNING id",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let payload = serde_json::json!({
+        "monitor_id": monitor_b,
+        "rule_id": rule_b,
+        "minutes": 240,
+        "reason": "tampered cross-org payload",
+        "event_count": 4,
+        "window_minutes": 60,
+    });
+    let action_id: i32 = sqlx::query_scalar(
+        "INSERT INTO agent_proposed_actions \
+         (investigation_id, org_id, action_type, title, rationale, payload_json, status, monitor_id, rule_id) \
+         VALUES ($1, $2, 'propose_anomaly_suppression', 'tampered suppression', '', $3, 'pending', $4, $5) \
+         RETURNING id",
+    )
+    .bind(investigation_id)
+    .bind(org_a)
+    .bind(payload.to_string())
+    .bind(monitor_b)
+    .bind(rule_b)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let (status, _body) = post(
+        &app,
+        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
+        auth(admin_a),
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let silence_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM alert_silences WHERE org_id = $1")
+            .bind(org_b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(silence_count, 0, "no cross-tenant silence may be created");
 }
