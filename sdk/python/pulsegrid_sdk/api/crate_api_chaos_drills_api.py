@@ -55,7 +55,7 @@ class CrateApiChaosDrillsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ChaosDrillRow:
+    ) -> None:
         """complete_drill
 
 
@@ -95,12 +95,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "ChaosDrillRow",
             '401': None,
             '403': None,
             '404': None,
-            '409': None,
-            '422': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -130,7 +128,7 @@ class CrateApiChaosDrillsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[ChaosDrillRow]:
+    ) -> ApiResponse[None]:
         """complete_drill
 
 
@@ -170,12 +168,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "ChaosDrillRow",
             '401': None,
             '403': None,
             '404': None,
-            '409': None,
-            '422': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -245,12 +241,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "ChaosDrillRow",
             '401': None,
             '403': None,
             '404': None,
-            '409': None,
-            '422': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -294,13 +288,6 @@ class CrateApiChaosDrillsApi:
             _body_params = body
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
         # set the HTTP header `Content-Type`
         if _content_type:
@@ -356,7 +343,7 @@ class CrateApiChaosDrillsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ChaosDrillRow:
+    ) -> None:
         """create_drill
 
 
@@ -393,11 +380,9 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "ChaosDrillRow",
             '401': None,
             '403': None,
-            '404': None,
-            '422': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -426,7 +411,7 @@ class CrateApiChaosDrillsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[ChaosDrillRow]:
+    ) -> ApiResponse[None]:
         """create_drill
 
 
@@ -463,11 +448,9 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "ChaosDrillRow",
             '401': None,
             '403': None,
-            '404': None,
-            '422': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -533,11 +516,9 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "ChaosDrillRow",
             '401': None,
             '403': None,
-            '404': None,
-            '422': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -578,13 +559,6 @@ class CrateApiChaosDrillsApi:
             _body_params = body
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
         # set the HTTP header `Content-Type`
         if _content_type:
@@ -677,10 +651,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '204': None,
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -746,10 +720,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '204': None,
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -815,10 +789,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '204': None,
             '401': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1660,7 +1634,7 @@ class CrateApiChaosDrillsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ChaosDrillRow:
+    ) -> None:
         """start_drill
 
 
@@ -1697,11 +1671,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "ChaosDrillRow",
             '401': None,
             '403': None,
             '404': None,
-            '409': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1730,7 +1703,7 @@ class CrateApiChaosDrillsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[ChaosDrillRow]:
+    ) -> ApiResponse[None]:
         """start_drill
 
 
@@ -1767,11 +1740,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "ChaosDrillRow",
             '401': None,
             '403': None,
             '404': None,
-            '409': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1837,11 +1809,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "ChaosDrillRow",
             '401': None,
             '403': None,
             '404': None,
-            '409': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1882,13 +1853,6 @@ class CrateApiChaosDrillsApi:
         # process the body parameter
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
 
         # authentication setting
@@ -1932,7 +1896,7 @@ class CrateApiChaosDrillsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ChaosDrillRow:
+    ) -> None:
         """update_drill
 
 
@@ -1972,11 +1936,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "ChaosDrillRow",
             '401': None,
             '403': None,
             '404': None,
-            '422': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -2006,7 +1969,7 @@ class CrateApiChaosDrillsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[ChaosDrillRow]:
+    ) -> ApiResponse[None]:
         """update_drill
 
 
@@ -2046,11 +2009,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "ChaosDrillRow",
             '401': None,
             '403': None,
             '404': None,
-            '422': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -2120,11 +2082,10 @@ class CrateApiChaosDrillsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "ChaosDrillRow",
             '401': None,
             '403': None,
             '404': None,
-            '422': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -2168,13 +2129,6 @@ class CrateApiChaosDrillsApi:
             _body_params = body
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
         # set the HTTP header `Content-Type`
         if _content_type:

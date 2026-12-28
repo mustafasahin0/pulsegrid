@@ -17,7 +17,7 @@ All URIs are relative to *http://localhost*
 
 ## completeDrill
 
-> ChaosDrillRow completeDrill(drillId, body)
+> completeDrill(drillId, body)
 
 
 
@@ -69,7 +69,7 @@ example().catch(console.error);
 
 ### Return type
 
-[**ChaosDrillRow**](ChaosDrillRow.md)
+`void` (Empty response body)
 
 ### Authorization
 
@@ -78,25 +78,23 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Completed drill |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **404** | Chaos drill not found |  -  |
-| **409** | Drill is not running |  -  |
-| **422** | Validation error |  -  |
+| **410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
 
 ## createDrill
 
-> ChaosDrillRow createDrill(body)
+> createDrill(body)
 
 
 
@@ -145,7 +143,7 @@ example().catch(console.error);
 
 ### Return type
 
-[**ChaosDrillRow**](ChaosDrillRow.md)
+`void` (Empty response body)
 
 ### Authorization
 
@@ -154,17 +152,15 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **201** | Created drill |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
-| **404** | Service not found |  -  |
-| **422** | Validation error |  -  |
+| **410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -235,10 +231,10 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **204** | Deleted |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **404** | Chaos drill not found |  -  |
+| **410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -446,7 +442,7 @@ This endpoint does not need any parameter.
 
 ## startDrill
 
-> ChaosDrillRow startDrill(drillId)
+> startDrill(drillId)
 
 
 
@@ -495,7 +491,7 @@ example().catch(console.error);
 
 ### Return type
 
-[**ChaosDrillRow**](ChaosDrillRow.md)
+`void` (Empty response body)
 
 ### Authorization
 
@@ -504,24 +500,23 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: Not defined
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Running drill |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
 | **404** | Chaos drill not found |  -  |
-| **409** | Drill is not planned |  -  |
+| **410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
 
 ## updateDrill
 
-> ChaosDrillRow updateDrill(drillId, body)
+> updateDrill(drillId, body)
 
 
 
@@ -573,7 +568,7 @@ example().catch(console.error);
 
 ### Return type
 
-[**ChaosDrillRow**](ChaosDrillRow.md)
+`void` (Empty response body)
 
 ### Authorization
 
@@ -582,17 +577,16 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Updated drill |  -  |
 | **401** | Unauthenticated |  -  |
 | **403** | Requires a writer role |  -  |
-| **404** | Not found |  -  |
-| **422** | Validation error |  -  |
+| **404** | Chaos drill not found |  -  |
+| **410** | Chaos drills are deprecated and read-only; use AI-proposed drills |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 

@@ -9738,27 +9738,14 @@
           "required": true
         },
         "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChaosDrillRow"
-                }
-              }
-            },
-            "description": "Created drill"
-          },
           "401": {
             "description": "Unauthenticated"
           },
           "403": {
             "description": "Requires a writer role"
           },
-          "404": {
-            "description": "Service not found"
-          },
-          "422": {
-            "description": "Validation error"
+          "410": {
+            "description": "Chaos drills are deprecated and read-only; use AI-proposed drills"
           }
         },
         "security": [
@@ -9820,9 +9807,6 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Deleted"
-          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -9831,6 +9815,9 @@
           },
           "404": {
             "description": "Chaos drill not found"
+          },
+          "410": {
+            "description": "Chaos drills are deprecated and read-only; use AI-proposed drills"
           }
         },
         "security": [
@@ -9910,16 +9897,6 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChaosDrillRow"
-                }
-              }
-            },
-            "description": "Updated drill"
-          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -9927,10 +9904,10 @@
             "description": "Requires a writer role"
           },
           "404": {
-            "description": "Not found"
+            "description": "Chaos drill not found"
           },
-          "422": {
-            "description": "Validation error"
+          "410": {
+            "description": "Chaos drills are deprecated and read-only; use AI-proposed drills"
           }
         },
         "security": [
@@ -9969,16 +9946,6 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChaosDrillRow"
-                }
-              }
-            },
-            "description": "Completed drill"
-          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -9988,11 +9955,8 @@
           "404": {
             "description": "Chaos drill not found"
           },
-          "409": {
-            "description": "Drill is not running"
-          },
-          "422": {
-            "description": "Validation error"
+          "410": {
+            "description": "Chaos drills are deprecated and read-only; use AI-proposed drills"
           }
         },
         "security": [
@@ -10023,16 +9987,6 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChaosDrillRow"
-                }
-              }
-            },
-            "description": "Running drill"
-          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -10042,8 +9996,8 @@
           "404": {
             "description": "Chaos drill not found"
           },
-          "409": {
-            "description": "Drill is not planned"
+          "410": {
+            "description": "Chaos drills are deprecated and read-only; use AI-proposed drills"
           }
         },
         "security": [

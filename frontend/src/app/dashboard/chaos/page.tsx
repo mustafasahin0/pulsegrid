@@ -20,6 +20,9 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import Link from "next/link";
+
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type {
@@ -84,6 +87,7 @@ export default function ChaosDrillsPage() {
   const [summary, setSummary] = useState<ChaosDrillSummary | null>(null);
   const [services, setServices] = useState<Service[]>([]);
   const [loading, setLoading] = useState(true);
+  const [deprecated, setDeprecated] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Status filter (sent to the backend as ?status=).
@@ -106,6 +110,14 @@ export default function ChaosDrillsPage() {
   );
 
   const refresh = useCallback(async () => {
+    // M7 R1: resolve the deprecation flag before loading rows so the
+    // write controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     const [list, sum] = await Promise.all([
       api.listChaosDrills(
         statusFilter ? (statusFilter as DrillStatus) : undefined
@@ -266,13 +278,37 @@ export default function ChaosDrillsPage() {
             completed, and track the pass rate of your resilience hypotheses.
           </p>
         </div>
-        {isWriter && !loading ? (
+        {isWriter && !loading && !deprecated ? (
           <button onClick={openCreate} className={primaryBtnCls}>
             <Plus className="h-4 w-4" />
             Plan drill
           </button>
         ) : null}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">
+            Chaos drills are deprecated and read-only.
+          </p>
+          <p className="mt-2 text-amber-100/80">
+            Drills are now proposed by AI with blast-radius
+            guardrails. Use the AI agent triage surface instead of
+            planning, editing, deleting, starting, or completing
+            drills manually. Existing drills remain readable and
+            exportable through the API until the API is removed —
+            no data is deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard/agent-triage"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Open AI agent triage
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -356,7 +392,7 @@ export default function ChaosDrillsPage() {
             Write down what you expect to hold up under fire, then run the
             exercise and record the verdict.
           </p>
-          {isWriter ? (
+          {isWriter && !deprecated ? (
             <button
               onClick={openCreate}
               className={`${primaryBtnCls} mx-auto mt-4`}
@@ -427,7 +463,7 @@ export default function ChaosDrillsPage() {
                     </p>
                   ) : null}
                 </div>
-                {isWriter ? (
+                {isWriter && !deprecated ? (
                   <div className="flex shrink-0 items-center gap-2">
                     {drill.status === "planned" ? (
                       <>
@@ -477,8 +513,8 @@ export default function ChaosDrillsPage() {
         </div>
       )}
 
-      {/* Create / edit drill modal */}
-      {drillModal ? (
+      {/* Create / edit drill modal (hidden while deprecated) */}
+      {drillModal && !deprecated ? (
         <Modal
           title={
             drillModal.mode === "create" ? "Plan a drill" : "Edit drill"
@@ -580,8 +616,8 @@ export default function ChaosDrillsPage() {
         </Modal>
       ) : null}
 
-      {/* Complete-exercise modal */}
-      {completeTarget ? (
+      {/* Complete-exercise modal (hidden while deprecated) */}
+      {completeTarget && !deprecated ? (
         <Modal
           title={`Complete: ${completeTarget.name}`}
           onClose={() => setCompleteTarget(null)}
