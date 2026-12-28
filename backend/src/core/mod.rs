@@ -25,6 +25,7 @@ pub mod reports;
 pub mod retention;
 pub mod routing;
 pub mod security;
+pub mod seed;
 pub mod self_alerting;
 pub mod ssrf;
 pub mod stripe_client;

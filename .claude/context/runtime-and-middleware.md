@@ -1,12 +1,13 @@
 # Runtime Lifecycle, Middleware & Worker Context
 
-## FastAPI Application (`backend/app/main.py`)
+## Backend startup (`backend/src/main.rs`)
 
-- **Log filters at import time**: `install_credential_log_filters()` runs at module import so uvicorn access/error logs never leak URL-borne tokens (WebSocket handshakes, ping/ingest tokens).
-- **Lifespan startup**:
-  1. Calls `await init_db()` (runs `Base.metadata.create_all` — this is why Alembic migrations MUST run before container startup).
-  2. If `settings.seed_demo_data` is enabled, runs `await seed_demo_data()` (errors are logged and do not block startup).
-  3. On shutdown, disposes the SQLAlchemy async `engine`.
+- **Credential log filters**: the Rust backend redacts URL-borne tokens via `backend/app/core/accesslog.py`-equivalent handling in `core::logging` (see `logging_config`-era Python parity notes); never log raw token paths.
+- **Startup**:
+  1. `pulsegrid-rust migrate` applies the embedded sqlx migrations separately (Compose / `make up` runs it before `up -d`); the server itself never runs DDL.
+  2. `connect_pool` opens the Postgres pool (degraded boot with `None` if unavailable, reported by `/api/ready`).
+  3. If `config.seed_demo_data` (`SEED_DEMO_DATA=true`) and a pool exists, runs `core::seed::seed_demo_data` — the Rust port of the former Python lifespan seed. It refuses production-like environments (`Config::is_production_like`), skips when any organization already exists, seeds in one transaction, and errors are logged and do not block startup.
+  4. Serves via `axum::serve` with the `app.rs` router/middleware stack.
 - **Middleware order (critical)**:
   - `RateLimitMiddleware` is registered **before** `CORSMiddleware` so `CORSMiddleware` wraps it as the outermost middleware and `429` responses still carry CORS headers.
   - Wildcard CORS (`*`) is never combined with `allow_credentials=True`.

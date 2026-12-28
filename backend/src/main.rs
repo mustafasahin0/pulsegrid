@@ -2,11 +2,13 @@
 //!
 //! The router and middleware stack live in `app.rs`; this binary only
 //! wires configuration, logging, and the Postgres pool, then serves.
-//! The server never runs DDL and never seeds data: schema changes are
-//! applied beforehand by the `migrate` subcommand (`sqlx::migrate!`
-//! over the embedded `backend/migrations/` baseline), run by Compose and
-//! `make up` before the stack starts — the same safe order Alembic
-//! used until Phase 9a froze it at head 0081.
+//! The server never runs DDL: schema changes are applied beforehand by
+//! the `migrate` subcommand (`sqlx::migrate!` over the embedded
+//! `backend/migrations/` baseline), run by Compose and `make up`
+//! before the stack starts — the same safe order Alembic used until
+//! Phase 9a froze it at head 0081. The only startup write is the
+//! optional demo seed (`SEED_DEMO_DATA`), which is flag-gated,
+//! production-guarded, idempotent, and non-blocking.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -43,6 +45,16 @@ async fn main() {
     init_logging(&config);
     let bind = config.bind;
     let pool = connect_pool(config.database_url.as_deref()).await;
+    // Demo tenant seed (port of the Python lifespan seed): only when
+    // SEED_DEMO_DATA is set and a pool exists. Seeding errors are
+    // logged and never block startup, mirroring the Python try/except.
+    if config.seed_demo_data {
+        if let Some(pool) = &pool {
+            if let Err(error) = pulsegrid_rust::core::seed::seed_demo_data(pool, &config).await {
+                tracing::warn!(error = %error, "demo seeding failed; continuing startup");
+            }
+        }
+    }
     let state = Arc::new(AppState::new(config, pool));
 
     tracing::info!(%bind, "rust backend listening");

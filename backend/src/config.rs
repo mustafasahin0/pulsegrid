@@ -44,6 +44,11 @@ const INSECURE_SECRET_KEYS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub environment: String,
+    /// `SEED_DEMO_DATA` — when true (and a pool exists), startup runs
+    /// `core::seed::seed_demo_data` to create the demo tenant. The seed
+    /// itself refuses production-like environments and any database
+    /// that already has organizations; default false.
+    pub seed_demo_data: bool,
     pub log_level: String,
     /// `"text"` or `"json"` (from `LOG_FORMAT`).
     pub log_format: String,
@@ -229,6 +234,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             environment: "development".to_string(),
+            seed_demo_data: false,
             log_level: "INFO".to_string(),
             log_format: "text".to_string(),
             bind: DEFAULT_BIND
@@ -495,6 +501,7 @@ impl Config {
         }
         let cfg = Self {
             environment: env_str("ENVIRONMENT").unwrap_or_else(|| "development".into()),
+            seed_demo_data: env_bool("SEED_DEMO_DATA", false),
             log_level: env_str("LOG_LEVEL").unwrap_or_else(|| "INFO".into()),
             log_format,
             bind,
