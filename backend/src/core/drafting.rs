@@ -516,11 +516,17 @@ pub async fn draft_postmortem(
         }
     };
 
-    // Never clobber a published postmortem.
+    // Never clobber a published postmortem. The pre-check is a fast
+    // path only: the `WHERE postmortems.published_at IS NULL` guard on
+    // the conflict update makes the write atomic, so a publish that
+    // lands between the check and the upsert still wins (the upsert
+    // then affects no row and we report `false`).
     let published: Option<i32> = sqlx::query_scalar(
-        "SELECT id FROM postmortems WHERE incident_id = $1 AND published_at IS NOT NULL LIMIT 1",
+        "SELECT id FROM postmortems WHERE incident_id = $1 AND org_id = $2 \
+         AND published_at IS NOT NULL LIMIT 1",
     )
     .bind(facts.id)
+    .bind(facts.org_id)
     .fetch_optional(pool)
     .await
     .map_err(|_| ApiError::Internal)?;
@@ -537,6 +543,7 @@ pub async fn draft_postmortem(
            summary = EXCLUDED.summary, root_cause = EXCLUDED.root_cause, \
            impact = EXCLUDED.impact, action_items_json = EXCLUDED.action_items_json, \
            is_public = FALSE, published_at = NULL, updated_at = now() \
+         WHERE postmortems.published_at IS NULL \
          RETURNING id",
     )
     .bind(facts.org_id)

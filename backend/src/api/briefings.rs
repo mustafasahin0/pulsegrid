@@ -768,6 +768,7 @@ pub async fn patch_briefing(
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
     let mut row = get_org_briefing(pool, org_id, briefing_id).await?;
+    let name_explicit = new_name.is_some();
     if let Some(name) = new_name {
         row.name = name;
     }
@@ -779,15 +780,26 @@ pub async fn patch_briefing(
             serde_json::to_string(recipients).unwrap_or_else(|_| "[]".to_string());
     }
     if let Some(prompt) = new_prompt {
+        // Re-derive the spec from the new prompt so cadence/report_type
+        // cannot go stale against what generation actually runs.
+        let spec = parse_briefing_prompt(pool, &state.config, org_id, &prompt).await;
         row.prompt = prompt;
+        row.cadence = spec.cadence;
+        row.report_type = spec.report_type;
+        if !name_explicit {
+            row.name = spec.name;
+        }
     }
     let mut tx = begin(pool).await?;
     let updated = sqlx::query_as::<_, BriefingRow>(sqlx::AssertSqlSafe(format!(
-        "UPDATE briefings SET name = $1, prompt = $2, recipients_json = $3, is_active = $4, \
-         updated_at = now() WHERE id = $5 AND org_id = $6 RETURNING {BRIEFING_COLUMNS}"
+        "UPDATE briefings SET name = $1, prompt = $2, cadence = $3, report_type = $4, \
+         recipients_json = $5, is_active = $6, \
+         updated_at = now() WHERE id = $7 AND org_id = $8 RETURNING {BRIEFING_COLUMNS}"
     )))
     .bind(&row.name)
     .bind(&row.prompt)
+    .bind(&row.cadence)
+    .bind(&row.report_type)
     .bind(&row.recipients_json)
     .bind(row.is_active)
     .bind(briefing_id)
@@ -802,7 +814,12 @@ pub async fn patch_briefing(
         "briefing",
         Some(&briefing_id.to_string()),
         actor_id(&membership.principal),
-        Some(&json!({"name": updated.name, "is_active": updated.is_active})),
+        Some(&json!({
+            "name": updated.name,
+            "cadence": updated.cadence,
+            "report_type": updated.report_type,
+            "is_active": updated.is_active,
+        })),
         request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts).as_deref(),
     )
     .await?;
