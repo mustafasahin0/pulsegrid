@@ -92,6 +92,7 @@ class CrateApiIncidentTemplatesApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': None,
             '401': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -159,6 +160,7 @@ class CrateApiIncidentTemplatesApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': None,
             '401': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -226,6 +228,7 @@ class CrateApiIncidentTemplatesApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': None,
             '401': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -365,6 +368,7 @@ class CrateApiIncidentTemplatesApi:
             '200': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -437,6 +441,7 @@ class CrateApiIncidentTemplatesApi:
             '200': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -509,6 +514,7 @@ class CrateApiIncidentTemplatesApi:
             '200': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -647,6 +653,7 @@ class CrateApiIncidentTemplatesApi:
             '204': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -715,6 +722,7 @@ class CrateApiIncidentTemplatesApi:
             '204': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -783,6 +791,7 @@ class CrateApiIncidentTemplatesApi:
             '204': None,
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1421,6 +1430,7 @@ class CrateApiIncidentTemplatesApi:
             '200': "object",
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1493,6 +1503,7 @@ class CrateApiIncidentTemplatesApi:
             '200': "object",
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1565,6 +1576,7 @@ class CrateApiIncidentTemplatesApi:
             '200': "object",
             '401': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,

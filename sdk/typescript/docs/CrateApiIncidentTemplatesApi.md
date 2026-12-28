@@ -81,6 +81,7 @@ example().catch(console.error);
 |-------------|-------------|------------------|
 | **200** | Create incident template |  -  |
 | **401** | Unauthorized |  -  |
+| **410** | Incident templates are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -157,6 +158,7 @@ example().catch(console.error);
 | **200** | Declare incident from template |  -  |
 | **401** | Unauthorized |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Incident templates are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -230,6 +232,7 @@ example().catch(console.error);
 | **204** | Delete incident template |  -  |
 | **401** | Unauthorized |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Incident templates are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -443,6 +446,7 @@ example().catch(console.error);
 | **200** | Update incident template |  -  |
 | **401** | Unauthorized |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Incident templates are deprecated and read-only; use the AI Incident Commander |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
