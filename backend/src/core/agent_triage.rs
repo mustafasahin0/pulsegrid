@@ -32,13 +32,15 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
-use sqlx::{Acquire, Postgres, Row, Transaction};
+use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use crate::config::Config;
+use crate::core::audit::record_audit;
 use crate::core::llm::{
     call_llm, clip, estimate_cost_usd, fit_json_entries, LlmConfig, LLM_EVIDENCE_MAX_CHARS,
 };
 use crate::core::redact::{strip_urls, REDACTED_VALUE};
+use crate::core::security::hash_token;
 
 // --- Bounds (mirror backend/app/core/agent_triage.py) ------------------------
 
@@ -67,7 +69,14 @@ const ACTION_DESCRIPTION_MAX: usize = 4000;
 const INCIDENT_MESSAGE_MAX: usize = 2000;
 const CONFIDENCE_MIN: i32 = 35;
 const CONFIDENCE_MAX: i32 = 95;
-const MAX_PROPOSALS: usize = 4;
+/// M3 commander proposals (silence/escalation/assignment/resolution)
+/// join the original four, so the cap covers every proposal a run can
+/// generate instead of truncating the tail.
+const MAX_PROPOSALS: usize = 8;
+/// Silence duration proposed for a flapping monitor (D2 low-risk guardrail).
+const PROPOSED_SILENCE_MINUTES: i64 = 60;
+/// Recurrence count at which the monitor counts as flapping.
+const FLAPPING_RECURRENCE_THRESHOLD: i64 = 2;
 
 const SYNTHESIZE_TOOL: &str = "synthesize_triage";
 
@@ -1054,12 +1063,150 @@ struct ProposalSpec {
     payload: Value,
 }
 
-/// Turn the collected facts into 1-4 typed proposals, ordered
-/// acknowledge, post-update, create-action-item, attach-runbook. The
-/// LLM may replace the *narrative* but never the proposals.
+/// The org's AI settings row, reduced to what the commander needs.
+/// `None` when no row exists or the lookup fails — callers treat both
+/// as "AI not configured for this org" and stay fail-open.
+#[derive(Debug, Clone)]
+struct AiSettingsSnapshot {
+    enabled: bool,
+    autonomy: String,
+    model: String,
+}
+
+async fn load_ai_settings(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+) -> Option<AiSettingsSnapshot> {
+    // SAVEPOINT-guarded: a PostgreSQL error (e.g. the `ai_settings`
+    // table absent from a partial schema) aborts the enclosing
+    // transaction, so a fail-open `.ok()` alone would poison the
+    // caller's run. Rolling back the savepoint leaves it usable.
+    let mut nested = tx.begin().await.ok()?;
+    let row = sqlx::query("SELECT enabled, autonomy, model FROM ai_settings WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_optional(&mut *nested)
+        .await;
+    match row {
+        Ok(Some(row)) => {
+            let snapshot = AiSettingsSnapshot {
+                enabled: row.get("enabled"),
+                autonomy: row.get("autonomy"),
+                model: row.get("model"),
+            };
+            nested.commit().await.ok()?;
+            Some(snapshot)
+        }
+        Ok(None) => {
+            let _ = nested.rollback().await;
+            None
+        }
+        Err(_) => {
+            let _ = nested.rollback().await;
+            None
+        }
+    }
+}
+
+/// Extra live facts the commander proposals need beyond the tool trace:
+/// the monitor's escalation policy, the monitor's latest check status,
+/// and a human assignment candidate. Loaded org-scoped; any lookup
+/// failure yields `None` fields so generation degrades gracefully
+/// instead of failing the run.
+#[derive(Debug, Default, Clone)]
+struct CommanderContext {
+    escalation_policy_id: Option<i32>,
+    latest_check_status: Option<String>,
+    assignment_user_id: Option<i32>,
+}
+
+async fn load_commander_context(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+    monitor_id: Option<i32>,
+) -> CommanderContext {
+    let Some(monitor_id) = monitor_id else {
+        return CommanderContext::default();
+    };
+    // Each probe runs in its own SAVEPOINT: a PostgreSQL error aborts
+    // the enclosing transaction, so a fail-open read against a missing
+    // column/table must roll back to its savepoint instead of
+    // poisoning the caller's run. `None` covers "no row", "no policy"
+    // (NULL decodes as an error under `i32`), and "probe failed".
+    let mut context = CommanderContext::default();
+    if let Ok(mut nested) = tx.begin().await {
+        let result = sqlx::query_scalar::<_, i32>(
+            "SELECT escalation_policy_id FROM monitors WHERE id = $1 AND org_id = $2",
+        )
+        .bind(monitor_id)
+        .bind(org_id)
+        .fetch_optional(&mut *nested)
+        .await;
+        match result {
+            Ok(value) => {
+                let _ = nested.commit().await;
+                context.escalation_policy_id = value;
+            }
+            Err(_) => {
+                let _ = nested.rollback().await;
+            }
+        }
+    }
+    if let Ok(mut nested) = tx.begin().await {
+        let result = sqlx::query_scalar::<_, String>(
+            "SELECT status FROM check_results WHERE monitor_id = $1 \
+             ORDER BY checked_at DESC, id DESC LIMIT 1",
+        )
+        .bind(monitor_id)
+        .fetch_optional(&mut *nested)
+        .await;
+        match result {
+            Ok(value) => {
+                let _ = nested.commit().await;
+                context.latest_check_status = value;
+            }
+            Err(_) => {
+                let _ = nested.rollback().await;
+            }
+        }
+    }
+    // Prefer an owner, then an admin, then any member: the commander
+    // slot should go to the most accountable human on record.
+    if let Ok(mut nested) = tx.begin().await {
+        let result = sqlx::query_scalar::<_, i32>(
+            "SELECT user_id FROM memberships WHERE org_id = $1 \
+             ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, \
+             user_id ASC LIMIT 1",
+        )
+        .bind(org_id)
+        .fetch_optional(&mut *nested)
+        .await;
+        match result {
+            Ok(value) => {
+                let _ = nested.commit().await;
+                context.assignment_user_id = value;
+            }
+            Err(_) => {
+                let _ = nested.rollback().await;
+            }
+        }
+    }
+    context
+}
+
+/// Turn the collected facts into typed proposals, ordered acknowledge,
+/// post-update, silence, escalation, assignment, resolution,
+/// create-action-item, attach-runbook. The LLM may replace the
+/// *narrative* but never the proposals.
+///
+/// Commander proposals (M3) are always approval-gated under
+/// `low_risk_auto` (D2): silence/escalation require human approval,
+/// assignment is advisory, and resolution is owner/admin-only (the
+/// approval handler already requires owner/admin; auto-execution never
+/// touches these types).
 fn build_proposals(
     ctx: &ToolContext,
     signals: &Signals,
+    commander: &CommanderContext,
     hypothesis: &str,
     confidence: i32,
 ) -> Vec<ProposalSpec> {
@@ -1090,6 +1237,96 @@ fn build_proposals(
                 PROPOSAL_RATIONALE_MAX,
             ),
             payload: json!({"message": clip(hypothesis, INCIDENT_MESSAGE_MAX)}),
+        });
+    }
+
+    // Flapping monitor: a short silence stops alert spam while a human
+    // decides the fix. Approval-gated; never auto-executed.
+    if !resolved
+        && signals.recurrence_count >= FLAPPING_RECURRENCE_THRESHOLD
+        && incident.monitor_id.is_some()
+    {
+        proposals.push(ProposalSpec {
+            action_type: "propose_silence".to_string(),
+            title: clip(
+                &format!(
+                    "Silence alerts for {} for {} minutes",
+                    signals.monitor_name.as_deref().unwrap_or("this monitor"),
+                    PROPOSED_SILENCE_MINUTES
+                ),
+                PROPOSAL_TITLE_MAX,
+            ),
+            rationale: clip(
+                &format!(
+                    "This incident matches {} prior incident(s) by fingerprint, \
+                     so the monitor is flapping; a short silence keeps the \
+                     page from re-firing until a human takes ownership.",
+                    signals.recurrence_count
+                ),
+                PROPOSAL_RATIONALE_MAX,
+            ),
+            payload: json!({
+                "monitor_id": incident.monitor_id,
+                "minutes": PROPOSED_SILENCE_MINUTES,
+                "reason": clip(hypothesis, 500),
+            }),
+        });
+    }
+
+    // Critical + unacknowledged + policy configured: advance one
+    // escalation step. Approval-gated; never auto-executed.
+    if !resolved
+        && incident.severity == "critical"
+        && incident.acknowledged_at.is_none()
+        && commander.escalation_policy_id.is_some()
+    {
+        proposals.push(ProposalSpec {
+            action_type: "propose_escalation".to_string(),
+            title: "Escalate this critical incident one step".to_string(),
+            rationale: clip(
+                "A critical incident is still unacknowledged and the monitor \
+                 has an escalation policy; advancing one step pages the next \
+                 tier instead of waiting for the policy timer.",
+                PROPOSAL_RATIONALE_MAX,
+            ),
+            payload: json!({
+                "escalation_policy_id": commander.escalation_policy_id,
+            }),
+        });
+    }
+
+    // Unassigned commander slot: propose the most accountable human.
+    if !resolved && commander.assignment_user_id.is_some() {
+        proposals.push(ProposalSpec {
+            action_type: "propose_assignment".to_string(),
+            title: "Assign a commander to this incident".to_string(),
+            rationale: clip(
+                "No incident commander is recorded for this incident yet; \
+                 assigning one makes ownership explicit before further \
+                 action.",
+                PROPOSAL_RATIONALE_MAX,
+            ),
+            payload: json!({
+                "user_id": commander.assignment_user_id,
+                "role": "commander",
+            }),
+        });
+    }
+
+    // Latest check recovered but the incident is still open: propose
+    // resolution. Owner/admin approval only (D2) — auto-execution
+    // never touches this type.
+    if !resolved && commander.latest_check_status.as_deref() == Some("up") {
+        proposals.push(ProposalSpec {
+            action_type: "propose_resolution".to_string(),
+            title: "Resolve this incident — the monitor is reporting up".to_string(),
+            rationale: clip(
+                "The monitor's most recent check is 'up' while this incident \
+                 is still open, so the failure appears to have cleared. \
+                 Resolution needs owner/admin approval.",
+                PROPOSAL_RATIONALE_MAX,
+            ),
+            payload: json!({}),
         });
     }
 
@@ -1324,13 +1561,19 @@ async fn tool_synthesize(
     .execute(&mut **tx)
     .await?;
 
-    let proposals = build_proposals(ctx, &signals, &hypothesis, confidence);
+    // Commander context + AI settings drive proposal generation and
+    // low-risk auto-execution. Both lookups are fail-open: a missing
+    // table/row degrades to "no commander proposals, no auto-execution".
+    let ai_settings = load_ai_settings(&mut *tx, ctx.org_id).await;
+    let commander = load_commander_context(&mut *tx, ctx.org_id, ctx.incident.monitor_id).await;
+    let proposals = build_proposals(ctx, &signals, &commander, &hypothesis, confidence);
+    let mut inserted: Vec<(i32, String)> = Vec::new();
     for spec in &proposals {
         let payload_json = serde_json::to_string(&spec.payload).unwrap_or_else(|_| "{}".into());
-        sqlx::query(
+        let action_id: i32 = sqlx::query_scalar(
             "INSERT INTO agent_proposed_actions \
              (investigation_id, org_id, action_type, title, rationale, payload_json, status) \
-             VALUES ($1, $2, $3, $4, $5, $6, 'pending')",
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending') RETURNING id",
         )
         .bind(ctx.investigation_id)
         .bind(ctx.org_id)
@@ -1338,8 +1581,49 @@ async fn tool_synthesize(
         .bind(clip(&spec.title, PROPOSAL_TITLE_MAX))
         .bind(clip(&spec.rationale, PROPOSAL_RATIONALE_MAX))
         .bind(payload_json)
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await?;
+        inserted.push((action_id, spec.action_type.clone()));
+    }
+
+    // D4 metering for the no-LLM path: when AI is enabled for the org
+    // but no platform key is configured, still record the run with a
+    // fixed fallback reason so usage is visible. Best-effort only.
+    if !llm_attempted {
+        if let Some(settings) = &ai_settings {
+            if settings.enabled {
+                // SAVEPOINT-guarded: metering must never poison the run.
+                if let Ok(mut nested) = tx.begin().await {
+                    let result = sqlx::query(
+                        "INSERT INTO ai_runs (org_id, kind, model, prompt_tokens, \
+                         completion_tokens, total_tokens, cost_estimate, fallback_reason) \
+                         VALUES ($1, 'triage', $2, 0, 0, 0, NULL, 'llm_not_configured')",
+                    )
+                    .bind(ctx.org_id)
+                    .bind(&settings.model)
+                    .execute(&mut *nested)
+                    .await;
+                    if result.is_ok() {
+                        let _ = nested.commit().await;
+                    } else {
+                        let _ = nested.rollback().await;
+                    }
+                }
+            }
+        }
+    }
+
+    // Low-risk auto-execution (D2): only acknowledge + post-update,
+    // only when the org explicitly enabled AI at `low_risk_auto`.
+    // Everything else stays pending for a human. Auto-execution never
+    // fails the run: a per-action error is logged and the proposal is
+    // parked as `failed` so a human sees it.
+    if ai_settings
+        .as_ref()
+        .map(|s| s.enabled && s.autonomy == "low_risk_auto")
+        .unwrap_or(false)
+    {
+        auto_execute_low_risk(tx, ctx, &inserted, &provider, &model_name, confidence).await;
     }
 
     let headline = if provider == "llm" {
@@ -1369,6 +1653,158 @@ async fn tool_synthesize(
             "proposal_count": proposals.len(),
         }),
     ))
+}
+
+/// Auto-execute the low-risk subset of a just-inserted proposal batch
+/// under `low_risk_auto` (D2): `acknowledge_incident` and
+/// `post_incident_update` only. Each claim is the same atomic
+/// `pending -> approved` UPDATE humans use, so a human deciding in
+/// parallel wins the race cleanly and the auto path becomes a no-op.
+/// Every auto-execution is audit-logged with model, confidence, and a
+/// SHA-256 evidence hash; executor failures park the proposal as
+/// `failed` and never propagate.
+async fn auto_execute_low_risk(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ToolContext,
+    inserted: &[(i32, String)],
+    provider: &str,
+    model_name: &Option<String>,
+    confidence: i32,
+) {
+    const LOW_RISK_TYPES: [&str; 2] = ["acknowledge_incident", "post_incident_update"];
+    // Deterministic evidence digest over the scrubbed tool trace, for
+    // the audit trail (never raw evidence, which may hold secrets).
+    let mut trace_parts: Vec<String> = Vec::new();
+    for name in [
+        "inspect_monitor_checks",
+        "correlate_deployments",
+        "check_dependencies",
+        "detect_anomalies_and_recurrence",
+        "match_runbooks",
+    ] {
+        if let Some(result) = ctx.result(name) {
+            let scrubbed = scrub_evidence(
+                json!({"status": result.status, "summary": result.summary, "evidence": result.evidence}),
+                0,
+            );
+            trace_parts.push(format!("{name}={scrubbed}"));
+        }
+    }
+    let evidence_hash = hash_token(&trace_parts.join("\n"));
+    for (action_id, action_type) in inserted {
+        if !LOW_RISK_TYPES.contains(&action_type.as_str()) {
+            continue;
+        }
+        // Claim inside a SAVEPOINT: a failed claim must not poison the
+        // outer transaction (and the remaining actions must still run).
+        // `false` covers both a lost race (a human decided first) and a
+        // claim error — either way, do not execute.
+        let claimed = match tx.begin().await {
+            Ok(mut nested) => {
+                let result = sqlx::query(
+                    "UPDATE agent_proposed_actions \
+                     SET status = 'approved', decided_at = $1 \
+                     WHERE id = $2 AND org_id = $3 AND status = 'pending'",
+                )
+                .bind(Utc::now())
+                .bind(action_id)
+                .bind(ctx.org_id)
+                .execute(&mut *nested)
+                .await;
+                match result {
+                    Ok(claim) => {
+                        let _ = nested.commit().await;
+                        claim.rows_affected() > 0
+                    }
+                    Err(_) => {
+                        let _ = nested.rollback().await;
+                        false
+                    }
+                }
+            }
+            Err(_) => false,
+        };
+        if !claimed {
+            continue;
+        }
+        // Execute inside a SAVEPOINT so an executor failure rolls back
+        // only the execution and the park-as-failed stamp below can
+        // still land on the outer transaction.
+        let outcome = match tx.begin().await {
+            Ok(mut nested) => {
+                let result = async {
+                    let action = load_org_action(&mut nested, ctx.org_id, *action_id).await?;
+                    let exec_ctx =
+                        execution_context(&mut nested, ctx.org_id, None, &action).await?;
+                    execute(&mut nested, &exec_ctx).await
+                }
+                .await;
+                match result {
+                    Ok(outcome) => {
+                        let _ = nested.commit().await;
+                        Ok(outcome)
+                    }
+                    Err(err) => {
+                        let _ = nested.rollback().await;
+                        Err(err)
+                    }
+                }
+            }
+            Err(_) => Err(AgentTriageError::Db(sqlx::Error::Protocol(
+                "auto-execution savepoint failed".into(),
+            ))),
+        };
+        match outcome {
+            Ok(outcome) => {
+                let _ = sqlx::query(
+                    "UPDATE agent_proposed_actions SET execution_result = $1, \
+                     executed_resource_id = $2 WHERE id = $3 AND org_id = $4",
+                )
+                .bind(clip(&outcome.execution_result, EXECUTION_RESULT_MAX))
+                .bind(outcome.executed_resource_id)
+                .bind(action_id)
+                .bind(ctx.org_id)
+                .execute(&mut **tx)
+                .await;
+                let _ = record_audit(
+                    &mut **tx,
+                    ctx.org_id,
+                    "agent_action.auto_approved",
+                    "agent_proposed_action",
+                    Some(&action_id.to_string()),
+                    None,
+                    Some(&json!({
+                        "action_type": action_type,
+                        "investigation_id": ctx.investigation_id,
+                        "incident_id": ctx.incident.id,
+                        "provider": provider,
+                        "model_name": model_name,
+                        "confidence_score": confidence,
+                        "evidence_hash": evidence_hash,
+                        "autonomy": "low_risk_auto",
+                    })),
+                    None,
+                )
+                .await;
+            }
+            Err(err) => {
+                let _ = sqlx::query(
+                    "UPDATE agent_proposed_actions SET status = 'failed', \
+                     execution_result = $1 WHERE id = $2 AND org_id = $3",
+                )
+                .bind(clip(err.message(), EXECUTION_RESULT_MAX))
+                .bind(action_id)
+                .bind(ctx.org_id)
+                .execute(&mut **tx)
+                .await;
+                tracing::warn!(
+                    action_id = action_id,
+                    "auto-execution failed: {}",
+                    err.message()
+                );
+            }
+        }
+    }
 }
 
 async fn run_tool(
@@ -1500,6 +1936,103 @@ pub async fn run_incident_investigation(
         fallback_reason: row.get("fallback_reason"),
         confidence_score: row.get("confidence_score"),
     })
+}
+
+/// Auto-trigger an investigation when an incident opens (M3). Called
+/// from the worker apply paths and the API create handler, always
+/// after the opening transaction has committed, and **fail-open**:
+/// any error is logged and swallowed so incident creation can never
+/// break. Gated on an explicit `ai_settings` row with `enabled` true;
+/// idempotent via an incident-row lock plus an EXISTS check, so
+/// concurrent opens and retries produce at most one investigation per
+/// incident. The investigation + audit commit atomically in their own
+/// transaction.
+pub async fn maybe_auto_trigger_incident_investigation(
+    pool: &PgPool,
+    config: &Config,
+    org_id: i32,
+    incident_id: i32,
+) {
+    let enabled = match pool.begin().await {
+        Ok(mut tx) => load_ai_settings(&mut tx, org_id)
+            .await
+            .map(|settings| settings.enabled)
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    if !enabled {
+        return;
+    }
+    let result: Result<(), sqlx::Error> = async {
+        let mut tx = pool.begin().await?;
+        // Lock the incident row: concurrent auto-triggers serialize
+        // here, then the EXISTS check below is authoritative.
+        let row = sqlx::query(
+            "SELECT id, org_id, monitor_id, title, severity, status, started_at, \
+             acknowledged_at, suppressed_by_dependency, fingerprint \
+             FROM incidents WHERE id = $1 AND org_id = $2 FOR UPDATE",
+        )
+        .bind(incident_id)
+        .bind(org_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            tx.rollback().await.ok();
+            return Ok(());
+        };
+        let already: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_investigations \
+             WHERE incident_id = $1 AND org_id = $2)",
+        )
+        .bind(incident_id)
+        .bind(org_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if already {
+            tx.rollback().await.ok();
+            return Ok(());
+        }
+        let incident = IncidentInfo {
+            id: row.get("id"),
+            org_id: row.get("org_id"),
+            monitor_id: row.get("monitor_id"),
+            title: row.get("title"),
+            severity: row.get("severity"),
+            status: row.get("status"),
+            started_at: row.get("started_at"),
+            acknowledged_at: row.get("acknowledged_at"),
+            suppressed_by_dependency: row.get("suppressed_by_dependency"),
+            fingerprint: row.get("fingerprint"),
+        };
+        let snapshot = run_incident_investigation(&mut tx, config, &incident, None).await?;
+        let _ = record_audit(
+            &mut *tx,
+            org_id,
+            "agent_investigation.auto_triggered",
+            "agent_investigation",
+            Some(&snapshot.id.to_string()),
+            None,
+            Some(&json!({
+                "incident_id": incident_id,
+                "status": snapshot.status,
+                "provider": snapshot.provider,
+                "model_name": snapshot.model_name,
+                "fallback_reason": snapshot.fallback_reason,
+                "confidence_score": snapshot.confidence_score,
+            })),
+            None,
+        )
+        .await;
+        tx.commit().await
+    }
+    .await;
+    if let Err(err) = result {
+        tracing::warn!(
+            incident_id = incident_id,
+            error = %err,
+            "auto-triggered investigation failed; incident creation unaffected"
+        );
+    }
 }
 
 // --- Executors ------------------------------------------------------------------
@@ -1732,6 +2265,309 @@ async fn execute_attach_runbook(
     }
 }
 
+async fn execute_propose_silence(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ExecutionContext<'_>,
+) -> Result<ActionOutcome, AgentTriageError> {
+    // Silence alerts for the incident's monitor for the proposed
+    // window. The monitor is re-validated org-scoped; a payload
+    // monitor outside this org is a 404, never a cross-tenant write.
+    let Some(monitor_id) = ctx
+        .action
+        .payload
+        .get("monitor_id")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok())
+    else {
+        return Err(AgentTriageError::Invalid(
+            "Proposal carries no valid monitor id".to_string(),
+        ));
+    };
+    let monitor_in_org: Option<i32> =
+        sqlx::query_scalar("SELECT id FROM monitors WHERE id = $1 AND org_id = $2")
+            .bind(monitor_id)
+            .bind(ctx.org_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if monitor_in_org.is_none() {
+        return Err(AgentTriageError::TargetMissing(
+            "Monitor no longer exists in this organization".to_string(),
+        ));
+    }
+    let minutes = ctx
+        .action
+        .payload
+        .get("minutes")
+        .and_then(Value::as_i64)
+        .filter(|m| (1..=1440).contains(m))
+        .unwrap_or(PROPOSED_SILENCE_MINUTES);
+    let reason = ctx
+        .action
+        .payload
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(|r| clip(r.trim(), 500))
+        .filter(|r| !r.is_empty());
+    let starts_at = Utc::now();
+    let ends_at = starts_at + chrono::Duration::minutes(minutes);
+    let id: i32 = sqlx::query_scalar(
+        "INSERT INTO alert_silences \
+         (org_id, name, monitor_id, match_severity, reason, starts_at, ends_at, \
+          is_active, suppressed_count, created_by_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 0, $8) RETURNING id",
+    )
+    .bind(ctx.org_id)
+    .bind(clip(
+        &format!("AI commander silence: {}", ctx.incident.title),
+        120,
+    ))
+    .bind(monitor_id)
+    .bind(&ctx.incident.severity)
+    .bind(reason)
+    .bind(starts_at)
+    .bind(ends_at)
+    .bind(ctx.actor_user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(ActionOutcome {
+        action: ctx.action.clone(),
+        execution_result: format!(
+            "silence #{id} created for monitor #{monitor_id} ({minutes} minutes)"
+        ),
+        executed_resource_id: Some(id),
+    })
+}
+
+async fn execute_propose_escalation(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ExecutionContext<'_>,
+) -> Result<ActionOutcome, AgentTriageError> {
+    // Advance the incident exactly one escalation step within its
+    // policy. Policy and steps are re-validated org-scoped; an
+    // incident already at the final step is a 422, never a wrap.
+    let Some(policy_id) = ctx
+        .action
+        .payload
+        .get("escalation_policy_id")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok())
+    else {
+        return Err(AgentTriageError::Invalid(
+            "Proposal carries no valid escalation policy id".to_string(),
+        ));
+    };
+    let policy_in_org: Option<i32> =
+        sqlx::query_scalar("SELECT id FROM escalation_policies WHERE id = $1 AND org_id = $2")
+            .bind(policy_id)
+            .bind(ctx.org_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if policy_in_org.is_none() {
+        return Err(AgentTriageError::TargetMissing(
+            "Escalation policy no longer exists in this organization".to_string(),
+        ));
+    }
+    let current_step: i32 = sqlx::query_scalar(
+        "SELECT current_escalation_step FROM incidents WHERE id = $1 AND org_id = $2",
+    )
+    .bind(ctx.incident.id)
+    .bind(ctx.org_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| AgentTriageError::TargetMissing("Parent incident not found".to_string()))?;
+    let next_step: Option<i32> = sqlx::query_scalar(
+        "SELECT MIN(step_order) FROM escalation_steps \
+         WHERE policy_id = $1 AND step_order > $2",
+    )
+    .bind(policy_id)
+    .bind(current_step)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    let Some(next_step) = next_step else {
+        return Err(AgentTriageError::Invalid(
+            "Incident is already at the final escalation step".to_string(),
+        ));
+    };
+    let escalated_at = Utc::now();
+    sqlx::query(
+        "UPDATE incidents SET current_escalation_step = $1, last_escalated_at = $2 \
+         WHERE id = $3 AND org_id = $4",
+    )
+    .bind(next_step)
+    .bind(escalated_at)
+    .bind(ctx.incident.id)
+    .bind(ctx.org_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO incident_updates (incident_id, message, is_public, status) \
+         VALUES ($1, $2, FALSE, $3)",
+    )
+    .bind(ctx.incident.id)
+    .bind(format!(
+        "Escalated by AI commander to step {next_step} of escalation policy #{policy_id}."
+    ))
+    .bind(&ctx.incident.status)
+    .execute(&mut **tx)
+    .await?;
+    Ok(ActionOutcome {
+        action: ctx.action.clone(),
+        execution_result: format!("escalated to step {next_step} (policy #{policy_id})"),
+        executed_resource_id: None,
+    })
+}
+
+async fn execute_propose_assignment(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ExecutionContext<'_>,
+) -> Result<ActionOutcome, AgentTriageError> {
+    // Assign a human to an incident role. The target must be a member
+    // of this org (foreign user -> 404, mirroring the roles API), and
+    // the (incident, role) pair is unique: reuse the existing row on a
+    // race instead of 409-ing a proposal that can never be decided.
+    let Some(user_id) = ctx
+        .action
+        .payload
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok())
+    else {
+        return Err(AgentTriageError::Invalid(
+            "Proposal carries no valid user id".to_string(),
+        ));
+    };
+    let role = ctx
+        .action
+        .payload
+        .get("role")
+        .and_then(Value::as_str)
+        .filter(|r| ["commander", "comms", "scribe", "responder"].contains(r))
+        .unwrap_or("commander")
+        .to_string();
+    let is_member: bool = sqlx::query_scalar::<_, Option<bool>>(
+        "SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id = $1 AND org_id = $2)",
+    )
+    .bind(user_id)
+    .bind(ctx.org_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten()
+    .unwrap_or(false);
+    if !is_member {
+        return Err(AgentTriageError::TargetMissing(
+            "User not found".to_string(),
+        ));
+    }
+    let existing: Option<i32> =
+        sqlx::query_scalar("SELECT id FROM incident_roles WHERE incident_id = $1 AND role = $2")
+            .bind(ctx.incident.id)
+            .bind(&role)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if let Some(existing_id) = existing {
+        return Ok(ActionOutcome {
+            action: ctx.action.clone(),
+            execution_result: format!(
+                "role '{role}' already assigned (incident_role #{existing_id}); reused"
+            ),
+            executed_resource_id: Some(existing_id),
+        });
+    }
+    let insert_result = {
+        let mut nested = tx.begin().await?;
+        let inserted: Result<i32, sqlx::Error> = sqlx::query_scalar(
+            "INSERT INTO incident_roles (incident_id, user_id, role) \
+             VALUES ($1, $2, $3) RETURNING id",
+        )
+        .bind(ctx.incident.id)
+        .bind(user_id)
+        .bind(&role)
+        .fetch_one(&mut *nested)
+        .await;
+        match inserted {
+            Ok(id) => {
+                nested.commit().await?;
+                Ok(id)
+            }
+            Err(err) => {
+                let _ = nested.rollback().await;
+                Err(err)
+            }
+        }
+    };
+    match insert_result {
+        Ok(id) => Ok(ActionOutcome {
+            action: ctx.action.clone(),
+            execution_result: format!("role '{role}' assigned to user #{user_id}"),
+            executed_resource_id: Some(id),
+        }),
+        Err(err) => {
+            if let sqlx::Error::Database(db_err) = &err {
+                if db_err.is_unique_violation() {
+                    let winner: Option<i32> = sqlx::query_scalar::<_, i32>(
+                        "SELECT id FROM incident_roles \
+                         WHERE incident_id = $1 AND role = $2",
+                    )
+                    .bind(ctx.incident.id)
+                    .bind(&role)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                    if let Some(winner_id) = winner {
+                        return Ok(ActionOutcome {
+                            action: ctx.action.clone(),
+                            execution_result: format!(
+                                "role '{role}' assigned concurrently (incident_role #{winner_id}); reused"
+                            ),
+                            executed_resource_id: Some(winner_id),
+                        });
+                    }
+                }
+            }
+            Err(AgentTriageError::Db(err))
+        }
+    }
+}
+
+async fn execute_propose_resolution(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ExecutionContext<'_>,
+) -> Result<ActionOutcome, AgentTriageError> {
+    // Resolve the incident. The conditional UPDATE makes a second
+    // resolution (human or another proposal) a no-op rather than an
+    // overwrite; the timeline note mirrors the worker's auto-resolve.
+    let resolved_at = Utc::now();
+    let result = sqlx::query(
+        "UPDATE incidents SET status = 'resolved', resolved_at = $1 \
+         WHERE id = $2 AND org_id = $3 AND status != 'resolved'",
+    )
+    .bind(resolved_at)
+    .bind(ctx.incident.id)
+    .bind(ctx.org_id)
+    .execute(&mut **tx)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Ok(ActionOutcome {
+            action: ctx.action.clone(),
+            execution_result: "already resolved; existing state kept".to_string(),
+            executed_resource_id: None,
+        });
+    }
+    sqlx::query(
+        "INSERT INTO incident_updates (incident_id, message, is_public, status) \
+         VALUES ($1, $2, TRUE, 'resolved')",
+    )
+    .bind(ctx.incident.id)
+    .bind("Resolved by AI commander after approval.")
+    .execute(&mut **tx)
+    .await?;
+    Ok(ActionOutcome {
+        action: ctx.action.clone(),
+        execution_result: format!("resolved at {}", resolved_at.to_rfc3339()),
+        executed_resource_id: None,
+    })
+}
+
 async fn load_org_action(
     tx: &mut Transaction<'_, Postgres>,
     org_id: i32,
@@ -1837,6 +2673,10 @@ async fn execute(
         "post_incident_update" => execute_post_incident_update(tx, ctx).await,
         "create_action_item" => execute_create_action_item(tx, ctx).await,
         "attach_runbook" => execute_attach_runbook(tx, ctx).await,
+        "propose_silence" => execute_propose_silence(tx, ctx).await,
+        "propose_escalation" => execute_propose_escalation(tx, ctx).await,
+        "propose_assignment" => execute_propose_assignment(tx, ctx).await,
+        "propose_resolution" => execute_propose_resolution(tx, ctx).await,
         _ => Err(AgentTriageError::Unsupported(format!(
             "Unknown agent action type: {}",
             ctx.action.action_type
@@ -1862,7 +2702,14 @@ pub async fn approve_proposed_action(
     }
     let known = matches!(
         action.action_type.as_str(),
-        "acknowledge_incident" | "post_incident_update" | "create_action_item" | "attach_runbook"
+        "acknowledge_incident"
+            | "post_incident_update"
+            | "create_action_item"
+            | "attach_runbook"
+            | "propose_silence"
+            | "propose_escalation"
+            | "propose_assignment"
+            | "propose_resolution"
     );
     if !known {
         // Park it so it stops being presented as actionable instead of
@@ -2145,9 +2992,19 @@ mod tests {
         // Upstream base 60 + down bonus min(15, 5*10) = 75; the deployment
         // bonus is suppressed while an upstream is failing (Python parity).
         assert_eq!(confidence, 75);
-        let proposals = build_proposals(&ctx, &signals, &hypothesis, confidence);
+        let proposals = build_proposals(
+            &ctx,
+            &signals,
+            &CommanderContext::default(),
+            &hypothesis,
+            confidence,
+        );
         assert!(proposals.len() <= MAX_PROPOSALS);
         assert_eq!(proposals[0].action_type, "acknowledge_incident");
+        // Without commander context there are no silence/escalation/
+        // assignment/resolution proposals, so the action item stays
+        // third.
+        assert_eq!(proposals[2].action_type, "create_action_item");
         assert_eq!(
             proposals[2].payload["priority"],
             Value::String("high".to_string()),

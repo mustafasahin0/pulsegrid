@@ -431,6 +431,16 @@ pub(crate) async fn create_incident(
     .await;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
 
+    // M3: fail-open AI commander auto-trigger — an AI-enabled org gets
+    // an investigation without a manual trigger; never blocks creation.
+    crate::core::agent_triage::maybe_auto_trigger_incident_investigation(
+        pool,
+        &state.config,
+        membership.membership.org_id,
+        row.id,
+    )
+    .await;
+
     Ok((
         StatusCode::CREATED,
         Json(IncidentRead {

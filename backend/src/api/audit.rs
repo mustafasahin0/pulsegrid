@@ -25,6 +25,10 @@ use crate::api::validation::validation_error;
 use crate::error::ApiError;
 use crate::state::AppState;
 
+// Audit writer lives in `core::audit` (core services need it too);
+// re-exported here so handler imports keep working.
+pub use crate::core::audit::record_audit;
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AuditLogRead {
     pub id: i32,
@@ -74,46 +78,6 @@ fn to_read(row: AuditRow) -> AuditLogRead {
         ip_address: row.ip_address,
         created_at: row.created_at,
     }
-}
-
-/// Stage an audit row on `executor` (a pool or transaction) without
-/// committing. `resource_id` is stringified; an empty metadata object
-/// is stored as NULL.
-#[allow(clippy::too_many_arguments)]
-pub async fn record_audit<'a, E>(
-    executor: E,
-    org_id: i32,
-    action: &str,
-    resource_type: &str,
-    resource_id: Option<&str>,
-    actor_user_id: Option<i32>,
-    metadata: Option<&Value>,
-    ip_address: Option<&str>,
-) -> Result<(), ApiError>
-where
-    E: sqlx::Executor<'a, Database = sqlx::Postgres>,
-{
-    let metadata_json = match metadata {
-        Some(Value::Object(map)) if map.is_empty() => None,
-        Some(value) => Some(value.to_string()),
-        None => None,
-    };
-    sqlx::query(
-        "INSERT INTO audit_logs \
-         (org_id, actor_user_id, action, resource_type, resource_id, metadata_json, ip_address) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    )
-    .bind(org_id)
-    .bind(actor_user_id)
-    .bind(action)
-    .bind(resource_type)
-    .bind(resource_id)
-    .bind(metadata_json)
-    .bind(ip_address)
-    .execute(executor)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    Ok(())
 }
 
 fn query_param_error(field: &str, msg: &str, typ: &str) -> ApiError {

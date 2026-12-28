@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { ActionItemsPanel } from "@/components/action-items-panel";
+import { AgentCommander } from "@/components/agent-commander";
 import {
   IncidentStatusBadge,
   SeverityBadge,
@@ -977,6 +978,11 @@ function IncidentsPageInner() {
                     incidentId={selected.id}
                     canWrite={isWriter}
                   />
+                </div>
+
+                {/* M3: AI commander — latest investigation + pending proposals. */}
+                <div>
+                  <AgentCommander incidentId={selected.id} canWrite={isWriter} />
                 </div>
 
                 {/* Incident roles (V7.3) — who is running the response. */}

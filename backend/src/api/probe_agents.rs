@@ -47,7 +47,7 @@ use crate::core::security::{hash_token, new_token_urlsafe32};
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::worker::delivery::{deliver_webhooks, dispatch_alerts, publish_live_events};
-use crate::worker::incidents::{apply_probe_agent_result, ProbeAgentResultOutcome};
+use crate::worker::incidents::{apply_probe_agent_result_inner, ProbeAgentResultOutcome};
 use crate::worker::CheckOutcome;
 
 const WRITER_ROLES: &[&str] = &["owner", "admin"];
@@ -389,9 +389,16 @@ pub async fn post_probe_agent_result(
         assertion_error,
         ssl_expiry_days: None,
     };
-    match apply_probe_agent_result(pool, monitor_id, outcome, checked_at, agent.id)
-        .await
-        .map_err(|_| ApiError::Internal)?
+    match apply_probe_agent_result_inner(
+        pool,
+        monitor_id,
+        outcome,
+        checked_at,
+        agent.id,
+        Some(&state.config),
+    )
+    .await
+    .map_err(|_| ApiError::Internal)?
     {
         ProbeAgentResultOutcome::Applied { result_id, events } => {
             let config = &state.config;
