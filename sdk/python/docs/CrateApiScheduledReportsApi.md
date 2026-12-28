@@ -91,6 +91,7 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **201** | Created |  -  |
 **403** | Requires role: owner, admin |  -  |
+**410** | Scheduled reports are deprecated and read-only; use AI briefings |  -  |
 **422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
@@ -171,6 +172,7 @@ void (empty response body)
 **204** | Deleted |  -  |
 **403** | Requires role: owner, admin |  -  |
 **404** | Scheduled report not found |  -  |
+**410** | Scheduled reports are deprecated and read-only; use AI briefings |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -498,6 +500,7 @@ Name | Type | Description  | Notes
 **200** | Updated |  -  |
 **403** | Requires role: owner, admin |  -  |
 **404** | Scheduled report not found |  -  |
+**410** | Scheduled reports are deprecated and read-only; use AI briefings |  -  |
 **422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
@@ -581,6 +584,7 @@ Name | Type | Description  | Notes
 **200** | Report run |  -  |
 **403** | Requires role: owner, admin |  -  |
 **404** | Scheduled report not found |  -  |
+**410** | Scheduled reports are deprecated and read-only; use AI briefings |  -  |
 **502** | Failed to deliver the report digest |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)

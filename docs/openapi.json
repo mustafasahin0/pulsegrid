@@ -17579,6 +17579,9 @@
           "403": {
             "description": "Requires role: owner, admin"
           },
+          "410": {
+            "description": "Scheduled reports are deprecated and read-only; use AI briefings"
+          },
           "422": {
             "description": "Validation error"
           }
@@ -17620,6 +17623,9 @@
           },
           "404": {
             "description": "Scheduled report not found"
+          },
+          "410": {
+            "description": "Scheduled reports are deprecated and read-only; use AI briefings"
           }
         },
         "security": [
@@ -17715,6 +17721,9 @@
           "404": {
             "description": "Scheduled report not found"
           },
+          "410": {
+            "description": "Scheduled reports are deprecated and read-only; use AI briefings"
+          },
           "422": {
             "description": "Validation error"
           }
@@ -17763,6 +17772,9 @@
           },
           "404": {
             "description": "Scheduled report not found"
+          },
+          "410": {
+            "description": "Scheduled reports are deprecated and read-only; use AI briefings"
           },
           "502": {
             "description": "Failed to deliver the report digest"

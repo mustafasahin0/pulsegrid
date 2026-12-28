@@ -94,6 +94,7 @@ class CrateApiScheduledReportsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "ScheduledReportRead",
             '403': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -162,6 +163,7 @@ class CrateApiScheduledReportsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "ScheduledReportRead",
             '403': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -230,6 +232,7 @@ class CrateApiScheduledReportsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "ScheduledReportRead",
             '403': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -373,6 +376,7 @@ class CrateApiScheduledReportsApi:
             '204': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -441,6 +445,7 @@ class CrateApiScheduledReportsApi:
             '204': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -509,6 +514,7 @@ class CrateApiScheduledReportsApi:
             '204': None,
             '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1440,6 +1446,7 @@ class CrateApiScheduledReportsApi:
             '200': "ScheduledReportRead",
             '403': None,
             '404': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -1513,6 +1520,7 @@ class CrateApiScheduledReportsApi:
             '200': "ScheduledReportRead",
             '403': None,
             '404': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -1586,6 +1594,7 @@ class CrateApiScheduledReportsApi:
             '200': "ScheduledReportRead",
             '403': None,
             '404': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -1732,6 +1741,7 @@ class CrateApiScheduledReportsApi:
             '200': "ReportRunRead",
             '403': None,
             '404': None,
+            '410': None,
             '502': None,
         }
         response_data = self.api_client.call_api(
@@ -1801,6 +1811,7 @@ class CrateApiScheduledReportsApi:
             '200': "ReportRunRead",
             '403': None,
             '404': None,
+            '410': None,
             '502': None,
         }
         response_data = self.api_client.call_api(
@@ -1870,6 +1881,7 @@ class CrateApiScheduledReportsApi:
             '200': "ReportRunRead",
             '403': None,
             '404': None,
+            '410': None,
             '502': None,
         }
         response_data = self.api_client.call_api(

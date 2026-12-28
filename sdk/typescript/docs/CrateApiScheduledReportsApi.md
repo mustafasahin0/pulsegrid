@@ -82,6 +82,7 @@ example().catch(console.error);
 |-------------|-------------|------------------|
 | **201** | Created |  -  |
 | **403** | Requires role: owner, admin |  -  |
+| **410** | Scheduled reports are deprecated and read-only; use AI briefings |  -  |
 | **422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
@@ -156,6 +157,7 @@ example().catch(console.error);
 | **204** | Deleted |  -  |
 | **403** | Requires role: owner, admin |  -  |
 | **404** | Scheduled report not found |  -  |
+| **410** | Scheduled reports are deprecated and read-only; use AI briefings |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -446,6 +448,7 @@ example().catch(console.error);
 | **200** | Updated |  -  |
 | **403** | Requires role: owner, admin |  -  |
 | **404** | Scheduled report not found |  -  |
+| **410** | Scheduled reports are deprecated and read-only; use AI briefings |  -  |
 | **422** | Validation error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
@@ -520,6 +523,7 @@ example().catch(console.error);
 | **200** | Report run |  -  |
 | **403** | Requires role: owner, admin |  -  |
 | **404** | Scheduled report not found |  -  |
+| **410** | Scheduled reports are deprecated and read-only; use AI briefings |  -  |
 | **502** | Failed to deliver the report digest |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)

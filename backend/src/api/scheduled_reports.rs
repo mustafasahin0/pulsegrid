@@ -1,19 +1,13 @@
 //! Port of `backend/app/api/v1/scheduled_reports.py` (V7.4).
 //!
-//! CRUD for recurring report definitions plus the on-demand run endpoint.
-//! Runs compute a live digest via [`crate::core::reports::compute_report_digest`]
-//! over the cadence's trailing period, render it with
-//! [`crate::core::reports::render_report_email`], record a `report_runs`
-//! row and stamp `last_sent_at`. Mutations are writer-gated and audited,
-//! mirroring Python. The digest is computed on the pool before the write
-//! transaction opens, since `compute_report_digest` needs a `'static`
-//! executor.
-//!
-//! Delivery: the Rust service has no SMTP transport/config yet, so
-//! [`deliver_report_email`] mirrors Python's `send_email_alert` dev
-//! fallback — log the rendered email and report success. That keeps
-//! issue #126's "record the run only after delivery" ordering intact
-//! once a real transport lands.
+//! Reads for recurring report definitions plus their run history.
+//! M7 R1 (deprecation wave 1): manual scheduling writes (create,
+//! PATCH, DELETE) and the manual run trigger return `410 Gone`
+//! pointing at AI briefings; reads keep working so existing schedules
+//! stay exportable until M8 removes the API. Existing schedules are
+//! still fired by the worker `reports` sweep (`worker/reports.rs`)
+//! over the shared `core::reports` engine — only the manual surface
+//! is retired. The `scheduled_reports` table is untouched.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -31,21 +25,30 @@ use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
 use utoipa::ToSchema;
 
-use crate::api::audit::record_audit;
-use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::monitors::require_writer;
-use crate::api::validation::{
-    as_object, field_present, opt_bool, parse_json_body, reject_explicit_nulls, req_enum,
-    req_string_len, validation_error,
-};
-use crate::core::reports::{compute_report_digest, render_report_email, report_period};
+use crate::api::validation::validation_error;
 use crate::error::ApiError;
 use crate::state::AppState;
 
 use super::deps::CurrentMembership;
 
-const CADENCES: &[&str] = &["daily", "weekly", "monthly"];
-const REPORT_TYPES: &[&str] = &["uptime_summary", "slo_compliance", "incident_digest"];
+/// M7 R1 (deprecation wave 1): scheduled reports are read-only for
+/// manual scheduling. Writes return `410 Gone` pointing at the AI
+/// briefings replacement (M5); existing schedules stay readable and
+/// keep firing via the worker sweep until M8 removes the API.
+/// Id-scoped writes resolve the org-owned report first, so a
+/// cross-tenant write still gets 404 rather than leaking existence
+/// via a 410 ordering difference.
+pub(crate) fn scheduled_reports_deprecated() -> ApiError {
+    ApiError::gone(
+        "Scheduled reports are deprecated and read-only: describe the \
+         cadence and report type in plain language with AI briefings \
+         instead of creating, editing, deleting, or running scheduled \
+         reports manually. Use AI briefings from \
+         /dashboard/reports#ai-briefings. Existing schedules remain \
+         readable and keep firing until the API is removed.",
+    )
+}
 
 const REPORT_COLUMNS: &str =
     "id, org_id, name, cadence, report_type, recipients_json, is_active, last_sent_at, created_at";
@@ -146,75 +149,6 @@ async fn get_org_report(
     .ok_or_else(|| ApiError::not_found("Scheduled report not found"))
 }
 
-async fn get_org_report_tx(
-    executor: &mut sqlx::PgConnection,
-    org_id: i32,
-    report_id: i32,
-) -> Result<ScheduledReportRow, ApiError> {
-    sqlx::query_as::<_, ScheduledReportRow>(sqlx::AssertSqlSafe(format!(
-        "SELECT {REPORT_COLUMNS} FROM scheduled_reports WHERE id = $1 AND org_id = $2"
-    )))
-    .bind(report_id)
-    .bind(org_id)
-    .fetch_optional(executor)
-    .await
-    .map_err(|_| ApiError::Internal)?
-    .ok_or_else(|| ApiError::not_found("Scheduled report not found"))
-}
-
-/// Validate a `recipients` array the way Pydantic's `list[EmailStr]`
-/// would: every item a string, email-shaped. Python's EmailStr trims
-/// and lowercases; the Rust port keeps the validated shape checks but
-/// stores addresses as supplied, matching the digest email helper's
-/// expectations.
-fn parse_recipients(body: &Value) -> Result<Vec<String>, ApiError> {
-    let Some(raw) = body.get("recipients") else {
-        return Ok(Vec::new());
-    };
-    let Some(items) = raw.as_array() else {
-        return Err(validation_error(
-            vec![json!("body"), json!("recipients")],
-            "Input should be a valid list",
-            "list_type",
-        ));
-    };
-    let mut out = Vec::with_capacity(items.len());
-    for (idx, item) in items.iter().enumerate() {
-        let Some(addr) = item.as_str() else {
-            return Err(validation_error(
-                vec![json!("body"), json!("recipients"), json!(idx)],
-                "Input should be a valid string",
-                "string_type",
-            ));
-        };
-        let trimmed = addr.trim();
-        if !valid_email_shape(trimmed) {
-            return Err(validation_error(
-                vec![json!("body"), json!("recipients"), json!(idx)],
-                "value is not a valid email address",
-                "value_error",
-            ));
-        }
-        out.push(trimmed.to_string());
-    }
-    Ok(out)
-}
-
-fn valid_email_shape(value: &str) -> bool {
-    if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
-    }
-    let mut parts = value.split('@');
-    let (Some(local), Some(domain)) = (parts.next(), parts.next()) else {
-        return false;
-    };
-    if parts.next().is_some() || local.is_empty() || domain.is_empty() {
-        return false;
-    }
-    let labels: Vec<&str> = domain.split('.').collect();
-    labels.len() >= 2 && labels.iter().all(|l| !l.is_empty())
-}
-
 fn parse_query_int(
     params: &HashMap<String, String>,
     field: &str,
@@ -234,18 +168,6 @@ fn parse_query_int(
 
 fn query_param_error(field: &str, msg: &str, typ: &str) -> ApiError {
     validation_error(vec![json!("query"), json!(field)], msg, typ)
-}
-
-/// Log-only delivery mirroring Python's `send_email_alert` dev fallback
-/// when SMTP is unconfigured. The Rust service has no SMTP transport yet,
-/// so this always reports success — the run is recorded either way,
-/// exactly as Python does when `smtp_host` is unset.
-fn deliver_report_email(to_addrs: &[String], subject: &str, body: &str) -> bool {
-    tracing::info!(
-        "[report/email dev fallback — SMTP not configured] to={to_addrs:?} subject={subject:?} body_len={}",
-        body.len()
-    );
-    true
 }
 
 #[utoipa::path(
@@ -281,58 +203,21 @@ pub async fn list_scheduled_reports(
     responses(
         (status = 201, description = "Created", body = ScheduledReportRead),
         (status = 403, description = "Requires role: owner, admin"),
+        (status = 410, description = "Scheduled reports are deprecated and read-only; use AI briefings"),
         (status = 422, description = "Validation error"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn create_scheduled_report(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(_state): State<Arc<AppState>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
-    body: Bytes,
+    _body: Bytes,
 ) -> Result<(StatusCode, Json<ScheduledReportRead>), ApiError> {
     require_writer(&membership).await?;
-    let org_id = membership.membership.org_id;
-    let parsed = parse_json_body(&body)?;
-    as_object(&parsed)?;
-    let name = req_string_len(&parsed, "name", 1, 120)?;
-    let cadence = req_enum(&parsed, "cadence", CADENCES)?;
-    let report_type = req_enum(&parsed, "report_type", REPORT_TYPES)?;
-    let recipients = parse_recipients(&parsed)?;
-
-    let pool = state.require_pool()?;
-    let mut tx = begin(pool).await?;
-    let row = sqlx::query_as::<_, ScheduledReportRow>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO scheduled_reports (org_id, name, cadence, report_type, recipients_json) \
-         VALUES ($1, $2, $3, $4, $5) RETURNING {REPORT_COLUMNS}"
-    )))
-    .bind(org_id)
-    .bind(&name)
-    .bind(&cadence)
-    .bind(&report_type)
-    .bind(serde_json::to_string(&recipients).unwrap_or_else(|_| "[]".to_string()))
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "scheduled_report.create",
-        "scheduled_report",
-        Some(&row.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "name": row.name,
-            "cadence": row.cadence,
-            "report_type": row.report_type,
-            "recipients": recipients,
-        })),
-        request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, Json(report_read(&row))))
+    // M7 R1: refuse before any body parsing or side effects.
+    Err(scheduled_reports_deprecated())
 }
 
 #[utoipa::path(
@@ -366,101 +251,26 @@ pub async fn get_scheduled_report(
         (status = 200, description = "Updated", body = ScheduledReportRead),
         (status = 403, description = "Requires role: owner, admin"),
         (status = 404, description = "Scheduled report not found"),
+        (status = 410, description = "Scheduled reports are deprecated and read-only; use AI briefings"),
         (status = 422, description = "Validation error"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn patch_scheduled_report(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(report_id): Path<i32>,
     membership: CurrentMembership,
-    body: Bytes,
+    _body: Bytes,
 ) -> Result<Json<ScheduledReportRead>, ApiError> {
     require_writer(&membership).await?;
-    let org_id = membership.membership.org_id;
-    let parsed = parse_json_body(&body)?;
-    as_object(&parsed)?;
-    reject_explicit_nulls(
-        &parsed,
-        &["name", "cadence", "report_type", "recipients", "is_active"],
-    )?;
-    let mut changed: Vec<&str> = Vec::new();
-    let mut new_name: Option<String> = None;
-    let mut new_cadence: Option<String> = None;
-    let mut new_report_type: Option<String> = None;
-    let mut new_recipients: Option<Vec<String>> = None;
-    let mut new_is_active: Option<bool> = None;
-    if field_present(&parsed, "name") {
-        new_name = Some(req_string_len(&parsed, "name", 1, 120)?);
-        changed.push("name");
-    }
-    if field_present(&parsed, "cadence") {
-        new_cadence = Some(req_enum(&parsed, "cadence", CADENCES)?);
-        changed.push("cadence");
-    }
-    if field_present(&parsed, "report_type") {
-        new_report_type = Some(req_enum(&parsed, "report_type", REPORT_TYPES)?);
-        changed.push("report_type");
-    }
-    if field_present(&parsed, "recipients") {
-        new_recipients = Some(parse_recipients(&parsed)?);
-        changed.push("recipients");
-    }
-    if field_present(&parsed, "is_active") {
-        new_is_active = opt_bool(&parsed, "is_active")?;
-        changed.push("is_active");
-    }
-    changed.sort_unstable();
-
     let pool = state.require_pool()?;
-    let mut tx = begin(pool).await?;
-    let mut row = get_org_report_tx(&mut tx, org_id, report_id).await?;
-    if let Some(v) = new_name {
-        row.name = v;
-    }
-    if let Some(v) = new_cadence {
-        row.cadence = v;
-    }
-    if let Some(v) = new_report_type {
-        row.report_type = v;
-    }
-    if let Some(v) = new_recipients {
-        row.recipients_json = serde_json::to_string(&v).unwrap_or_else(|_| "[]".to_string());
-    }
-    if let Some(v) = new_is_active {
-        row.is_active = v;
-    }
-    sqlx::query(
-        "UPDATE scheduled_reports SET name = $1, cadence = $2, report_type = $3, \
-         recipients_json = $4, is_active = $5 WHERE id = $6",
-    )
-    .bind(&row.name)
-    .bind(&row.cadence)
-    .bind(&row.report_type)
-    .bind(&row.recipients_json)
-    .bind(row.is_active)
-    .bind(row.id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "scheduled_report.update",
-        "scheduled_report",
-        Some(&row.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "name": row.name,
-            "changed": changed,
-        })),
-        request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(report_read(&row)))
+    // Resolve the org-owned report first so a cross-tenant write is
+    // 404, not 410; only then refuse the (read-only) mutation. No
+    // body parsing, update, or audit row follows.
+    let _report = get_org_report(pool, membership.membership.org_id, report_id).await?;
+    Err(scheduled_reports_deprecated())
 }
 
 #[utoipa::path(
@@ -472,39 +282,24 @@ pub async fn patch_scheduled_report(
         (status = 204, description = "Deleted"),
         (status = 403, description = "Requires role: owner, admin"),
         (status = 404, description = "Scheduled report not found"),
+        (status = 410, description = "Scheduled reports are deprecated and read-only; use AI briefings"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn delete_scheduled_report(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(report_id): Path<i32>,
     membership: CurrentMembership,
 ) -> Result<StatusCode, ApiError> {
     require_writer(&membership).await?;
-    let org_id = membership.membership.org_id;
     let pool = state.require_pool()?;
-    let mut tx = begin(pool).await?;
-    let row = get_org_report_tx(&mut tx, org_id, report_id).await?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "scheduled_report.delete",
-        "scheduled_report",
-        Some(&row.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({ "name": row.name })),
-        request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts).as_deref(),
-    )
-    .await?;
-    sqlx::query("DELETE FROM scheduled_reports WHERE id = $1")
-        .bind(row.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    // Resolve the org-owned report first so a cross-tenant write is
+    // 404, not 410; only then refuse the (read-only) deletion. No
+    // delete or audit row follows.
+    let _report = get_org_report(pool, membership.membership.org_id, report_id).await?;
+    Err(scheduled_reports_deprecated())
 }
 
 #[utoipa::path(
@@ -516,73 +311,25 @@ pub async fn delete_scheduled_report(
         (status = 200, description = "Report run", body = ReportRunRead),
         (status = 403, description = "Requires role: owner, admin"),
         (status = 404, description = "Scheduled report not found"),
+        (status = 410, description = "Scheduled reports are deprecated and read-only; use AI briefings"),
         (status = 502, description = "Failed to deliver the report digest"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub async fn run_scheduled_report(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(report_id): Path<i32>,
     membership: CurrentMembership,
 ) -> Result<Json<ReportRunRead>, ApiError> {
     require_writer(&membership).await?;
-    let org_id = membership.membership.org_id;
     let pool = state.require_pool()?;
-    let report = get_org_report(pool, org_id, report_id).await?;
-    let now = Utc::now();
-    let (period_start, period_end) = report_period(&report.cadence, now)?;
-    let digest =
-        compute_report_digest(pool, org_id, &report.report_type, period_start, period_end).await?;
-    let recipients = parse_recipients_json(&report.recipients_json);
-    if !recipients.is_empty() {
-        let (subject, body) =
-            render_report_email(&report.name, &report.cadence, &report.report_type, &digest);
-        if !deliver_report_email(&recipients, &subject, &body) {
-            // Issue #126: no stamp and no run for a digest that never
-            // reached anyone.
-            return Err(ApiError::BadGateway(
-                "Failed to deliver the report digest to its recipients".to_string(),
-            ));
-        }
-    }
-    let mut tx = begin(pool).await?;
-    let run = sqlx::query_as::<_, ReportRunRow>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO report_runs (report_id, period_start, period_end, summary_json, status) \
-         VALUES ($1, $2, $3, $4, 'completed') RETURNING {RUN_COLUMNS}"
-    )))
-    .bind(report.id)
-    .bind(period_start)
-    .bind(period_end)
-    .bind(digest.to_string())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    sqlx::query("UPDATE scheduled_reports SET last_sent_at = $1 WHERE id = $2")
-        .bind(period_end)
-        .bind(report.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "scheduled_report.run",
-        "scheduled_report",
-        Some(&report.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "name": report.name,
-            "report_type": report.report_type,
-            "cadence": report.cadence,
-            "run_id": run.id,
-        })),
-        request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(run_read(&run)))
+    // Resolve the org-owned report first so a cross-tenant run is
+    // 404, not 410; only then refuse the manual trigger. No digest,
+    // report_runs row, last_sent_at stamp, or audit row follows.
+    let _report = get_org_report(pool, membership.membership.org_id, report_id).await?;
+    Err(scheduled_reports_deprecated())
 }
 
 #[utoipa::path(
@@ -647,18 +394,6 @@ pub async fn list_report_runs(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn recipient_validation_rejects_bad_addresses() {
-        let bad = json!({ "recipients": ["ok@example.com", "nope"] });
-        assert!(parse_recipients(&bad).is_err());
-        let good = json!({ "recipients": ["a@example.com", " b@Example.ORG "] });
-        assert_eq!(
-            parse_recipients(&good).unwrap(),
-            vec!["a@example.com", "b@Example.ORG"]
-        );
-        assert!(parse_recipients(&json!({})).unwrap().is_empty());
-    }
 
     #[test]
     fn recipients_json_parses_round_trip() {
