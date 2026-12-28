@@ -312,6 +312,16 @@ async fn writes_are_gone_for_writers_and_reads_still_work() {
     assert_eq!(status, StatusCode::GONE, "{body}");
     assert_gone(&body);
 
+    // A role_id that does not exist on this incident is still 404,
+    // not 410 (existence resolution precedes the deprecation gate).
+    let (status, _) = delete(
+        &app,
+        &format!("/api/v1/incidents/{incident_id}/roles/999999"),
+        bearer(writer),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
     // Member writes stay RBAC-gated (403), not 410.
     let (status, _) = post(
         &app,

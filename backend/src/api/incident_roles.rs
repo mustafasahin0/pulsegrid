@@ -78,6 +78,21 @@ fn role_read(row: RoleRow) -> IncidentRoleRead {
 const ROLE_COLUMNS: &str = "ir.id, ir.incident_id, ir.user_id, ir.role, ir.assigned_at, \
      u.full_name AS user_full_name, u.email AS user_email";
 
+async fn fetch_role_row<E>(executor: E, role_id: i32) -> Result<RoleRow, ApiError>
+where
+    E: sqlx::PgExecutor<'static>,
+{
+    sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {ROLE_COLUMNS} FROM incident_roles ir \
+         LEFT JOIN users u ON u.id = ir.user_id WHERE ir.id = $1"
+    )))
+    .bind(role_id)
+    .fetch_optional(executor)
+    .await
+    .map_err(|_| ApiError::Internal)?
+    .ok_or_else(|| ApiError::not_found("Role assignment not found"))
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/incidents/{incident_id}/roles",
@@ -163,15 +178,20 @@ pub(crate) async fn assign_incident_role(
 )]
 pub(crate) async fn remove_incident_role(
     State(state): State<std::sync::Arc<AppState>>,
-    Path((incident_id, _role_id)): Path<(i32, i32)>,
+    Path((incident_id, role_id)): Path<(i32, i32)>,
     membership: CurrentMembership,
 ) -> Result<impl IntoResponse, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    // Resolve the org-owned incident first so a cross-tenant write is
-    // 404, not 410; only then refuse the (read-only) mutation. No
-    // delete or audit row follows.
-    let _incident = get_org_incident(pool, membership.membership.org_id, incident_id).await?;
+    // Resolve the org-owned incident and the role assignment first so
+    // a cross-tenant write (or a role_id that does not belong to this
+    // incident) is 404, not 410; only then refuse the (read-only)
+    // mutation. No delete or audit row follows.
+    let incident = get_org_incident(pool, membership.membership.org_id, incident_id).await?;
+    let row = fetch_role_row(pool, role_id).await?;
+    if row.incident_id != incident.id {
+        return Err(ApiError::not_found("Role assignment not found"));
+    }
     Err::<StatusCode, _>(roles_deprecated())
 }
 
