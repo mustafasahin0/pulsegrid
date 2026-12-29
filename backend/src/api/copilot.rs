@@ -1160,10 +1160,14 @@ fn contains_secret_like(text: &str) -> bool {
         }
     }
     // Slack tokens: xox[bpoars]-<id>-<secret>, at least 8 tail chars.
-    for (idx, _) in text.match_indices("xox") {
+    // Case-insensitive on the prefix: `XOXB-...` is the same shape.
+    for (idx, _) in lower.match_indices("xox") {
         let rest = &text[idx..];
         if rest.len() >= 6
-            && matches!(rest.as_bytes()[3], b'b' | b'p' | b'a' | b'r' | b's')
+            && matches!(
+                rest.as_bytes()[3].to_ascii_lowercase(),
+                b'b' | b'p' | b'a' | b'r' | b's' | b'o'
+            )
             && rest.as_bytes()[4] == b'-'
             && rest[5..]
                 .chars()
@@ -1175,10 +1179,17 @@ fn contains_secret_like(text: &str) -> bool {
         }
     }
     // Bare JWTs: three base64url segments, the header starting with
-    // the `eyJ` prefix of a JSON header. Whitespace/quote-delimited.
+    // the `eyJ` prefix of a JSON header. Delimited by whitespace,
+    // quotes, angle brackets, or wrapping punctuation.
     for (idx, _) in text.match_indices("eyJ") {
         let end = text[idx..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}'
+                    )
+            })
             .map_or(text.len(), |off| idx + off);
         let candidate = &text[idx..end];
         let segments: Vec<&str> = candidate.split('.').collect();
@@ -2860,7 +2871,10 @@ mod tests {
             "key: hunter2",
             "xoxb-123456789012-abcdefghijkl",
             "xoxp-123456789012-abcdef",
+            "xoxo-123456789012-abcdefghijkl",
+            "XOXB-123456789012-abcdefghijkl",
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+            "(eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c)",
         ] {
             assert!(contains_secret_like(secret), "expected flag: {secret}");
         }
