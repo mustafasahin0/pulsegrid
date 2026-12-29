@@ -13,8 +13,11 @@ import {
   Zap,
 } from "lucide-react";
 
+import Link from "next/link";
+
 import { Modal, inputCls, labelCls, primaryBtnCls, secondaryBtnCls } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import type { Monitor, Runbook, RunbookStep } from "@/lib/types";
 
 // Mirrors the backend cap (MAX_RUNBOOK_STEPS).
@@ -36,6 +39,10 @@ export default function RunbooksPage() {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // R0: manual create/edit/delete hide behind the effective ai_first_ui
+  // flag (mirrors silences); a failed settings fetch fails open and
+  // keeps the legacy controls.
+  const [deprecated, setDeprecated] = useState(false);
 
   // Create / edit modal state.
   const [showForm, setShowForm] = useState(false);
@@ -50,6 +57,14 @@ export default function RunbooksPage() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    // R0/R1: resolve the deprecation flag before loading rows so the
+    // write controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     try {
       const [runbookList, monitorList] = await Promise.all([
         api.listRunbooks(),
@@ -182,10 +197,33 @@ export default function RunbooksPage() {
             incident opens for their trigger monitor.
           </p>
         </div>
-        <button onClick={openCreate} className={primaryBtnCls}>
-          <Plus className="h-4 w-4" /> New runbook
-        </button>
+        {!deprecated ? (
+          <button onClick={openCreate} className={primaryBtnCls}>
+            <Plus className="h-4 w-4" /> New runbook
+          </button>
+        ) : null}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual runbook writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            Runbooks are now created through the AI copilot — ask it in
+            natural language instead of using the form. The runbook list
+            and detail views, incident attach, and run check-offs remain
+            available until the API is removed — no runbooks are deleted
+            by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Ask the copilot
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
@@ -205,9 +243,11 @@ export default function RunbooksPage() {
             Write down the steps your team follows during an incident — failover
             procedures, escalation paths, communication templates.
           </p>
-          <button onClick={openCreate} className={`${primaryBtnCls} mt-4`}>
-            <Plus className="h-4 w-4" /> New runbook
-          </button>
+          {!deprecated ? (
+            <button onClick={openCreate} className={`${primaryBtnCls} mt-4`}>
+              <Plus className="h-4 w-4" /> New runbook
+            </button>
+          ) : null}
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -225,22 +265,24 @@ export default function RunbooksPage() {
                     </p>
                     <p className="truncate text-[11px] text-zinc-600">/{runbook.slug}</p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      onClick={() => openEdit(runbook)}
-                      className={iconBtnCls}
-                      title="Edit runbook"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => void removeRunbook(runbook)}
-                      className={iconBtnDangerCls}
-                      title="Delete runbook"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  {!deprecated ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        onClick={() => openEdit(runbook)}
+                        className={iconBtnCls}
+                        title="Edit runbook"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => void removeRunbook(runbook)}
+                        className={iconBtnDangerCls}
+                        title="Delete runbook"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
                 {runbook.description ? (
                   <p className="mt-2 line-clamp-2 text-xs text-zinc-500">
@@ -288,7 +330,7 @@ export default function RunbooksPage() {
         </div>
       )}
 
-      {showForm ? (
+      {showForm && !deprecated ? (
         <Modal
           title={editing ? "Edit runbook" : "New runbook"}
           onClose={() => setShowForm(false)}

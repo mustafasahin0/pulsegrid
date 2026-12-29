@@ -730,6 +730,9 @@ async fn runbooks_auto_attach_and_run_completion() {
     insert_membership(&pool, owner, org, "owner").await;
     let monitor = insert_monitor(&pool, org, "api").await;
 
+    // Manual runbook creation is deprecated (R0/R1, see
+    // runbooks_deprecation.rs): the write is 410, so seed the runbook
+    // directly to exercise auto-attach and run completion.
     let (status, body) = post(
         &app,
         "/api/v1/runbooks",
@@ -740,10 +743,20 @@ async fn runbooks_auto_attach_and_run_completion() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let runbook: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let runbook_id = runbook["id"].as_i64().unwrap();
-    assert_eq!(runbook["slug"], serde_json::json!("api-outage"));
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    let runbook_id: i32 = sqlx::query_scalar(
+        "INSERT INTO runbooks \
+         (org_id, name, slug, steps_json, trigger_monitor_id, auto_attach, created_by_id) \
+         VALUES ($1, 'API outage', 'api-outage', '[{\"title\":\"Check status\"}]', $2, TRUE, $3) \
+         RETURNING id",
+    )
+    .bind(org)
+    .bind(monitor)
+    .bind(owner)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let runbook_id = i64::from(runbook_id);
 
     // Opening an incident on the trigger monitor auto-attaches a run.
     let incident = create_incident(&app, owner, monitor, "API outage").await;

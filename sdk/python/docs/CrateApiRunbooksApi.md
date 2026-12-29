@@ -99,7 +99,7 @@ Name | Type | Description  | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **create_runbook**
-> RunbookRead create_runbook(body)
+> create_runbook(body)
 
 ### Example
 
@@ -108,7 +108,6 @@ Name | Type | Description  | Notes
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.runbook_read import RunbookRead
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -141,9 +140,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Create runbook request
 
     try:
-        api_response = api_instance.create_runbook(body)
-        print("The response of CrateApiRunbooksApi->create_runbook:\n")
-        pprint(api_response)
+        api_instance.create_runbook(body)
     except Exception as e:
         print("Exception when calling CrateApiRunbooksApi->create_runbook: %s\n" % e)
 ```
@@ -159,7 +156,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**RunbookRead**](RunbookRead.md)
+void (empty response body)
 
 ### Authorization
 
@@ -168,14 +165,15 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Create runbook |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**410** | Manual runbook creation is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -252,9 +250,10 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**204** | Delete runbook |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual runbook deletion is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -586,7 +585,7 @@ Name | Type | Description  | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **update_runbook**
-> RunbookRead update_runbook(runbook_id, body)
+> update_runbook(runbook_id, body)
 
 ### Example
 
@@ -595,7 +594,6 @@ Name | Type | Description  | Notes
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.runbook_read import RunbookRead
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -629,9 +627,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Update runbook request
 
     try:
-        api_response = api_instance.update_runbook(runbook_id, body)
-        print("The response of CrateApiRunbooksApi->update_runbook:\n")
-        pprint(api_response)
+        api_instance.update_runbook(runbook_id, body)
     except Exception as e:
         print("Exception when calling CrateApiRunbooksApi->update_runbook: %s\n" % e)
 ```
@@ -648,7 +644,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**RunbookRead**](RunbookRead.md)
+void (empty response body)
 
 ### Authorization
 
@@ -657,15 +653,16 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Update runbook |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual runbook edits are deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

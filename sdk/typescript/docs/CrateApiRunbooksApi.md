@@ -93,7 +93,7 @@ example().catch(console.error);
 
 ## createRunbook
 
-> RunbookRead createRunbook(body)
+> createRunbook(body)
 
 
 
@@ -142,7 +142,7 @@ example().catch(console.error);
 
 ### Return type
 
-[**RunbookRead**](RunbookRead.md)
+`void` (Empty response body)
 
 ### Authorization
 
@@ -151,14 +151,15 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **201** | Create runbook |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
+| **410** | Manual runbook creation is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -229,9 +230,10 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **204** | Delete runbook |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Manual runbook deletion is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -527,7 +529,7 @@ example().catch(console.error);
 
 ## updateRunbook
 
-> RunbookRead updateRunbook(runbookId, body)
+> updateRunbook(runbookId, body)
 
 
 
@@ -579,7 +581,7 @@ example().catch(console.error);
 
 ### Return type
 
-[**RunbookRead**](RunbookRead.md)
+`void` (Empty response body)
 
 ### Authorization
 
@@ -588,15 +590,16 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Update runbook |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Manual runbook edits are deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
