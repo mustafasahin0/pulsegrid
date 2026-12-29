@@ -1,6 +1,7 @@
 //! Phase 8c integration tests: agentic incident triage — trigger,
-//! incident/org-wide lists, detail, and the human approve/reject
-//! decision loop, all on the deterministic (no-LLM) path. The LLM
+//! incident/org-wide lists, detail, and full-automatic execution of
+//! proposed actions when org AI is enabled (no human approve/reject
+//! routes exist), all on the deterministic (no-LLM) path. The LLM
 //! synthesis path is exercised at unit level in `core::agent_triage`
 //! (SSRF rules block loopback mock servers by design).
 
@@ -91,7 +92,8 @@ CREATE TABLE IF NOT EXISTS monitors (
     last_checked_at TIMESTAMPTZ,
     claim_token TEXT,
     claim_worker_id TEXT,
-    claim_expires_at TIMESTAMPTZ
+    claim_expires_at TIMESTAMPTZ,
+    escalation_policy_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS check_results (
     id SERIAL PRIMARY KEY,
@@ -119,7 +121,9 @@ CREATE TABLE IF NOT EXISTS incidents (
     acknowledged_at TIMESTAMPTZ,
     acknowledged_by INTEGER,
     suppressed_by_dependency BOOLEAN,
-    fingerprint TEXT
+    fingerprint TEXT,
+    current_escalation_step INTEGER NOT NULL DEFAULT 0,
+    last_escalated_at TIMESTAMPTZ
 );
 CREATE TABLE IF NOT EXISTS incident_updates (
     id SERIAL PRIMARY KEY,
@@ -287,10 +291,11 @@ async fn setup() -> Option<(PgPool, axum::Router, tokio::sync::MutexGuard<'stati
         .ok()?;
     sqlx::raw_sql(SCHEMA).execute(&pool).await.ok()?;
     sqlx::query(
-        "TRUNCATE agent_proposed_actions, agent_investigation_steps, \
-         agent_investigations, action_items, incident_runbook_runs, \
-         runbooks, anomaly_events, service_monitors, deployments, \
-         monitor_dependencies, incident_updates, check_results, \
+        "TRUNCATE incident_roles, escalation_steps, escalation_policies, \
+         alert_silences, ai_runs, ai_settings, agent_proposed_actions, \
+         agent_investigation_steps, agent_investigations, action_items, \
+         incident_runbook_runs, runbooks, anomaly_events, service_monitors, \
+         deployments, monitor_dependencies, incident_updates, check_results, \
          incidents, monitors, audit_logs, memberships, users, \
          organizations RESTART IDENTITY CASCADE",
     )
@@ -447,6 +452,39 @@ async fn insert_runbook(pool: &PgPool, org_id: i32, name: &str, monitor_id: Opti
     .bind(name.to_lowercase().replace(' ', "-"))
     .bind(monitor_id)
     .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_ai_settings(pool: &PgPool, org_id: i32, enabled: bool) {
+    sqlx::query(
+        "INSERT INTO ai_settings (org_id, enabled) VALUES ($1, $2) \
+         ON CONFLICT (org_id) DO UPDATE SET enabled = EXCLUDED.enabled",
+    )
+    .bind(org_id)
+    .bind(enabled)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn action_state(pool: &PgPool, action_id: i32) -> (String, String) {
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT status, execution_source FROM agent_proposed_actions WHERE id = $1",
+    )
+    .bind(action_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn all_actions(pool: &PgPool, investigation_id: i32) -> Vec<(String, String, String)> {
+    sqlx::query_as::<_, (String, String, String)>(
+        "SELECT action_type, status, execution_source FROM agent_proposed_actions \
+         WHERE investigation_id = $1 ORDER BY id",
+    )
+    .bind(investigation_id)
+    .fetch_all(pool)
     .await
     .unwrap()
 }
@@ -738,37 +776,29 @@ async fn cross_tenant_is_404_everywhere() {
 }
 
 #[tokio::test]
-async fn approve_acknowledge_then_second_approve_409() {
+async fn auto_execute_all_actions_when_ai_enabled() {
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
+    insert_ai_settings(&pool, org_id, true).await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
     let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
     let investigation_id = detail["id"].as_i64().unwrap() as i32;
-    let action_id = first_action_id(&pool, investigation_id, "acknowledge_incident")
-        .await
-        .unwrap();
+    assert_eq!(detail["pending_action_count"], 0);
 
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let approved: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(approved["status"], "approved");
-    assert!(approved["execution_result"]
-        .as_str()
-        .unwrap()
-        .contains("acknowledged"));
+    let actions = all_actions(&pool, investigation_id).await;
+    assert!(!actions.is_empty());
+    for (action_type, status, source) in &actions {
+        assert_eq!(status, "approved", "{action_type} should auto-execute");
+        assert_eq!(source, "agent", "{action_type} execution_source");
+    }
 
+    // Side effects: acknowledgment stamp and an internal update.
     let acknowledged_at: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query_scalar("SELECT acknowledged_at FROM incidents WHERE id = $1")
             .bind(incident_id)
@@ -776,50 +806,6 @@ async fn approve_acknowledge_then_second_approve_409() {
             .await
             .unwrap();
     assert!(acknowledged_at.is_some());
-
-    // The atomic pending claim makes the second approval lose.
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-
-    let audits = audit_rows(&pool, "agent_action.approved").await;
-    assert_eq!(audits.len(), 1);
-    let metadata: serde_json::Value = serde_json::from_str(audits[0].1.as_ref().unwrap()).unwrap();
-    assert_eq!(metadata["action_type"], "acknowledge_incident");
-    assert_eq!(metadata["investigation_id"], investigation_id);
-    assert_eq!(metadata["incident_id"], incident_id);
-}
-
-#[tokio::test]
-async fn approve_post_update_is_internal_and_reject_reason_row_only() {
-    let Some((pool, app, _guard)) = setup().await else {
-        return;
-    };
-    let org_id = insert_org(&pool, "Acme", "acme").await;
-    let owner_id = insert_user(&pool, "owner@example.com").await;
-    insert_membership(&pool, owner_id, org_id, "owner").await;
-    let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
-    let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
-    let (status, detail) = trigger(&app, owner_id, incident_id).await;
-    assert_eq!(status, StatusCode::CREATED, "{detail}");
-    let investigation_id = detail["id"].as_i64().unwrap() as i32;
-
-    let update_action = first_action_id(&pool, investigation_id, "post_incident_update")
-        .await
-        .unwrap();
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{update_action}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
     let (is_public, update_status): (bool, Option<String>) = sqlx::query_as(
         "SELECT is_public, status FROM incident_updates WHERE incident_id = $1 ORDER BY id DESC LIMIT 1",
     )
@@ -830,64 +816,73 @@ async fn approve_post_update_is_internal_and_reject_reason_row_only() {
     assert!(!is_public, "agent updates must never be public");
     assert_eq!(update_status.as_deref(), Some("investigating"));
 
-    let item_action = first_action_id(&pool, investigation_id, "create_action_item")
+    // create_action_item links back to the incident.
+    let action_id = first_action_id(&pool, investigation_id, "create_action_item")
+        .await
+        .expect("create_action_item proposal");
+    let (_, _, executed_resource_id) = action_row(&pool, action_id).await;
+    let resource_id = executed_resource_id.expect("action item id");
+    let (row_org, row_incident, row_status, row_priority): (i32, i32, String, String) =
+        sqlx::query_as(
+            "SELECT org_id, incident_id, status, priority FROM action_items WHERE id = $1",
+        )
+        .bind(resource_id)
+        .fetch_one(&pool)
         .await
         .unwrap();
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{item_action}/reject"),
-        bearer(owner_id),
-        r#"{"reason": "too broad"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let (_, execution_result, _) = action_row(&pool, item_action).await;
-    assert_eq!(execution_result.as_deref(), Some("rejected: too broad"));
+    assert_eq!(row_org, org_id);
+    assert_eq!(row_incident, incident_id);
+    assert_eq!(row_status, "open");
+    assert!(["low", "medium", "high"].contains(&row_priority.as_str()));
 
-    // The reason lives only on the row; audit metadata must not carry it.
-    let audits = audit_rows(&pool, "agent_action.rejected").await;
-    assert_eq!(audits.len(), 1);
+    let audits = audit_rows(&pool, "agent_action.auto_executed").await;
+    assert_eq!(audits.len(), actions.len());
     let metadata: serde_json::Value = serde_json::from_str(audits[0].1.as_ref().unwrap()).unwrap();
-    assert_eq!(metadata["action_type"], "create_action_item");
-    assert_eq!(metadata["investigation_id"], investigation_id);
-    assert!(metadata.get("reason").is_none());
-    assert!(!audits[0].1.as_ref().unwrap().contains("too broad"));
+    assert_eq!(metadata["action_type"], "acknowledge_incident");
+    assert_eq!(metadata["incident_id"], incident_id);
+    assert_eq!(metadata["execution_source"], "agent");
+    assert_eq!(metadata["legacy_pending"], false);
 }
 
 #[tokio::test]
-async fn reject_bare_post_without_reason() {
+async fn no_execution_when_ai_disabled_or_absent() {
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
+    insert_ai_settings(&pool, org_id, false).await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
     let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
     let investigation_id = detail["id"].as_i64().unwrap() as i32;
-    let action_id = first_action_id(&pool, investigation_id, "create_action_item")
+    let actions = all_actions(&pool, investigation_id).await;
+    assert!(!actions.is_empty());
+    for (action_type, status, source) in &actions {
+        assert_eq!(status, "pending", "{action_type} must stay pending");
+        assert_eq!(source, "human", "{action_type} execution_source");
+    }
+    let silences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_silences")
+        .fetch_one(&pool)
         .await
         .unwrap();
-
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/reject"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let (_, execution_result, _) = action_row(&pool, action_id).await;
-    assert_eq!(
-        execution_result.as_deref(),
-        Some("rejected: no reason given")
-    );
+    assert_eq!(silences, 0);
+    assert!(audit_rows(&pool, "agent_action.auto_executed")
+        .await
+        .is_empty());
+    let acknowledged_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT acknowledged_at FROM incidents WHERE id = $1")
+            .bind(incident_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(acknowledged_at.is_none());
 }
 
 #[tokio::test]
-async fn member_cannot_decide() {
+async fn decision_routes_are_gone_and_members_cannot_trigger() {
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
@@ -898,6 +893,17 @@ async fn member_cannot_decide() {
     insert_membership(&pool, member_id, org_id, "member").await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
     let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
+
+    // Members are read-only: they cannot trigger an investigation.
+    let (status, _) = post(
+        &app,
+        &format!("/api/v1/incidents/{incident_id}/investigations"),
+        bearer(member_id),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
     let investigation_id = detail["id"].as_i64().unwrap() as i32;
@@ -905,35 +911,37 @@ async fn member_cannot_decide() {
         .await
         .unwrap();
 
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(member_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/reject"),
-        bearer(member_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    let (row_status, _, _) = action_row(&pool, action_id).await;
-    assert_eq!(row_status, "pending");
+    // No approve/reject routes remain for any role.
+    for user_id in [owner_id, member_id] {
+        for (path, body) in [
+            (
+                format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
+                "",
+            ),
+            (
+                format!("/api/v1/agent-proposed-actions/{action_id}/reject"),
+                r#"{"reason": "no"}"#,
+            ),
+        ] {
+            let (status, _) = post(&app, &path, bearer(user_id), body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path} for user {user_id}");
+        }
+    }
+    assert_eq!(
+        action_state(&pool, action_id).await,
+        ("pending".to_string(), "human".to_string())
+    );
 }
 
 #[tokio::test]
-async fn approve_unknown_action_parks_failed_and_422() {
+async fn auto_execute_unknown_action_parks_failed_on_next_run() {
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
+    insert_ai_settings(&pool, org_id, true).await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
     let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
@@ -952,14 +960,9 @@ async fn approve_unknown_action_parks_failed_and_422() {
     .await
     .unwrap();
 
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // The next run for the incident sweeps legacy pending rows.
+    let (status, _) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED);
     let (row_status, execution_result, _) = action_row(&pool, action_id).await;
     assert_eq!(row_status, "failed");
     assert!(execution_result
@@ -968,13 +971,14 @@ async fn approve_unknown_action_parks_failed_and_422() {
 }
 
 #[tokio::test]
-async fn approve_attach_runbook_missing_target_parks_failed_and_404() {
+async fn auto_execute_attach_runbook_missing_target_parks_failed() {
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
+    insert_ai_settings(&pool, org_id, true).await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
     let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
@@ -993,14 +997,8 @@ async fn approve_attach_runbook_missing_target_parks_failed_and_404() {
     .await
     .unwrap();
 
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, _) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED);
     let (row_status, execution_result, _) = action_row(&pool, action_id).await;
     assert_eq!(row_status, "failed");
     assert!(execution_result
@@ -1009,54 +1007,14 @@ async fn approve_attach_runbook_missing_target_parks_failed_and_404() {
 }
 
 #[tokio::test]
-async fn approve_create_action_item_links_incident() {
+async fn auto_execute_attach_runbook_is_idempotent_on_existing_run() {
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
-    let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
-    let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
-    let (status, detail) = trigger(&app, owner_id, incident_id).await;
-    assert_eq!(status, StatusCode::CREATED, "{detail}");
-    let investigation_id = detail["id"].as_i64().unwrap() as i32;
-    let action_id = first_action_id(&pool, investigation_id, "create_action_item")
-        .await
-        .unwrap();
-
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let (_, _, executed_resource_id) = action_row(&pool, action_id).await;
-    let resource_id = executed_resource_id.expect("action item id");
-    let (row_org, row_incident, row_status, row_priority): (i32, i32, String, String) =
-        sqlx::query_as(
-            "SELECT org_id, incident_id, status, priority FROM action_items WHERE id = $1",
-        )
-        .bind(resource_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(row_org, org_id);
-    assert_eq!(row_incident, incident_id);
-    assert_eq!(row_status, "open");
-    assert!(["low", "medium", "high"].contains(&row_priority.as_str()));
-}
-
-#[tokio::test]
-async fn attach_runbook_approve_is_idempotent_on_existing_run() {
-    let Some((pool, app, _guard)) = setup().await else {
-        return;
-    };
-    let org_id = insert_org(&pool, "Acme", "acme").await;
-    let owner_id = insert_user(&pool, "owner@example.com").await;
-    insert_membership(&pool, owner_id, org_id, "owner").await;
+    insert_ai_settings(&pool, org_id, true).await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
     let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
     let runbook_id = insert_runbook(&pool, org_id, "Restart edge", Some(monitor_id)).await;
@@ -1067,15 +1025,10 @@ async fn attach_runbook_approve_is_idempotent_on_existing_run() {
     let action_id = first_action_id(&pool, investigation_id, "attach_runbook")
         .await
         .expect("trigger should propose the unattached runbook");
-
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        action_state(&pool, action_id).await,
+        ("approved".to_string(), "agent".to_string())
+    );
     let (_, execution_result, _) = action_row(&pool, action_id).await;
     assert!(
         execution_result.unwrap().contains("attached"),
@@ -1093,7 +1046,7 @@ async fn attach_runbook_approve_is_idempotent_on_existing_run() {
     assert_eq!(run_count, 1);
 
     // A second pending proposal for the same runbook reuses the run
-    // instead of creating a duplicate.
+    // instead of creating a duplicate, via the legacy-pending sweep.
     let duplicate_id: i32 = sqlx::query_scalar(
         "INSERT INTO agent_proposed_actions \
          (investigation_id, org_id, action_type, title, rationale, payload_json, status) \
@@ -1106,14 +1059,8 @@ async fn attach_runbook_approve_is_idempotent_on_existing_run() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{duplicate_id}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED);
     let (_, execution_result, _) = action_row(&pool, duplicate_id).await;
     assert!(
         execution_result.unwrap().contains("already attached"),
@@ -1132,51 +1079,49 @@ async fn attach_runbook_approve_is_idempotent_on_existing_run() {
 }
 
 #[tokio::test]
-async fn approve_with_missing_parent_parks_failed_and_404() {
+async fn auto_execute_with_missing_parent_parks_failed() {
     // Regression: when the parent investigation (or incident) is
-    // unreachable at execution time, the execution-context lookup fails
-    // after the `pending -> approved` claim. The proposal must be parked
-    // `failed` and committed (not left `approved` but unexecuted and
-    // unretryable), and the handler returns 404.
+    // unreachable at execution time, the execution-context lookup
+    // fails after the `pending -> approved` claim. The proposal must
+    // be parked `failed` and committed (not left `approved` but
+    // unexecuted and unretryable).
     let Some((pool, app, _guard)) = setup().await else {
         return;
     };
     let org_id = insert_org(&pool, "Acme", "acme").await;
     let owner_id = insert_user(&pool, "owner@example.com").await;
     insert_membership(&pool, owner_id, org_id, "owner").await;
+    insert_ai_settings(&pool, org_id, true).await;
     let monitor_id = insert_monitor(&pool, org_id, "edge", Some("down")).await;
     let incident_id = insert_incident(&pool, org_id, Some(monitor_id), "major").await;
-    // A second org's incident, used to make a parent invisible to the
-    // org-scoped execution-context lookups without breaking FKs (the
-    // parent FKs cascade on DELETE, and a dangling FK would also abort
-    // the park UPDATE itself).
     let other_org_id = insert_org(&pool, "Other", "other").await;
     let other_incident_id = insert_incident(&pool, other_org_id, None, "major").await;
 
     // Scenario 1: parent investigation unreachable. Move the
     // investigation into the other org so the org-scoped lookup in
-    // `execution_context` returns no row — the same branch a parent
-    // that disappeared after the proposal was loaded would hit.
+    // `execution_context` returns no row.
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
     let investigation_id = detail["id"].as_i64().unwrap() as i32;
-    let action_id = first_action_id(&pool, investigation_id, "acknowledge_incident")
-        .await
-        .unwrap();
+    let action_id: i32 = sqlx::query_scalar(
+        "INSERT INTO agent_proposed_actions \
+         (investigation_id, org_id, action_type, title, rationale, payload_json, status) \
+         VALUES ($1, $2, 'acknowledge_incident', 'Ack it', 'because', '{}', 'pending') \
+         RETURNING id",
+    )
+    .bind(investigation_id)
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE agent_investigations SET org_id = $1 WHERE id = $2")
         .bind(other_org_id)
         .bind(investigation_id)
         .execute(&pool)
         .await
         .unwrap();
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, _) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED);
     let (row_status, execution_result, executed_resource_id) = action_row(&pool, action_id).await;
     assert_eq!(row_status, "failed");
     assert!(execution_result
@@ -1188,23 +1133,25 @@ async fn approve_with_missing_parent_parks_failed_and_404() {
     let (status, detail) = trigger(&app, owner_id, incident_id).await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
     let investigation_id = detail["id"].as_i64().unwrap() as i32;
-    let action_id = first_action_id(&pool, investigation_id, "acknowledge_incident")
-        .await
-        .unwrap();
+    let action_id: i32 = sqlx::query_scalar(
+        "INSERT INTO agent_proposed_actions \
+         (investigation_id, org_id, action_type, title, rationale, payload_json, status) \
+         VALUES ($1, $2, 'acknowledge_incident', 'Ack it', 'because', '{}', 'pending') \
+         RETURNING id",
+    )
+    .bind(investigation_id)
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE agent_investigations SET incident_id = $1 WHERE id = $2")
         .bind(other_incident_id)
         .bind(investigation_id)
         .execute(&pool)
         .await
         .unwrap();
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/agent-proposed-actions/{action_id}/approve"),
-        bearer(owner_id),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, _) = trigger(&app, owner_id, incident_id).await;
+    assert_eq!(status, StatusCode::CREATED);
     let (row_status, execution_result, executed_resource_id) = action_row(&pool, action_id).await;
     assert_eq!(row_status, "failed");
     assert!(execution_result
