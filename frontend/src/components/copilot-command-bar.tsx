@@ -71,6 +71,14 @@ function describeResult(result: CopilotExecuteResponse): string {
       return result.escalation_policy
         ? `Escalation policy "${result.escalation_policy.name}" updated.`
         : "Escalation policy updated.";
+    case "create_routing_rule":
+      return result.routing_rule
+        ? `Routing rule "${result.routing_rule.name}" created.`
+        : "Routing rule created.";
+    case "update_routing_rule":
+      return result.routing_rule
+        ? `Routing rule "${result.routing_rule.name}" updated.`
+        : "Routing rule updated.";
     case "search":
       return result.query ? `Search for "${result.query}".` : "Search.";
     case "navigate":

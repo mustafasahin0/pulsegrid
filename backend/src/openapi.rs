@@ -480,6 +480,7 @@ use utoipa::{Modify, OpenApi};
         crate::api::reports::SlaMonitorRow,
         crate::api::reports::SlaSummary,
         crate::api::reports::SlaReport,
+        crate::api::routing_rules::RoutingRuleRead,
         crate::api::runbooks::RunbookStep,
         crate::api::runbooks::RunbookRead,
         crate::api::runbooks::IncidentRunbookRunRead,
@@ -703,12 +704,13 @@ mod tests {
         // this test.
         assert_eq!(doc.paths.paths.len(), 238);
         let components = doc.components.as_ref().expect("components present");
-        // 166 schemas: the agent-authoring intents registered
+        // 167 schemas: the agent-authoring intents registered
         // `RunbookRead`, `SloRead`, `SlaPolicyRow`, and
         // `IncidentCommentRead` under `CopilotExecuteResponse`; the
         // escalation-policy intents add `EscalationPolicyRead`,
-        // `EscalationPolicyRow`, and `EscalationStepRow`.
-        assert_eq!(components.schemas.len(), 166);
+        // `EscalationPolicyRow`, and `EscalationStepRow`; the
+        // routing-rule intents add `RoutingRuleRead`.
+        assert_eq!(components.schemas.len(), 167);
     }
 
     #[test]

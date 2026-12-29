@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::FromRow;
+use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
@@ -59,8 +60,8 @@ pub(crate) struct RoutingRuleRow {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct RoutingRuleRead {
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoutingRuleRead {
     pub id: i32,
     pub org_id: i32,
     pub name: String,
@@ -87,7 +88,7 @@ fn parse_stored_config(raw: &str) -> Value {
     }
 }
 
-fn to_read(row: &RoutingRuleRow, reveal_secrets: bool) -> RoutingRuleRead {
+pub(crate) fn to_read(row: &RoutingRuleRow, reveal_secrets: bool) -> RoutingRuleRead {
     let mut config = parse_stored_config(&row.target_config_json);
     if !reveal_secrets {
         if let Value::Object(map) = &mut config {
@@ -112,24 +113,27 @@ fn to_read(row: &RoutingRuleRow, reveal_secrets: bool) -> RoutingRuleRead {
     }
 }
 
-fn reveal_for(membership: &CurrentMembership) -> bool {
+pub(crate) fn reveal_for(membership: &CurrentMembership) -> bool {
     can_reveal_credentials(
         Some(&membership.membership.role),
         membership.principal.is_api_key(),
     )
 }
 
-async fn fetch_org_rule(
-    pool: &sqlx::PgPool,
+pub(crate) async fn fetch_org_rule<'q, E>(
+    executor: E,
     org_id: i32,
     rule_id: i32,
-) -> Result<RoutingRuleRow, ApiError> {
+) -> Result<RoutingRuleRow, ApiError>
+where
+    E: sqlx::PgExecutor<'q>,
+{
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RULE_COLUMNS} FROM routing_rules WHERE id = $1 AND org_id = $2"
     )))
     .bind(rule_id)
     .bind(org_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
     .map_err(|_| ApiError::Internal)?
     .ok_or_else(|| ApiError::not_found("Routing rule not found"))
@@ -190,6 +194,166 @@ fn audit_metadata(rule: &RoutingRuleRow) -> Value {
         "target_channel": rule.target_channel,
         "is_active": rule.is_active,
     })
+}
+
+/// Shared write path for routing-rule creation, used by the form
+/// handler and the copilot `create_routing_rule` intent. Inserts the
+/// row, audits `routing_rule.create`, and re-fetches the stored row
+/// inside the same transaction. Unlike the copilot draft layer, this
+/// helper imposes no closed severity/channel sets and no
+/// at-least-one-filter rule — the form path still allows free-form
+/// channels and catch-all rules.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_routing_rule_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    _pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    name: &str,
+    priority: i32,
+    match_severity: Option<&str>,
+    match_tag: Option<&str>,
+    target_channel: &str,
+    target_config: &Value,
+    is_active: bool,
+    ip: Option<&str>,
+) -> Result<RoutingRuleRow, ApiError> {
+    let config_json = serde_json::to_string(target_config).unwrap_or_else(|_| "{}".to_string());
+    let rule_id: i32 = sqlx::query_scalar(
+        "INSERT INTO routing_rules \
+         (org_id, name, priority, match_severity, match_tag, target_channel, \
+          target_config_json, is_active, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now()) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .bind(priority)
+    .bind(match_severity)
+    .bind(match_tag)
+    .bind(target_channel)
+    .bind(&config_json)
+    .bind(is_active)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let row = fetch_org_rule(&mut **tx, org_id, rule_id).await?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "routing_rule.create",
+        "routing_rule",
+        Some(&rule_id.to_string()),
+        actor,
+        Some(&audit_metadata(&row)),
+        ip,
+    )
+    .await?;
+    Ok(row)
+}
+
+/// Shared write path for routing-rule updates, used by the form
+/// handler and the copilot `update_routing_rule` intent. Org-scoped
+/// fetch first (404 on miss), partial update via CASE with
+/// `target_config` replaced wholesale when present, audits
+/// `routing_rule.update` with the sorted `changed` field list, and
+/// re-fetches the stored row inside the same transaction. Unlike the
+/// copilot draft layer, this helper imposes no catch-all guard — the
+/// form path still allows clearing the last filter.
+///
+/// `match_severity`/`match_tag` distinguish three states: `None`
+/// leaves the filter unchanged, `Some(None)` clears it, and
+/// `Some(Some(text))` sets it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn update_routing_rule_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    _pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    rule_id: i32,
+    name: Option<&str>,
+    priority: Option<i32>,
+    match_severity: Option<Option<&str>>,
+    match_tag: Option<Option<&str>>,
+    target_channel: Option<&str>,
+    target_config: Option<&Value>,
+    is_active: Option<bool>,
+    ip: Option<&str>,
+) -> Result<RoutingRuleRow, ApiError> {
+    let current = fetch_org_rule(&mut **tx, org_id, rule_id).await?;
+    let new_config_json = target_config
+        .map(|cfg| serde_json::to_string(cfg).unwrap_or_else(|_| "{}".to_string()))
+        .unwrap_or_else(|| current.target_config_json.clone());
+    sqlx::query(
+        "UPDATE routing_rules SET \
+         name = CASE WHEN $2 THEN $3 ELSE name END, \
+         priority = CASE WHEN $4 THEN $5 ELSE priority END, \
+         match_severity = CASE WHEN $6 THEN $7 ELSE match_severity END, \
+         match_tag = CASE WHEN $8 THEN $9 ELSE match_tag END, \
+         target_channel = CASE WHEN $10 THEN $11 ELSE target_channel END, \
+         target_config_json = CASE WHEN $12 THEN $13 ELSE target_config_json END, \
+         is_active = CASE WHEN $14 THEN $15 ELSE is_active END \
+         WHERE id = $1 AND org_id = $16",
+    )
+    .bind(rule_id)
+    .bind(name.is_some())
+    .bind(name)
+    .bind(priority.is_some())
+    .bind(priority)
+    .bind(match_severity.is_some())
+    .bind(match_severity.flatten())
+    .bind(match_tag.is_some())
+    .bind(match_tag.flatten())
+    .bind(target_channel.is_some())
+    .bind(target_channel)
+    .bind(target_config.is_some())
+    .bind(&new_config_json)
+    .bind(is_active.is_some())
+    .bind(is_active)
+    .bind(org_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let updated = fetch_org_rule(&mut **tx, org_id, rule_id).await?;
+    let mut changed: Vec<&str> = Vec::new();
+    if name.is_some() {
+        changed.push("name");
+    }
+    if priority.is_some() {
+        changed.push("priority");
+    }
+    if match_severity.is_some() {
+        changed.push("match_severity");
+    }
+    if match_tag.is_some() {
+        changed.push("match_tag");
+    }
+    if target_channel.is_some() {
+        changed.push("target_channel");
+    }
+    if target_config.is_some() {
+        changed.push("target_config");
+    }
+    if is_active.is_some() {
+        changed.push("is_active");
+    }
+    changed.sort_unstable();
+    let mut metadata = serde_json::Map::new();
+    metadata.insert("changed".to_string(), json!(changed));
+    if let Value::Object(base) = audit_metadata(&updated) {
+        metadata.extend(base);
+    }
+    record_audit(
+        &mut **tx,
+        org_id,
+        "routing_rule.update",
+        "routing_rule",
+        Some(&rule_id.to_string()),
+        actor,
+        Some(&Value::Object(metadata)),
+        ip,
+    )
+    .await?;
+    Ok(updated)
 }
 
 #[utoipa::path(
@@ -266,60 +430,27 @@ pub(crate) async fn create_routing_rule(
         None => true,
     };
     reject_masked_target_config(Some(&target_config))?;
-    let config_json = serde_json::to_string(&target_config).unwrap_or_else(|_| "{}".to_string());
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
     let mut tx = begin(pool).await?;
-    let rule_id: i32 = sqlx::query_scalar(
-        "INSERT INTO routing_rules \
-         (org_id, name, priority, match_severity, match_tag, target_channel, \
-          target_config_json, is_active, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now()) RETURNING id",
-    )
-    .bind(org_id)
-    .bind(&name)
-    .bind(priority)
-    .bind(&match_severity)
-    .bind(&match_tag)
-    .bind(&target_channel)
-    .bind(&config_json)
-    .bind(is_active)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    let row = RoutingRuleRow {
-        id: rule_id,
+    let row = insert_routing_rule_in_tx(
+        &mut tx,
+        pool,
         org_id,
-        name: name.clone(),
-        priority,
-        match_severity,
-        match_tag,
-        target_channel: target_channel.clone(),
-        target_config_json: config_json,
-        is_active,
-        created_at: Utc::now(),
-    };
-    record_audit(
-        &mut *tx,
-        org_id,
-        "routing_rule.create",
-        "routing_rule",
-        Some(&rule_id.to_string()),
         actor_id(&membership.principal),
-        Some(&audit_metadata(&row)),
+        &name,
+        priority,
+        match_severity.as_deref(),
+        match_tag.as_deref(),
+        &target_channel,
+        &target_config,
+        is_active,
         audit_ip(&headers, peer, &state).as_deref(),
     )
     .await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     // Echo-back: the caller supplied the values it gets back.
-    Ok((
-        StatusCode::CREATED,
-        axum::Json(
-            fetch_org_rule(pool, org_id, rule_id)
-                .await
-                .map(|r| to_read(&r, true))?,
-        ),
-    ))
+    Ok((StatusCode::CREATED, axum::Json(to_read(&row, true))))
 }
 
 #[utoipa::path(
@@ -515,76 +646,29 @@ pub(crate) async fn update_routing_rule(
         None
     };
     reject_masked_target_config(target_config.as_ref())?;
-    let mut changed: Vec<&str> = obj.keys().map(String::as_str).collect();
-    changed.sort_unstable();
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
-    let current = fetch_org_rule(pool, org_id, rule_id).await?;
-    let new_config_json = target_config
-        .as_ref()
-        .map(|cfg| serde_json::to_string(cfg).unwrap_or_else(|_| "{}".to_string()))
-        .unwrap_or_else(|| current.target_config_json.clone());
+    // 404-first, before any write (the helper re-checks inside the tx).
+    let _current = fetch_org_rule(pool, org_id, rule_id).await?;
     let mut tx = begin(pool).await?;
-    sqlx::query(
-        "UPDATE routing_rules SET \
-         name = CASE WHEN $2 THEN $3 ELSE name END, \
-         priority = CASE WHEN $4 THEN $5 ELSE priority END, \
-         match_severity = CASE WHEN $6 THEN $7 ELSE match_severity END, \
-         match_tag = CASE WHEN $8 THEN $9 ELSE match_tag END, \
-         target_channel = CASE WHEN $10 THEN $11 ELSE target_channel END, \
-         target_config_json = CASE WHEN $12 THEN $13 ELSE target_config_json END, \
-         is_active = CASE WHEN $14 THEN $15 ELSE is_active END \
-         WHERE id = $1 AND org_id = $16",
-    )
-    .bind(rule_id)
-    .bind(name.is_some())
-    .bind(&name)
-    .bind(priority.is_some())
-    .bind(priority)
-    .bind(match_severity.is_some())
-    .bind(match_severity.flatten())
-    .bind(match_tag.is_some())
-    .bind(match_tag.flatten())
-    .bind(target_channel.is_some())
-    .bind(&target_channel)
-    .bind(target_config.is_some())
-    .bind(&new_config_json)
-    .bind(is_active.is_some())
-    .bind(is_active)
-    .bind(org_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    let updated = RoutingRuleRow {
-        name: name.clone().unwrap_or_else(|| current.name.clone()),
-        priority: priority.unwrap_or(current.priority),
-        target_channel: target_channel
-            .clone()
-            .unwrap_or_else(|| current.target_channel.clone()),
-        is_active: is_active.unwrap_or(current.is_active),
-        ..current.clone()
-    };
-    let mut metadata = serde_json::Map::new();
-    metadata.insert("changed".to_string(), json!(changed));
-    if let Value::Object(base) = audit_metadata(&updated) {
-        metadata.extend(base);
-    }
-    record_audit(
-        &mut *tx,
+    let updated = update_routing_rule_in_tx(
+        &mut tx,
+        pool,
         org_id,
-        "routing_rule.update",
-        "routing_rule",
-        Some(&rule_id.to_string()),
         actor_id(&membership.principal),
-        Some(&Value::Object(metadata)),
+        rule_id,
+        name.as_deref(),
+        priority,
+        match_severity.as_ref().map(|value| value.as_deref()),
+        match_tag.as_ref().map(|value| value.as_deref()),
+        target_channel.as_deref(),
+        target_config.as_ref(),
+        is_active,
         audit_ip(&headers, peer, &state).as_deref(),
     )
     .await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(axum::Json(to_read(
-        &fetch_org_rule(pool, org_id, rule_id).await?,
-        reveal_for(&membership),
-    )))
+    Ok(axum::Json(to_read(&updated, reveal_for(&membership))))
 }
 
 #[utoipa::path(

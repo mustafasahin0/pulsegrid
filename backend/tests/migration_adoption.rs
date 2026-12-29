@@ -88,8 +88,8 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        11,
-        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5, M6, agentic-autonomy, copilot edit/delete, copilot authoring and copilot escalation-policy migrations"
+        12,
+        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5, M6, agentic-autonomy, copilot edit/delete, copilot authoring, copilot escalation-policy and copilot routing-rule migrations"
     );
     assert!(
         regclass_exists(&pool, "ai_settings").await,
@@ -107,7 +107,7 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         .expect("re-running migrations on a migrated database succeeds");
     assert_eq!(
         applied_migrations(&pool).await.len(),
-        11,
+        12,
         "second run must not record a duplicate migration"
     );
     assert!(
@@ -268,7 +268,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        11,
+        12,
         "adoption records the baseline once and runs newer migrations"
     );
     assert!(applied[0].1, "adopted baseline must be recorded successful");
@@ -291,7 +291,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     apply_migrations(&pool)
         .await
         .expect("re-running adoption must succeed");
-    assert_eq!(applied_migrations(&pool).await.len(), 11);
+    assert_eq!(applied_migrations(&pool).await.len(), 12);
 }
 
 #[tokio::test]

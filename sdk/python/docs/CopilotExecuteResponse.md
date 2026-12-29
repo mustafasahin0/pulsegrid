@@ -17,6 +17,7 @@ Name | Type | Description | Notes
 **monitor** | [**MonitorRead**](MonitorRead.md) |  | [optional] 
 **query** | **str** |  | [optional] 
 **route** | **str** |  | [optional] 
+**routing_rule** | [**RoutingRuleRead**](RoutingRuleRead.md) |  | [optional] 
 **runbook** | [**RunbookRead**](RunbookRead.md) |  | [optional] 
 **silence** | [**SilenceRow**](SilenceRow.md) |  | [optional] 
 **sla_policy** | [**SlaPolicyRow**](SlaPolicyRow.md) |  | [optional] 

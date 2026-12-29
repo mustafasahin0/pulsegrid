@@ -127,6 +127,7 @@ from pulsegrid_sdk.models.remediation_run_row import RemediationRunRow
 from pulsegrid_sdk.models.report_run_read import ReportRunRead
 from pulsegrid_sdk.models.revision_diff_change import RevisionDiffChange
 from pulsegrid_sdk.models.revision_diff_response import RevisionDiffResponse
+from pulsegrid_sdk.models.routing_rule_read import RoutingRuleRead
 from pulsegrid_sdk.models.runbook_read import RunbookRead
 from pulsegrid_sdk.models.runbook_step import RunbookStep
 from pulsegrid_sdk.models.saved_search_read import SavedSearchRead

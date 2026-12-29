@@ -18,6 +18,7 @@ Name | Type
 `monitor` | [MonitorRead](MonitorRead.md)
 `query` | string
 `route` | string
+`routing_rule` | [RoutingRuleRead](RoutingRuleRead.md)
 `runbook` | [RunbookRead](RunbookRead.md)
 `silence` | [SilenceRow](SilenceRow.md)
 `sla_policy` | [SlaPolicyRow](SlaPolicyRow.md)
@@ -42,6 +43,7 @@ const example = {
   "monitor": null,
   "query": null,
   "route": null,
+  "routing_rule": null,
   "runbook": null,
   "silence": null,
   "sla_policy": null,
