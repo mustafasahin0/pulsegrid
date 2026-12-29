@@ -2297,16 +2297,101 @@ export interface CopilotNavigateDraft {
   route: string;
 }
 
+/** Targeting for edit/delete intents: `target_id` is preferred; the
+ *  natural key (monitors: name/url, heartbeats: name, maintenance:
+ *  title) must match exactly one row server-side. */
+export interface CopilotTargetFields {
+  target_id?: number;
+  target_name?: string;
+  target_url?: string;
+  target_title?: string;
+}
+
+/** Update draft: a target plus at least one updatable field (the
+ *  same field set as `PATCH /monitors/{id}`). */
+export interface CopilotUpdateMonitorDraft extends CopilotTargetFields {
+  name?: string;
+  url?: string;
+  method?: string;
+  interval_seconds?: number;
+  timeout_ms?: number;
+  expected_status?: number;
+  keyword?: string | null;
+  monitor_type?: string;
+  dns_record_type?: string;
+  dns_expected_value?: string | null;
+  grpc_method?: string | null;
+  grpc_use_tls?: boolean;
+  udp_payload?: string | null;
+  udp_expected_response?: string | null;
+  browser_steps?: unknown[];
+  ssl_expiry_warn_days?: number;
+  request_headers_json?: string | null;
+  request_body?: string | null;
+  json_path_assertion?: string | null;
+  degraded_threshold_ms?: number;
+  escalation_policy_id?: number | null;
+  probe_agent_id?: number | null;
+  failure_threshold?: number;
+  group_id?: number | null;
+  is_active?: boolean;
+  regions?: string[];
+  tags?: string[];
+}
+
+export interface CopilotUpdateHeartbeatDraft extends CopilotTargetFields {
+  name?: string;
+  expected_interval_seconds?: number;
+  grace_seconds?: number;
+  is_active?: boolean;
+}
+
+/** Patch draft: a target (series only) plus present-fields-only
+ *  updates. `recurrence_days` is stored canonicalized as a CSV of
+ *  weekday abbreviations (`"mon,wed"`), even though the LLM may emit
+ *  an array of 1-7 weekday numbers. */
+export interface CopilotPatchMaintenanceDraft extends CopilotTargetFields {
+  title?: string;
+  monitor_id?: number | null;
+  starts_at?: string;
+  ends_at?: string;
+  recurrence?: string;
+  recurrence_interval?: number;
+  recurrence_days?: string;
+  recurrence_until?: string;
+  is_public?: boolean;
+  notify_subscribers?: boolean;
+}
+
+/** Delete drafts are target-only. */
+export type CopilotDeleteDraft = CopilotTargetFields;
+
 export type CopilotDraft =
   | CopilotMonitorDraft
   | CopilotHeartbeatDraft
   | CopilotMaintenanceDraft
   | CopilotSilenceDraft
   | CopilotSearchDraft
-  | CopilotNavigateDraft;
+  | CopilotNavigateDraft
+  | CopilotUpdateMonitorDraft
+  | CopilotUpdateHeartbeatDraft
+  | CopilotPatchMaintenanceDraft
+  | CopilotDeleteDraft;
 
 export interface CopilotExecuteResponse {
-  kind: "monitor" | "heartbeat" | "maintenance" | "silence" | "search" | "navigate";
+  kind:
+    | "monitor"
+    | "heartbeat"
+    | "maintenance"
+    | "silence"
+    | "search"
+    | "navigate"
+    | "update_monitor"
+    | "delete_monitor"
+    | "update_heartbeat"
+    | "delete_heartbeat"
+    | "patch_maintenance"
+    | "delete_maintenance";
   fallback: boolean;
   fallback_reason?: string | null;
   monitor?: Monitor | null;
@@ -2315,6 +2400,9 @@ export interface CopilotExecuteResponse {
   silence?: AlertSilence | null;
   query?: string | null;
   route?: string | null;
+  /** Set only for `delete_*` kinds: the removed row's id and display name. */
+  deleted_id?: number | null;
+  deleted_name?: string | null;
 }
 
 // --- M6: AI config diffs, cluster proposals & explanations -----------------

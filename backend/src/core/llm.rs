@@ -249,7 +249,9 @@ pub fn parse_llm_response(data: &Value) -> LlmOutcome {
 /// A copilot draft as parsed from a provider reply, before closed-schema
 /// field validation (which lives in `api::copilot` next to the monitor
 /// constants). `kind` is one of `monitor`, `heartbeat`, `maintenance`,
-/// `silence`, `search`, `navigate`.
+/// `silence`, `search`, `navigate`, `update_monitor`, `delete_monitor`,
+/// `update_heartbeat`, `delete_heartbeat`, `patch_maintenance`,
+/// `delete_maintenance`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopilotParsed {
     pub kind: String,
@@ -274,7 +276,18 @@ pub fn parse_copilot_response(data: &Value) -> Result<CopilotParsed, String> {
         .to_string();
     if !matches!(
         kind.as_str(),
-        "monitor" | "heartbeat" | "maintenance" | "silence" | "search" | "navigate"
+        "monitor"
+            | "heartbeat"
+            | "maintenance"
+            | "silence"
+            | "search"
+            | "navigate"
+            | "update_monitor"
+            | "delete_monitor"
+            | "update_heartbeat"
+            | "delete_heartbeat"
+            | "patch_maintenance"
+            | "delete_maintenance"
     ) {
         return Err("invalid_llm_payload".to_string());
     }
@@ -557,7 +570,18 @@ mod tests {
         assert_eq!(parsed.kind, "monitor");
         assert_eq!(parsed.draft["url"], "https://example.com");
 
-        for kind in ["heartbeat", "maintenance", "silence", "navigate"] {
+        for kind in [
+            "heartbeat",
+            "maintenance",
+            "silence",
+            "navigate",
+            "update_monitor",
+            "delete_monitor",
+            "update_heartbeat",
+            "delete_heartbeat",
+            "patch_maintenance",
+            "delete_maintenance",
+        ] {
             let ok_kind = json!({
                 "choices": [{"message": {"content": json!({ "kind": kind, "draft": {} }).to_string()}}]
             });

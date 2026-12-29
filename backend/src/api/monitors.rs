@@ -1458,7 +1458,10 @@ fn opt_browser_steps(body: &Value) -> Result<Option<Vec<Value>>, ApiError> {
 
 /// Parse a PATCH body into present-fields-only updates (JSON values),
 /// applying field-level constraints and the patch-local validators.
-fn parse_update(body: &Value, ssrf: &SsrfConfig) -> Result<Map<String, Value>, ApiError> {
+pub(crate) fn parse_update(
+    body: &Value,
+    ssrf: &SsrfConfig,
+) -> Result<Map<String, Value>, ApiError> {
     let obj = as_object(body)?;
     let mut updates: Map<String, Value> = Map::new();
 
@@ -2246,33 +2249,25 @@ pub async fn get_monitor(
     Ok(Json(monitor_read(&row, &extras[0], &reveal)))
 }
 
-#[utoipa::path(
-    patch,
-    path = "/api/v1/monitors/{monitor_id}",
-    operation_id = "update_monitor",
-    params(
-        ("monitor_id" = i32, Path),
-    ),
-    request_body(content = serde_json::Value, description = "Update monitor request"),
-    responses(
-        (status = 200, description = "Update monitor", body = MonitorRead),
-        (status = 401, description = "Unauthorized"),
-        (status = 404, description = "Resource not found"),
-    ),
-    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
-)]
-pub async fn update_monitor(
-    State(state): State<Arc<AppState>>,
-    membership: CurrentMembership,
-    Path(monitor_id): Path<i32>,
-    body: Bytes,
-) -> Result<Json<MonitorRead>, ApiError> {
-    require_writer(&membership).await?;
-    let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let row = get_org_monitor(pool, org_id, monitor_id).await?;
-    let body = parse_json_body(&body)?;
-    let mut updates = parse_update(&body, &state.config.ssrf)?;
+/// Shared PATCH core for the form handler and the copilot `update_monitor`
+/// intent: effective-row validation, pre-write checks, the `QueryBuilder`
+/// UPDATE, and a revision staged only when `changed_fields` is non-empty.
+/// Runs inside the caller's transaction; the caller commits or rolls back.
+/// A `NotFound(MONITOR_NOT_FOUND)` result means the row vanished (or was
+/// never the caller's) inside the transaction — callers map it as they see
+/// fit (the form handler propagates it as 404; the copilot path turns it
+/// into a 422 `target_not_found`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn update_monitor_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    pool: &PgPool,
+    ssrf: &SsrfConfig,
+    org_id: i32,
+    actor: Option<i32>,
+    row: MonitorRow,
+    mut updates: Map<String, Value>,
+) -> Result<MonitorRow, ApiError> {
+    let monitor_id = row.id;
 
     // Effective-row validation (patch over stored values), mirroring
     // Python's `update_monitor` — the patch alone cannot see a type/url
@@ -2350,7 +2345,7 @@ pub async fn update_monitor(
             .and_then(Value::as_i64)
             .map(|n| n as i32)
             .unwrap_or(row.timeout_ms);
-        validate_browser_step_dicts(&steps, Some(effective_timeout), &state.config.ssrf)?;
+        validate_browser_step_dicts(&steps, Some(effective_timeout), ssrf)?;
         let effective_interval = updates
             .get("interval_seconds")
             .and_then(Value::as_i64)
@@ -2378,11 +2373,15 @@ pub async fn update_monitor(
         updates.insert("browser_steps".into(), Value::Null);
     }
     if effective_type == "browser" && row.monitor_type != "browser" {
-        let org = fetch_org(&state, org_id).await?;
-        let mut tx = begin(pool).await?;
-        lock_org_row(&mut tx, org_id).await?;
-        check_browser_cap(&mut *tx, org_id, &org.plan, Some(row.id)).await?;
-        tx.rollback().await.map_err(|_| ApiError::Internal)?;
+        let plan: String = sqlx::query_scalar("SELECT plan FROM organizations WHERE id = $1")
+            .bind(org_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+        let mut cap_tx = begin(pool).await?;
+        lock_org_row(&mut cap_tx, org_id).await?;
+        check_browser_cap(&mut *cap_tx, org_id, &plan, Some(row.id)).await?;
+        cap_tx.rollback().await.map_err(|_| ApiError::Internal)?;
     }
     let effective_agent_id: Option<i32> = match updates.get("probe_agent_id") {
         Some(value) => int_value(value),
@@ -2406,11 +2405,9 @@ pub async fn update_monitor(
     {
         let resolver = SystemResolver;
         let result = match effective_type.as_str() {
-            "http" | "browser" => validate_http_url(&state.config.ssrf, &resolver, &effective_url),
-            "tcp" | "grpc" | "udp" => {
-                validate_tcp_target(&state.config.ssrf, &resolver, &effective_url)
-            }
-            "dns" => validate_dns_hostname(&state.config.ssrf, &resolver, &effective_url),
+            "http" | "browser" => validate_http_url(ssrf, &resolver, &effective_url),
+            "tcp" | "grpc" | "udp" => validate_tcp_target(ssrf, &resolver, &effective_url),
+            "dns" => validate_dns_hostname(ssrf, &resolver, &effective_url),
             _ => Ok(()),
         };
         result.map_err(ssrf_error)?;
@@ -2438,7 +2435,6 @@ pub async fn update_monitor(
     preserve_masked_headers(&mut updates, row.request_headers_json.as_deref());
     preserve_masked_udp_payload(&mut updates);
 
-    let mut tx = begin(pool).await?;
     let mut qb = QueryBuilder::<Postgres>::new("UPDATE monitors SET ");
     let mut first = true;
     for (field, column, kind) in UPDATE_COLUMNS {
@@ -2457,7 +2453,7 @@ pub async fn update_monitor(
     qb.push(" RETURNING ").push(MONITOR_COLUMNS);
     let updated = qb
         .build_query_as::<MonitorRow>()
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(|err| {
             if is_unique_violation(&err) {
@@ -2467,7 +2463,6 @@ pub async fn update_monitor(
             }
         })?;
     let Some(updated) = updated else {
-        tx.rollback().await.map_err(|_| ApiError::Internal)?;
         return Err(ApiError::not_found(MONITOR_NOT_FOUND));
     };
     let before = monitor_snapshot(&row);
@@ -2475,19 +2470,9 @@ pub async fn update_monitor(
     let changed = changed_fields(&before, &after);
     if !changed.is_empty() {
         let summary = update_change_summary(&changed);
-        match record_revision(
-            &mut tx,
-            org_id,
-            monitor_id,
-            &after,
-            actor_id(&membership.principal),
-            &summary,
-        )
-        .await
-        {
+        match record_revision(&mut *tx, org_id, monitor_id, &after, actor, &summary).await {
             Ok(_) => {}
             Err(RevisionInsertError::UniqueViolation) => {
-                tx.rollback().await.map_err(|_| ApiError::Internal)?;
                 if name_contested
                     && monitor_name_taken(
                         pool,
@@ -2504,6 +2489,54 @@ pub async fn update_monitor(
             Err(RevisionInsertError::Internal) => return Err(ApiError::Internal),
         }
     }
+    Ok(updated)
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/monitors/{monitor_id}",
+    operation_id = "update_monitor",
+    params(
+        ("monitor_id" = i32, Path),
+    ),
+    request_body(content = serde_json::Value, description = "Update monitor request"),
+    responses(
+        (status = 200, description = "Update monitor", body = MonitorRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Resource not found"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
+pub async fn update_monitor(
+    State(state): State<Arc<AppState>>,
+    membership: CurrentMembership,
+    Path(monitor_id): Path<i32>,
+    body: Bytes,
+) -> Result<Json<MonitorRead>, ApiError> {
+    require_writer(&membership).await?;
+    let pool = state.require_pool()?;
+    let org_id = membership.membership.org_id;
+    let row = get_org_monitor(pool, org_id, monitor_id).await?;
+    let body = parse_json_body(&body)?;
+    let updates = parse_update(&body, &state.config.ssrf)?;
+    let mut tx = begin(pool).await?;
+    let updated = match update_monitor_in_tx(
+        &mut tx,
+        pool,
+        &state.config.ssrf,
+        org_id,
+        actor_id(&membership.principal),
+        row,
+        updates,
+    )
+    .await
+    {
+        Ok(updated) => updated,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return Err(err);
+        }
+    };
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     let extras = attach_extras(pool, std::slice::from_ref(&updated)).await?;
     let submitted: HashSet<String> = as_object(&body)?.keys().cloned().collect();
@@ -2634,25 +2667,51 @@ pub async fn delete_monitor(
     let row = get_org_monitor(pool, org_id, monitor_id).await?;
     let mut tx = begin(pool).await?;
     let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
+    if let Err(err) = delete_monitor_in_tx(
+        &mut tx,
+        org_id,
+        actor_id(&membership.principal),
+        &row,
+        ip.as_deref(),
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return Err(err);
+    }
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Shared delete core for the form handler and the copilot
+/// `delete_monitor` intent: audit row, then the org-scoped DELETE.
+/// Child rows (check_results, browser_runs, incidents) fall through the
+/// DB's `ON DELETE CASCADE`. Runs inside the caller's transaction.
+pub(crate) async fn delete_monitor_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    row: &MonitorRow,
+    ip: Option<&str>,
+) -> Result<(), ApiError> {
     record_audit(
-        &mut *tx,
+        &mut **tx,
         org_id,
         "monitor.delete",
         "monitor",
         Some(&row.id.to_string()),
-        actor_id(&membership.principal),
+        actor,
         Some(&json!({"name": row.name})),
-        ip.as_deref(),
+        ip,
     )
     .await?;
     sqlx::query("DELETE FROM monitors WHERE id = $1 AND org_id = $2")
-        .bind(monitor_id)
+        .bind(row.id)
         .bind(org_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[derive(Debug, FromRow, Serialize, ToSchema)]

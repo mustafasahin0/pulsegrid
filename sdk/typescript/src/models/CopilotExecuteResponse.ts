@@ -49,6 +49,15 @@ import {
  */
 export interface CopilotExecuteResponse {
     /**
+     * Set only for delete kinds: the id of the deleted resource.
+     */
+    deleted_id?: number | null;
+    /**
+     * Set only for delete kinds: the resource's name (or maintenance
+     * title) at deletion time.
+     */
+    deleted_name?: string | null;
+    /**
      * 
      */
     fallback: boolean;
@@ -105,6 +114,8 @@ export function CopilotExecuteResponseFromJSONTyped(json: any, ignoreDiscriminat
     }
     return {
         
+        'deleted_id': json['deleted_id'] === undefined ? undefined : json['deleted_id'] === null ? null : json['deleted_id'],
+        'deleted_name': json['deleted_name'] === undefined ? undefined : json['deleted_name'] === null ? null : json['deleted_name'],
         'fallback': json['fallback'],
         'fallback_reason': json['fallback_reason'] === undefined ? undefined : json['fallback_reason'] === null ? null : json['fallback_reason'],
         'heartbeat': json['heartbeat'] === undefined ? undefined : json['heartbeat'] === null ? null : HeartbeatReadFromJSON(json['heartbeat']),
@@ -128,6 +139,8 @@ export function CopilotExecuteResponseToJSONTyped(value?: CopilotExecuteResponse
 
     return {
         
+        'deleted_id': value['deleted_id'],
+        'deleted_name': value['deleted_name'],
         'fallback': value['fallback'],
         'fallback_reason': value['fallback_reason'],
         'heartbeat': HeartbeatReadToJSON(value['heartbeat']),

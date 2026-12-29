@@ -17,7 +17,7 @@ import pprint
 import re  # noqa: F401
 import json
 
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
 from pulsegrid_sdk.models.heartbeat_read import HeartbeatRead
 from pulsegrid_sdk.models.maintenance_window_read import MaintenanceWindowRead
@@ -31,6 +31,8 @@ class CopilotExecuteResponse(BaseModel):
     """
     CopilotExecuteResponse
     """ # noqa: E501
+    deleted_id: Optional[StrictInt] = Field(default=None, description="Set only for delete kinds: the id of the deleted resource.")
+    deleted_name: Optional[StrictStr] = Field(default=None, description="Set only for delete kinds: the resource's name (or maintenance title) at deletion time.")
     fallback: StrictBool
     fallback_reason: Optional[StrictStr] = None
     heartbeat: Optional[HeartbeatRead] = None
@@ -40,7 +42,7 @@ class CopilotExecuteResponse(BaseModel):
     query: Optional[StrictStr] = None
     route: Optional[StrictStr] = None
     silence: Optional[SilenceRow] = None
-    __properties: ClassVar[List[str]] = ["fallback", "fallback_reason", "heartbeat", "kind", "maintenance_window", "monitor", "query", "route", "silence"]
+    __properties: ClassVar[List[str]] = ["deleted_id", "deleted_name", "fallback", "fallback_reason", "heartbeat", "kind", "maintenance_window", "monitor", "query", "route", "silence"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -93,6 +95,16 @@ class CopilotExecuteResponse(BaseModel):
         # override the default output from pydantic by calling `to_dict()` of silence
         if self.silence:
             _dict['silence'] = self.silence.to_dict()
+        # set to None if deleted_id (nullable) is None
+        # and model_fields_set contains the field
+        if self.deleted_id is None and "deleted_id" in self.model_fields_set:
+            _dict['deleted_id'] = None
+
+        # set to None if deleted_name (nullable) is None
+        # and model_fields_set contains the field
+        if self.deleted_name is None and "deleted_name" in self.model_fields_set:
+            _dict['deleted_name'] = None
+
         # set to None if fallback_reason (nullable) is None
         # and model_fields_set contains the field
         if self.fallback_reason is None and "fallback_reason" in self.model_fields_set:
@@ -140,6 +152,8 @@ class CopilotExecuteResponse(BaseModel):
             return cls.model_validate(obj)
 
         _obj = cls.model_validate({
+            "deleted_id": obj.get("deleted_id"),
+            "deleted_name": obj.get("deleted_name"),
             "fallback": obj.get("fallback"),
             "fallback_reason": obj.get("fallback_reason"),
             "heartbeat": HeartbeatRead.from_dict(obj["heartbeat"]) if obj.get("heartbeat") is not None else None,

@@ -2119,6 +2119,11 @@ export const api = {
    *  (monitor, heartbeat, maintenance, silence) are written through the
    *  normal form validation paths; search/navigate never write. Falls
    *  back deterministically (fallback: true) when the LLM is unconfigured. */
+  // Execute-on-create: the server resolves the intent (LLM or
+  // deterministic fallback), executes it through the normal write
+  // paths, and returns the result. Edit/delete kinds return
+  // `deleted_id`/`deleted_name` for deletes; `monitor`/`heartbeat`/
+  // `maintenance_window` carry the updated row for updates/patches.
   createCopilotCommand: (prompt: string) =>
     request<CopilotExecuteResponse>("/copilot/commands", {
       method: "POST",

@@ -1285,6 +1285,21 @@
       },
       "CopilotExecuteResponse": {
         "properties": {
+          "deleted_id": {
+            "description": "Set only for delete kinds: the id of the deleted resource.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "deleted_name": {
+            "description": "Set only for delete kinds: the resource's name (or maintenance\ntitle) at deletion time.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "fallback": {
             "type": "boolean"
           },
