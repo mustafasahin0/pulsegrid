@@ -5,6 +5,20 @@
 //! and a graph view computing worst-active-monitor health plus
 //! transitive downstream impact. Unique-constraint violations translate
 //! to the same 409s as the check-then-act probes (#153 pattern).
+//!
+//! R0/R1 deprecation (manual-surface retirement, A8): manual service
+//! writes (POST create, PATCH, DELETE on `/api/v1/services/{id}`)
+//! return `410 Gone` pointing at the copilot `create_service` /
+//! `update_service` intents (PR #497); the list/get reads, the
+//! service graph, and the monitor-link / dependency writes that feed
+//! the graph keep working. No machine caller uses the gated endpoints
+//! (no Terraform `pulsegrid_service` resource and no config-as-code
+//! service export), so the 410 is plain `require_writer`-gated rather
+//! than session-only. The `services`, `service_monitors`, and
+//! `service_dependencies` tables are untouched — no migration ships
+//! with this change — and copilot writes go through
+//! `insert_service_in_tx` / `update_service_in_tx` directly, while
+//! `ai_config::approve_ai_cluster` inserts services and links itself.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
@@ -26,10 +40,7 @@ use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, is_unique_violation, request_client_ip};
 use crate::api::deps::CurrentMembership;
 use crate::api::monitors::require_writer;
-use crate::api::validation::{
-    as_integer, as_object, field_present, opt_string, parse_json_body, req_string_len,
-    require_http_url, validation_error,
-};
+use crate::api::validation::{as_integer, as_object, parse_json_body, validation_error};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -319,30 +330,6 @@ fn audit_ip(headers: &HeaderMap, peer: SocketAddr, state: &Arc<AppState>) -> Opt
     request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
 }
 
-fn optional_http_url(body: &Value, field: &str, max: usize) -> Result<Option<String>, ApiError> {
-    let Some(value) = as_object(body)?.get(field) else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let Some(text) = value.as_str() else {
-        return Err(validation_error(
-            loc(field),
-            "Input should be a valid string",
-            "string_type",
-        ));
-    };
-    if text.chars().count() > max {
-        return Err(validation_error(
-            loc(field),
-            &format!("String should have at most {max} characters"),
-            "string_too_long",
-        ));
-    }
-    Ok(Some(require_http_url(field, text)?))
-}
-
 /// Link `monitor_ids` to `service_id` inside `tx`. Every monitor is
 /// existence-checked org-scoped first, so a foreign or missing id is
 /// a 404 the caller can translate to an opaque 422; the service row
@@ -372,8 +359,8 @@ async fn link_monitors_in_tx(
     Ok(())
 }
 
-/// Shared write path for service creation, used by the POST form
-/// handler and the copilot `create_service` intent. Slug-collision
+/// Shared write path for service creation, used by the copilot
+/// `create_service` intent (manual creation is 410). Slug-collision
 /// pre-check, insert, optional monitor links, and a single in-tx
 /// `service.create` audit (metadata includes `monitor_ids`, empty
 /// when none). A unique-violation on `uq_services_org_slug` maps to
@@ -436,8 +423,8 @@ pub(crate) async fn insert_service_in_tx(
     Ok(service_read(&row))
 }
 
-/// Shared write path for service updates, used by the PATCH form
-/// handler and the copilot `update_service` intent. Org-scoped fetch
+/// Shared write path for service updates, used by the copilot
+/// `update_service` intent (manual edits are 410). Org-scoped fetch
 /// first (404 on miss), slug-collision check, partial `QueryBuilder`
 /// update scoped by `id AND org_id`, and an in-tx `service.update`
 /// audit with the sorted `changed` list. An empty change set audits
@@ -559,6 +546,26 @@ pub(crate) async fn update_service_in_tx(
     Ok(service_read(&row))
 }
 
+/// R0/R1 deprecation (manual-surface retirement, A8): manual service
+/// writes are read-only. Creation, editing and deletion return
+/// `410 Gone` pointing at the copilot `create_service` /
+/// `update_service` intents; existing services stay readable, and the
+/// service graph, monitor links, and dependency edges keep working
+/// until the API is removed. Id-scoped writes resolve the org-owned
+/// service first, so a cross-tenant write still gets 404 rather than
+/// leaking existence via a 410 ordering difference.
+pub(crate) fn services_deprecated() -> ApiError {
+    ApiError::gone(
+        "Services are deprecated for manual writes: create and update \
+         services through the AI copilot instead — ask it in natural \
+         language on the dashboard. Manual edits and deletions are \
+         blocked too. The service list and detail views, the \
+         dependency graph, monitor links, and dependency edges remain \
+         available until the API is removed — no services are deleted \
+         by this change.",
+    )
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/services",
@@ -591,96 +598,23 @@ pub(crate) async fn list_services(
     operation_id = "create_service",
     request_body(content = serde_json::Value, description = "Create service request"),
     responses(
-        (status = 201, description = "Create service", body = ServiceRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual service creation is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_service(
-    State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    State(_state): State<Arc<AppState>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
-    body: Bytes,
-) -> Result<(StatusCode, Json<ServiceRead>), ApiError> {
+    _body: Bytes,
+) -> Result<Json<Value>, ApiError> {
     require_writer(&membership).await?;
-    let pool = state.require_pool()?;
-    let body = parse_json_body(&body)?;
-    as_object(&body)?;
-    let name = req_string_len(&body, "name", 1, 120)?;
-    let slug = match as_object(&body)?.get("slug") {
-        None | Some(Value::Null) => slugify(&name),
-        Some(value) => {
-            let text = value.as_str().ok_or_else(|| {
-                validation_error(loc("slug"), "Input should be a valid string", "string_type")
-            })?;
-            if text.chars().count() > 120 {
-                return Err(validation_error(
-                    loc("slug"),
-                    "String should have at most 120 characters",
-                    "string_too_long",
-                ));
-            }
-            if !valid_slug(text) {
-                return Err(validation_error(
-                    loc("slug"),
-                    "String should match pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$",
-                    "pattern",
-                ));
-            }
-            text.to_string()
-        }
-    };
-    if slug.is_empty() || !valid_slug(&slug) {
-        return Err(ApiError::unprocessable(
-            "Could not derive a slug from the name — provide one explicitly",
-        ));
-    }
-    let tier = match as_object(&body)?.get("tier") {
-        None | Some(Value::Null) => "tier2".to_string(),
-        Some(value) => {
-            let text = value.as_str().ok_or_else(|| {
-                validation_error(loc("tier"), "Input should be a valid string", "string_type")
-            })?;
-            if !SERVICE_TIERS.contains(&text) {
-                return Err(validation_error(
-                    loc("tier"),
-                    "Input should be one of: tier1, tier2, tier3",
-                    "enum",
-                ));
-            }
-            text.to_string()
-        }
-    };
-    let owner_email = opt_string(&body, "owner_email", Some(255))?;
-    let repo_url = optional_http_url(&body, "repo_url", 2048)?;
-    let description = opt_string(&body, "description", Some(500))?;
-
-    let mut tx = begin(pool).await?;
-    let result = insert_service_in_tx(
-        &mut tx,
-        pool,
-        membership.membership.org_id,
-        actor_id(&membership.principal),
-        &name,
-        &slug,
-        &tier,
-        owner_email.as_deref(),
-        repo_url.as_deref(),
-        description.as_deref(),
-        &[],
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await;
-    let read = match result {
-        Ok(read) => read,
-        Err(err) => {
-            drop(tx);
-            return Err(err);
-        }
-    };
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, Json(read)))
+    // R0/R1: refuse before any body parsing or side effects. Copilot
+    // creation goes through `insert_service_in_tx` directly.
+    Err(services_deprecated())
 }
 
 #[utoipa::path(
@@ -716,112 +650,28 @@ pub(crate) async fn get_service(
     ),
     request_body(content = serde_json::Value, description = "Update service request"),
     responses(
-        (status = 200, description = "Update service", body = ServiceRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual service edits are deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn update_service(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
     Path(service_id): Path<i32>,
-    body: Bytes,
-) -> Result<Json<ServiceRead>, ApiError> {
+    _body: Bytes,
+) -> Result<Json<Value>, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let body = parse_json_body(&body)?;
-    as_object(&body)?;
-    for field in ["name", "slug", "tier"] {
-        if field_present(&body, field) && body[field].is_null() {
-            return Err(ApiError::unprocessable(format!("{field} cannot be null")));
-        }
-    }
-    let name = if field_present(&body, "name") {
-        Some(req_string_len(&body, "name", 1, 120)?)
-    } else {
-        None
-    };
-    let slug = if field_present(&body, "slug") {
-        let text = as_object(&body)?["slug"].as_str().ok_or_else(|| {
-            validation_error(loc("slug"), "Input should be a valid string", "string_type")
-        })?;
-        if text.chars().count() > 120 {
-            return Err(validation_error(
-                loc("slug"),
-                "String should have at most 120 characters",
-                "string_too_long",
-            ));
-        }
-        if !valid_slug(text) {
-            return Err(validation_error(
-                loc("slug"),
-                "String should match pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$",
-                "pattern",
-            ));
-        }
-        Some(text.to_string())
-    } else {
-        None
-    };
-    let tier = if field_present(&body, "tier") {
-        let text = as_object(&body)?["tier"].as_str().ok_or_else(|| {
-            validation_error(loc("tier"), "Input should be a valid string", "string_type")
-        })?;
-        if !SERVICE_TIERS.contains(&text) {
-            return Err(validation_error(
-                loc("tier"),
-                "Input should be one of: tier1, tier2, tier3",
-                "enum",
-            ));
-        }
-        Some(text.to_string())
-    } else {
-        None
-    };
-    let owner_email = if field_present(&body, "owner_email") {
-        Some(opt_string(&body, "owner_email", Some(255))?)
-    } else {
-        None
-    };
-    let repo_url = if field_present(&body, "repo_url") {
-        Some(optional_http_url(&body, "repo_url", 2048)?)
-    } else {
-        None
-    };
-    let description = if field_present(&body, "description") {
-        Some(opt_string(&body, "description", Some(500))?)
-    } else {
-        None
-    };
-
-    let mut tx = begin(pool).await?;
-    let result = update_service_in_tx(
-        &mut tx,
-        pool,
-        membership.membership.org_id,
-        actor_id(&membership.principal),
-        service_id,
-        name.as_deref(),
-        slug.as_deref(),
-        tier.as_deref(),
-        owner_email.as_ref().map(|v| v.as_deref()),
-        repo_url.as_ref().map(|v| v.as_deref()),
-        description.as_ref().map(|v| v.as_deref()),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await;
-    let read = match result {
-        Ok(read) => read,
-        Err(err) => {
-            drop(tx);
-            return Err(err);
-        }
-    };
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(read))
+    // Resolve the org-owned service first so a cross-tenant write is
+    // 404, not 410; only then refuse the (deprecated) edit. No body
+    // parsing, update, or audit row follows.
+    let _current = get_org_service(pool, membership.membership.org_id, service_id).await?;
+    Err(services_deprecated())
 }
 
 #[utoipa::path(
@@ -832,55 +682,27 @@ pub(crate) async fn update_service(
         ("service_id" = i32, Path),
     ),
     responses(
-        (status = 204, description = "Delete service"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual service deletion is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn delete_service(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
     Path(service_id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let mut tx = begin(pool).await?;
-    let row = get_org_service(&mut *tx, membership.membership.org_id, service_id).await?;
-    sqlx::query("DELETE FROM service_monitors WHERE service_id = $1")
-        .bind(row.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    sqlx::query(
-        "DELETE FROM service_dependencies WHERE org_id = $1 \
-         AND (service_id = $2 OR depends_on_service_id = $2)",
-    )
-    .bind(membership.membership.org_id)
-    .bind(row.id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    sqlx::query("DELETE FROM services WHERE id = $1")
-        .bind(row.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
-        membership.membership.org_id,
-        "service.delete",
-        "service",
-        Some(&row.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({"name": row.name})),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    // Resolve the org-owned service first so a cross-tenant write is
+    // 404, not 410; only then refuse the (deprecated) deletion. No
+    // delete or audit row follows.
+    let _current = get_org_service(pool, membership.membership.org_id, service_id).await?;
+    Err(services_deprecated())
 }
 
 #[utoipa::path(

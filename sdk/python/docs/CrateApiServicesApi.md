@@ -101,7 +101,7 @@ Name | Type | Description  | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **create_service**
-> ServiceRead create_service(body)
+> create_service(body)
 
 ### Example
 
@@ -110,7 +110,6 @@ Name | Type | Description  | Notes
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.service_read import ServiceRead
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -143,9 +142,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Create service request
 
     try:
-        api_response = api_instance.create_service(body)
-        print("The response of CrateApiServicesApi->create_service:\n")
-        pprint(api_response)
+        api_instance.create_service(body)
     except Exception as e:
         print("Exception when calling CrateApiServicesApi->create_service: %s\n" % e)
 ```
@@ -161,7 +158,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**ServiceRead**](ServiceRead.md)
+void (empty response body)
 
 ### Authorization
 
@@ -170,14 +167,15 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Create service |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**410** | Manual service creation is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -335,9 +333,10 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**204** | Delete service |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual service deletion is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -743,7 +742,7 @@ void (empty response body)
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **update_service**
-> ServiceRead update_service(service_id, body)
+> update_service(service_id, body)
 
 ### Example
 
@@ -752,7 +751,6 @@ void (empty response body)
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.service_read import ServiceRead
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -786,9 +784,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Update service request
 
     try:
-        api_response = api_instance.update_service(service_id, body)
-        print("The response of CrateApiServicesApi->update_service:\n")
-        pprint(api_response)
+        api_instance.update_service(service_id, body)
     except Exception as e:
         print("Exception when calling CrateApiServicesApi->update_service: %s\n" % e)
 ```
@@ -805,7 +801,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**ServiceRead**](ServiceRead.md)
+void (empty response body)
 
 ### Authorization
 
@@ -814,15 +810,16 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Update service |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual service edits are deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

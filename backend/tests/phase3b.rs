@@ -1055,14 +1055,24 @@ async fn external_dependency_cross_tenant_isolation() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-async fn create_service(app: &axum::Router, owner: i32, body: &str) -> serde_json::Value {
-    let (status, body) = post(app, "/api/v1/services", bearer(owner), body).await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    serde_json::from_str(&body).unwrap()
+/// Seed a service directly: manual service creation is deprecated (410,
+/// covered by `services_deprecation.rs`), so graph/link fixtures go
+/// straight to the table with an explicit slug and tier.
+async fn insert_service(pool: &PgPool, org_id: i32, name: &str, slug: &str, tier: &str) -> i32 {
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO services (org_id, name, slug, tier) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .bind(slug)
+    .bind(tier)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
-async fn service_slug_rules_and_uniqueness() {
+async fn service_reads_and_deprecated_writes() {
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
         return;
@@ -1073,6 +1083,7 @@ async fn service_slug_rules_and_uniqueness() {
     insert_membership(&pool, owner, org, "owner").await;
     insert_membership(&pool, member, org, "member").await;
 
+    // Member create -> 403 (role check precedes the 410 gate).
     let (status, _) = post(
         &app,
         "/api/v1/services",
@@ -1082,47 +1093,61 @@ async fn service_slug_rules_and_uniqueness() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Slug derived from the name.
-    let created = create_service(&app, owner, r#"{"name": "Checkout API"}"#).await;
-    assert_eq!(created["slug"], serde_json::json!("checkout-api"));
-    assert_eq!(created["tier"], serde_json::json!("tier2"));
-
-    // Duplicate slug -> 409; name that slugifies to empty -> 422.
-    let (status, _) = post(
-        &app,
-        "/api/v1/services",
-        bearer(owner),
+    // Manual creation is deprecated: any writer body (valid, duplicate
+    // slug, or empty-slug) -> 410, before validation or mutation.
+    for body in [
         r#"{"name": "Checkout API"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = post(
-        &app,
-        "/api/v1/services",
-        bearer(owner),
+        r#"{"name": "Checkout API", "slug": "checkout-api"}"#,
         r#"{"name": "!!!"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    ] {
+        let (status, body) = post(&app, "/api/v1/services", bearer(owner), body).await;
+        assert_eq!(status, StatusCode::GONE, "{body}");
+    }
 
-    // PATCH to a taken slug -> 409; explicit null -> 422.
-    let second = create_service(&app, owner, r#"{"name": "Payments"}"#).await;
+    // Seeded services read back with their stored slug/tier via list/get.
+    let first = insert_service(&pool, org, "Checkout API", "checkout-api", "tier2").await;
+    let second = insert_service(&pool, org, "Payments", "payments", "tier1").await;
+    let (status, body) = get(&app, "/api/v1/services", bearer(owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let items = listed.as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let checkout = items
+        .iter()
+        .find(|s| s["id"] == serde_json::json!(first))
+        .unwrap();
+    assert_eq!(checkout["slug"], serde_json::json!("checkout-api"));
+    assert_eq!(checkout["tier"], serde_json::json!("tier2"));
+    let (status, body) = get(&app, &format!("/api/v1/services/{second}"), bearer(owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(read["slug"], serde_json::json!("payments"));
+    assert_eq!(read["tier"], serde_json::json!("tier1"));
+
+    // PATCH and DELETE are deprecated too (410) and leave the row untouched.
     let (status, _) = patch(
         &app,
-        &format!("/api/v1/services/{}", second["id"].as_i64().unwrap()),
+        &format!("/api/v1/services/{second}"),
         bearer(owner),
         r#"{"slug": "checkout-api"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::GONE);
     let (status, _) = patch(
         &app,
-        &format!("/api/v1/services/{}", second["id"].as_i64().unwrap()),
+        &format!("/api/v1/services/{second}"),
         bearer(owner),
         r#"{"name": null}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::GONE);
+    let (status, _) = delete(&app, &format!("/api/v1/services/{second}"), bearer(owner)).await;
+    assert_eq!(status, StatusCode::GONE);
+    let (status, body) = get(&app, &format!("/api/v1/services/{second}"), bearer(owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(read["name"], serde_json::json!("Payments"));
+    assert_eq!(read["slug"], serde_json::json!("payments"));
 }
 
 #[tokio::test]
@@ -1135,12 +1160,9 @@ async fn service_monitor_links_and_graph_health() {
     let org = insert_org(&pool, "Graph Org", "graph-org").await;
     insert_membership(&pool, owner, org, "owner").await;
 
-    let api = create_service(&app, owner, r#"{"name": "API", "tier": "tier1"}"#).await;
-    let web = create_service(&app, owner, r#"{"name": "Web"}"#).await;
-    let db = create_service(&app, owner, r#"{"name": "Database"}"#).await;
-    let api_id = api["id"].as_i64().unwrap();
-    let web_id = web["id"].as_i64().unwrap();
-    let db_id = db["id"].as_i64().unwrap();
+    let api_id = insert_service(&pool, org, "API", "api", "tier1").await;
+    let web_id = insert_service(&pool, org, "Web", "web", "tier2").await;
+    let db_id = insert_service(&pool, org, "Database", "database", "tier2").await;
 
     let down_monitor = insert_monitor(
         &pool,
@@ -1268,9 +1290,25 @@ async fn service_monitor_links_and_graph_health() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Delete a service: its links and edges go with it.
-    let (status, _) = delete(&app, &format!("/api/v1/services/{web_id}"), bearer(owner)).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Remove a service directly (manual DELETE is deprecated, 410): its
+    // links and edges go with it, so the graph drops to 2 nodes / 1 edge.
+    sqlx::query(
+        "DELETE FROM service_dependencies WHERE service_id = $1 OR depends_on_service_id = $1",
+    )
+    .bind(web_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM service_monitors WHERE service_id = $1")
+        .bind(web_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM services WHERE id = $1")
+        .bind(web_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, body) = get(&app, "/api/v1/services/graph", bearer(owner)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let graph: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -1291,8 +1329,7 @@ async fn service_cross_tenant_isolation() {
     insert_membership(&pool, owner_a, org_a, "owner").await;
     insert_membership(&pool, owner_b, org_b, "owner").await;
 
-    let api = create_service(&app, owner_a, r#"{"name": "API"}"#).await;
-    let api_id = api["id"].as_i64().unwrap();
+    let api_id = insert_service(&pool, org_a, "API", "api", "tier2").await;
     let monitor_b =
         insert_monitor(&pool, org_b, "b-mon", "https://b.example.com", Some("up")).await;
 
