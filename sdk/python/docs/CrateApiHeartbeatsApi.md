@@ -4,16 +4,18 @@ All URIs are relative to *http://localhost*
 
 Method | HTTP request | Description
 ------------- | ------------- | -------------
-[**create_heartbeat**](CrateApiHeartbeatsApi.md#create_heartbeat) | **POST** /api/v1/heartbeats | 
-[**delete_heartbeat**](CrateApiHeartbeatsApi.md#delete_heartbeat) | **DELETE** /api/v1/heartbeats/{heartbeat_id} | 
+[**create_heartbeat**](CrateApiHeartbeatsApi.md#create_heartbeat) | **POST** /api/v1/heartbeats | Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via &#x60;insert_heartbeat_in_tx&#x60;.
+[**delete_heartbeat**](CrateApiHeartbeatsApi.md#delete_heartbeat) | **DELETE** /api/v1/heartbeats/{heartbeat_id} | Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via &#x60;delete_heartbeat_in_tx&#x60;.
 [**heartbeat_ping_get**](CrateApiHeartbeatsApi.md#heartbeat_ping_get) | **GET** /api/v1/ping/{token} | Public check-in. Unauthenticated: the token is the credential. Rate limiting runs in &#x60;app.rs&#x60; middleware (token bucket first, then IP bucket), before this handler ever sees the request. The route is registered as two method-specific handlers sharing &#x60;record_ping&#x60;, so the GET form never stores a payload.
 [**heartbeat_ping_post**](CrateApiHeartbeatsApi.md#heartbeat_ping_post) | **POST** /api/v1/ping/{token} | 
 [**list_heartbeats**](CrateApiHeartbeatsApi.md#list_heartbeats) | **GET** /api/v1/heartbeats | 
-[**update_heartbeat**](CrateApiHeartbeatsApi.md#update_heartbeat) | **PATCH** /api/v1/heartbeats/{heartbeat_id} | Present-fields-only PATCH; explicit null for any field is a 422, mirroring &#x60;HeartbeatUpdateRequest&#x60;&#39;s field validators.
+[**update_heartbeat**](CrateApiHeartbeatsApi.md#update_heartbeat) | **PATCH** /api/v1/heartbeats/{heartbeat_id} | Present-fields-only PATCH; explicit null for any field is a 422, mirroring &#x60;HeartbeatUpdateRequest&#x60;&#39;s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via &#x60;update_heartbeat_in_tx&#x60;.
 
 
 # **create_heartbeat**
 > HeartbeatRead create_heartbeat(body)
+
+Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_heartbeat_in_tx`.
 
 ### Example
 
@@ -55,6 +57,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Create heartbeat request
 
     try:
+        # Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_heartbeat_in_tx`.
         api_response = api_instance.create_heartbeat(body)
         print("The response of CrateApiHeartbeatsApi->create_heartbeat:\n")
         pprint(api_response)
@@ -88,13 +91,17 @@ Name | Type | Description  | Notes
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Create heartbeat |  -  |
+**201** | Create heartbeat (API-key callers only) |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**410** | Manual heartbeat creation is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **delete_heartbeat**
 > delete_heartbeat(heartbeat_id)
+
+Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_heartbeat_in_tx`.
 
 ### Example
 
@@ -135,6 +142,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     heartbeat_id = 56 # int | 
 
     try:
+        # Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_heartbeat_in_tx`.
         api_instance.delete_heartbeat(heartbeat_id)
     except Exception as e:
         print("Exception when calling CrateApiHeartbeatsApi->delete_heartbeat: %s\n" % e)
@@ -166,9 +174,11 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**204** | Delete heartbeat |  -  |
+**204** | Delete heartbeat (API-key callers only) |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual heartbeat deletion is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -385,7 +395,7 @@ This endpoint does not need any parameter.
 # **update_heartbeat**
 > HeartbeatRead update_heartbeat(heartbeat_id, body)
 
-Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators.
+Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via `update_heartbeat_in_tx`.
 
 ### Example
 
@@ -428,7 +438,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Update heartbeat request
 
     try:
-        # Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators.
+        # Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via `update_heartbeat_in_tx`.
         api_response = api_instance.update_heartbeat(heartbeat_id, body)
         print("The response of CrateApiHeartbeatsApi->update_heartbeat:\n")
         pprint(api_response)
@@ -463,9 +473,11 @@ Name | Type | Description  | Notes
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Update heartbeat |  -  |
+**200** | Update heartbeat (API-key callers only) |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual heartbeat edits are deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

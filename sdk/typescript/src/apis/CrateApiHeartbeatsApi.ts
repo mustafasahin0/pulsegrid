@@ -114,6 +114,7 @@ export class CrateApiHeartbeatsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_heartbeat_in_tx`.
      */
     async createHeartbeatRaw(requestParameters: CreateHeartbeatRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<HeartbeatRead>> {
         const requestOptions = await this.createHeartbeatRequestOpts(requestParameters);
@@ -123,6 +124,7 @@ export class CrateApiHeartbeatsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_heartbeat_in_tx`.
      */
     async createHeartbeat(requestParameters: CreateHeartbeatRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<HeartbeatRead> {
         const response = await this.createHeartbeatRaw(requestParameters, initOverrides);
@@ -169,6 +171,7 @@ export class CrateApiHeartbeatsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_heartbeat_in_tx`.
      */
     async deleteHeartbeatRaw(requestParameters: DeleteHeartbeatRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.deleteHeartbeatRequestOpts(requestParameters);
@@ -178,6 +181,7 @@ export class CrateApiHeartbeatsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_heartbeat_in_tx`.
      */
     async deleteHeartbeat(requestParameters: DeleteHeartbeatRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.deleteHeartbeatRaw(requestParameters, initOverrides);
@@ -378,7 +382,7 @@ export class CrateApiHeartbeatsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`\'s field validators.
+     * Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`\'s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via `update_heartbeat_in_tx`.
      */
     async updateHeartbeatRaw(requestParameters: UpdateHeartbeatRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<HeartbeatRead>> {
         const requestOptions = await this.updateHeartbeatRequestOpts(requestParameters);
@@ -388,7 +392,7 @@ export class CrateApiHeartbeatsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`\'s field validators.
+     * Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`\'s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via `update_heartbeat_in_tx`.
      */
     async updateHeartbeat(requestParameters: UpdateHeartbeatRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<HeartbeatRead> {
         const response = await this.updateHeartbeatRaw(requestParameters, initOverrides);

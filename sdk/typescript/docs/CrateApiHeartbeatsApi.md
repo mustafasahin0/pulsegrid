@@ -4,12 +4,12 @@ All URIs are relative to *http://localhost*
 
 | Method | HTTP request | Description |
 |------------- | ------------- | -------------|
-| [**createHeartbeat**](CrateApiHeartbeatsApi.md#createheartbeat) | **POST** /api/v1/heartbeats |  |
-| [**deleteHeartbeat**](CrateApiHeartbeatsApi.md#deleteheartbeat) | **DELETE** /api/v1/heartbeats/{heartbeat_id} |  |
+| [**createHeartbeat**](CrateApiHeartbeatsApi.md#createheartbeat) | **POST** /api/v1/heartbeats | Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via &#x60;insert_heartbeat_in_tx&#x60;. |
+| [**deleteHeartbeat**](CrateApiHeartbeatsApi.md#deleteheartbeat) | **DELETE** /api/v1/heartbeats/{heartbeat_id} | Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via &#x60;delete_heartbeat_in_tx&#x60;. |
 | [**heartbeatPingGet**](CrateApiHeartbeatsApi.md#heartbeatpingget) | **GET** /api/v1/ping/{token} | Public check-in. Unauthenticated: the token is the credential. Rate limiting runs in &#x60;app.rs&#x60; middleware (token bucket first, then IP bucket), before this handler ever sees the request. The route is registered as two method-specific handlers sharing &#x60;record_ping&#x60;, so the GET form never stores a payload. |
 | [**heartbeatPingPost**](CrateApiHeartbeatsApi.md#heartbeatpingpost) | **POST** /api/v1/ping/{token} |  |
 | [**listHeartbeats**](CrateApiHeartbeatsApi.md#listheartbeats) | **GET** /api/v1/heartbeats |  |
-| [**updateHeartbeat**](CrateApiHeartbeatsApi.md#updateheartbeat) | **PATCH** /api/v1/heartbeats/{heartbeat_id} | Present-fields-only PATCH; explicit null for any field is a 422, mirroring &#x60;HeartbeatUpdateRequest&#x60;\&#39;s field validators. |
+| [**updateHeartbeat**](CrateApiHeartbeatsApi.md#updateheartbeat) | **PATCH** /api/v1/heartbeats/{heartbeat_id} | Present-fields-only PATCH; explicit null for any field is a 422, mirroring &#x60;HeartbeatUpdateRequest&#x60;\&#39;s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via &#x60;update_heartbeat_in_tx&#x60;. |
 
 
 
@@ -17,7 +17,7 @@ All URIs are relative to *http://localhost*
 
 > HeartbeatRead createHeartbeat(body)
 
-
+Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via &#x60;insert_heartbeat_in_tx&#x60;.
 
 ### Example
 
@@ -79,8 +79,10 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **201** | Create heartbeat |  -  |
+| **201** | Create heartbeat (API-key callers only) |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
+| **410** | Manual heartbeat creation is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -89,7 +91,7 @@ example().catch(console.error);
 
 > deleteHeartbeat(heartbeatId)
 
-
+Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via &#x60;delete_heartbeat_in_tx&#x60;.
 
 ### Example
 
@@ -151,9 +153,11 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **204** | Delete heartbeat |  -  |
+| **204** | Delete heartbeat (API-key callers only) |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Manual heartbeat deletion is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -361,7 +365,7 @@ This endpoint does not need any parameter.
 
 > HeartbeatRead updateHeartbeat(heartbeatId, body)
 
-Present-fields-only PATCH; explicit null for any field is a 422, mirroring &#x60;HeartbeatUpdateRequest&#x60;\&#39;s field validators.
+Present-fields-only PATCH; explicit null for any field is a 422, mirroring &#x60;HeartbeatUpdateRequest&#x60;\&#39;s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via &#x60;update_heartbeat_in_tx&#x60;.
 
 ### Example
 
@@ -426,9 +430,11 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Update heartbeat |  -  |
+| **200** | Update heartbeat (API-key callers only) |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Manual heartbeat edits are deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 

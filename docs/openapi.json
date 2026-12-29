@@ -11360,10 +11360,16 @@
                 }
               }
             },
-            "description": "Create heartbeat"
+            "description": "Create heartbeat (API-key callers only)"
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "410": {
+            "description": "Manual heartbeat creation is deprecated for session callers; use the AI copilot"
           }
         },
         "security": [
@@ -11374,6 +11380,7 @@
             "ApiKeyHeader": []
           }
         ],
+        "summary": "Create a heartbeat. Session-authenticated callers get 410 before\nany body parsing or insert; API-key callers (Terraform) create\nnormally. The copilot bypasses this gate via `insert_heartbeat_in_tx`.",
         "tags": [
           "crate::api::heartbeats"
         ]
@@ -11395,13 +11402,19 @@
         ],
         "responses": {
           "204": {
-            "description": "Delete heartbeat"
+            "description": "Delete heartbeat (API-key callers only)"
           },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual heartbeat deletion is deprecated for session callers; use the AI copilot"
           }
         },
         "security": [
@@ -11412,6 +11425,7 @@
             "ApiKeyHeader": []
           }
         ],
+        "summary": "Delete a heartbeat. The org-owned row resolves first (404), then\nsession-authenticated callers get 410 — no transaction, delete, or\naudit row follows on the 410 path. API-key callers (Terraform)\ndelete normally; the copilot bypasses via `delete_heartbeat_in_tx`.",
         "tags": [
           "crate::api::heartbeats"
         ]
@@ -11447,13 +11461,19 @@
                 }
               }
             },
-            "description": "Update heartbeat"
+            "description": "Update heartbeat (API-key callers only)"
           },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual heartbeat edits are deprecated for session callers; use the AI copilot"
           }
         },
         "security": [
@@ -11464,7 +11484,7 @@
             "ApiKeyHeader": []
           }
         ],
-        "summary": "Present-fields-only PATCH; explicit null for any field is a 422,\nmirroring `HeartbeatUpdateRequest`'s field validators.",
+        "summary": "Present-fields-only PATCH; explicit null for any field is a 422,\nmirroring `HeartbeatUpdateRequest`'s field validators.\nUpdate a heartbeat. The org-owned row resolves first (404), then\nsession-authenticated callers get 410 — no body parsing, update, or\naudit row follows on the 410 path. API-key callers (Terraform)\nupdate normally; the copilot bypasses via `update_heartbeat_in_tx`.",
         "tags": [
           "crate::api::heartbeats"
         ]

@@ -1,6 +1,16 @@
 //! Heartbeat CRUD + public ping ingestion, ported from
 //! `backend/app/api/v1/heartbeats.py` (V4.1).
 //!
+//! Manual heartbeat writes are deprecated (R0/R1): session-authenticated
+//! POST/PATCH/DELETE on `/api/v1/heartbeats` return 410
+//! (`heartbeats_deprecated`). The gate is principal-aware: API-key
+//! (machine, write-scoped) callers stay live — Terraform drives the same
+//! endpoints with an API key — and the copilot uses the shared
+//! `*_in_tx` cores directly, bypassing the HTTP gate. The public
+//! unauthenticated ping surface (`/api/v1/ping/{token}`), list reads,
+//! and ping history are unchanged. R2/R3 (handler removal, table drop)
+//! stay deferred.
+//!
 //! The ping surface is unauthenticated (the token is the credential) and
 //! rate-limited in `app.rs` middleware, mirroring Python's
 //! `RateLimitMiddleware` ping key family. A check-in flips the heartbeat
@@ -173,6 +183,23 @@ fn ranged_int_present(value: &Value, field: &str, min: i64, max: i64) -> Result<
     Ok(value as i32)
 }
 
+/// 410 for session-authenticated (UI) manual heartbeat writes.
+/// Heartbeats are now created, edited and retired through the AI
+/// copilot; API-key (machine) callers — Terraform — keep full write
+/// access through the same handlers. Id-scoped session writes resolve
+/// the org-owned heartbeat first (`get_org_heartbeat`), so a
+/// cross-tenant or unknown id still gets 404 rather than leaking
+/// existence via a 410 ordering difference. The public ping endpoints
+/// are never gated.
+pub(crate) fn heartbeats_deprecated() -> ApiError {
+    ApiError::gone(
+        "Manual heartbeat writes are deprecated: create, edit, and \
+         retire heartbeats through the AI copilot instead. The \
+         heartbeat list and ping check-ins remain available, and \
+         API-key clients (Terraform) keep full write access.",
+    )
+}
+
 pub(crate) async fn get_org_heartbeat(
     pool: &PgPool,
     org_id: i32,
@@ -227,11 +254,16 @@ pub(crate) async fn list_heartbeats(
     operation_id = "create_heartbeat",
     request_body(content = serde_json::Value, description = "Create heartbeat request"),
     responses(
-        (status = 201, description = "Create heartbeat", body = HeartbeatRead),
+        (status = 201, description = "Create heartbeat (API-key callers only)", body = HeartbeatRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual heartbeat creation is deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
+/// Create a heartbeat. Session-authenticated callers get 410 before
+/// any body parsing or insert; API-key callers (Terraform) create
+/// normally. The copilot bypasses this gate via `insert_heartbeat_in_tx`.
 pub(crate) async fn create_heartbeat(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -240,6 +272,9 @@ pub(crate) async fn create_heartbeat(
     body_bytes: Bytes,
 ) -> Result<(StatusCode, Json<HeartbeatRead>), ApiError> {
     require_writer(&membership).await?;
+    if !membership.principal.is_api_key() {
+        return Err(heartbeats_deprecated());
+    }
     let body = parse_json_body(&body_bytes)?;
     let name = req_string_len(&body, "name", 1, 120)?;
     let expected_interval_seconds =
@@ -435,12 +470,18 @@ pub(crate) async fn update_heartbeat_in_tx(
     ),
     request_body(content = serde_json::Value, description = "Update heartbeat request"),
     responses(
-        (status = 200, description = "Update heartbeat", body = HeartbeatRead),
+        (status = 200, description = "Update heartbeat (API-key callers only)", body = HeartbeatRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual heartbeat edits are deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
+/// Update a heartbeat. The org-owned row resolves first (404), then
+/// session-authenticated callers get 410 — no body parsing, update, or
+/// audit row follows on the 410 path. API-key callers (Terraform)
+/// update normally; the copilot bypasses via `update_heartbeat_in_tx`.
 pub(crate) async fn update_heartbeat(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -453,6 +494,9 @@ pub(crate) async fn update_heartbeat(
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
     let current = get_org_heartbeat(pool, org_id, heartbeat_id).await?;
+    if !membership.principal.is_api_key() {
+        return Err(heartbeats_deprecated());
+    }
     let body = parse_json_body(&body_bytes)?;
     let updates = parse_heartbeat_update(&body)?;
     let mut tx = begin(pool).await?;
@@ -485,12 +529,18 @@ pub(crate) async fn update_heartbeat(
         ("heartbeat_id" = i32, Path),
     ),
     responses(
-        (status = 204, description = "Delete heartbeat"),
+        (status = 204, description = "Delete heartbeat (API-key callers only)"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual heartbeat deletion is deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
+/// Delete a heartbeat. The org-owned row resolves first (404), then
+/// session-authenticated callers get 410 — no transaction, delete, or
+/// audit row follows on the 410 path. API-key callers (Terraform)
+/// delete normally; the copilot bypasses via `delete_heartbeat_in_tx`.
 pub(crate) async fn delete_heartbeat(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -502,6 +552,9 @@ pub(crate) async fn delete_heartbeat(
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
     let heartbeat = get_org_heartbeat(pool, org_id, heartbeat_id).await?;
+    if !membership.principal.is_api_key() {
+        return Err(heartbeats_deprecated());
+    }
     let mut tx = begin(pool).await?;
     let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
     if let Err(err) = delete_heartbeat_in_tx(
