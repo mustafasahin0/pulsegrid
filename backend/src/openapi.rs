@@ -703,7 +703,10 @@ mod tests {
         // this test.
         assert_eq!(doc.paths.paths.len(), 238);
         let components = doc.components.as_ref().expect("components present");
-        assert_eq!(components.schemas.len(), 160);
+        // 163 schemas: the agent-authoring intents registered
+        // `RunbookRead`, `SloRead`, `SlaPolicyRow`, and
+        // `IncidentCommentRead` under `CopilotExecuteResponse`.
+        assert_eq!(components.schemas.len(), 163);
     }
 
     #[test]

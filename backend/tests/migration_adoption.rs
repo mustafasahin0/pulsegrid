@@ -88,8 +88,8 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        9,
-        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5, M6, agentic-autonomy and copilot edit/delete migrations"
+        10,
+        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5, M6, agentic-autonomy, copilot edit/delete and copilot authoring migrations"
     );
     assert!(
         regclass_exists(&pool, "ai_settings").await,
@@ -107,7 +107,7 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         .expect("re-running migrations on a migrated database succeeds");
     assert_eq!(
         applied_migrations(&pool).await.len(),
-        9,
+        10,
         "second run must not record a duplicate migration"
     );
     assert!(
@@ -268,7 +268,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        9,
+        10,
         "adoption records the baseline once and runs newer migrations"
     );
     assert!(applied[0].1, "adopted baseline must be recorded successful");
@@ -291,7 +291,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     apply_migrations(&pool)
         .await
         .expect("re-running adoption must succeed");
-    assert_eq!(applied_migrations(&pool).await.len(), 9);
+    assert_eq!(applied_migrations(&pool).await.len(), 10);
 }
 
 #[tokio::test]
@@ -496,6 +496,12 @@ async fn agentic_autonomy_migration_enforces_frozen_autonomy_and_new_intents() {
         "delete_heartbeat",
         "patch_maintenance",
         "delete_maintenance",
+        // Authoring copilot intents (20260110000000) widen the CHECK
+        // to 16 values.
+        "create_runbook",
+        "create_slo",
+        "create_sla_policy",
+        "post_incident_comment",
     ] {
         sqlx::query(
             "INSERT INTO copilot_commands (org_id, kind, prompt, draft, status, expires_at) \

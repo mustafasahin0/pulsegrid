@@ -11,12 +11,16 @@ Name | Type
 `fallback` | boolean
 `fallback_reason` | string
 `heartbeat` | [HeartbeatRead](HeartbeatRead.md)
+`incident_comment` | [IncidentCommentRead](IncidentCommentRead.md)
 `kind` | string
 `maintenance_window` | [MaintenanceWindowRead](MaintenanceWindowRead.md)
 `monitor` | [MonitorRead](MonitorRead.md)
 `query` | string
 `route` | string
+`runbook` | [RunbookRead](RunbookRead.md)
 `silence` | [SilenceRow](SilenceRow.md)
+`sla_policy` | [SlaPolicyRow](SlaPolicyRow.md)
+`slo` | [SloRead](SloRead.md)
 
 ## Example
 
@@ -30,12 +34,16 @@ const example = {
   "fallback": null,
   "fallback_reason": null,
   "heartbeat": null,
+  "incident_comment": null,
   "kind": null,
   "maintenance_window": null,
   "monitor": null,
   "query": null,
   "route": null,
+  "runbook": null,
   "silence": null,
+  "sla_policy": null,
+  "slo": null,
 } satisfies CopilotExecuteResponse
 
 console.log(example)

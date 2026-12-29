@@ -19,6 +19,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use serde_json::json;
 use sqlx::FromRow;
+use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, is_unique_violation, request_client_ip};
@@ -41,8 +42,8 @@ fn audit_ip(
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
-struct SloTargetRow {
-    id: i32,
+pub(crate) struct SloTargetRow {
+    pub(crate) id: i32,
     org_id: i32,
     monitor_id: i32,
     name: String,
@@ -67,15 +68,15 @@ struct SloJoinedRow {
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
-struct MonitorRow {
+pub(crate) struct MonitorRow {
     id: i32,
     org_id: i32,
     name: String,
     interval_seconds: i32,
 }
 
-#[derive(Debug, Serialize)]
-struct SloRead {
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SloRead {
     id: i32,
     org_id: i32,
     monitor_id: i32,
@@ -115,7 +116,7 @@ where
     .ok_or_else(|| ApiError::not_found("SLO not found"))
 }
 
-async fn get_org_monitor<E>(
+pub(crate) async fn get_org_monitor<E>(
     executor: E,
     org_id: i32,
     monitor_id: i32,
@@ -235,7 +236,7 @@ pub(crate) fn compute_slo_metrics(
     )
 }
 
-async fn read_with_metrics<E>(
+pub(crate) async fn read_with_metrics<E>(
     executor: E,
     slo: &SloTargetRow,
     monitor: &MonitorRow,
@@ -388,11 +389,55 @@ pub(crate) async fn create_slo(
             .unwrap_or(2.0);
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
+    // Resolve the monitor before the name probe so a foreign
+    // `monitor_id` 404s instead of leaking a 409 existence oracle.
     let monitor = get_org_monitor(pool, org_id, monitor_id).await?;
-    if slo_name_taken(pool, monitor.id, &name, None).await? {
+    let mut tx = begin(pool).await?;
+    let row = insert_slo_in_tx(
+        &mut tx,
+        pool,
+        org_id,
+        actor_id(&membership.principal),
+        &monitor,
+        &name,
+        target_pct,
+        window_days,
+        burn_rate_threshold,
+        audit_ip(&headers, peer, &state).as_deref(),
+    )
+    .await?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok((
+        StatusCode::CREATED,
+        axum::Json(read_with_metrics(pool, &row, &monitor).await?),
+    ))
+}
+
+/// Shared write path for SLO creation, used by the form handler and
+/// the copilot `create_slo` intent. The caller resolves the monitor
+/// org-scoped first (preserving the 404-before-409 ordering); this
+/// helper probes the (monitor, name) uniqueness, inserts, and audits
+/// `slo.create`. The response metrics read happens after commit in
+/// the caller, as in the form handler.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_slo_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    monitor: &MonitorRow,
+    name: &str,
+    target_pct: f64,
+    window_days: i32,
+    burn_rate_threshold: f64,
+    ip: Option<&str>,
+) -> Result<SloTargetRow, ApiError> {
+    // `slo_name_taken` needs a `'static` executor, so the probe
+    // runs on the pool (the unique-violation branch below covers
+    // the race window).
+    if slo_name_taken(pool, monitor.id, name, None).await? {
         return Err(duplicate_error());
     }
-    let mut tx = begin(pool).await?;
     let insert_result: Result<SloTargetRow, sqlx::Error> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO slo_targets (org_id, monitor_id, name, target_pct, \
@@ -401,21 +446,22 @@ pub(crate) async fn create_slo(
         )))
         .bind(org_id)
         .bind(monitor.id)
-        .bind(&name)
+        .bind(name)
         .bind(target_pct)
         .bind(window_days)
         .bind(burn_rate_threshold)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await;
     let row = match insert_result {
         Ok(row) => row,
         Err(err) if is_unique_violation(&err) => {
-            tx.rollback().await.map_err(|_| ApiError::Internal)?;
+            // The caller rolls the aborted transaction back; the
+            // winner probe runs on the pool, a separate connection.
             let winner: Option<i32> = sqlx::query_scalar(
                 "SELECT id FROM slo_targets WHERE monitor_id = $1 AND name = $2",
             )
             .bind(monitor.id)
-            .bind(&name)
+            .bind(name)
             .fetch_optional(pool)
             .await
             .map_err(|_| ApiError::Internal)?;
@@ -427,26 +473,22 @@ pub(crate) async fn create_slo(
         Err(_) => return Err(ApiError::Internal),
     };
     record_audit(
-        &mut *tx,
+        &mut **tx,
         org_id,
         "slo.create",
         "slo",
         Some(&row.id.to_string()),
-        actor_id(&membership.principal),
+        actor,
         Some(&json!({
             "name": row.name,
             "monitor_id": row.monitor_id,
             "target_pct": row.target_pct,
             "window_days": row.window_days,
         })),
-        audit_ip(&headers, peer, &state).as_deref(),
+        ip,
     )
     .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((
-        StatusCode::CREATED,
-        axum::Json(read_with_metrics(pool, &row, &monitor).await?),
-    ))
+    Ok(row)
 }
 
 #[utoipa::path(

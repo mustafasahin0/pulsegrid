@@ -56,8 +56,8 @@ const RUN_COLUMNS: &str = "id, incident_id, runbook_id, completed_steps_json, st
      started_at, completed_at";
 
 #[derive(Debug, Clone, FromRow)]
-struct RunbookRow {
-    id: i32,
+pub(crate) struct RunbookRow {
+    pub(crate) id: i32,
     org_id: i32,
     name: String,
     slug: String,
@@ -72,13 +72,13 @@ struct RunbookRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub(crate) struct RunbookStep {
-    title: String,
+    pub(crate) title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
+    pub(crate) description: Option<String>,
 }
 
-#[derive(Serialize, ToSchema)]
-pub(crate) struct RunbookRead {
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RunbookRead {
     id: i32,
     org_id: i32,
     name: String,
@@ -116,7 +116,7 @@ pub(crate) struct IncidentRunbookRunRead {
     completed_at: Option<DateTime<Utc>>,
 }
 
-fn runbook_read(row: &RunbookRow) -> RunbookRead {
+pub(crate) fn runbook_read(row: &RunbookRow) -> RunbookRead {
     RunbookRead {
         id: row.id,
         org_id: row.org_id,
@@ -594,33 +594,71 @@ pub(crate) async fn create_runbook(
         })?,
     };
 
-    if slug_taken(pool, membership.membership.org_id, &slug, None).await? {
+    let mut tx = begin(pool).await?;
+    let row = insert_runbook_in_tx(
+        &mut tx,
+        pool,
+        membership.membership.org_id,
+        actor_id(&membership.principal),
+        &name,
+        &slug,
+        description.as_deref(),
+        &steps,
+        trigger_monitor_id,
+        auto_attach,
+        audit_ip(&headers, peer, &state).as_deref(),
+    )
+    .await?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok((StatusCode::CREATED, Json(runbook_read(&row))))
+}
+
+/// Shared write path for runbook creation, used by the form handler
+/// and the copilot `create_runbook` intent. Validates the trigger
+/// monitor and slug uniqueness on the transaction, inserts, audits
+/// `runbook.create`, and returns the row. Unique-violation races fall
+/// back to a pool re-check so a lost slug race still surfaces as 409.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_runbook_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    name: &str,
+    slug: &str,
+    description: Option<&str>,
+    steps: &[RunbookStep],
+    trigger_monitor_id: Option<i32>,
+    auto_attach: bool,
+    ip: Option<&str>,
+) -> Result<RunbookRow, ApiError> {
+    if slug_taken(&mut **tx, org_id, slug, None).await? {
         return Err(ApiError::conflict("Slug already in use"));
     }
-    validate_trigger_monitor(pool, membership.membership.org_id, trigger_monitor_id).await?;
-
-    let mut tx = begin(pool).await?;
-    let steps_json = steps_to_json(&steps);
+    validate_trigger_monitor(&mut **tx, org_id, trigger_monitor_id).await?;
+    let steps_json = steps_to_json(steps);
     let inserted = sqlx::query_as::<_, RunbookRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO runbooks (org_id, name, slug, description, steps_json, \
          trigger_monitor_id, auto_attach, created_by_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {RUNBOOK_COLUMNS}"
     )))
-    .bind(membership.membership.org_id)
-    .bind(&name)
-    .bind(&slug)
-    .bind(&description)
+    .bind(org_id)
+    .bind(name)
+    .bind(slug)
+    .bind(description)
     .bind(&steps_json)
     .bind(trigger_monitor_id)
     .bind(auto_attach)
-    .bind(actor_id(&membership.principal))
-    .fetch_one(&mut *tx)
+    .bind(actor)
+    .fetch_one(&mut **tx)
     .await;
     let row = match inserted {
         Ok(row) => row,
         Err(err) if is_unique_violation(&err) => {
-            drop(tx);
-            if slug_taken(pool, membership.membership.org_id, &slug, None).await? {
+            // Leave the aborted transaction to the caller, which
+            // rolls it back; re-check on the pool so a lost slug
+            // race still surfaces as 409.
+            if slug_taken(pool, org_id, slug, None).await? {
                 return Err(ApiError::conflict("Slug already in use"));
             }
             return Err(ApiError::Internal);
@@ -628,23 +666,22 @@ pub(crate) async fn create_runbook(
         Err(_) => return Err(ApiError::Internal),
     };
     record_audit(
-        &mut *tx,
-        membership.membership.org_id,
+        &mut **tx,
+        org_id,
         "runbook.create",
         "runbook",
         Some(&row.id.to_string()),
-        actor_id(&membership.principal),
+        actor,
         Some(&json!({
             "name": row.name,
             "slug": row.slug,
             "steps": steps.len(),
             "auto_attach": row.auto_attach,
         })),
-        audit_ip(&headers, peer, &state).as_deref(),
+        ip,
     )
     .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, Json(runbook_read(&row))))
+    Ok(row)
 }
 
 #[utoipa::path(

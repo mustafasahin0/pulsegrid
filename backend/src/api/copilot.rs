@@ -46,6 +46,8 @@ use crate::api::heartbeats::{
     delete_heartbeat_in_tx, get_org_heartbeat, heartbeat_read, insert_heartbeat_in_tx,
     parse_heartbeat_update, update_heartbeat_in_tx, HeartbeatRow,
 };
+use crate::api::incident_comments::{comment_reads, insert_incident_comment_in_tx, CommentRow};
+use crate::api::incidents::{get_org_incident, IncidentRow};
 use crate::api::maintenance::{
     delete_window_in_tx, get_org_window, insert_window_in_tx, patch_window_in_tx, window_read,
     CreateParams, WindowRow,
@@ -55,7 +57,13 @@ use crate::api::monitors::{
     parse_create, parse_update, require_writer, update_monitor_in_tx, write_reveal, MonitorRow,
     DNS_RECORD_TYPES, METHODS, MONITOR_NOT_FOUND, MONITOR_TYPES, VALID_REGIONS,
 };
+use crate::api::runbooks::{insert_runbook_in_tx, runbook_read, slugify, valid_slug, RunbookStep};
 use crate::api::silences::{insert_silence_in_tx, SilenceRow};
+use crate::api::sla_policies::{insert_sla_policy_in_tx, SEVERITIES};
+use crate::api::slos::{
+    get_org_monitor as get_org_monitor_for_slo, insert_slo_in_tx, read_with_metrics,
+    MonitorRow as SloMonitorRow, SloTargetRow,
+};
 use crate::api::validation::{
     as_object, parse_datetime_value, parse_json_body, req_string_len, validation_error,
 };
@@ -78,7 +86,7 @@ const EDIT_DELETE_VERBS: &[&str] = &[
     "set the",
 ];
 const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JSON draft. \
-    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\", \"draft\": {...}}. \
+    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\", \"draft\": {...}}. \
     Monitor drafts: {\"name\", \"url\", \"method\" (GET/POST/PUT/PATCH/DELETE/HEAD), \
     \"interval_seconds\", \"timeout_ms\", \"expected_status\", \"monitor_type\" \
     (http/tcp/dns/grpc/udp/browser), \"keyword\", \"regions\" (us-east/eu-west/ap-south), \
@@ -91,6 +99,17 @@ const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JS
     \"match_severity\" (critical/major/minor), \"reason\", \"starts_at\" (RFC3339), \
     \"ends_at\" (RFC3339)}; ends_at must be after starts_at. Search drafts: {\"query\"}. \
     Navigate drafts: {\"route\"}. \
+    Create_runbook drafts: {\"name\", \"description\", \"steps\" (array of {\"title\", \
+    \"description\"}, at least one step), \"trigger_monitor_id\", \"auto_attach\"}; derive \
+    the slug from the name (lowercase, hyphens); never invent credentials, passwords, \
+    tokens, or private keys in step content. Create_slo drafts: {\"name\", \"target_id\" \
+    (preferred), \"target_name\", \"target_url\", \"target_pct\" (90.0-99.999), \
+    \"window_days\" (1-365), \"burn_rate_threshold\" (1.0-100.0)} targeting an EXISTING \
+    monitor. Create_sla_policy drafts: {\"severity\" (critical/major/minor), \
+    \"ack_target_minutes\" (1-525600), \"resolve_target_minutes\" (1-525600)}. \
+    Post_incident_comment drafts: {\"target_id\" (preferred) or \"target_title\", \
+    \"body\" (1-4000 characters)} targeting an EXISTING incident; never include \
+    @[mention] syntax — comments are plain text. \
     Edit/delete drafts target an EXISTING resource: include \"target_id\" (preferred) or \
     a natural key — monitors: \"target_name\" or \"target_url\"; heartbeats: \"target_name\"; \
     maintenance: \"target_title\". Never invent an id. update_monitor drafts carry only the \
@@ -141,6 +160,14 @@ pub struct CopilotExecuteResponse {
     /// title) at deletion time.
     #[schema(nullable = true)]
     pub deleted_name: Option<String>,
+    #[schema(nullable = true)]
+    pub runbook: Option<crate::api::runbooks::RunbookRead>,
+    #[schema(nullable = true)]
+    pub slo: Option<crate::api::slos::SloRead>,
+    #[schema(nullable = true)]
+    pub sla_policy: Option<crate::api::sla_policies::SlaPolicyRow>,
+    #[schema(nullable = true)]
+    pub incident_comment: Option<crate::api::incident_comments::IncidentCommentRead>,
 }
 
 fn clean_text(text: &str) -> String {
@@ -176,6 +203,10 @@ fn validate_copilot_draft(kind: &str, raw: &Value) -> Result<Value, String> {
         "delete_heartbeat" => validate_delete_heartbeat_draft(obj),
         "patch_maintenance" => validate_patch_maintenance_draft(obj),
         "delete_maintenance" => validate_delete_maintenance_draft(obj),
+        "create_runbook" => validate_create_runbook_draft(obj),
+        "create_slo" => validate_create_slo_draft(obj),
+        "create_sla_policy" => validate_create_sla_policy_draft(obj),
+        "post_incident_comment" => validate_post_incident_comment_draft(obj),
         "search" => {
             reject_unknown_fields(obj, &["query"])?;
             let query = req_string_len(raw, "query", 1, 200).map_err(|_| {
@@ -1059,6 +1090,251 @@ fn validate_delete_maintenance_draft(obj: &Map<String, Value>) -> Result<Value, 
     Ok(targeted_draft(obj, targets, &[]))
 }
 
+/// Strict float range check (reject, never clamp): JSON integers
+/// count as numbers; non-finite and out-of-range values are errors.
+/// `default: None` makes the field required.
+fn draft_float_range(
+    obj: &Map<String, Value>,
+    key: &str,
+    default: Option<f64>,
+    min: f64,
+    max: f64,
+) -> Result<f64, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => {
+            default.ok_or_else(|| draft_error(&format!("missing required field: {key}")))
+        }
+        Some(Value::Number(n)) => {
+            let Some(value) = n.as_f64() else {
+                return Err(draft_error(&format!("field {key} must be a number")));
+            };
+            if !value.is_finite() || value < min || value > max {
+                return Err(draft_error(&format!(
+                    "field {key} must be between {min} and {max}"
+                )));
+            }
+            Ok(value)
+        }
+        Some(_) => Err(draft_error(&format!("field {key} must be a number"))),
+    }
+}
+
+/// Conservative secret-like scan for LLM-authored text. `core::redact`
+/// masks secrets in output but has no detector, so a draft carrying
+/// credential-looking content is rejected (and degrades to a
+/// fallback) instead of persisting fabricated secrets. Patterns:
+/// `Bearer <token>`, `key=value` credential assignments, PEM private
+/// keys, AWS access-key ids, and GitHub tokens.
+fn contains_secret_like(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("-----begin") && lower.contains("private key-----") {
+        return true;
+    }
+    if let Some(pos) = text.find("AKIA") {
+        let rest = &text[pos + 4..];
+        let take: String = rest.chars().take(16).collect();
+        if take.len() == 16
+            && take
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    for (idx, _) in text.match_indices("gh") {
+        let rest = &text[idx..];
+        if rest.len() >= 4
+            && matches!(rest.as_bytes()[2], b'p' | b'o' | b'u' | b's' | b'r')
+            && rest.as_bytes()[3] == b'_'
+        {
+            let tail = &rest[4..];
+            if tail
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .count()
+                >= 20
+            {
+                return true;
+            }
+        }
+    }
+    if let Some(pos) = lower.find("bearer") {
+        let after = text[pos + "bearer".len()..].trim_start();
+        if after.chars().next().is_some_and(|c| !c.is_whitespace()) {
+            return true;
+        }
+    }
+    for (idx, ch) in text.char_indices() {
+        if ch == '=' || ch == ':' {
+            // Skip whitespace between the key and the separator
+            // (`secret = value` is as credential-shaped as `secret=value`).
+            let before = text[..idx].trim_end();
+            let word: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let word = word.to_ascii_lowercase();
+            if matches!(
+                word.as_str(),
+                "password"
+                    | "passwd"
+                    | "secret"
+                    | "api_key"
+                    | "api-key"
+                    | "access_token"
+                    | "access-token"
+                    | "auth_token"
+                    | "auth-token"
+            ) && !text[idx + 1..].trim_start().is_empty()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn validate_create_runbook_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "name",
+            "description",
+            "steps",
+            "trigger_monitor_id",
+            "auto_attach",
+        ],
+    )?;
+    let name = draft_string(obj, "name", 1, 120)?;
+    let slug = slugify(&name);
+    if slug.is_empty() || !valid_slug(&slug) {
+        return Err(draft_error("could not derive a slug from the name"));
+    }
+    let description = draft_opt_string(obj, "description", 500)?;
+    let trigger_monitor_id =
+        draft_opt_int_strict(obj, "trigger_monitor_id", 1, i64::from(i32::MAX))?;
+    let auto_attach = draft_bool(obj, "auto_attach", false)?;
+    let items = obj
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or_else(|| draft_error("field steps must be an array"))?;
+    if items.is_empty() {
+        return Err(draft_error("runbook draft requires at least one step"));
+    }
+    if items.len() > 50 {
+        return Err(draft_error("runbook draft must have at most 50 steps"));
+    }
+    let mut steps = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(step_obj) = item.as_object() else {
+            return Err(draft_error("each runbook step must be an object"));
+        };
+        reject_unknown_fields(step_obj, &["title", "description"])?;
+        let title = draft_string(step_obj, "title", 1, 200)?;
+        let step_description = draft_opt_string(step_obj, "description", 1000)?;
+        if contains_secret_like(&title)
+            || step_description
+                .as_deref()
+                .is_some_and(contains_secret_like)
+        {
+            return Err(draft_error(
+                "runbook step content looks like a secret; refusing to author it",
+            ));
+        }
+        steps.push(RunbookStep {
+            title,
+            description: step_description,
+        });
+    }
+    if contains_secret_like(&name) || description.as_deref().is_some_and(contains_secret_like) {
+        return Err(draft_error(
+            "runbook draft looks like it contains a secret; refusing to author it",
+        ));
+    }
+    Ok(json!({
+        "name": name,
+        "slug": slug,
+        "description": description,
+        "steps": steps,
+        "trigger_monitor_id": trigger_monitor_id,
+        "auto_attach": auto_attach,
+    }))
+}
+
+fn validate_create_slo_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "name",
+            "target_id",
+            "target_name",
+            "target_url",
+            "target_pct",
+            "window_days",
+            "burn_rate_threshold",
+        ],
+    )?;
+    require_target(obj, &["target_id", "target_name", "target_url"])?;
+    let name = draft_string(obj, "name", 1, 120)?;
+    let targets = target_fields(obj, &[("target_name", 120), ("target_url", 2048)])?;
+    let target_pct = draft_float_range(obj, "target_pct", None, 90.0, 99.999)?;
+    let window_days = draft_int_strict(obj, "window_days", 30, 1, 365)?;
+    let burn_rate_threshold = draft_float_range(obj, "burn_rate_threshold", Some(2.0), 1.0, 100.0)?;
+    let mut out = Map::new();
+    for (key, value) in targets {
+        out.insert(key.to_string(), value);
+    }
+    out.insert("name".to_string(), json!(name));
+    out.insert("target_pct".to_string(), json!(target_pct));
+    out.insert("window_days".to_string(), json!(window_days));
+    out.insert(
+        "burn_rate_threshold".to_string(),
+        json!(burn_rate_threshold),
+    );
+    Ok(Value::Object(out))
+}
+
+fn validate_create_sla_policy_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &["severity", "ack_target_minutes", "resolve_target_minutes"],
+    )?;
+    let severity = draft_enum(obj, "severity", &SEVERITIES, "")?;
+    if severity.is_empty() {
+        return Err(draft_error("missing required field: severity"));
+    }
+    Ok(json!({
+        "severity": severity,
+        "ack_target_minutes": draft_int_strict(obj, "ack_target_minutes", 15, 1, 525_600)?,
+        "resolve_target_minutes": draft_int_strict(obj, "resolve_target_minutes", 120, 1, 525_600)?,
+    }))
+}
+
+fn validate_post_incident_comment_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(obj, &["target_id", "target_title", "body"])?;
+    require_target(obj, &["target_id", "target_title"])?;
+    let targets = target_fields(obj, &[("target_title", 255)])?;
+    let body = draft_string(obj, "body", 1, 4000)?;
+    if body.trim().is_empty() {
+        return Err(draft_error("field body cannot be blank"));
+    }
+    if body.contains("@[") {
+        return Err(draft_error(
+            "comment drafts must be plain text; mention syntax is not allowed",
+        ));
+    }
+    let mut out = Map::new();
+    for (key, value) in targets {
+        out.insert(key.to_string(), value);
+    }
+    out.insert("body".to_string(), json!(body));
+    Ok(Value::Object(out))
+}
+
 /// Strip `target_*` fields from a validated edit/delete draft,
 /// leaving the updatable-field body the form handlers' parse paths
 /// expect.
@@ -1199,6 +1475,29 @@ async fn resolve_window_target(
         "SELECT id FROM maintenance_windows WHERE org_id = $1 AND title = $2 AND parent_id IS NULL",
         &[title],
         |id| get_org_window(pool, org_id, id),
+    )
+    .await
+}
+
+async fn resolve_incident_target(
+    pool: &PgPool,
+    org_id: i32,
+    draft: &Value,
+) -> Result<IncidentRow, ApiError> {
+    if let Some(Value::Number(n)) = draft.get("target_id") {
+        let id = n.as_i64().unwrap_or(0) as i32;
+        return resolve_by_id(|| get_org_incident(pool, org_id, id)).await;
+    }
+    let title = draft
+        .get("target_title")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    resolve_by_ids(
+        pool,
+        org_id,
+        "SELECT id FROM incidents WHERE org_id = $1 AND title = $2",
+        &[title],
+        |id| get_org_incident(pool, org_id, id),
     )
     .await
 }
@@ -1497,6 +1796,10 @@ pub async fn create_copilot_command(
             | "delete_heartbeat"
             | "patch_maintenance"
             | "delete_maintenance"
+            | "create_runbook"
+            | "create_slo"
+            | "create_sla_policy"
+            | "post_incident_comment"
     ) && !ai_enabled(pool, org_id).await
     {
         return Err(ApiError::service_unavailable("ai_disabled"));
@@ -1555,6 +1858,11 @@ pub async fn create_copilot_command(
     let mut resource_id: Option<String> = None;
     let mut deleted_id: Option<i32> = None;
     let mut deleted_name: Option<String> = None;
+    let mut runbook: Option<crate::api::runbooks::RunbookRead> = None;
+    // SLO metrics and comment reads are computed after commit.
+    let mut slo_pending: Option<(SloTargetRow, SloMonitorRow)> = None;
+    let mut sla_policy: Option<crate::api::sla_policies::SlaPolicyRow> = None;
+    let mut comment_pending: Option<CommentRow> = None;
 
     match kind.as_str() {
         "monitor" => {
@@ -1863,6 +2171,183 @@ pub async fn create_copilot_command(
             deleted_id = Some(row.id);
             deleted_name = Some(row.title.clone());
         }
+        "create_runbook" => {
+            // Trigger monitor is org-scoped here (422, not the form
+            // helper's 404) before the write; the helper re-checks.
+            if let Some(Value::Number(n)) = draft.get("trigger_monitor_id") {
+                let monitor_id = n.as_i64().unwrap_or(0) as i32;
+                let found: Option<i32> =
+                    sqlx::query_scalar("SELECT id FROM monitors WHERE id = $1 AND org_id = $2")
+                        .bind(monitor_id)
+                        .bind(org_id)
+                        .fetch_optional(pool)
+                        .await
+                        .map_err(|_| ApiError::Internal)?;
+                if found.is_none() {
+                    let _ = tx.rollback().await;
+                    return Err(target_not_found());
+                }
+            }
+            let steps: Vec<RunbookStep> = draft
+                .get("steps")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            Some(RunbookStep {
+                                title: item.get("title")?.as_str()?.to_string(),
+                                description: item
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let row = match insert_runbook_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                draft
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Runbook"),
+                draft
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .unwrap_or("runbook"),
+                draft.get("description").and_then(Value::as_str),
+                &steps,
+                draft
+                    .get("trigger_monitor_id")
+                    .and_then(Value::as_i64)
+                    .map(|v| v as i32),
+                draft
+                    .get("auto_attach")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(row) => row,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            resource_id = Some(row.id.to_string());
+            runbook = Some(runbook_read(&row));
+        }
+        "create_slo" => {
+            let monitor = match resolve_monitor_target(pool, org_id, &draft).await {
+                Ok(row) => row,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            // Re-fetch through the SLO module's monitor shape.
+            let slo_monitor =
+                match resolve_by_id(|| get_org_monitor_for_slo(pool, org_id, monitor.id)).await {
+                    Ok(row) => row,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+            let row = match insert_slo_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                &slo_monitor,
+                draft.get("name").and_then(Value::as_str).unwrap_or("SLO"),
+                draft
+                    .get("target_pct")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(99.0),
+                draft
+                    .get("window_days")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(30) as i32,
+                draft
+                    .get("burn_rate_threshold")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(2.0),
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(row) => row,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            resource_id = Some(row.id.to_string());
+            slo_pending = Some((row, slo_monitor));
+        }
+        "create_sla_policy" => {
+            let row = match insert_sla_policy_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                draft.get("severity").and_then(Value::as_str).unwrap_or(""),
+                draft
+                    .get("ack_target_minutes")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(15) as i32,
+                draft
+                    .get("resolve_target_minutes")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(120) as i32,
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(row) => row,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            resource_id = Some(row.id.to_string());
+            sla_policy = Some(row);
+        }
+        "post_incident_comment" => {
+            let incident = match resolve_incident_target(pool, org_id, &draft).await {
+                Ok(row) => row,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            let row = match insert_incident_comment_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                incident.id,
+                draft.get("body").and_then(Value::as_str).unwrap_or(""),
+                ip.as_deref(),
+                true,
+            )
+            .await
+            {
+                Ok(row) => row,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            resource_id = Some(row.id.to_string());
+            comment_pending = Some(row);
+        }
         "search" => {
             query = draft
                 .get("query")
@@ -1910,6 +2395,17 @@ pub async fn create_copilot_command(
         }
         None => None,
     };
+    let slo = match slo_pending {
+        Some((row, monitor)) => Some(read_with_metrics(pool, &row, &monitor).await?),
+        None => None,
+    };
+    let incident_comment = match comment_pending {
+        Some(row) => comment_reads(pool, std::slice::from_ref(&row))
+            .await?
+            .into_iter()
+            .next(),
+        None => None,
+    };
 
     Ok((
         StatusCode::CREATED,
@@ -1925,6 +2421,10 @@ pub async fn create_copilot_command(
             route,
             deleted_id,
             deleted_name,
+            runbook,
+            slo,
+            sla_policy,
+            incident_comment,
         }),
     ))
 }
@@ -2257,5 +2757,258 @@ mod tests {
         assert_eq!(kind, "monitor");
         let (kind, _) = fallback_draft("pause alerts for the release");
         assert_eq!(kind, "silence");
+    }
+
+    #[test]
+    fn draft_float_range_is_strict_with_optional_defaults() {
+        let o = obj(&[("pct", json!(99.5))]);
+        assert_eq!(
+            draft_float_range(o.as_object().unwrap(), "pct", None, 90.0, 99.999).unwrap(),
+            99.5
+        );
+        // Integers count as numbers.
+        let o = obj(&[("pct", json!(99))]);
+        assert_eq!(
+            draft_float_range(o.as_object().unwrap(), "pct", None, 90.0, 99.999).unwrap(),
+            99.0
+        );
+        // Missing + no default → error; missing + default → default.
+        let empty = obj(&[]);
+        assert!(draft_float_range(empty.as_object().unwrap(), "pct", None, 90.0, 99.999).is_err());
+        assert_eq!(
+            draft_float_range(empty.as_object().unwrap(), "pct", Some(2.0), 1.0, 100.0).unwrap(),
+            2.0
+        );
+        // Out of range rejects (never clamps).
+        for bad in [
+            json!(89.999),
+            json!(100.0),
+            json!(0),
+            json!("99.5"),
+            json!(true),
+        ] {
+            let o = obj(&[("pct", bad)]);
+            assert!(
+                draft_float_range(o.as_object().unwrap(), "pct", None, 90.0, 99.999).is_err(),
+                "expected rejection"
+            );
+        }
+        // Null falls back to the default, like an absent key.
+        let o = obj(&[("pct", Value::Null)]);
+        assert_eq!(
+            draft_float_range(o.as_object().unwrap(), "pct", Some(2.0), 1.0, 100.0).unwrap(),
+            2.0
+        );
+    }
+
+    #[test]
+    fn contains_secret_like_flags_credentials_and_tokens() {
+        for secret in [
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----",
+            "AKIAIOSFODNN7EXAMPLE",
+            "ghp_abcdefghijklmnopqrstuvwx",
+            "gho_abcdefghijklmnopqrstuvwx",
+            "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            "password=hunter2",
+            "api_key: abc123",
+            "the secret = shh",
+            "access_token=xyz",
+        ] {
+            assert!(contains_secret_like(secret), "expected flag: {secret}");
+        }
+        for clean in [
+            "Restart the service",
+            "Check the dashboards and page the on-call",
+            "tokenize the request flow", // no assignment / token shape
+            "my password is strong",     // no `=`/`:` assignment
+            "AKIA too short",
+        ] {
+            assert!(!contains_secret_like(clean), "expected clean: {clean}");
+        }
+    }
+
+    #[test]
+    fn create_runbook_draft_derives_slug_and_requires_steps() {
+        let good = obj(&[
+            ("name", json!("Restart Postgres")),
+            ("description", json!("Safe restart steps")),
+            (
+                "steps",
+                json!([
+                    {"title": "Announce the restart"},
+                    {"title": "Stop the primary", "description": "Use the runbook tool"},
+                ]),
+            ),
+            ("auto_attach", json!(true)),
+        ]);
+        let validated = validate_copilot_draft("create_runbook", &good).unwrap();
+        assert_eq!(validated["slug"], "restart-postgres");
+        assert_eq!(validated["auto_attach"], true);
+        assert_eq!(validated["steps"][1]["description"], "Use the runbook tool");
+
+        // Empty steps and missing steps reject.
+        let mut empty_steps = good.clone();
+        empty_steps["steps"] = json!([]);
+        assert!(validate_copilot_draft("create_runbook", &empty_steps).is_err());
+        let mut no_steps = good.clone();
+        no_steps.as_object_mut().unwrap().remove("steps");
+        assert!(validate_copilot_draft("create_runbook", &no_steps).is_err());
+
+        // Names with no slug characters cannot derive a slug.
+        let bad_name = obj(&[("name", json!("!!!")), ("steps", json!([{"title": "x"}]))]);
+        assert!(validate_copilot_draft("create_runbook", &bad_name).is_err());
+
+        // Unknown fields reject, including a fabricated slug.
+        let mut extra = good.clone();
+        extra["slug"] = json!("fabricated");
+        assert!(validate_copilot_draft("create_runbook", &extra).is_err());
+
+        // Secret-like step content rejects (name/description too).
+        let mut secret_step = good.clone();
+        secret_step["steps"] = json!([{"title": "Use password=hunter2"}]);
+        assert!(validate_copilot_draft("create_runbook", &secret_step).is_err());
+        let mut secret_name = good.clone();
+        secret_name["name"] = json!("AKIAIOSFODNN7EXAMPLE runbook");
+        assert!(validate_copilot_draft("create_runbook", &secret_name).is_err());
+
+        // Out-of-range bounds reject.
+        let mut bad_id = good.clone();
+        bad_id["trigger_monitor_id"] = json!(0);
+        assert!(validate_copilot_draft("create_runbook", &bad_id).is_err());
+        let mut long_title = good.clone();
+        long_title["steps"] = json!([{"title": "t".repeat(201)}]);
+        assert!(validate_copilot_draft("create_runbook", &long_title).is_err());
+    }
+
+    #[test]
+    fn create_slo_draft_bounds_are_strict() {
+        let base = |pct: Value, window: Value, burn: Value| {
+            obj(&[
+                ("name", json!("Checkout SLO")),
+                ("target_id", json!(7)),
+                ("target_pct", pct),
+                ("window_days", window),
+                ("burn_rate_threshold", burn),
+            ])
+        };
+        let validated =
+            validate_copilot_draft("create_slo", &base(json!(99.9), json!(30), json!(2.0)))
+                .unwrap();
+        assert_eq!(validated["target_pct"], 99.9);
+        assert_eq!(validated["target_id"], 7);
+
+        // Defaults: window_days 30, burn_rate_threshold 2.0.
+        let minimal = obj(&[
+            ("name", json!("Checkout SLO")),
+            ("target_name", json!("checkout")),
+            ("target_pct", json!(99.5)),
+        ]);
+        let validated = validate_copilot_draft("create_slo", &minimal).unwrap();
+        assert_eq!(validated["window_days"], 30);
+        assert_eq!(validated["burn_rate_threshold"], 2.0);
+        assert_eq!(validated["target_name"], "checkout");
+
+        // target_pct is required and strict: below/above range, non-number.
+        assert!(
+            validate_copilot_draft("create_slo", &base(json!(89.999), json!(30), json!(2.0)))
+                .is_err()
+        );
+        assert!(
+            validate_copilot_draft("create_slo", &base(json!(100.0), json!(30), json!(2.0)))
+                .is_err()
+        );
+        assert!(
+            validate_copilot_draft("create_slo", &base(json!("99.9"), json!(30), json!(2.0)))
+                .is_err()
+        );
+        let mut no_pct = base(json!(99.9), json!(30), json!(2.0));
+        no_pct.as_object_mut().unwrap().remove("target_pct");
+        assert!(validate_copilot_draft("create_slo", &no_pct).is_err());
+
+        // window_days / burn_rate bounds strict.
+        assert!(
+            validate_copilot_draft("create_slo", &base(json!(99.9), json!(0), json!(2.0))).is_err()
+        );
+        assert!(
+            validate_copilot_draft("create_slo", &base(json!(99.9), json!(366), json!(2.0)))
+                .is_err()
+        );
+        assert!(
+            validate_copilot_draft("create_slo", &base(json!(99.9), json!(30), json!(0.9)))
+                .is_err()
+        );
+        assert!(
+            validate_copilot_draft("create_slo", &base(json!(99.9), json!(30), json!(101.0)))
+                .is_err()
+        );
+        // A target is required.
+        let no_target = obj(&[("name", json!("X")), ("target_pct", json!(99.9))]);
+        assert!(validate_copilot_draft("create_slo", &no_target).is_err());
+    }
+
+    #[test]
+    fn create_sla_policy_draft_validates_severity_and_bounds() {
+        let good = obj(&[("severity", json!("major"))]);
+        let validated = validate_copilot_draft("create_sla_policy", &good).unwrap();
+        assert_eq!(validated["severity"], "major");
+        assert_eq!(validated["ack_target_minutes"], 15);
+        assert_eq!(validated["resolve_target_minutes"], 120);
+
+        for bad_severity in ["urgent", "", "CRITICAL"] {
+            let draft = obj(&[("severity", json!(bad_severity))]);
+            assert!(
+                validate_copilot_draft("create_sla_policy", &draft).is_err(),
+                "{bad_severity}"
+            );
+        }
+        for (ack, resolve) in [(0, 120), (15, 0), (525_601, 120), (15, 525_601)] {
+            let draft = obj(&[
+                ("severity", json!("minor")),
+                ("ack_target_minutes", json!(ack)),
+                ("resolve_target_minutes", json!(resolve)),
+            ]);
+            assert!(
+                validate_copilot_draft("create_sla_policy", &draft).is_err(),
+                "ack={ack} resolve={resolve}"
+            );
+        }
+        let missing = obj(&[]);
+        assert!(validate_copilot_draft("create_sla_policy", &missing).is_err());
+    }
+
+    #[test]
+    fn post_incident_comment_draft_rejects_mentions_and_blank_bodies() {
+        let good = obj(&[
+            ("target_id", json!(3)),
+            ("body", json!("Investigating — holding the line.")),
+        ]);
+        let validated = validate_copilot_draft("post_incident_comment", &good).unwrap();
+        assert_eq!(validated["target_id"], 3);
+        assert_eq!(validated["body"], "Investigating — holding the line.");
+
+        let by_title = obj(&[
+            ("target_title", json!("Checkout 500s")),
+            ("body", json!("On it.")),
+        ]);
+        assert!(validate_copilot_draft("post_incident_comment", &by_title).is_ok());
+
+        for bad_body in ["@[42] mention", "   ", ""] {
+            let draft = obj(&[("target_id", json!(3)), ("body", json!(bad_body))]);
+            assert!(
+                validate_copilot_draft("post_incident_comment", &draft).is_err(),
+                "body: {bad_body:?}"
+            );
+        }
+        // Over-max bodies clip to the 4000-char draft ceiling (the
+        // copilot-wide `clean_text` convention), rather than rejecting.
+        let too_long = obj(&[("target_id", json!(3)), ("body", json!("x".repeat(4001)))]);
+        let validated = validate_copilot_draft("post_incident_comment", &too_long).unwrap();
+        assert_eq!(validated["body"].as_str().unwrap().chars().count(), 4000);
+        let no_target = obj(&[("body", json!("hello"))]);
+        assert!(validate_copilot_draft("post_incident_comment", &no_target).is_err());
+        let mut extra = good.clone();
+        extra["status"] = json!("resolved");
+        assert!(validate_copilot_draft("post_incident_comment", &extra).is_err());
     }
 }

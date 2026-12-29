@@ -212,8 +212,67 @@ CREATE TABLE IF NOT EXISTS incidents (
     org_id INTEGER NOT NULL,
     monitor_id INTEGER REFERENCES monitors(id) ON DELETE CASCADE,
     heartbeat_id INTEGER REFERENCES heartbeats(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL DEFAULT 'major',
     status TEXT NOT NULL DEFAULT 'open',
+    fingerprint TEXT,
+    suppressed_by_dependency BOOLEAN NOT NULL DEFAULT FALSE,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at TIMESTAMPTZ,
+    acknowledged_at TIMESTAMPTZ,
+    acknowledged_by INTEGER,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS runbooks (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    slug VARCHAR(120) NOT NULL,
+    description TEXT,
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    trigger_monitor_id INTEGER,
+    auto_attach BOOLEAN NOT NULL DEFAULT FALSE,
+    created_by_id INTEGER,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (org_id, slug)
+);
+CREATE TABLE IF NOT EXISTS slo_targets (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    monitor_id INTEGER NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    target_pct DOUBLE PRECISION NOT NULL,
+    window_days INTEGER NOT NULL DEFAULT 30,
+    burn_rate_threshold DOUBLE PRECISION NOT NULL DEFAULT 2.0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (monitor_id, name)
+);
+CREATE TABLE IF NOT EXISTS sla_policies (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    severity VARCHAR(20) NOT NULL,
+    ack_target_minutes INTEGER NOT NULL DEFAULT 15,
+    resolve_target_minutes INTEGER NOT NULL DEFAULT 120,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (org_id, severity)
+);
+CREATE TABLE IF NOT EXISTS incident_comments (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    incident_id INTEGER NOT NULL,
+    author_id INTEGER,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    edited_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS incident_comment_mentions (
+    id SERIAL PRIMARY KEY,
+    comment_id INTEGER NOT NULL,
+    org_id INTEGER NOT NULL,
+    mentioned_user_id INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS maintenance_windows (
     id SERIAL PRIMARY KEY,
@@ -309,7 +368,8 @@ async fn fresh_pool() -> Option<PgPool> {
         "TRUNCATE organizations, users, memberships, monitors, monitor_revisions, \
          monitor_groups, monitor_dependencies, check_results, probe_agents, copilot_commands, ai_runs, audit_logs, \
          ai_settings, heartbeats, maintenance_windows, maintenance_notices, alert_silences, \
-         browser_runs, incidents \
+         browser_runs, incidents, runbooks, slo_targets, sla_policies, incident_comments, \
+         incident_comment_mentions \
          RESTART IDENTITY CASCADE",
     )
     .execute(&pool)
@@ -685,6 +745,50 @@ async fn child_count(pool: &PgPool, table: &str, column: &str, id: i32) -> i64 {
         "SELECT COUNT(*) FROM {table} WHERE {column} = $1"
     )))
     .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn runbook_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM runbooks WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn slo_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM slo_targets WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn sla_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM sla_policies WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn comment_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM incident_comments WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn insert_incident(pool: &PgPool, org_id: i32, title: &str) -> i32 {
+    sqlx::query_scalar(
+        "INSERT INTO incidents (org_id, title, severity, status) \
+         VALUES ($1, $2, 'major', 'open') RETURNING id",
+    )
+    .bind(org_id)
+    .bind(title)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -1546,4 +1650,638 @@ async fn fallback_delete_prompt_degrades_to_search() {
     assert_eq!(executed["kind"], "search");
     assert_eq!(monitor_count(&pool, org_a).await, 0);
     assert_eq!(executed_command_count(&pool, org_a).await, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Authoring intents (LLM-resolved): create_runbook, create_slo,
+// create_sla_policy, post_incident_comment. Each writes through the
+// form handler's shared `*_in_tx` helper inside the command
+// transaction; invalid drafts degrade to a read-only search, never
+// to invented content.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn create_runbook_with_steps_and_trigger_monitor() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_runbook",
+            json!({
+                "name": "Restart Postgres",
+                "description": "Safe primary restart",
+                "steps": [
+                    {"title": "Announce the restart"},
+                    {"title": "Stop the primary", "description": "Use the runbook tool"},
+                ],
+                "trigger_monitor_id": monitor_id,
+                "auto_attach": true,
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Write a runbook for restarting Postgres"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "create_runbook");
+    assert_eq!(executed["runbook"]["name"], "Restart Postgres");
+    assert_eq!(executed["runbook"]["slug"], "restart-postgres");
+    assert_eq!(executed["runbook"]["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(executed["runbook"]["auto_attach"], true);
+    assert_eq!(executed["runbook"]["trigger_monitor_id"], monitor_id);
+    assert_eq!(executed["runbook"]["created_by_id"], admin_a);
+    assert_eq!(runbook_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "runbook.create").await, 1);
+    assert_eq!(audit_count(&pool, org_a, "copilot.executed").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_runbook_trigger_monitor_org_scoped() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let victim = insert_monitor(&pool, org_b, "b-db", "https://b.example.com").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_runbook",
+            json!({
+                "name": "Restart DB",
+                "steps": [{"title": "Stop it"}],
+                "trigger_monitor_id": victim,
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Write a runbook triggered by that monitor"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(runbook_count(&pool, org_a).await, 0);
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_runbook_duplicate_slug_409() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_runbook",
+        json!({
+            "name": "Restart Postgres",
+            "steps": [{"title": "Stop it"}],
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    sqlx::query(
+        "INSERT INTO runbooks (org_id, name, slug, steps_json) VALUES ($1, 'Existing', 'restart-postgres', '[]')",
+    )
+    .bind(org_a)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Write the Postgres restart runbook"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(runbook_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_runbook_secret_like_step_falls_back_to_search() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_runbook",
+        json!({
+            "name": "Restart Postgres",
+            "steps": [{"title": "Authenticate with password=hunter2"}],
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Write a runbook for restarting Postgres"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert_eq!(runbook_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_runbook_empty_steps_falls_back_to_search() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_runbook",
+        json!({"name": "Restart Postgres", "steps": []}),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Write a runbook for restarting Postgres"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert_eq!(runbook_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_slo_by_target_id_with_defaults() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = insert_monitor(&pool, org_a, "checkout", "https://checkout.example.com").await;
+    sqlx::query(
+        "INSERT INTO check_results (monitor_id, status, region, checked_at) VALUES ($1, 'up', 'us', now())",
+    )
+    .bind(monitor_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_slo",
+            json!({
+                "name": "Checkout availability",
+                "target_id": monitor_id,
+                "target_pct": 99.9,
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Set a 99.9% SLO for checkout"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "create_slo");
+    assert_eq!(executed["slo"]["monitor_id"], monitor_id);
+    assert_eq!(executed["slo"]["window_days"], 30);
+    assert_eq!(executed["slo"]["burn_rate_threshold"], 2.0);
+    assert!(executed["slo"]["current_uptime_pct"].is_number());
+    assert_eq!(slo_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "slo.create").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_slo_out_of_range_falls_back_to_search() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_slo",
+        json!({
+            "name": "Checkout availability",
+            "target_name": "checkout",
+            "target_pct": 100.0,
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_monitor(&pool, org_a, "checkout", "https://checkout.example.com").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Set a 100% SLO for checkout"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert_eq!(slo_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_slo_duplicate_name_409() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_slo",
+        json!({
+            "name": "Checkout availability",
+            "target_name": "checkout",
+            "target_pct": 99.9,
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = insert_monitor(&pool, org_a, "checkout", "https://checkout.example.com").await;
+    sqlx::query(
+        "INSERT INTO slo_targets (org_id, monitor_id, name, target_pct) VALUES ($1, $2, 'Checkout availability', 99.5)",
+    )
+    .bind(org_a)
+    .bind(monitor_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Set a 99.9% SLO for checkout"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(slo_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_sla_policy_with_defaults() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_sla_policy",
+        json!({"severity": "critical"}),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Add an SLA policy for critical incidents"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "create_sla_policy");
+    assert_eq!(executed["sla_policy"]["severity"], "critical");
+    assert_eq!(executed["sla_policy"]["ack_target_minutes"], 15);
+    assert_eq!(executed["sla_policy"]["resolve_target_minutes"], 120);
+    assert_eq!(sla_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "sla_policy.create").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_sla_policy_duplicate_severity_409() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_sla_policy",
+        json!({"severity": "major", "ack_target_minutes": 30, "resolve_target_minutes": 180}),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    sqlx::query("INSERT INTO sla_policies (org_id, severity) VALUES ($1, 'major')")
+        .bind(org_a)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Tighten the major SLA policy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(sla_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_sla_policy_bad_severity_falls_back_to_search() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_sla_policy",
+        json!({"severity": "urgent"}),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Add an SLA policy for urgent incidents"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert_eq!(sla_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn authoring_kinds_503_when_ai_disabled() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_runbook",
+        json!({"name": "Restart Postgres", "steps": [{"title": "Stop it"}]}),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Write a runbook for restarting Postgres"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("ai_disabled"), "{body}");
+    assert_eq!(runbook_count(&pool, org_a).await, 0);
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn post_incident_comment_by_id_attributes_to_caller() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let incident_id = insert_incident(&pool, org_a, "Checkout 500s").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "post_incident_comment",
+            json!({"target_id": incident_id, "body": "Investigating — holding the line."}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Comment on the Checkout 500s incident"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "post_incident_comment");
+    assert_eq!(executed["incident_comment"]["incident_id"], incident_id);
+    assert_eq!(executed["incident_comment"]["author_id"], admin_a);
+    assert_eq!(
+        executed["incident_comment"]["body"],
+        "Investigating — holding the line."
+    );
+    assert_eq!(comment_count(&pool, org_a).await, 1);
+    assert_eq!(
+        audit_count(&pool, org_a, "incident_comment.create").await,
+        1
+    );
+    // The copilot marker distinguishes agent-authored comments in audit.
+    let metadata: String = sqlx::query_scalar(
+        "SELECT metadata_json FROM audit_logs WHERE org_id = $1 AND action = 'incident_comment.create'",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(metadata.contains("\"copilot\":true"), "{metadata}");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn post_incident_comment_by_title_and_ambiguous_422() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "post_incident_comment",
+        json!({"target_title": "Checkout 500s", "body": "On it."}),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let incident_id = insert_incident(&pool, org_a, "Checkout 500s").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Comment on the Checkout 500s incident"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["incident_comment"]["incident_id"], incident_id);
+    stub.abort();
+
+    // Duplicate titles make title resolution ambiguous (count only).
+    // The stub serves one response, so re-arm it on the same pool.
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "post_incident_comment",
+            json!({"target_title": "Checkout 500s", "body": "Again."}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    insert_incident(&pool, org_a, "Checkout 500s").await;
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Comment on the Checkout 500s incident"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_ambiguous"), "{body}");
+    assert_eq!(comment_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn post_incident_comment_cross_tenant_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let victim = insert_incident(&pool, org_b, "B-only outage").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "post_incident_comment",
+            json!({"target_id": victim, "body": "Poking from another org."}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Comment on that incident"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(comment_count(&pool, org_b).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn post_incident_comment_mention_syntax_falls_back_to_search() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "post_incident_comment",
+        json!({"target_id": 1, "body": "@[7] please look at this"}),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_incident(&pool, org_a, "Checkout 500s").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Comment on the Checkout 500s incident"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert_eq!(comment_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn post_incident_comment_503_when_ai_disabled() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "post_incident_comment",
+        json!({"target_id": 1, "body": "Hello"}),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+    insert_incident(&pool, org_a, "Checkout 500s").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Comment on the Checkout 500s incident"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("ai_disabled"), "{body}");
+    assert_eq!(comment_count(&pool, org_a).await, 0);
+    stub.abort();
 }
