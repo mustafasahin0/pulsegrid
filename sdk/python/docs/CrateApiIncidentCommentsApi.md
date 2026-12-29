@@ -11,7 +11,7 @@ Method | HTTP request | Description
 
 
 # **create_incident_comment**
-> object create_incident_comment(incident_id, body)
+> create_incident_comment(incident_id, body)
 
 ### Example
 
@@ -53,9 +53,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Create incident comment request
 
     try:
-        api_response = api_instance.create_incident_comment(incident_id, body)
-        print("The response of CrateApiIncidentCommentsApi->create_incident_comment:\n")
-        pprint(api_response)
+        api_instance.create_incident_comment(incident_id, body)
     except Exception as e:
         print("Exception when calling CrateApiIncidentCommentsApi->create_incident_comment: %s\n" % e)
 ```
@@ -72,7 +70,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-**object**
+void (empty response body)
 
 ### Authorization
 
@@ -81,15 +79,16 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Create incident comment |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual incident comment creation is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

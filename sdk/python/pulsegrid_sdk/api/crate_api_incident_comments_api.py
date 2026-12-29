@@ -54,7 +54,7 @@ class CrateApiIncidentCommentsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> object:
+    ) -> None:
         """create_incident_comment
 
 
@@ -94,9 +94,10 @@ class CrateApiIncidentCommentsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "object",
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -126,7 +127,7 @@ class CrateApiIncidentCommentsApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[object]:
+    ) -> ApiResponse[None]:
         """create_incident_comment
 
 
@@ -166,9 +167,10 @@ class CrateApiIncidentCommentsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "object",
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -238,9 +240,10 @@ class CrateApiIncidentCommentsApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "object",
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -284,13 +287,6 @@ class CrateApiIncidentCommentsApi:
             _body_params = body
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
         # set the HTTP header `Content-Type`
         if _content_type:

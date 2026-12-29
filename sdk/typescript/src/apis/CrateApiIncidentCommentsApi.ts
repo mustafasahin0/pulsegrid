@@ -114,22 +114,17 @@ export class CrateApiIncidentCommentsApi extends runtime.BaseAPI {
 
     /**
      */
-    async createIncidentCommentRaw(requestParameters: CreateIncidentCommentRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<any>> {
+    async createIncidentCommentRaw(requestParameters: CreateIncidentCommentRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.createIncidentCommentRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        if (this.isJsonMime(response.headers.get('content-type'))) {
-            return new runtime.JSONApiResponse<any>(response);
-        } else {
-            return new runtime.TextApiResponse(response) as any;
-        }
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async createIncidentComment(requestParameters: CreateIncidentCommentRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<any> {
-        const response = await this.createIncidentCommentRaw(requestParameters, initOverrides);
-        return await response.value();
+    async createIncidentComment(requestParameters: CreateIncidentCommentRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.createIncidentCommentRaw(requestParameters, initOverrides);
     }
 
     /**

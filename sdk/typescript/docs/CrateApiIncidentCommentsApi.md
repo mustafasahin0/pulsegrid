@@ -13,7 +13,7 @@ All URIs are relative to *http://localhost*
 
 ## createIncidentComment
 
-> any createIncidentComment(incidentId, body)
+> createIncidentComment(incidentId, body)
 
 
 
@@ -65,7 +65,7 @@ example().catch(console.error);
 
 ### Return type
 
-**any**
+`void` (Empty response body)
 
 ### Authorization
 
@@ -74,15 +74,16 @@ example().catch(console.error);
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **201** | Create incident comment |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Manual incident comment creation is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
