@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import {
   Activity,
   AlertTriangle,
@@ -132,6 +134,9 @@ function LegacyHome() {
   const [probeAgents, setProbeAgents] = useState<ProbeAgent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // M7 R0/R1: manual monitor writes are deprecated behind the
+  // effective ai_first_ui flag (fail open on settings fetch failure).
+  const [deprecated, setDeprecated] = useState(false);
 
   // V6.2: group/tag filters, bulk selection & bulk action state.
   const [filterGroup, setFilterGroup] = useState<number | null>(null);
@@ -155,6 +160,14 @@ function LegacyHome() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    // M7 R0/R1: resolve the deprecation flag before loading rows so
+    // the write controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     try {
       const [
         meResp,
@@ -562,25 +575,49 @@ function LegacyHome() {
             ) : null}
           </div>
 
-          <button
-            onClick={() => setShowAdd(true)}
-            className={primaryBtnCls}
-            disabled={
-              me !== null && monitors.length >= me.organization.max_monitors
-            }
-            title={
-              me && monitors.length >= me.organization.max_monitors
-                ? "Monitor limit reached — upgrade your plan in Settings"
-                : undefined
-            }
-          >
-            <Plus className="h-4 w-4" />
-            Add Monitor
-          </button>
+          {!deprecated ? (
+            <button
+              onClick={() => setShowAdd(true)}
+              className={primaryBtnCls}
+              disabled={
+                me !== null && monitors.length >= me.organization.max_monitors
+              }
+              title={
+                me && monitors.length >= me.organization.max_monitors
+                  ? "Monitor limit reached — upgrade your plan in Settings"
+                  : undefined
+              }
+            >
+              <Plus className="h-4 w-4" />
+              Add Monitor
+            </button>
+          ) : null}
         </div>
       </div>
 
       <CopilotCommandBar onExecuted={() => void load()} />
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual monitor writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            Create, edit, and retire monitors through the copilot
+            command bar above or the AI agent triage surface instead
+            of the Add Monitor form, bulk actions, or row delete
+            controls. Existing monitors remain listed here, and
+            check-now, history, stats, and metrics keep working —
+            no monitors are deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard/agent-triage"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Open AI agent triage
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -714,8 +751,9 @@ function LegacyHome() {
           </div>
         </div>
 
-        {/* V6.2: bulk action toolbar — visible while monitors are selected */}
-        {selected.size > 0 ? (
+        {/* V6.2: bulk action toolbar — visible while monitors are selected.
+            Hidden while deprecated: session bulk writes return 410. */}
+        {!deprecated && selected.size > 0 ? (
           <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800 bg-zinc-950/60 px-5 py-2.5">
             <span className="text-xs font-medium text-zinc-300">
               {selected.size} selected
@@ -946,13 +984,15 @@ function LegacyHome() {
                         <RefreshCw className="h-3.5 w-3.5" />
                       )}
                     </button>
-                    <button
-                      onClick={() => void deleteMonitor(m)}
-                      className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
-                      title="Delete monitor"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    {!deprecated ? (
+                      <button
+                        onClick={() => void deleteMonitor(m)}
+                        className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
+                        title="Delete monitor"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
                   </div>
                   {expanded ? (
                     <MonitorDetail
@@ -975,8 +1015,8 @@ function LegacyHome() {
         )}
       </div>
 
-      {/* Add monitor modal */}
-      {showAdd ? (
+      {/* Add monitor modal (hidden while deprecated) */}
+      {showAdd && !deprecated ? (
         <Modal title="Add Monitor" onClose={() => setShowAdd(false)}>
           <form onSubmit={submitMonitor} className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">

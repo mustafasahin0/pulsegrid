@@ -1,6 +1,15 @@
 //! Monitor CRUD, bulk actions, check-now, history, stats and metrics,
 //! ported from `backend/app/api/v1/monitors.py`.
 //!
+//! Manual monitor writes are deprecated (R0/R1): session-authenticated
+//! POST/PATCH/DELETE on `/api/v1/monitors` and POST `/api/v1/monitors/bulk`
+//! return 410 (`monitors_deprecated`). The gate is principal-aware: API-key
+//! (machine, write-scoped) callers stay live — Terraform drives the same
+//! endpoints with an API key — and copilot confirm uses the shared
+//! `*_in_tx` cores directly, bypassing the HTTP gate. Reads, `check-now`,
+//! history, stats and metrics are unchanged. R2/R3 (handler removal,
+//! table drop) stay deferred until the replacement surfaces land.
+//!
 //! Parity notes (Phase 3a):
 //! - Every query is org-scoped by the caller's `org_id` (no IDOR); write
 //!   endpoints require the writer roles (`owner`/`admin`).
@@ -1776,6 +1785,22 @@ pub(crate) async fn require_writer(membership: &CurrentMembership) -> Result<(),
     require_role(&membership.membership, &WRITER_ROLES)
 }
 
+/// 410 for session-authenticated (UI) manual monitor writes. Monitors
+/// are now created, edited and retired through the AI copilot;
+/// API-key (machine) callers — Terraform — keep full write access
+/// through the same handlers. Id-scoped session writes resolve the
+/// org-owned monitor first (`get_org_monitor`), so a cross-tenant
+/// write still gets 404 rather than leaking existence via a 410
+/// ordering difference.
+pub(crate) fn monitors_deprecated() -> ApiError {
+    ApiError::gone(
+        "Manual monitor writes are deprecated: create, edit, and \
+         retire monitors through the AI copilot instead. The monitor \
+         list, detail, history, stats, and check-now remain available, \
+         and API-key clients (Terraform) keep full write access.",
+    )
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/monitors",
@@ -1839,11 +1864,15 @@ pub async fn list_monitors(
     operation_id = "create_monitor",
     request_body(content = serde_json::Value, description = "Create monitor request"),
     responses(
-        (status = 201, description = "Create monitor", body = MonitorRead),
+        (status = 201, description = "Create monitor (API-key callers only)", body = MonitorRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual monitor creation is deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
+/// Create a monitor. Session-authenticated callers get 410 before any
+/// body parsing or insert; API-key callers (Terraform) create normally.
 pub async fn create_monitor(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1852,6 +1881,9 @@ pub async fn create_monitor(
     body: Bytes,
 ) -> Result<(StatusCode, Json<MonitorRead>), ApiError> {
     require_writer(&membership).await?;
+    if !membership.principal.is_api_key() {
+        return Err(monitors_deprecated());
+    }
     let body = parse_json_body(&body)?;
     let input = parse_create(&body, &state.config.ssrf)?;
     let org = fetch_org(&state, membership.membership.org_id).await?;
@@ -2041,11 +2073,16 @@ pub struct MonitorBulkResult {
     operation_id = "bulk_monitors",
     request_body(content = serde_json::Value, description = "Bulk monitors request"),
     responses(
-        (status = 201, description = "Bulk monitors", body = MonitorBulkResult),
+        (status = 201, description = "Bulk monitors (API-key callers only)", body = MonitorBulkResult),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual bulk monitor actions are deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
+/// Bulk monitor actions. UI-only surface (the Terraform provider does
+/// not call it), so session-authenticated callers get 410 before any
+/// body parsing; API-key callers keep full access.
 pub async fn bulk_monitors(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -2054,6 +2091,9 @@ pub async fn bulk_monitors(
     body: Bytes,
 ) -> Result<Json<MonitorBulkResult>, ApiError> {
     require_writer(&membership).await?;
+    if !membership.principal.is_api_key() {
+        return Err(monitors_deprecated());
+    }
     let body = parse_json_body(&body)?;
     let obj = as_object(&body)?;
     let action = req_string(&body, "action")?;
@@ -2501,9 +2541,11 @@ pub(crate) async fn update_monitor_in_tx(
     ),
     request_body(content = serde_json::Value, description = "Update monitor request"),
     responses(
-        (status = 200, description = "Update monitor", body = MonitorRead),
+        (status = 200, description = "Update monitor (API-key callers only)", body = MonitorRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual monitor edits are deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
@@ -2517,6 +2559,11 @@ pub async fn update_monitor(
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
     let row = get_org_monitor(pool, org_id, monitor_id).await?;
+    // 404-first above, then refuse session writes: no body parsing,
+    // update, or audit row follows on the 410 path.
+    if !membership.principal.is_api_key() {
+        return Err(monitors_deprecated());
+    }
     let body = parse_json_body(&body)?;
     let updates = parse_update(&body, &state.config.ssrf)?;
     let mut tx = begin(pool).await?;
@@ -2648,9 +2695,11 @@ pub(crate) fn push_update_value(qb: &mut QueryBuilder<Postgres>, kind: UpdateKin
         ("monitor_id" = i32, Path),
     ),
     responses(
-        (status = 204, description = "Delete monitor"),
+        (status = 204, description = "Delete monitor (API-key callers only)"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual monitor deletion is deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
@@ -2665,6 +2714,11 @@ pub async fn delete_monitor(
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
     let row = get_org_monitor(pool, org_id, monitor_id).await?;
+    // 404-first above, then refuse session writes: no transaction,
+    // delete, or audit row follows on the 410 path.
+    if !membership.principal.is_api_key() {
+        return Err(monitors_deprecated());
+    }
     let mut tx = begin(pool).await?;
     let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
     if let Err(err) = delete_monitor_in_tx(

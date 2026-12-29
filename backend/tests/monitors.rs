@@ -13,7 +13,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
 use pulsegrid_rust::app::build_router;
 use pulsegrid_rust::config::Config;
-use pulsegrid_rust::core::security::create_token;
+use pulsegrid_rust::core::security::{create_token, hash_token};
 use pulsegrid_rust::state::AppState;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -130,6 +130,17 @@ CREATE TABLE IF NOT EXISTS probe_agents (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS api_keys (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    hashed_key TEXT NOT NULL UNIQUE,
+    key_prefix TEXT NOT NULL,
+    scopes_json TEXT NOT NULL DEFAULT '[\"read\"]',
+    last_used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS audit_logs (
     id SERIAL PRIMARY KEY,
     org_id INTEGER NOT NULL,
@@ -188,7 +199,7 @@ async fn setup() -> Option<(PgPool, axum::Router)> {
     sqlx::raw_sql(SCHEMA).execute(&pool).await.ok()?;
     sqlx::query(
         "TRUNCATE organizations, users, memberships, monitors, monitor_revisions, \
-         monitor_groups, monitor_dependencies, check_results, probe_agents, audit_logs \
+         monitor_groups, monitor_dependencies, check_results, probe_agents, api_keys, audit_logs \
          RESTART IDENTITY CASCADE",
     )
     .execute(&pool)
@@ -299,6 +310,26 @@ async fn insert_membership(pool: &PgPool, user_id: i32, org_id: i32, role: &str)
         .unwrap();
 }
 
+async fn insert_api_key(pool: &PgPool, org_id: i32, raw_key: &str, scopes_json: &str) -> i32 {
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO api_keys (org_id, name, hashed_key, key_prefix, scopes_json) \
+         VALUES ($1, 'fixture', $2, $3, $4) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(hash_token(raw_key))
+    .bind(&raw_key[..16])
+    .bind(scopes_json)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn api_key_headers(raw_key: &str) -> Vec<(&'static str, String)> {
+    vec![("X-API-Key", raw_key.to_string())]
+}
+
+const WRITE_KEY: &str = "pg_live_test_write_key_0001";
+
 const CREATE_HTTP: &str = r#"{
     "name": "api", "url": "https://example.com", "method": "GET",
     "interval_seconds": 60, "timeout_ms": 5000, "expected_status": 200,
@@ -306,8 +337,11 @@ const CREATE_HTTP: &str = r#"{
     "request_headers_json": "{\"Authorization\": \"Bearer s3cr3t\"}"
 }"#;
 
-async fn create_monitor(app: &axum::Router, owner: i32, body: &str) -> serde_json::Value {
-    let (status, body) = post(app, "/api/v1/monitors", bearer(owner), body).await;
+// Session-authenticated manual writes return 410 (M7 R0/R1), so
+// HTTP monitor writes in this suite go through a write-scoped API
+// key — the machine path Terraform uses.
+async fn create_monitor(app: &axum::Router, raw_key: &str, body: &str) -> serde_json::Value {
+    let (status, body) = post(app, "/api/v1/monitors", api_key_headers(raw_key), body).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     serde_json::from_str(&body).unwrap()
 }
@@ -323,26 +357,33 @@ async fn crud_masks_credentials_and_preserves_masked_round_trip() {
     let org = insert_org(&pool, "Monitors Org", "monitors-org").await;
     insert_membership(&pool, owner, org, "owner").await;
     insert_membership(&pool, member, org, "member").await;
+    insert_api_key(&pool, org, WRITE_KEY, r#"["read", "write"]"#).await;
 
     // Members cannot create monitors.
     let (status, _) = post(&app, "/api/v1/monitors", bearer(member), CREATE_HTTP).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Validation: bad method -> 422.
+    // Validation: bad method -> 422 (via API key; session writes 410).
     let (status, _) = post(
         &app,
         "/api/v1/monitors",
-        bearer(owner),
+        api_key_headers(WRITE_KEY),
         r#"{"name": "bad", "url": "https://example.com", "method": "FETCH", "interval_seconds": 60, "timeout_ms": 5000, "expected_status": 200, "failure_threshold": 3}"#,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    let created = create_monitor(&app, owner, CREATE_HTTP).await;
+    let created = create_monitor(&app, WRITE_KEY, CREATE_HTTP).await;
     let id = created["id"].as_i64().unwrap();
-    // Human writer roles see their own credentials on write responses
-    // (Python parity); members see the masked form on reads.
-    assert!(created.to_string().contains("s3cr3t"), "{created}");
+    // API-key write responses mask credentials; human writer reads
+    // reveal them (Python parity); members see the masked form.
+    assert!(!created.to_string().contains("s3cr3t"), "{created}");
+    let (status, body) = get(&app, &format!("/api/v1/monitors/{id}"), bearer(owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("s3cr3t"),
+        "owner read should reveal credential: {body}"
+    );
     let (status, body) = get(&app, &format!("/api/v1/monitors/{id}"), bearer(member)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let member_view: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -353,14 +394,20 @@ async fn crud_masks_credentials_and_preserves_masked_round_trip() {
     assert!(!member_view.to_string().contains("s3cr3t"));
 
     // Duplicate name in the same org -> 409.
-    let (status, _) = post(&app, "/api/v1/monitors", bearer(owner), CREATE_HTTP).await;
+    let (status, _) = post(
+        &app,
+        "/api/v1/monitors",
+        api_key_headers(WRITE_KEY),
+        CREATE_HTTP,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
     // Masked round-trip PATCH must not clobber the stored secret.
     let (status, body) = patch(
         &app,
         &format!("/api/v1/monitors/{id}"),
-        bearer(owner),
+        api_key_headers(WRITE_KEY),
         r#"{"interval_seconds": 120, "request_headers_json": "{\"Authorization\": \"********\"}"}"#,
     )
     .await;
@@ -389,7 +436,12 @@ async fn crud_masks_credentials_and_preserves_masked_round_trip() {
     assert_eq!(revisions[0]["version"], serde_json::json!(2));
 
     // Delete -> 204, then get -> 404.
-    let (status, _) = delete(&app, &format!("/api/v1/monitors/{id}"), bearer(owner)).await;
+    let (status, _) = delete(
+        &app,
+        &format!("/api/v1/monitors/{id}"),
+        api_key_headers(WRITE_KEY),
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = get(&app, &format!("/api/v1/monitors/{id}"), bearer(owner)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -404,13 +456,14 @@ async fn revision_restore_reverts_and_redacts() {
     let owner = insert_user(&pool, "restore-owner@example.com").await;
     let org = insert_org(&pool, "Restore Org", "restore-org").await;
     insert_membership(&pool, owner, org, "owner").await;
+    insert_api_key(&pool, org, WRITE_KEY, r#"["read", "write"]"#).await;
 
-    let created = create_monitor(&app, owner, CREATE_HTTP).await;
+    let created = create_monitor(&app, WRITE_KEY, CREATE_HTTP).await;
     let id = created["id"].as_i64().unwrap();
     let (status, _) = patch(
         &app,
         &format!("/api/v1/monitors/{id}"),
-        bearer(owner),
+        api_key_headers(WRITE_KEY),
         r#"{"url": "https://other.example.com", "interval_seconds": 300}"#,
     )
     .await;
@@ -479,10 +532,11 @@ async fn check_now_persists_down_result_and_history() {
     let owner = insert_user(&pool, "check-owner@example.com").await;
     let org = insert_org(&pool, "Check Org", "check-org").await;
     insert_membership(&pool, owner, org, "owner").await;
+    insert_api_key(&pool, org, WRITE_KEY, r#"["read", "write"]"#).await;
 
     let created = create_monitor(
         &app,
-        owner,
+        WRITE_KEY,
         r#"{"name": "dead-tcp", "url": "1.1.1.1:1", "monitor_type": "tcp", "interval_seconds": 60, "timeout_ms": 2000, "expected_status": 200, "failure_threshold": 3}"#,
     )
     .await;
@@ -566,8 +620,9 @@ async fn restore_with_no_changes_still_records_a_revision() {
     let owner = insert_user(&pool, "restore-noop-owner@example.com").await;
     let org = insert_org(&pool, "Restore Noop Org", "restore-noop-org").await;
     insert_membership(&pool, owner, org, "owner").await;
+    insert_api_key(&pool, org, WRITE_KEY, r#"["read", "write"]"#).await;
 
-    let created = create_monitor(&app, owner, CREATE_HTTP).await;
+    let created = create_monitor(&app, WRITE_KEY, CREATE_HTTP).await;
     let id = created["id"].as_i64().unwrap();
 
     let (status, body) = get(
@@ -626,12 +681,13 @@ async fn cross_tenant_isolation_for_monitors_groups_and_dependencies() {
     let org_b = insert_org(&pool, "Org B", "org-b").await;
     insert_membership(&pool, owner_a, org_a, "owner").await;
     insert_membership(&pool, owner_b, org_b, "owner").await;
+    insert_api_key(&pool, org_a, WRITE_KEY, r#"["read", "write"]"#).await;
 
-    let first = create_monitor(&app, owner_a, CREATE_HTTP).await;
+    let first = create_monitor(&app, WRITE_KEY, CREATE_HTTP).await;
     let first_id = first["id"].as_i64().unwrap();
     let second = create_monitor(
         &app,
-        owner_a,
+        WRITE_KEY,
         r#"{"name": "db", "url": "1.1.1.1:5432", "monitor_type": "tcp", "interval_seconds": 60, "timeout_ms": 2000, "expected_status": 200, "failure_threshold": 3}"#,
     )
     .await;

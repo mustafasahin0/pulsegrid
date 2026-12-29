@@ -4,9 +4,9 @@ All URIs are relative to *http://localhost*
 
 | Method | HTTP request | Description |
 |------------- | ------------- | -------------|
-| [**bulkMonitors**](CrateApiMonitorsApi.md#bulkmonitors) | **POST** /api/v1/monitors/bulk |  |
+| [**bulkMonitors**](CrateApiMonitorsApi.md#bulkmonitors) | **POST** /api/v1/monitors/bulk | Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access. |
 | [**checkNow**](CrateApiMonitorsApi.md#checknow) | **POST** /api/v1/monitors/{monitor_id}/check-now |  |
-| [**createMonitor**](CrateApiMonitorsApi.md#createmonitor) | **POST** /api/v1/monitors |  |
+| [**createMonitor**](CrateApiMonitorsApi.md#createmonitor) | **POST** /api/v1/monitors | Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. |
 | [**deleteMonitor**](CrateApiMonitorsApi.md#deletemonitor) | **DELETE** /api/v1/monitors/{monitor_id} |  |
 | [**getMonitor**](CrateApiMonitorsApi.md#getmonitor) | **GET** /api/v1/monitors/{monitor_id} |  |
 | [**listMonitors**](CrateApiMonitorsApi.md#listmonitors) | **GET** /api/v1/monitors |  |
@@ -21,7 +21,7 @@ All URIs are relative to *http://localhost*
 
 > MonitorBulkResult bulkMonitors(body)
 
-
+Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
 
 ### Example
 
@@ -83,8 +83,10 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **201** | Bulk monitors |  -  |
+| **201** | Bulk monitors (API-key callers only) |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
+| **410** | Manual bulk monitor actions are deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -166,7 +168,7 @@ example().catch(console.error);
 
 > MonitorRead createMonitor(body)
 
-
+Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
 
 ### Example
 
@@ -228,8 +230,10 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **201** | Create monitor |  -  |
+| **201** | Create monitor (API-key callers only) |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
+| **410** | Manual monitor creation is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -300,9 +304,11 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **204** | Delete monitor |  -  |
+| **204** | Delete monitor (API-key callers only) |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Manual monitor deletion is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -732,9 +738,11 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Update monitor |  -  |
+| **200** | Update monitor (API-key callers only) |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Manual monitor edits are deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
