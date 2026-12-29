@@ -15,7 +15,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
 use pulsegrid_rust::app::build_router;
 use pulsegrid_rust::config::Config;
-use pulsegrid_rust::core::security::create_token;
+use pulsegrid_rust::core::security::{create_token, hash_token};
 use pulsegrid_rust::state::AppState;
 use serde_json::json;
 use sqlx::PgPool;
@@ -51,6 +51,17 @@ CREATE TABLE IF NOT EXISTS memberships (
     role TEXT NOT NULL DEFAULT 'member',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (user_id, org_id)
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    hashed_key TEXT NOT NULL UNIQUE,
+    key_prefix TEXT NOT NULL,
+    scopes_json TEXT NOT NULL DEFAULT '[\"read\"]',
+    last_used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS monitors (
     id SERIAL PRIMARY KEY,
@@ -365,7 +376,7 @@ async fn fresh_pool() -> Option<PgPool> {
     let pool = per_binary_pool().await?;
     sqlx::raw_sql(SCHEMA).execute(&pool).await.ok()?;
     sqlx::query(
-        "TRUNCATE organizations, users, memberships, monitors, monitor_revisions, \
+        "TRUNCATE organizations, users, memberships, api_keys, monitors, monitor_revisions, \
          monitor_groups, monitor_dependencies, check_results, probe_agents, copilot_commands, ai_runs, audit_logs, \
          ai_settings, heartbeats, maintenance_windows, maintenance_notices, alert_silences, \
          browser_runs, incidents, runbooks, slo_targets, sla_policies, incident_comments, \
@@ -479,6 +490,24 @@ fn bearer(user_id: i32) -> Vec<(&'static str, String)> {
         header::AUTHORIZATION.as_str(),
         format!("Bearer {}", token(user_id)),
     )]
+}
+
+fn api_key_headers(raw_key: &str) -> Vec<(&'static str, String)> {
+    vec![("X-API-Key", raw_key.to_string())]
+}
+
+async fn insert_api_key(pool: &PgPool, org_id: i32, raw_key: &str) {
+    sqlx::query(
+        "INSERT INTO api_keys (org_id, name, hashed_key, key_prefix, scopes_json) \
+         VALUES ($1, 'fixture', $2, $3, $4)",
+    )
+    .bind(org_id)
+    .bind(hash_token(raw_key))
+    .bind(&raw_key[..16])
+    .bind(r#"["read", "write"]"#)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn request(
@@ -2138,6 +2167,52 @@ async fn post_incident_comment_by_id_attributes_to_caller() {
     .await
     .unwrap();
     assert!(metadata.contains("\"copilot\":true"), "{metadata}");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn post_incident_comment_via_api_key_has_null_author() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let incident_id = insert_incident(&pool, org_a, "Checkout 500s").await;
+    let raw_key = "pg_live_copilot-authoring-test-key";
+    insert_api_key(&pool, org_a, raw_key).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "post_incident_comment",
+            json!({"target_id": incident_id, "body": "Posted via API key."}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        api_key_headers(raw_key),
+        &prompt_body("Comment on the Checkout 500s incident"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "post_incident_comment");
+    assert_eq!(executed["incident_comment"]["incident_id"], incident_id);
+    // API-key principals have no user id: attribution stays NULL.
+    assert!(executed["incident_comment"]["author_id"].is_null());
+    let author_id: Option<i32> =
+        sqlx::query_scalar("SELECT author_id FROM incident_comments WHERE org_id = $1")
+            .bind(org_a)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(author_id, None);
     stub.abort();
 }
 

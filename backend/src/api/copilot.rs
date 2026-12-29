@@ -1124,7 +1124,8 @@ fn draft_float_range(
 /// credential-looking content is rejected (and degrades to a
 /// fallback) instead of persisting fabricated secrets. Patterns:
 /// `Bearer <token>`, `key=value` credential assignments, PEM private
-/// keys, AWS access-key ids, and GitHub tokens.
+/// keys, AWS access-key ids, GitHub tokens, Slack tokens, and bare
+/// JWTs.
 fn contains_secret_like(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     if lower.contains("-----begin") && lower.contains("private key-----") {
@@ -1158,6 +1159,42 @@ fn contains_secret_like(text: &str) -> bool {
             }
         }
     }
+    // Slack tokens: xox[bpoars]-<id>-<secret>, at least 8 tail chars.
+    for (idx, _) in text.match_indices("xox") {
+        let rest = &text[idx..];
+        if rest.len() >= 6
+            && matches!(rest.as_bytes()[3], b'b' | b'p' | b'a' | b'r' | b's')
+            && rest.as_bytes()[4] == b'-'
+            && rest[5..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .count()
+                >= 8
+        {
+            return true;
+        }
+    }
+    // Bare JWTs: three base64url segments, the header starting with
+    // the `eyJ` prefix of a JSON header. Whitespace/quote-delimited.
+    for (idx, _) in text.match_indices("eyJ") {
+        let end = text[idx..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+            .map_or(text.len(), |off| idx + off);
+        let candidate = &text[idx..end];
+        let segments: Vec<&str> = candidate.split('.').collect();
+        if segments.len() == 3
+            && segments[0].len() >= 12
+            && segments[1].len() >= 4
+            && segments[2].len() >= 4
+            && segments.iter().all(|s| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+        {
+            return true;
+        }
+    }
     if let Some(pos) = lower.find("bearer") {
         let after = text[pos + "bearer".len()..].trim_start();
         if after.chars().next().is_some_and(|c| !c.is_whitespace()) {
@@ -1183,6 +1220,11 @@ fn contains_secret_like(text: &str) -> bool {
                 "password"
                     | "passwd"
                     | "secret"
+                    | "key"
+                    | "token"
+                    | "jwt"
+                    | "private_key"
+                    | "private-key"
                     | "api_key"
                     | "api-key"
                     | "access_token"
@@ -2814,6 +2856,11 @@ mod tests {
             "api_key: abc123",
             "the secret = shh",
             "access_token=xyz",
+            "token=abc123",
+            "key: hunter2",
+            "xoxb-123456789012-abcdefghijkl",
+            "xoxp-123456789012-abcdef",
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
         ] {
             assert!(contains_secret_like(secret), "expected flag: {secret}");
         }
@@ -2823,6 +2870,10 @@ mod tests {
             "tokenize the request flow", // no assignment / token shape
             "my password is strong",     // no `=`/`:` assignment
             "AKIA too short",
+            "monkey=banana",           // word run is `monkey`, not `key`
+            "the key is in the vault", // no `=`/`:` assignment
+            "xox is a word, not a token",
+            "eyJ header alone has no segments",
         ] {
             assert!(!contains_secret_like(clean), "expected clean: {clean}");
         }
