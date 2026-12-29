@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Bell,
@@ -23,6 +24,7 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type {
@@ -167,6 +169,11 @@ export default function MaintenancePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // R0: manual window creation/cancel hides behind the effective
+  // ai_first_ui flag (mirrors heartbeats / action-items /
+  // saved-searches); a failed settings fetch fails open and keeps the
+  // legacy forms.
+  const [deprecated, setDeprecated] = useState(false);
 
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState<CreateFormState>(EMPTY_FORM);
@@ -218,6 +225,19 @@ export default function MaintenancePage() {
 
   useEffect(() => {
     void load();
+    let stale = false;
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!stale) setDeprecated(isAiFirstUiEnabled(settings));
+      })
+      .catch(() => {
+        // Settings fetch failure fails open: keep the legacy forms.
+        if (!stale) setDeprecated(false);
+      });
+    return () => {
+      stale = true;
+    };
   }, [load]);
 
   // V13.3: fetch the displayed grid whenever the view or month cursor moves.
@@ -410,12 +430,35 @@ export default function MaintenancePage() {
               Calendar
             </button>
           </div>
-          <button onClick={() => setShowCreate(true)} className={primaryBtnCls}>
-            <Plus className="h-4 w-4" />
-            Schedule window
-          </button>
+          {!deprecated ? (
+            <button onClick={() => setShowCreate(true)} className={primaryBtnCls}>
+              <Plus className="h-4 w-4" />
+              Schedule window
+            </button>
+          ) : null}
         </div>
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual maintenance-window writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            Maintenance windows are now created, edited, and retired through
+            the copilot — ask it in natural language instead of using the
+            form. The window list, occurrence preview, notices, and
+            calendar are unchanged, and API-key clients (Terraform) keep
+            full write access — no windows are deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Ask the copilot
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -603,7 +646,7 @@ export default function MaintenancePage() {
                   >
                     <Bell className="h-3.5 w-3.5" />
                   </button>
-                  {status !== "past" ? (
+                  {status !== "past" && !deprecated ? (
                     <button
                       onClick={() => void cancelWindow(w)}
                       className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
@@ -653,7 +696,7 @@ export default function MaintenancePage() {
       )}
 
       {/* Create modal */}
-      {showCreate ? (
+      {showCreate && !deprecated ? (
         <Modal title="Schedule Maintenance Window" onClose={() => setShowCreate(false)}>
           <form onSubmit={createWindow} className="space-y-4">
             <div>

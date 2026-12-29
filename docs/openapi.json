@@ -13549,10 +13549,16 @@
                 }
               }
             },
-            "description": "Created"
+            "description": "Created (API-key callers only)"
           },
           "401": {
             "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "410": {
+            "description": "Manual maintenance-window creation is deprecated for session callers; use the AI copilot"
           }
         },
         "security": [
@@ -13563,6 +13569,7 @@
             "ApiKeyHeader": []
           }
         ],
+        "summary": "Create a maintenance window. Session-authenticated callers get 410\nbefore any body parsing or insert; API-key callers (Terraform)\ncreate normally. The copilot bypasses this gate via\n`insert_window_in_tx`.",
         "tags": [
           "crate::api::maintenance"
         ]
@@ -13652,10 +13659,19 @@
         ],
         "responses": {
           "204": {
-            "description": "Deleted"
+            "description": "Deleted (API-key callers only)"
           },
           "401": {
             "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual maintenance-window deletion is deprecated for session callers; use the AI copilot"
           }
         },
         "security": [
@@ -13666,6 +13682,7 @@
             "ApiKeyHeader": []
           }
         ],
+        "summary": "Delete a maintenance window. The org-owned row resolves first\n(404), then session-authenticated callers get 410 — no\ntransaction, delete, or audit row follows on the 410 path.\nAPI-key callers (Terraform) delete normally; the copilot\nbypasses via `delete_window_in_tx`.",
         "tags": [
           "crate::api::maintenance"
         ]
@@ -13700,10 +13717,19 @@
                 }
               }
             },
-            "description": "Updated"
+            "description": "Updated (API-key callers only)"
           },
           "401": {
             "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual maintenance-window edits are deprecated for session callers; use the AI copilot"
           }
         },
         "security": [
@@ -13714,6 +13740,7 @@
             "ApiKeyHeader": []
           }
         ],
+        "summary": "Patch a maintenance window. The org-owned row resolves first\n(404), then session-authenticated callers get 410 — no body\nparsing, update, or audit row follows on the 410 path. API-key\ncallers (Terraform) patch normally; the copilot bypasses via\n`patch_window_in_tx`.",
         "tags": [
           "crate::api::maintenance"
         ]
