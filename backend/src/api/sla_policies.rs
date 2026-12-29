@@ -3,11 +3,21 @@
 //! One policy per severity per org — a duplicate severity 409s, with the
 //! unique constraint (`uq_sla_policies_pair`) as the real gate for races
 //! (#154). Mutations are writer-gated and audited.
+//! R0/R1 deprecation (manual-surface retirement, A15): manual SLA
+//! policy writes (create, PATCH, DELETE on `/api/v1/sla-policies`)
+//! return `410 Gone` pointing at the copilot `create_sla_policy`
+//! intent; the list/get reads and the SLA report keep working. No
+//! machine caller uses the SLA policy write endpoints (no Terraform
+//! resource), so the 410 is plain `require_writer`-gated rather than
+//! session-only. The `sla_policies` table is untouched — analytics
+//! and the reports SLA export still read it — and no migration
+//! ships. Copilot creation goes through `insert_sla_policy_in_tx`
+//! directly.
 
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -16,24 +26,13 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
-use crate::api::auth_common::{actor_id, begin, is_unique_violation, request_client_ip};
+use crate::api::auth_common::is_unique_violation;
 use crate::api::deps::CurrentMembership;
 use crate::api::monitors::require_writer;
-use crate::api::validation::{
-    field_present, opt_int_range, parse_json_body, reject_explicit_nulls, req_enum,
-};
 use crate::error::ApiError;
 use crate::state::AppState;
 
 pub(crate) const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];
-
-fn audit_ip(
-    headers: &HeaderMap,
-    peer: SocketAddr,
-    state: &std::sync::Arc<AppState>,
-) -> Option<String> {
-    request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
-}
 
 #[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
 pub struct SlaPolicyRow {
@@ -73,6 +72,23 @@ where
     .ok_or_else(|| ApiError::not_found("SLA policy not found"))
 }
 
+/// R0/R1 deprecation (manual-surface retirement, A15): manual SLA
+/// policy writes are read-only. Creation, editing and deletion return
+/// `410 Gone` pointing at the copilot `create_sla_policy` intent; the
+/// list/get reads and the SLA report keep working until the API is
+/// removed. Id-scoped writes resolve the org-owned policy first, so a
+/// cross-tenant write still gets 404 rather than leaking existence via
+/// a 410 ordering difference.
+pub(crate) fn sla_policies_deprecated() -> ApiError {
+    ApiError::gone(
+        "SLA policies are deprecated for manual writes: create SLA \
+         policies through the AI copilot instead — ask it in natural \
+         language on the dashboard. The SLA policy list and detail \
+         views, and the SLA report, remain available until the API is \
+         removed — no SLA policies are deleted by this change.",
+    )
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/sla-policies",
@@ -104,59 +120,28 @@ pub(crate) async fn list_sla_policies(
     operation_id = "create_sla_policy",
     request_body(content = serde_json::Value, description = "Create sla policy request"),
     responses(
-        (status = 200, description = "Create sla policy"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual SLA policy creation is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_sla_policy(
-    State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    State(_state): State<std::sync::Arc<AppState>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    let severity = req_enum(&parsed, "severity", &SEVERITIES)?;
-    let ack_target_minutes = match crate::api::validation::opt_int_range(
-        &parsed,
-        "ack_target_minutes",
-        Some(1),
-        Some(525600),
-    )? {
-        Some(v) => v as i32,
-        None => 15,
-    };
-    let resolve_target_minutes = match crate::api::validation::opt_int_range(
-        &parsed,
-        "resolve_target_minutes",
-        Some(1),
-        Some(525600),
-    )? {
-        Some(v) => v as i32,
-        None => 120,
-    };
-    let pool = state.require_pool()?;
-    let mut tx = begin(pool).await?;
-    let row = insert_sla_policy_in_tx(
-        &mut tx,
-        pool,
-        membership.membership.org_id,
-        actor_id(&membership.principal),
-        &severity,
-        ack_target_minutes,
-        resolve_target_minutes,
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, axum::Json(row)))
+    // R0/R1: refuse before any body parsing or side effects. Copilot
+    // creation goes through `insert_sla_policy_in_tx` directly.
+    Err(sla_policies_deprecated())
 }
 
-/// Shared write path for SLA policy creation, used by the form
-/// handler and the copilot `create_sla_policy` intent. Probes the
-/// (org, severity) uniqueness, inserts, and audits
+/// Shared write path for SLA policy creation, used by the copilot
+/// `create_sla_policy` intent (manual HTTP creation is deprecated,
+/// R0/R1). Probes the (org, severity) uniqueness, inserts, and audits
 /// `sla_policy.create`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn insert_sla_policy_in_tx(
@@ -262,67 +247,26 @@ pub(crate) async fn get_sla_policy(
     ),
     request_body(content = serde_json::Value, description = "Patch sla policy request"),
     responses(
-        (status = 200, description = "Patch sla policy"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual SLA policy edits are deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn patch_sla_policy(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(policy_id): Path<i32>,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    reject_explicit_nulls(&parsed, &["ack_target_minutes", "resolve_target_minutes"])?;
-    let ack = opt_int_range(&parsed, "ack_target_minutes", Some(1), Some(525600))?;
-    let resolve = opt_int_range(&parsed, "resolve_target_minutes", Some(1), Some(525600))?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let current = get_org_policy(pool, org_id, policy_id).await?;
-    let mut changed: Vec<&str> = Vec::new();
-    if field_present(&parsed, "ack_target_minutes") {
-        changed.push("ack_target_minutes");
-    }
-    if field_present(&parsed, "resolve_target_minutes") {
-        changed.push("resolve_target_minutes");
-    }
-    let new_ack = ack.map(|v| v as i32).unwrap_or(current.ack_target_minutes);
-    let new_resolve = resolve
-        .map(|v| v as i32)
-        .unwrap_or(current.resolve_target_minutes);
-    let mut tx = begin(pool).await?;
-    let row: SlaPolicyRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE sla_policies SET ack_target_minutes = $2, resolve_target_minutes = $3 \
-         WHERE id = $1 AND org_id = $4 RETURNING {COLUMNS}"
-    )))
-    .bind(current.id)
-    .bind(new_ack)
-    .bind(new_resolve)
-    .bind(org_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "sla_policy.update",
-        "sla_policy",
-        Some(&row.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "severity": row.severity,
-            "changed": changed,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(axum::Json(row))
+    // 404-first: a cross-tenant (or unknown) policy stays 404, not 410.
+    get_org_policy(pool, membership.membership.org_id, policy_id).await?;
+    Err(sla_policies_deprecated())
 }
 
 #[utoipa::path(
@@ -333,43 +277,23 @@ pub(crate) async fn patch_sla_policy(
         ("policy_id" = i32, Path),
     ),
     responses(
-        (status = 204, description = "Delete sla policy"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual SLA policy deletion is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn delete_sla_policy(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(policy_id): Path<i32>,
     membership: CurrentMembership,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let current = get_org_policy(pool, org_id, policy_id).await?;
-    let mut tx = begin(pool).await?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "sla_policy.delete",
-        "sla_policy",
-        Some(&current.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "severity": current.severity,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    sqlx::query("DELETE FROM sla_policies WHERE id = $1 AND org_id = $2")
-        .bind(current.id)
-        .bind(org_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    // 404-first: a cross-tenant (or unknown) policy stays 404, not 410.
+    get_org_policy(pool, membership.membership.org_id, policy_id).await?;
+    Err(sla_policies_deprecated())
 }

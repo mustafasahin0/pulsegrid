@@ -7,13 +7,23 @@
 //! check cycle (distinct `checked_at` stamps), not per region row
 //! (issue #185), and `degraded` counts as good. Names are unique per
 //! monitor (issue #180) with the `uq_slo_targets_monitor_name`
-//! constraint as the race backstop. Mutations are writer-gated and
-//! audited.
+//! Mutations are writer-gated and audited.
+//! R0/R1 deprecation (manual-surface retirement, A15): manual SLO
+//! writes (create, PATCH, DELETE on `/api/v1/slos`) return
+//! `410 Gone` pointing at the copilot `create_slo` intent; the list
+//! read and SLO explanations (agent-answering surfaces) keep
+//! working. No machine caller uses the SLO write endpoints (no
+//! Terraform resource; config-as-code imports upsert `slo_targets`
+//! directly in its own handler), so the 410 is plain
+//! `require_writer`-gated rather than session-only. The
+//! `slo_targets` table is untouched — worker/analytics/scorecards/
+//! dashboards still read it — and no migration ships. Copilot
+//! creation goes through `insert_slo_in_tx` directly.
 
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
@@ -22,24 +32,12 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
-use crate::api::auth_common::{actor_id, begin, is_unique_violation, request_client_ip};
+use crate::api::auth_common::is_unique_violation;
 use crate::api::deps::CurrentMembership;
 use crate::api::monitors::require_writer;
-use crate::api::validation::{
-    field_present, opt_float_range, opt_int_range, opt_string_len, parse_json_body,
-    reject_explicit_nulls, req_float_range, req_int_range, req_string_len,
-};
 use crate::core::round_py;
 use crate::error::ApiError;
 use crate::state::AppState;
-
-fn audit_ip(
-    headers: &HeaderMap,
-    peer: SocketAddr,
-    state: &std::sync::Arc<AppState>,
-) -> Option<String> {
-    request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
-}
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub(crate) struct SloTargetRow {
@@ -97,6 +95,12 @@ pub struct SloRead {
 const SLO_COLUMNS: &str =
     "id, org_id, monitor_id, name, target_pct, window_days, burn_rate_threshold, created_at";
 
+// `SLO_COLUMNS` with every column qualified by the `slo_targets` alias.
+// Prefixing only the first column (`s.{SLO_COLUMNS}`) leaves `org_id`
+// ambiguous against `monitors.org_id` in the list JOIN.
+const SLO_COLUMNS_JOINED: &str = "s.id, s.org_id, s.monitor_id, s.name, s.target_pct, \
+    s.window_days, s.burn_rate_threshold, s.created_at";
+
 fn duplicate_error() -> ApiError {
     ApiError::conflict("An SLO with this name already exists on this monitor")
 }
@@ -130,20 +134,6 @@ where
     )
     .bind(monitor_id)
     .bind(org_id)
-    .fetch_optional(executor)
-    .await
-    .map_err(|_| ApiError::Internal)?
-    .ok_or_else(|| ApiError::not_found("Monitor not found"))
-}
-
-async fn get_monitor<E>(executor: E, monitor_id: i32) -> Result<MonitorRow, ApiError>
-where
-    E: sqlx::PgExecutor<'static>,
-{
-    sqlx::query_as::<_, MonitorRow>(
-        "SELECT id, org_id, name, interval_seconds FROM monitors WHERE id = $1",
-    )
-    .bind(monitor_id)
     .fetch_optional(executor)
     .await
     .map_err(|_| ApiError::Internal)?
@@ -320,6 +310,23 @@ fn monitor_row_from_joined(joined: &SloJoinedRow) -> MonitorRow {
     }
 }
 
+/// R0/R1 deprecation (manual-surface retirement, A15): manual SLO
+/// writes are read-only. Creation, editing and deletion return
+/// `410 Gone` pointing at the copilot `create_slo` intent; the list
+/// read and error-budget views (including AI breach-risk explanations)
+/// keep working until the API is removed. Id-scoped writes resolve the
+/// org-owned SLO first, so a cross-tenant write still gets 404 rather
+/// than leaking existence via a 410 ordering difference.
+pub(crate) fn slos_deprecated() -> ApiError {
+    ApiError::gone(
+        "SLOs are deprecated for manual writes: create SLOs through the AI \
+         copilot instead — ask it in natural language on the dashboard. \
+         The SLO list and error-budget views, including AI breach-risk \
+         explanations, remain available until the API is removed — no \
+         SLOs are deleted by this change.",
+    )
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/slos",
@@ -336,7 +343,7 @@ pub(crate) async fn list_slos(
 ) -> Result<impl IntoResponse, ApiError> {
     let pool = state.require_pool()?;
     let rows = sqlx::query_as::<_, SloJoinedRow>(sqlx::AssertSqlSafe(format!(
-        "SELECT s.{SLO_COLUMNS}, m.name AS monitor_name, \
+        "SELECT {SLO_COLUMNS_JOINED}, m.name AS monitor_name, \
          m.interval_seconds AS interval_seconds \
          FROM slo_targets s JOIN monitors m ON m.id = s.monitor_id \
          WHERE s.org_id = $1 ORDER BY s.id"
@@ -365,60 +372,31 @@ pub(crate) async fn list_slos(
     operation_id = "create_slo",
     request_body(content = serde_json::Value, description = "Create slo request"),
     responses(
-        (status = 200, description = "Create slo"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual SLO creation is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_slo(
-    State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    State(_state): State<std::sync::Arc<AppState>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    let name = req_string_len(&parsed, "name", 1, 120)?;
-    let monitor_id = req_int_range(&parsed, "monitor_id", None, None)? as i32;
-    let target_pct = req_float_range(&parsed, "target_pct", Some(90.0), None, Some(99.999))?;
-    let window_days =
-        opt_int_range(&parsed, "window_days", Some(1), Some(365))?.unwrap_or(30) as i32;
-    let burn_rate_threshold =
-        opt_float_range(&parsed, "burn_rate_threshold", Some(1.0), None, Some(100.0))?
-            .unwrap_or(2.0);
-    let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    // Resolve the monitor before the name probe so a foreign
-    // `monitor_id` 404s instead of leaking a 409 existence oracle.
-    let monitor = get_org_monitor(pool, org_id, monitor_id).await?;
-    let mut tx = begin(pool).await?;
-    let row = insert_slo_in_tx(
-        &mut tx,
-        pool,
-        org_id,
-        actor_id(&membership.principal),
-        &monitor,
-        &name,
-        target_pct,
-        window_days,
-        burn_rate_threshold,
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((
-        StatusCode::CREATED,
-        axum::Json(read_with_metrics(pool, &row, &monitor).await?),
-    ))
+    // R0/R1: refuse before any body parsing or side effects. Copilot
+    // creation goes through `insert_slo_in_tx` directly.
+    Err(slos_deprecated())
 }
 
-/// Shared write path for SLO creation, used by the form handler and
-/// the copilot `create_slo` intent. The caller resolves the monitor
-/// org-scoped first (preserving the 404-before-409 ordering); this
-/// helper probes the (monitor, name) uniqueness, inserts, and audits
-/// `slo.create`. The response metrics read happens after commit in
-/// the caller, as in the form handler.
+/// Shared write path for SLO creation, used by the copilot
+/// `create_slo` intent (manual HTTP creation is deprecated, R0/R1).
+/// The caller resolves the monitor org-scoped first (preserving the
+/// 404-before-409 ordering); this helper probes the (monitor, name)
+/// uniqueness, inserts, and audits `slo.create`. The response metrics
+/// read happens after commit in the caller.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn insert_slo_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -500,131 +478,26 @@ pub(crate) async fn insert_slo_in_tx(
     ),
     request_body(content = serde_json::Value, description = "Update slo request"),
     responses(
-        (status = 200, description = "Update slo"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual SLO edits are deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn update_slo(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(slo_id): Path<i32>,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    reject_explicit_nulls(
-        &parsed,
-        &[
-            "name",
-            "monitor_id",
-            "target_pct",
-            "window_days",
-            "burn_rate_threshold",
-        ],
-    )?;
-    let new_name = opt_string_len(&parsed, "name", Some(1), Some(120))?;
-    let new_monitor_id = opt_int_range(&parsed, "monitor_id", None, None)?;
-    let new_target_pct = opt_float_range(&parsed, "target_pct", Some(90.0), None, Some(99.999))?;
-    let new_window_days = opt_int_range(&parsed, "window_days", Some(1), Some(365))?;
-    let new_burn = opt_float_range(&parsed, "burn_rate_threshold", Some(1.0), None, Some(100.0))?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let current = get_org_slo(pool, org_id, slo_id).await?;
-    let mut changed: Vec<&str> = Vec::new();
-    for field in [
-        "name",
-        "monitor_id",
-        "target_pct",
-        "window_days",
-        "burn_rate_threshold",
-    ] {
-        if field_present(&parsed, field) {
-            changed.push(field);
-        }
-    }
-    changed.sort_unstable();
-    let target_name = new_name.clone().unwrap_or_else(|| current.name.clone());
-    let target_monitor_id = new_monitor_id
-        .map(|v| v as i32)
-        .unwrap_or(current.monitor_id);
-    let name_contested = field_present(&parsed, "name") && target_name != current.name;
-    let monitor_contested =
-        field_present(&parsed, "monitor_id") && target_monitor_id != current.monitor_id;
-    // Resolve the monitor before the name probe so a foreign
-    // `monitor_id` 404s instead of leaking a 409 existence oracle (#180).
-    let monitor = if field_present(&parsed, "monitor_id") {
-        get_org_monitor(pool, org_id, target_monitor_id).await?
-    } else {
-        get_monitor(pool, current.monitor_id).await?
-    };
-    if (name_contested || monitor_contested)
-        && slo_name_taken(pool, target_monitor_id, &target_name, Some(current.id)).await?
-    {
-        return Err(duplicate_error());
-    }
-    let mut tx = begin(pool).await?;
-    let update_result: Result<SloTargetRow, sqlx::Error> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "UPDATE slo_targets SET monitor_id = $2, name = $3, target_pct = $4, \
-             window_days = $5, burn_rate_threshold = $6 \
-             WHERE id = $1 AND org_id = $7 RETURNING {SLO_COLUMNS}"
-        )))
-        .bind(current.id)
-        .bind(target_monitor_id)
-        .bind(&target_name)
-        .bind(new_target_pct.unwrap_or(current.target_pct))
-        .bind(
-            new_window_days
-                .map(|v| v as i32)
-                .unwrap_or(current.window_days),
-        )
-        .bind(new_burn.unwrap_or(current.burn_rate_threshold))
-        .bind(org_id)
-        .fetch_one(&mut *tx)
-        .await;
-    let row = match update_result {
-        Ok(row) => row,
-        Err(err) if is_unique_violation(&err) => {
-            tx.rollback().await.map_err(|_| ApiError::Internal)?;
-            if name_contested || monitor_contested {
-                let winner: Option<i32> = sqlx::query_scalar(
-                    "SELECT id FROM slo_targets \
-                     WHERE monitor_id = $1 AND name = $2 AND id <> $3",
-                )
-                .bind(target_monitor_id)
-                .bind(&target_name)
-                .bind(current.id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|_| ApiError::Internal)?;
-                if winner.is_some() {
-                    return Err(duplicate_error());
-                }
-            }
-            return Err(ApiError::Internal);
-        }
-        Err(_) => return Err(ApiError::Internal),
-    };
-    record_audit(
-        &mut *tx,
-        org_id,
-        "slo.update",
-        "slo",
-        Some(&row.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "name": row.name,
-            "changed": changed,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(axum::Json(read_with_metrics(pool, &row, &monitor).await?))
+    // 404-first: a cross-tenant (or unknown) SLO stays 404, not 410.
+    get_org_slo(pool, membership.membership.org_id, slo_id).await?;
+    Err(slos_deprecated())
 }
 
 #[utoipa::path(
@@ -635,45 +508,25 @@ pub(crate) async fn update_slo(
         ("slo_id" = i32, Path),
     ),
     responses(
-        (status = 204, description = "Delete slo"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual SLO deletion is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn delete_slo(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(slo_id): Path<i32>,
     membership: CurrentMembership,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let current = get_org_slo(pool, org_id, slo_id).await?;
-    let mut tx = begin(pool).await?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "slo.delete",
-        "slo",
-        Some(&current.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "name": current.name,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    sqlx::query("DELETE FROM slo_targets WHERE id = $1 AND org_id = $2")
-        .bind(current.id)
-        .bind(org_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    // 404-first: a cross-tenant (or unknown) SLO stays 404, not 410.
+    get_org_slo(pool, membership.membership.org_id, slo_id).await?;
+    Err(slos_deprecated())
 }
 
 #[cfg(test)]

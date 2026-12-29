@@ -18,7 +18,10 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import Link from "next/link";
+
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import type { AiExplanationRead, Monitor, SloStatus, SloTarget } from "@/lib/types";
 
 // --- Status presentation ---------------------------------------------------------
@@ -92,6 +95,10 @@ export default function SlosPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
+  // R0: manual create/edit/delete hide behind the effective ai_first_ui
+  // flag (mirrors runbooks); a failed settings fetch fails open and
+  // keeps the legacy controls.
+  const [deprecated, setDeprecated] = useState(false);
 
   // null = closed; "create" | SloTarget = modal open for that SLO.
   const [editing, setEditing] = useState<"create" | SloTarget | null>(null);
@@ -117,6 +124,14 @@ export default function SlosPage() {
 
   const load = useCallback(async () => {
     setError(null);
+    // R0/R1: resolve the deprecation flag before loading rows so the
+    // write controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     try {
       const [sloList, monitorList] = await Promise.all([
         api.listSlos(),
@@ -234,12 +249,35 @@ export default function SlosPage() {
           >
             <RefreshCw className="h-4 w-4" />
           </button>
-          <button onClick={openCreate} className={primaryBtnCls}>
-            <Plus className="h-4 w-4" />
-            New SLO
-          </button>
+          {!deprecated ? (
+            <button onClick={openCreate} className={primaryBtnCls}>
+              <Plus className="h-4 w-4" />
+              New SLO
+            </button>
+          ) : null}
         </div>
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual SLO writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            SLOs are now created through the AI copilot — ask it in natural
+            language instead of using the form. The SLO list and
+            error-budget views, including AI breach-risk explanations,
+            remain available until the API is removed — no SLOs are
+            deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Ask the copilot
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {/* Status filter */}
       <div className="flex flex-wrap items-center gap-2">
@@ -278,7 +316,7 @@ export default function SlosPage() {
                 : "No SLOs yet. Define one to track availability and error budget."
               : "No SLOs match this filter."}
           </p>
-          {slos.length === 0 && monitors.length > 0 ? (
+          {slos.length === 0 && monitors.length > 0 && !deprecated ? (
             <button onClick={openCreate} className={`${secondaryBtnCls} mt-4`}>
               <Plus className="h-4 w-4" />
               New SLO
@@ -318,25 +356,29 @@ export default function SlosPage() {
                       />
                       {meta.label}
                     </span>
-                    <button
-                      onClick={() => openEdit(slo)}
-                      className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-                      title="Edit"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => void remove(slo)}
-                      disabled={busyId === slo.id}
-                      className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400 disabled:opacity-50"
-                      title="Delete"
-                    >
-                      {busyId === slo.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                    </button>
+                    {!deprecated ? (
+                      <>
+                        <button
+                          onClick={() => openEdit(slo)}
+                          className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+                          title="Edit"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          onClick={() => void remove(slo)}
+                          disabled={busyId === slo.id}
+                          className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400 disabled:opacity-50"
+                          title="Delete"
+                        >
+                          {busyId === slo.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </>
+                    ) : null}
                   </div>
                 </div>
 
@@ -426,7 +468,7 @@ export default function SlosPage() {
       )}
 
       {/* Create / edit modal */}
-      {editing ? (
+      {editing && !deprecated ? (
         <Modal
           title={editing === "create" ? "New SLO" : `Edit "${editing.name}"`}
           onClose={() => setEditing(null)}

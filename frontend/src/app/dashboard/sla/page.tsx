@@ -20,7 +20,10 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import Link from "next/link";
+
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import type {
   IncidentMetrics,
   IncidentSeverity,
@@ -69,6 +72,10 @@ export default function SlaPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [policyModal, setPolicyModal] = useState<PolicyModalState | null>(null);
+  // R0: manual policy create/edit/delete hide behind the effective
+  // ai_first_ui flag (mirrors runbooks); a failed settings fetch fails
+  // open and keeps the legacy controls.
+  const [deprecated, setDeprecated] = useState(false);
 
   // Only owners/admins may manage policies (backend 403s members).
   const isWriter = me?.role === "owner" || me?.role === "admin";
@@ -84,6 +91,17 @@ export default function SlaPage() {
 
   useEffect(() => {
     let cancelled = false;
+    // R0/R1: resolve the deprecation flag before loading rows so the
+    // write controls never flash before the notice appears.
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!cancelled) setDeprecated(isAiFirstUiEnabled(settings));
+      })
+      .catch(() => {
+        // Settings fetch failure fails open: keep the legacy controls.
+        if (!cancelled) setDeprecated(false);
+      });
     Promise.all([api.me(), refresh()])
       .then(([meResp]) => {
         if (!cancelled) setMe(meResp);
@@ -220,6 +238,27 @@ export default function SlaPage() {
           MTTA / MTTR response metrics and per-severity SLA targets.
         </p>
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual SLA policy writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            SLA policies are now created through the AI copilot — ask it in
+            natural language instead of using the form. The SLA policy list
+            and metrics, including compliance by severity, remain
+            available until the API is removed — no SLA policies are
+            deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Ask the copilot
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -378,7 +417,7 @@ export default function SlaPage() {
                         </p>
                       )}
                     </div>
-                    {isWriter ? (
+                    {isWriter && !deprecated ? (
                       policy ? (
                         <div className="flex items-center gap-2">
                           <button
@@ -419,7 +458,7 @@ export default function SlaPage() {
       )}
 
       {/* Create / edit policy modal */}
-      {policyModal ? (
+      {policyModal && !deprecated ? (
         <Modal
           title={
             policyModal.mode === "create"
