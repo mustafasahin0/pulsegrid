@@ -19,6 +19,7 @@ Name | Type | Description | Notes
 **route** | **str** |  | [optional] 
 **routing_rule** | [**RoutingRuleRead**](RoutingRuleRead.md) |  | [optional] 
 **runbook** | [**RunbookRead**](RunbookRead.md) |  | [optional] 
+**service** | [**ServiceRead**](ServiceRead.md) |  | [optional] 
 **silence** | [**SilenceRow**](SilenceRow.md) |  | [optional] 
 **sla_policy** | [**SlaPolicyRow**](SlaPolicyRow.md) |  | [optional] 
 **slo** | [**SloRead**](SloRead.md) |  | [optional] 

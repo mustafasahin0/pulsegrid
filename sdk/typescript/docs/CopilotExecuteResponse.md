@@ -20,6 +20,7 @@ Name | Type
 `route` | string
 `routing_rule` | [RoutingRuleRead](RoutingRuleRead.md)
 `runbook` | [RunbookRead](RunbookRead.md)
+`service` | [ServiceRead](ServiceRead.md)
 `silence` | [SilenceRow](SilenceRow.md)
 `sla_policy` | [SlaPolicyRow](SlaPolicyRow.md)
 `slo` | [SloRead](SloRead.md)
@@ -45,6 +46,7 @@ const example = {
   "route": null,
   "routing_rule": null,
   "runbook": null,
+  "service": null,
   "silence": null,
   "sla_policy": null,
   "slo": null,

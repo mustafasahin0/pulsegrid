@@ -39,6 +39,9 @@ fn loc(field: &str) -> Vec<Value> {
 
 const SERVICE_NOT_FOUND: &str = "Service not found";
 const MONITOR_NOT_FOUND: &str = "Monitor not found";
+/// Closed tier set, shared by the form handlers and the copilot
+/// draft validators.
+pub(crate) const SERVICE_TIERS: [&str; 3] = ["tier1", "tier2", "tier3"];
 const SERVICE_COLUMNS: &str = "id, org_id, name, slug, tier, owner_email, repo_url, \
      description, created_at";
 const MONITOR_COLUMNS: &str = "id, name, url, is_active, last_status, last_checked_at";
@@ -56,9 +59,9 @@ struct ServiceRow {
     created_at: DateTime<Utc>,
 }
 
-#[derive(Serialize, ToSchema)]
-pub(crate) struct ServiceRead {
-    id: i32,
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ServiceRead {
+    pub(crate) id: i32,
     org_id: i32,
     name: String,
     slug: String,
@@ -232,7 +235,7 @@ where
 }
 
 /// Port of `_slugify`: lowercase, non-alphanumeric runs become one `-`.
-fn slugify(name: &str) -> String {
+pub(crate) fn slugify(name: &str) -> String {
     let mut out = String::new();
     let mut pending_dash = false;
     for ch in name.chars() {
@@ -250,7 +253,7 @@ fn slugify(name: &str) -> String {
 }
 
 /// Port of `_SLUG_RE`: `^[a-z0-9]+(?:-[a-z0-9]+)*$`.
-fn valid_slug(slug: &str) -> bool {
+pub(crate) fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.split('-').all(|segment| {
             !segment.is_empty()
@@ -340,6 +343,222 @@ fn optional_http_url(body: &Value, field: &str, max: usize) -> Result<Option<Str
     Ok(Some(require_http_url(field, text)?))
 }
 
+/// Link `monitor_ids` to `service_id` inside `tx`. Every monitor is
+/// existence-checked org-scoped first, so a foreign or missing id is
+/// a 404 the caller can translate to an opaque 422; the service row
+/// insert shares the transaction, so a failed link rolls it back.
+/// No audit here — callers audit their own action.
+async fn link_monitors_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: i32,
+    service_id: i32,
+    monitor_ids: &[i32],
+) -> Result<(), ApiError> {
+    for &monitor_id in monitor_ids {
+        let monitor = get_org_monitor(&mut **tx, org_id, monitor_id).await?;
+        sqlx::query("INSERT INTO service_monitors (service_id, monitor_id) VALUES ($1, $2)")
+            .bind(service_id)
+            .bind(monitor.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|err| {
+                if is_unique_violation(&err) {
+                    ApiError::conflict("Monitor already linked to this service")
+                } else {
+                    ApiError::Internal
+                }
+            })?;
+    }
+    Ok(())
+}
+
+/// Shared write path for service creation, used by the POST form
+/// handler and the copilot `create_service` intent. Slug-collision
+/// pre-check, insert, optional monitor links, and a single in-tx
+/// `service.create` audit (metadata includes `monitor_ids`, empty
+/// when none). A unique-violation on `uq_services_org_slug` maps to
+/// the same 409 as the pre-check.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_service_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    _pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    name: &str,
+    slug: &str,
+    tier: &str,
+    owner_email: Option<&str>,
+    repo_url: Option<&str>,
+    description: Option<&str>,
+    monitor_ids: &[i32],
+    ip: Option<&str>,
+) -> Result<ServiceRead, ApiError> {
+    if slug_taken(&mut **tx, org_id, slug, None).await? {
+        return Err(ApiError::conflict("Slug already in use"));
+    }
+    let inserted = sqlx::query_as::<_, ServiceRow>(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO services (org_id, name, slug, tier, owner_email, repo_url, description) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {SERVICE_COLUMNS}"
+    )))
+    .bind(org_id)
+    .bind(name)
+    .bind(slug)
+    .bind(tier)
+    .bind(owner_email)
+    .bind(repo_url)
+    .bind(description)
+    .fetch_one(&mut **tx)
+    .await;
+    let row = match inserted {
+        Ok(row) => row,
+        Err(err) if is_unique_violation(&err) => {
+            return Err(ApiError::conflict("Slug already in use"));
+        }
+        Err(_) => return Err(ApiError::Internal),
+    };
+    link_monitors_in_tx(tx, org_id, row.id, monitor_ids).await?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "service.create",
+        "service",
+        Some(&row.id.to_string()),
+        actor,
+        Some(&json!({
+            "name": row.name,
+            "slug": row.slug,
+            "tier": row.tier,
+            "monitor_ids": monitor_ids,
+        })),
+        ip,
+    )
+    .await?;
+    Ok(service_read(&row))
+}
+
+/// Shared write path for service updates, used by the PATCH form
+/// handler and the copilot `update_service` intent. Org-scoped fetch
+/// first (404 on miss), slug-collision check, partial `QueryBuilder`
+/// update scoped by `id AND org_id`, and an in-tx `service.update`
+/// audit with the sorted `changed` list. An empty change set audits
+/// without writing, preserving the form handler's no-op behavior.
+///
+/// `name`/`slug`/`tier`: `None` leaves the field unchanged.
+/// `owner_email`/`repo_url`/`description`: outer `None` leaves the
+/// field unchanged, `Some(None)` clears it, `Some(Some(text))` sets
+/// it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn update_service_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    _pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    service_id: i32,
+    name: Option<&str>,
+    slug: Option<&str>,
+    tier: Option<&str>,
+    owner_email: Option<Option<&str>>,
+    repo_url: Option<Option<&str>>,
+    description: Option<Option<&str>>,
+    ip: Option<&str>,
+) -> Result<ServiceRead, ApiError> {
+    let current = get_org_service(&mut **tx, org_id, service_id).await?;
+    if let Some(slug) = slug {
+        if slug_taken(&mut **tx, org_id, slug, Some(service_id)).await? {
+            return Err(ApiError::conflict("Slug already in use"));
+        }
+    }
+    let mut changed: Vec<&str> = Vec::new();
+    for (field, value) in [("name", name), ("slug", slug), ("tier", tier)] {
+        if value.is_some() {
+            changed.push(field);
+        }
+    }
+    if owner_email.is_some() {
+        changed.push("owner_email");
+    }
+    if repo_url.is_some() {
+        changed.push("repo_url");
+    }
+    if description.is_some() {
+        changed.push("description");
+    }
+    if changed.is_empty() {
+        // Empty exclude_unset dump: no-op, audit with no changes.
+        record_audit(
+            &mut **tx,
+            org_id,
+            "service.update",
+            "service",
+            Some(&current.id.to_string()),
+            actor,
+            Some(&json!({"name": current.name, "changed": changed})),
+            ip,
+        )
+        .await?;
+        return Ok(service_read(&current));
+    }
+    let mut qb = QueryBuilder::<Postgres>::new("UPDATE services SET ");
+    let mut first = true;
+    for (field, value) in [("name", name), ("slug", slug), ("tier", tier)] {
+        if let Some(value) = value {
+            if !first {
+                qb.push(", ");
+            }
+            first = false;
+            qb.push(format!("{field} = ")).push_bind(value);
+        }
+    }
+    if let Some(value) = owner_email {
+        if !first {
+            qb.push(", ");
+        }
+        first = false;
+        qb.push("owner_email = ").push_bind(value);
+    }
+    if let Some(value) = repo_url {
+        if !first {
+            qb.push(", ");
+        }
+        first = false;
+        qb.push("repo_url = ").push_bind(value);
+    }
+    if let Some(value) = description {
+        if !first {
+            qb.push(", ");
+        }
+        qb.push("description = ").push_bind(value);
+    }
+    qb.push(" WHERE id = ").push_bind(service_id);
+    qb.push(" AND org_id = ").push_bind(org_id);
+    qb.push(format!(" RETURNING {SERVICE_COLUMNS}"));
+    let updated = qb
+        .build_query_as::<ServiceRow>()
+        .fetch_optional(&mut **tx)
+        .await;
+    let row = match updated {
+        Ok(Some(row)) => row,
+        Ok(None) => return Err(ApiError::not_found(SERVICE_NOT_FOUND)),
+        Err(err) if is_unique_violation(&err) => {
+            return Err(ApiError::conflict("Slug already in use"));
+        }
+        Err(_) => return Err(ApiError::Internal),
+    };
+    changed.sort_unstable();
+    record_audit(
+        &mut **tx,
+        org_id,
+        "service.update",
+        "service",
+        Some(&row.id.to_string()),
+        actor,
+        Some(&json!({"name": row.name, "changed": changed})),
+        ip,
+    )
+    .await?;
+    Ok(service_read(&row))
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/services",
@@ -423,7 +642,7 @@ pub(crate) async fn create_service(
             let text = value.as_str().ok_or_else(|| {
                 validation_error(loc("tier"), "Input should be a valid string", "string_type")
             })?;
-            if !["tier1", "tier2", "tier3"].contains(&text) {
+            if !SERVICE_TIERS.contains(&text) {
                 return Err(validation_error(
                     loc("tier"),
                     "Input should be one of: tier1, tier2, tier3",
@@ -437,47 +656,31 @@ pub(crate) async fn create_service(
     let repo_url = optional_http_url(&body, "repo_url", 2048)?;
     let description = opt_string(&body, "description", Some(500))?;
 
-    if slug_taken(pool, membership.membership.org_id, &slug, None).await? {
-        return Err(ApiError::conflict("Slug already in use"));
-    }
     let mut tx = begin(pool).await?;
-    let inserted = sqlx::query_as::<_, ServiceRow>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO services (org_id, name, slug, tier, owner_email, repo_url, description) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {SERVICE_COLUMNS}"
-    )))
-    .bind(membership.membership.org_id)
-    .bind(&name)
-    .bind(&slug)
-    .bind(&tier)
-    .bind(&owner_email)
-    .bind(&repo_url)
-    .bind(&description)
-    .fetch_one(&mut *tx)
-    .await;
-    let row = match inserted {
-        Ok(row) => row,
-        Err(err) if is_unique_violation(&err) => {
-            drop(tx);
-            if slug_taken(pool, membership.membership.org_id, &slug, None).await? {
-                return Err(ApiError::conflict("Slug already in use"));
-            }
-            return Err(ApiError::Internal);
-        }
-        Err(_) => return Err(ApiError::Internal),
-    };
-    record_audit(
-        &mut *tx,
+    let result = insert_service_in_tx(
+        &mut tx,
+        pool,
         membership.membership.org_id,
-        "service.create",
-        "service",
-        Some(&row.id.to_string()),
         actor_id(&membership.principal),
-        Some(&json!({"name": row.name, "slug": row.slug, "tier": row.tier})),
+        &name,
+        &slug,
+        &tier,
+        owner_email.as_deref(),
+        repo_url.as_deref(),
+        description.as_deref(),
+        &[],
         audit_ip(&headers, peer, &state).as_deref(),
     )
-    .await?;
+    .await;
+    let read = match result {
+        Ok(read) => read,
+        Err(err) => {
+            drop(tx);
+            return Err(err);
+        }
+    };
     tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, Json(service_read(&row))))
+    Ok((StatusCode::CREATED, Json(read)))
 }
 
 #[utoipa::path(
@@ -567,7 +770,7 @@ pub(crate) async fn update_service(
         let text = as_object(&body)?["tier"].as_str().ok_or_else(|| {
             validation_error(loc("tier"), "Input should be a valid string", "string_type")
         })?;
-        if !["tier1", "tier2", "tier3"].contains(&text) {
+        if !SERVICE_TIERS.contains(&text) {
             return Err(validation_error(
                 loc("tier"),
                 "Input should be one of: tier1, tier2, tier3",
@@ -594,123 +797,31 @@ pub(crate) async fn update_service(
         None
     };
 
-    let org_id = membership.membership.org_id;
-    let current = get_org_service(pool, org_id, service_id).await?;
-    if let Some(slug) = &slug {
-        if slug_taken(pool, org_id, slug, Some(service_id)).await? {
-            return Err(ApiError::conflict("Slug already in use"));
-        }
-    }
-    let mut changed: Vec<&str> = Vec::new();
-    for (field, value) in [
-        ("name", name.as_deref()),
-        ("slug", slug.as_deref()),
-        ("tier", tier.as_deref()),
-    ] {
-        if value.is_some() {
-            changed.push(field);
-        }
-    }
-    if owner_email.is_some() {
-        changed.push("owner_email");
-    }
-    if repo_url.is_some() {
-        changed.push("repo_url");
-    }
-    if description.is_some() {
-        changed.push("description");
-    }
-
-    if changed.is_empty() {
-        // Empty exclude_unset dump: no-op commit, audit with no changes.
-        record_audit(
-            pool,
-            org_id,
-            "service.update",
-            "service",
-            Some(&current.id.to_string()),
-            actor_id(&membership.principal),
-            Some(&json!({"name": current.name, "changed": changed})),
-            audit_ip(&headers, peer, &state).as_deref(),
-        )
-        .await?;
-        return Ok(Json(service_read(&current)));
-    }
-
     let mut tx = begin(pool).await?;
-    let mut qb = QueryBuilder::<Postgres>::new("UPDATE services SET ");
-    let mut first = true;
-    for (field, value) in [
-        ("name", name.as_deref()),
-        ("slug", slug.as_deref()),
-        ("tier", tier.as_deref()),
-    ] {
-        if let Some(value) = value {
-            if !first {
-                qb.push(", ");
-            }
-            first = false;
-            qb.push(format!("{field} = ")).push_bind(value);
-        }
-    }
-    if let Some(value) = owner_email {
-        if !first {
-            qb.push(", ");
-        }
-        first = false;
-        qb.push("owner_email = ").push_bind(value);
-    }
-    if let Some(value) = repo_url {
-        if !first {
-            qb.push(", ");
-        }
-        first = false;
-        qb.push("repo_url = ").push_bind(value);
-    }
-    if let Some(value) = description {
-        if !first {
-            qb.push(", ");
-        }
-        qb.push("description = ").push_bind(value);
-    }
-    qb.push(" WHERE id = ").push_bind(service_id);
-    qb.push(" AND org_id = ").push_bind(org_id);
-    qb.push(format!(" RETURNING {SERVICE_COLUMNS}"));
-    let updated = qb
-        .build_query_as::<ServiceRow>()
-        .fetch_optional(&mut *tx)
-        .await;
-    let row = match updated {
-        Ok(Some(row)) => row,
-        Ok(None) => {
-            drop(tx);
-            return Err(ApiError::not_found(SERVICE_NOT_FOUND));
-        }
-        Err(err) if is_unique_violation(&err) => {
-            drop(tx);
-            if let Some(slug) = &slug {
-                if slug_taken(pool, org_id, slug, Some(service_id)).await? {
-                    return Err(ApiError::conflict("Slug already in use"));
-                }
-            }
-            return Err(ApiError::Internal);
-        }
-        Err(_) => return Err(ApiError::Internal),
-    };
-    changed.sort_unstable();
-    record_audit(
-        &mut *tx,
-        org_id,
-        "service.update",
-        "service",
-        Some(&row.id.to_string()),
+    let result = update_service_in_tx(
+        &mut tx,
+        pool,
+        membership.membership.org_id,
         actor_id(&membership.principal),
-        Some(&json!({"name": row.name, "changed": changed})),
+        service_id,
+        name.as_deref(),
+        slug.as_deref(),
+        tier.as_deref(),
+        owner_email.as_ref().map(|v| v.as_deref()),
+        repo_url.as_ref().map(|v| v.as_deref()),
+        description.as_ref().map(|v| v.as_deref()),
         audit_ip(&headers, peer, &state).as_deref(),
     )
-    .await?;
+    .await;
+    let read = match result {
+        Ok(read) => read,
+        Err(err) => {
+            drop(tx);
+            return Err(err);
+        }
+    };
     tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(service_read(&row)))
+    Ok(Json(read))
 }
 
 #[utoipa::path(

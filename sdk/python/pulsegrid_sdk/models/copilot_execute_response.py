@@ -26,6 +26,7 @@ from pulsegrid_sdk.models.maintenance_window_read import MaintenanceWindowRead
 from pulsegrid_sdk.models.monitor_read import MonitorRead
 from pulsegrid_sdk.models.routing_rule_read import RoutingRuleRead
 from pulsegrid_sdk.models.runbook_read import RunbookRead
+from pulsegrid_sdk.models.service_read import ServiceRead
 from pulsegrid_sdk.models.silence_row import SilenceRow
 from pulsegrid_sdk.models.sla_policy_row import SlaPolicyRow
 from pulsegrid_sdk.models.slo_read import SloRead
@@ -51,10 +52,11 @@ class CopilotExecuteResponse(BaseModel):
     route: Optional[StrictStr] = None
     routing_rule: Optional[RoutingRuleRead] = None
     runbook: Optional[RunbookRead] = None
+    service: Optional[ServiceRead] = None
     silence: Optional[SilenceRow] = None
     sla_policy: Optional[SlaPolicyRow] = None
     slo: Optional[SloRead] = None
-    __properties: ClassVar[List[str]] = ["deleted_id", "deleted_name", "escalation_policy", "fallback", "fallback_reason", "heartbeat", "incident_comment", "kind", "maintenance_window", "monitor", "query", "route", "routing_rule", "runbook", "silence", "sla_policy", "slo"]
+    __properties: ClassVar[List[str]] = ["deleted_id", "deleted_name", "escalation_policy", "fallback", "fallback_reason", "heartbeat", "incident_comment", "kind", "maintenance_window", "monitor", "query", "route", "routing_rule", "runbook", "service", "silence", "sla_policy", "slo"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -116,6 +118,9 @@ class CopilotExecuteResponse(BaseModel):
         # override the default output from pydantic by calling `to_dict()` of runbook
         if self.runbook:
             _dict['runbook'] = self.runbook.to_dict()
+        # override the default output from pydantic by calling `to_dict()` of service
+        if self.service:
+            _dict['service'] = self.service.to_dict()
         # override the default output from pydantic by calling `to_dict()` of silence
         if self.silence:
             _dict['silence'] = self.silence.to_dict()
@@ -185,6 +190,11 @@ class CopilotExecuteResponse(BaseModel):
         if self.runbook is None and "runbook" in self.model_fields_set:
             _dict['runbook'] = None
 
+        # set to None if service (nullable) is None
+        # and model_fields_set contains the field
+        if self.service is None and "service" in self.model_fields_set:
+            _dict['service'] = None
+
         # set to None if silence (nullable) is None
         # and model_fields_set contains the field
         if self.silence is None and "silence" in self.model_fields_set:
@@ -226,6 +236,7 @@ class CopilotExecuteResponse(BaseModel):
             "route": obj.get("route"),
             "routing_rule": RoutingRuleRead.from_dict(obj["routing_rule"]) if obj.get("routing_rule") is not None else None,
             "runbook": RunbookRead.from_dict(obj["runbook"]) if obj.get("runbook") is not None else None,
+            "service": ServiceRead.from_dict(obj["service"]) if obj.get("service") is not None else None,
             "silence": SilenceRow.from_dict(obj["silence"]) if obj.get("silence") is not None else None,
             "sla_policy": SlaPolicyRow.from_dict(obj["sla_policy"]) if obj.get("sla_policy") is not None else None,
             "slo": SloRead.from_dict(obj["slo"]) if obj.get("slo") is not None else None

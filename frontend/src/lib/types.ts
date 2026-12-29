@@ -2458,6 +2458,35 @@ export interface CopilotUpdateRoutingRuleDraft {
   is_active?: boolean;
 }
 
+/** Service create draft: a name, an optional slug (derived from the
+ *  name when omitted), a tier (tier1/tier2/tier3, default tier2),
+ *  optional owner_email / repo_url / description, and optional
+ *  monitor_ids to link in the same transaction. */
+export interface CopilotCreateServiceDraft {
+  name: string;
+  slug?: string;
+  tier?: ServiceTier;
+  owner_email?: string;
+  repo_url?: string;
+  description?: string;
+  monitor_ids?: number[];
+}
+
+/** Service update draft: target by `id` (preferred), a unique `slug`,
+ *  or a unique `name`; at least one updatable field besides the target
+ *  locator. A name/slug rename counts only when targeting by id (name
+ *  also counts when targeting by slug). A null owner_email, repo_url,
+ *  or description clears it. */
+export interface CopilotUpdateServiceDraft {
+  id?: number;
+  slug?: string;
+  name?: string;
+  tier?: ServiceTier;
+  owner_email?: string | null;
+  repo_url?: string | null;
+  description?: string | null;
+}
+
 export type CopilotDraft =
   | CopilotMonitorDraft
   | CopilotHeartbeatDraft
@@ -2476,7 +2505,9 @@ export type CopilotDraft =
   | CopilotCreateEscalationPolicyDraft
   | CopilotUpdateEscalationPolicyDraft
   | CopilotCreateRoutingRuleDraft
-  | CopilotUpdateRoutingRuleDraft;
+  | CopilotUpdateRoutingRuleDraft
+  | CopilotCreateServiceDraft
+  | CopilotUpdateServiceDraft;
 
 export interface CopilotExecuteResponse {
   kind:
@@ -2499,7 +2530,9 @@ export interface CopilotExecuteResponse {
     | "create_escalation_policy"
     | "update_escalation_policy"
     | "create_routing_rule"
-    | "update_routing_rule";
+    | "update_routing_rule"
+    | "create_service"
+    | "update_service";
   fallback: boolean;
   fallback_reason?: string | null;
   monitor?: Monitor | null;
@@ -2512,6 +2545,7 @@ export interface CopilotExecuteResponse {
   incident_comment?: IncidentComment | null;
   escalation_policy?: EscalationPolicy | null;
   routing_rule?: RoutingRule | null;
+  service?: Service | null;
   query?: string | null;
   route?: string | null;
   /** Set only for `delete_*` kinds: the removed row's id and display name. */
