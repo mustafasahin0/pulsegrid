@@ -2225,7 +2225,14 @@ fn validate_update_service_draft(obj: &Map<String, Value>) -> Result<Value, Stri
     let repo_url = draft_clearable(obj, "repo_url", 2048, |text| {
         check_http_url_value("repo_url", text)
     })?;
-    let description = draft_clearable(obj, "description", 500, |_| Ok(()))?;
+    let description = draft_clearable(obj, "description", 500, |text| {
+        if contains_secret_like(text) {
+            return Err(draft_error(
+                "service draft looks like it contains a secret; refusing to author it",
+            ));
+        }
+        Ok(())
+    })?;
     // Updatable-field requirement depends on the locator priority:
     // id allows name/slug/tier renames; a slug locator allows name
     // and tier (slug is the locator); a name locator allows only
@@ -5002,6 +5009,30 @@ mod tests {
             &obj(&[("id", json!(3)), ("monitor_ids", json!([1]))])
         )
         .is_err());
+        // Secret-like descriptions are rejected on update, matching
+        // create_service (regression: the clearable used a no-op check).
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[("id", json!(3)), ("description", json!("password=hunter2")),])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[
+                ("id", json!(3)),
+                ("description", json!("ghp_abcdefghijklmnopqrstuvwx")),
+            ])
+        )
+        .is_err());
+        // A benign description still validates.
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[
+                ("id", json!(3)),
+                ("description", json!("Primary payments API")),
+            ])
+        )
+        .is_ok());
     }
 
     #[test]
