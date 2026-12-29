@@ -78,8 +78,9 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Create sla policy |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
+| **410** | Manual SLA policy creation is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -150,9 +151,10 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **204** | Delete sla policy |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Manual SLA policy deletion is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -363,9 +365,10 @@ example().catch(console.error);
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Patch sla policy |  -  |
 | **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
 | **404** | Resource not found |  -  |
+| **410** | Manual SLA policy edits are deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 

@@ -18881,11 +18881,14 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Create sla policy"
-          },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "410": {
+            "description": "Manual SLA policy creation is deprecated; use the AI copilot"
           }
         },
         "security": [
@@ -18916,14 +18919,17 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Delete sla policy"
-          },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual SLA policy deletion is deprecated; use the AI copilot"
           }
         },
         "security": [
@@ -18997,14 +19003,17 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Patch sla policy"
-          },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual SLA policy edits are deprecated; use the AI copilot"
           }
         },
         "security": [
@@ -19055,11 +19064,14 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Create slo"
-          },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "410": {
+            "description": "Manual SLO creation is deprecated; use the AI copilot"
           }
         },
         "security": [
@@ -19090,14 +19102,17 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Delete slo"
-          },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual SLO deletion is deprecated; use the AI copilot"
           }
         },
         "security": [
@@ -19135,14 +19150,17 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Update slo"
-          },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual SLO edits are deprecated; use the AI copilot"
           }
         },
         "security": [

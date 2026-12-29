@@ -827,38 +827,39 @@ async fn slos_error_budget_priced_per_cycle_and_isolation() {
     insert_check(&pool, monitor, "up", Some(40), "2026-12-20T10:01:00Z").await;
     insert_check(&pool, monitor, "up", Some(40), "2026-12-20T10:02:00Z").await;
 
-    let (status, body) = post(
-        &app,
-        "/api/v1/slos",
-        bearer(owner),
-        &format!(
-            r#"{{"name": "Avail", "monitor_id": {monitor}, "target_pct": 99.9, "window_days": 30}}"#
-        ),
+    // Manual SLO creation is deprecated (R0/R1): seed the SLO directly
+    // and read the error-budget metrics through the still-live list
+    // read. Write-side 410/403/404 semantics are covered by
+    // slo_sla_deprecation.rs.
+    let slo_id: i32 = sqlx::query_scalar(
+        "INSERT INTO slo_targets (org_id, monitor_id, name, target_pct, window_days, \
+         burn_rate_threshold) VALUES ($1, $2, 'Avail', 99.9, 30, 2.0) RETURNING id",
     )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let slo_id = created["id"].as_i64().unwrap();
+    .bind(org)
+    .bind(monitor)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let (status, body) = get(&app, "/api/v1/slos", bearer(owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(rows.len(), 1);
+    let listed = &rows[0];
+    assert_eq!(listed["id"], serde_json::json!(slo_id));
     // 2 up stamps + 1 down stamp => 66.67% uptime; 43.2 - 1 cycle (60s) = 42.2.
     assert_eq!(
-        created["error_budget_total_minutes"],
+        listed["error_budget_total_minutes"],
         serde_json::json!(43.2)
     );
     assert_eq!(
-        created["error_budget_remaining_minutes"],
+        listed["error_budget_remaining_minutes"],
         serde_json::json!(42.2)
     );
-    assert_eq!(created["status"], serde_json::json!("warning"));
+    assert_eq!(listed["status"], serde_json::json!("warning"));
 
-    // Duplicate (monitor, name) is 409; foreign PATCH is 404.
-    let (status, _) = post(
-        &app,
-        "/api/v1/slos",
-        bearer(owner),
-        &format!(r#"{{"name": "Avail", "monitor_id": {monitor}, "target_pct": 99.5}}"#),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    // Foreign PATCH is 404 (org-scoped resolution precedes the 410
+    // deprecation gate).
     let (status, _) = patch(
         &app,
         &format!("/api/v1/slos/{slo_id}"),
@@ -867,27 +868,6 @@ async fn slos_error_budget_priced_per_cycle_and_isolation() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-
-    // Explicit null on PATCH is a 422.
-    let (status, _) = patch(
-        &app,
-        &format!("/api/v1/slos/{slo_id}"),
-        bearer(owner),
-        r#"{"target_pct": null}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    let (status, body) = patch(
-        &app,
-        &format!("/api/v1/slos/{slo_id}"),
-        bearer(owner),
-        r#"{"name": "Renamed", "window_days": 7}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, _) = delete(&app, &format!("/api/v1/slos/{slo_id}"), bearer(owner)).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
