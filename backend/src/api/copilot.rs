@@ -56,10 +56,14 @@ use crate::api::maintenance::{
     delete_window_in_tx, get_org_window, insert_window_in_tx, patch_window_in_tx, window_read,
     CreateParams, WindowRow,
 };
+use crate::api::monitor_revisions::{
+    get_org_revision, get_revision_by_version, restore_revision_in_tx,
+};
 use crate::api::monitors::{
     attach_extras, delete_monitor_in_tx, get_org_monitor, insert_monitor_in_tx, monitor_read,
     parse_create, parse_update, require_writer, ssrf_error, update_monitor_in_tx, write_reveal,
-    MonitorRow, DNS_RECORD_TYPES, METHODS, MONITOR_NOT_FOUND, MONITOR_TYPES, VALID_REGIONS,
+    MonitorRow, CREDENTIAL_FIELDS, DNS_RECORD_TYPES, METHODS, MONITOR_NOT_FOUND, MONITOR_TYPES,
+    VALID_REGIONS,
 };
 use crate::api::routing_rules::{
     fetch_org_rule, insert_routing_rule_in_tx, reveal_for, to_read, update_routing_rule_in_tx,
@@ -83,7 +87,7 @@ use crate::core::llm::{
     call_llm_raw, clip, estimate_cost_usd, parse_copilot_response, LlmConfig, LLM_TEXT_MAX,
 };
 use crate::core::maintenance::normalize_days_csv;
-use crate::core::redact::REDACTED_VALUE;
+use crate::core::redact::{can_reveal_credentials, REDACTED_VALUE};
 use crate::core::ssrf::{validate_http_url, SystemResolver};
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -100,7 +104,7 @@ const EDIT_DELETE_VERBS: &[&str] = &[
     "set the",
 ];
 const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JSON draft. \
-    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\"|\"create_service\"|\"update_service\", \"draft\": {...}}. \
+    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\"|\"create_service\"|\"update_service\"|\"restore_monitor_revision\", \"draft\": {...}}. \
     Monitor drafts: {\"name\", \"url\", \"method\" (GET/POST/PUT/PATCH/DELETE/HEAD), \
     \"interval_seconds\", \"timeout_ms\", \"expected_status\", \"monitor_type\" \
     (http/tcp/dns/grpc/udp/browser), \"keyword\", \"regions\" (us-east/eu-west/ap-south), \
@@ -161,7 +165,14 @@ const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JS
     targeting by id), \"tier\" (tier1/tier2/tier3), \"owner_email\" / \
     \"repo_url\" / \"description\" (explicit null clears the field)}; at \
     least one updatable field besides the target locator must be \
-    present. \
+    present. Restore_monitor_revision drafts: {\"target_id\" (preferred) or \
+    \"target_name\" or \"target_url\", \"revision_id\" (preferred) or \"version\"} \
+    targeting an EXISTING monitor and one of its revisions. \"version\" is \
+    the 1-based per-monitor ordinal (v1, v2, ...); \"revision_id\" is the \
+    global revision id — never confuse the two, and state the version or \
+    id numerically exactly as the user gave it; never invent one. A \
+    restore re-applies the stored snapshot wholesale (re-validated \
+    server-side) and appends a new revision. \
     Edit/delete drafts target an EXISTING resource: include \"target_id\" (preferred) or \
     a natural key — monitors: \"target_name\" or \"target_url\"; heartbeats: \"target_name\"; \
     maintenance: \"target_title\". Never invent an id. update_monitor drafts carry only the \
@@ -271,6 +282,7 @@ fn validate_copilot_draft(kind: &str, raw: &Value) -> Result<Value, String> {
         "update_routing_rule" => validate_update_routing_rule_draft(obj),
         "create_service" => validate_create_service_draft(obj),
         "update_service" => validate_update_service_draft(obj),
+        "restore_monitor_revision" => validate_restore_monitor_revision_draft(obj),
         "search" => {
             reject_unknown_fields(obj, &["query"])?;
             let query = req_string_len(raw, "query", 1, 200).map_err(|_| {
@@ -2284,6 +2296,51 @@ fn validate_update_service_draft(obj: &Map<String, Value>) -> Result<Value, Stri
     Ok(Value::Object(out))
 }
 
+/// Validate a `restore_monitor_revision` draft: a closed locator-only
+/// schema. The monitor is located by `target_id` (preferred), then
+/// `target_name`, then `target_url`; the revision by `revision_id`
+/// (preferred) or the 1-based `version`. Every present locator is
+/// strictly validated (reject-not-clamp), but the canonical draft
+/// keeps only the winning locator of each pair — a restore re-applies
+/// the stored snapshot wholesale, so there is nothing else to edit.
+fn validate_restore_monitor_revision_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "target_id",
+            "target_name",
+            "target_url",
+            "revision_id",
+            "version",
+        ],
+    )?;
+    require_target(obj, &["target_id", "target_name", "target_url"])?;
+    let target_id = draft_target_id(obj)?;
+    let target_name = draft_target_key(obj, "target_name", 120)?;
+    let target_url = draft_target_key(obj, "target_url", 2048)?;
+    let revision_id = draft_opt_int_strict(obj, "revision_id", 1, i64::from(i32::MAX))?;
+    let version = draft_opt_int_strict(obj, "version", 1, i64::from(i32::MAX))?;
+    if revision_id.is_none() && version.is_none() {
+        return Err(draft_error(
+            "restore_monitor_revision draft requires revision_id or version",
+        ));
+    }
+    let mut out = Map::new();
+    if let Some(id) = target_id {
+        out.insert("target_id".to_string(), json!(id));
+    } else if let Some(name) = target_name {
+        out.insert("target_name".to_string(), json!(name));
+    } else if let Some(url) = target_url {
+        out.insert("target_url".to_string(), json!(url));
+    }
+    if let Some(id) = revision_id {
+        out.insert("revision_id".to_string(), json!(id));
+    } else if let Some(version) = version {
+        out.insert("version".to_string(), json!(version));
+    }
+    Ok(Value::Object(out))
+}
+
 /// Strip `target_*` fields from a validated edit/delete draft,
 /// leaving the updatable-field body the form handlers' parse paths
 /// expect.
@@ -2651,6 +2708,68 @@ async fn resolve_service_target(
     }
 }
 
+/// Resolve a `restore_monitor_revision` draft to `(monitor_id,
+/// revision_id)`, org-scoped, by locator priority: `target_id`
+/// (preferred) maps a miss to the opaque `target_not_found`;
+/// `target_name` / `target_url` require a unique org match (names are
+/// enforced unique at write time, but URLs are not, so >1 is
+/// `target_ambiguous`). The revision is then located by `revision_id`
+/// (preferred) or the 1-based `version`, always within the resolved
+/// monitor. Every miss is the same opaque 422 — cross-tenant
+/// existence is never revealed.
+async fn resolve_restore_target(
+    pool: &PgPool,
+    org_id: i32,
+    draft: &Value,
+) -> Result<(i32, i32), ApiError> {
+    let monitor_id = if let Some(Value::Number(n)) = draft.get("target_id") {
+        let id = n.as_i64().unwrap_or(0) as i32;
+        resolve_by_id(|| get_org_monitor(pool, org_id, id))
+            .await?
+            .id
+    } else {
+        let (key, column) = if draft.get("target_name").is_some_and(Value::is_string) {
+            ("target_name", "name")
+        } else {
+            ("target_url", "url")
+        };
+        let value = draft
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(target_not_found)?;
+        let query =
+            format!("SELECT id FROM monitors WHERE org_id = $1 AND {column} = $2 ORDER BY id");
+        // `column` is a fixed literal ("name" or "url"), never user
+        // input; AssertSqlSafe documents that audit for sqlx.
+        let ids: Vec<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .bind(org_id)
+            .bind(value)
+            .fetch_all(pool)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+        match ids.len() {
+            1 => ids[0],
+            0 => return Err(target_not_found()),
+            count => return Err(target_ambiguous(count)),
+        }
+    };
+    let revision_id = if let Some(Value::Number(n)) = draft.get("revision_id") {
+        let id = n.as_i64().unwrap_or(0) as i32;
+        resolve_by_id(|| get_org_revision(pool, org_id, monitor_id, id))
+            .await?
+            .id
+    } else {
+        let version = draft
+            .get("version")
+            .and_then(Value::as_i64)
+            .ok_or_else(target_not_found)? as i32;
+        resolve_by_id(|| get_revision_by_version(pool, org_id, monitor_id, version))
+            .await?
+            .id
+    };
+    Ok((monitor_id, revision_id))
+}
+
 /// The `webhook_url` a routing-rule draft would store, if any —
 /// the SSRF-checked destination for both routing intents.
 fn routing_draft_webhook_url(draft: &Value) -> Option<&str> {
@@ -2964,6 +3083,7 @@ pub async fn create_copilot_command(
             | "update_routing_rule"
             | "create_service"
             | "update_service"
+            | "restore_monitor_revision"
     ) && !ai_enabled(pool, org_id).await
     {
         return Err(ApiError::service_unavailable("ai_disabled"));
@@ -3030,6 +3150,11 @@ pub async fn create_copilot_command(
     let mut escalation_policy: Option<EscalationPolicyRead> = None;
     let mut routing_rule: Option<RoutingRuleRead> = None;
     let mut service: Option<ServiceRead> = None;
+    // Restore drafts carry only locators, so `write_reveal` (fields
+    // present in the submitted draft) would always hide credentials
+    // the restored snapshot carries. This arm instead reveals by the
+    // handler's `can_reveal_credentials` rule for human writers.
+    let mut monitor_reveal_all = false;
 
     match kind.as_str() {
         "monitor" => {
@@ -3869,6 +3994,48 @@ pub async fn create_copilot_command(
             resource_id = Some(read.id.to_string());
             service = Some(read);
         }
+        "restore_monitor_revision" => {
+            let (monitor_id, revision_id) = match resolve_restore_target(pool, org_id, &draft).await
+            {
+                Ok(target) => target,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            // The shared helper revalidates the snapshot exactly as
+            // the form handler does and writes the restore + its new
+            // revision + the `monitor.restore` audit row in this
+            // transaction, alongside the command row above.
+            let row = match restore_revision_in_tx(
+                pool,
+                &mut tx,
+                &state.config.ssrf,
+                org_id,
+                user_id,
+                ip.as_deref(),
+                monitor_id,
+                revision_id,
+            )
+            .await
+            {
+                Ok(row) => row,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    // A target that vanished between resolution and
+                    // the helper is the same opaque 422; everything
+                    // else (corrupt snapshot, FK/SSRF/browser
+                    // validation, name conflicts) passes through.
+                    return Err(match err {
+                        ApiError::NotFound(_) => target_not_found(),
+                        other => other,
+                    });
+                }
+            };
+            resource_id = Some(row.id.to_string());
+            monitor = Some(row);
+            monitor_reveal_all = true;
+        }
         "search" => {
             query = draft
                 .get("query")
@@ -3909,9 +4076,22 @@ pub async fn create_copilot_command(
     let monitor = match monitor {
         Some(row) => {
             let extras = attach_extras(pool, std::slice::from_ref(&row)).await?;
-            let submitted: std::collections::HashSet<String> =
-                as_object(&draft)?.keys().cloned().collect();
-            let reveal = write_reveal(&membership.principal, &membership.membership, &submitted);
+            let reveal = if monitor_reveal_all {
+                // Restore: reveal by the form handler's rule (human
+                // writer roles only), not by submitted-draft fields.
+                if can_reveal_credentials(
+                    Some(&membership.membership.role),
+                    membership.principal.is_api_key(),
+                ) {
+                    CREDENTIAL_FIELDS.to_vec()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                let submitted: std::collections::HashSet<String> =
+                    as_object(&draft)?.keys().cloned().collect();
+                write_reveal(&membership.principal, &membership.membership, &submitted)
+            };
             Some(monitor_read(&row, &extras[0], &reveal))
         }
         None => None,
@@ -5041,5 +5221,157 @@ mod tests {
         assert!(COPILOT_SYSTEM_PROMPT.contains(r#""update_service""#));
         assert!(COPILOT_SYSTEM_PROMPT.contains("URL verbatim from the prompt"));
         assert!(COPILOT_SYSTEM_PROMPT.contains("Never invent a"));
+    }
+
+    #[test]
+    fn restore_monitor_revision_draft_canonical_locators() {
+        // target_id + revision_id win over the natural keys / version.
+        let validated = validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[
+                ("target_id", json!(12)),
+                ("target_name", json!("api")),
+                ("target_url", json!("https://example.com")),
+                ("revision_id", json!(42)),
+                ("version", json!(2)),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(validated["target_id"], json!(12));
+        assert_eq!(validated["revision_id"], json!(42));
+        assert!(validated.get("target_name").is_none());
+        assert!(validated.get("target_url").is_none());
+        assert!(validated.get("version").is_none());
+        // target_name wins over target_url; version alone is fine.
+        let validated = validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[
+                ("target_name", json!("api")),
+                ("target_url", json!("https://example.com")),
+                ("version", json!(3)),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(validated["target_name"], json!("api"));
+        assert_eq!(validated["version"], json!(3));
+        assert!(validated.get("target_url").is_none());
+    }
+
+    #[test]
+    fn restore_monitor_revision_draft_rejects_bad_locators() {
+        // Missing monitor locator / missing revision locator.
+        assert!(
+            validate_copilot_draft("restore_monitor_revision", &obj(&[("version", json!(1))]))
+                .is_err()
+        );
+        assert!(validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[("target_id", json!(1))])
+        )
+        .is_err());
+        // Unknown fields rejected (closed schema).
+        assert!(validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[
+                ("target_id", json!(1)),
+                ("version", json!(1)),
+                ("url", json!("x"))
+            ])
+        )
+        .is_err());
+        // Null locators count as absent.
+        assert!(validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[
+                ("target_id", Value::Null),
+                ("target_name", json!("api")),
+                ("revision_id", Value::Null),
+                ("version", json!(1)),
+            ])
+        )
+        .is_ok());
+        // Strict reject-not-clamp: floats, strings, booleans,
+        // zero, negatives, and i32::MAX + 1 for both revision ids.
+        for bad in [
+            json!(1.5),
+            json!("2"),
+            json!(true),
+            json!(0),
+            json!(-1),
+            json!(i32::MAX as i64 + 1),
+        ] {
+            assert!(
+                validate_copilot_draft(
+                    "restore_monitor_revision",
+                    &obj(&[("target_id", json!(1)), ("revision_id", bad.clone())])
+                )
+                .is_err(),
+                "revision_id {bad} must be rejected"
+            );
+            assert!(
+                validate_copilot_draft(
+                    "restore_monitor_revision",
+                    &obj(&[("target_id", json!(1)), ("version", bad.clone())])
+                )
+                .is_err(),
+                "version {bad} must be rejected"
+            );
+        }
+        // target_id must be a positive integer; keys must be strings
+        // within bounds.
+        assert!(validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[("target_id", json!(1.5)), ("version", json!(1))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[("target_id", json!("1")), ("version", json!(1))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[("target_name", json!("")), ("version", json!(1))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[
+                ("target_name", json!("x".repeat(121))),
+                ("version", json!(1))
+            ])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "restore_monitor_revision",
+            &obj(&[
+                ("target_url", json!("u".repeat(2049))),
+                ("version", json!(1))
+            ])
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn copilot_prompt_lists_restore_monitor_revision_kind() {
+        assert!(COPILOT_SYSTEM_PROMPT.contains(r#""restore_monitor_revision""#));
+        assert!(COPILOT_SYSTEM_PROMPT.contains("Restore_monitor_revision drafts"));
+        assert!(COPILOT_SYSTEM_PROMPT.contains("never invent one"));
+    }
+
+    #[test]
+    fn fallback_draft_never_authors_a_restore() {
+        // The deterministic fallback never emits the mutating
+        // restore kind: restore/revert prompts without a URL degrade
+        // to a read-only search draft; a URL prompt falls back to a
+        // plain monitor create, never a restore.
+        for prompt in ["restore monitor api to version 2", "revert the api monitor"] {
+            let (kind, draft) = fallback_draft(prompt);
+            assert_eq!(kind, "search", "{prompt}");
+            assert_eq!(draft["query"], json!(prompt));
+        }
+        let (kind, _) = fallback_draft("Restore https://example.com to version 1");
+        assert_ne!(kind, "restore_monitor_revision");
+        assert_eq!(kind, "monitor");
     }
 }

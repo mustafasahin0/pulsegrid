@@ -88,8 +88,8 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        13,
-        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5, M6, agentic-autonomy, copilot edit/delete, copilot authoring, copilot escalation-policy, copilot routing-rule and copilot service-discovery migrations"
+        14,
+        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5, M6, agentic-autonomy, copilot edit/delete, copilot authoring, copilot escalation-policy, copilot routing-rule, copilot service-discovery and copilot revision-restore migrations"
     );
     assert!(
         regclass_exists(&pool, "ai_settings").await,
@@ -107,7 +107,7 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         .expect("re-running migrations on a migrated database succeeds");
     assert_eq!(
         applied_migrations(&pool).await.len(),
-        13,
+        14,
         "second run must not record a duplicate migration"
     );
     assert!(
@@ -268,7 +268,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        13,
+        14,
         "adoption records the baseline once and runs newer migrations"
     );
     assert!(applied[0].1, "adopted baseline must be recorded successful");
@@ -291,7 +291,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     apply_migrations(&pool)
         .await
         .expect("re-running adoption must succeed");
-    assert_eq!(applied_migrations(&pool).await.len(), 13);
+    assert_eq!(applied_migrations(&pool).await.len(), 14);
 }
 
 #[tokio::test]
@@ -512,6 +512,9 @@ async fn agentic_autonomy_migration_enforces_frozen_autonomy_and_new_intents() {
         // to 22 values.
         "create_service",
         "update_service",
+        // Revision-restore intent (20260114000000) widens the CHECK
+        // to 23 values.
+        "restore_monitor_revision",
     ] {
         sqlx::query(
             "INSERT INTO copilot_commands (org_id, kind, prompt, draft, status, expires_at) \
