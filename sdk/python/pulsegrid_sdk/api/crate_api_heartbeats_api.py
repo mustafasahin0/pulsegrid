@@ -56,7 +56,7 @@ class CrateApiHeartbeatsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> HeartbeatRead:
-        """create_heartbeat
+        """Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_heartbeat_in_tx`.
 
 
         :param body: Create heartbeat request (required)
@@ -94,6 +94,8 @@ class CrateApiHeartbeatsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "HeartbeatRead",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -123,7 +125,7 @@ class CrateApiHeartbeatsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[HeartbeatRead]:
-        """create_heartbeat
+        """Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_heartbeat_in_tx`.
 
 
         :param body: Create heartbeat request (required)
@@ -161,6 +163,8 @@ class CrateApiHeartbeatsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "HeartbeatRead",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -190,7 +194,7 @@ class CrateApiHeartbeatsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """create_heartbeat
+        """Create a heartbeat. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_heartbeat_in_tx`.
 
 
         :param body: Create heartbeat request (required)
@@ -228,6 +232,8 @@ class CrateApiHeartbeatsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "HeartbeatRead",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -331,7 +337,7 @@ class CrateApiHeartbeatsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> None:
-        """delete_heartbeat
+        """Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_heartbeat_in_tx`.
 
 
         :param heartbeat_id: (required)
@@ -369,7 +375,9 @@ class CrateApiHeartbeatsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '204': None,
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -399,7 +407,7 @@ class CrateApiHeartbeatsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[None]:
-        """delete_heartbeat
+        """Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_heartbeat_in_tx`.
 
 
         :param heartbeat_id: (required)
@@ -437,7 +445,9 @@ class CrateApiHeartbeatsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '204': None,
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -467,7 +477,7 @@ class CrateApiHeartbeatsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """delete_heartbeat
+        """Delete a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_heartbeat_in_tx`.
 
 
         :param heartbeat_id: (required)
@@ -505,7 +515,9 @@ class CrateApiHeartbeatsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '204': None,
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1385,7 +1397,7 @@ class CrateApiHeartbeatsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> HeartbeatRead:
-        """Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators.
+        """Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via `update_heartbeat_in_tx`.
 
 
         :param heartbeat_id: (required)
@@ -1426,7 +1438,9 @@ class CrateApiHeartbeatsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "HeartbeatRead",
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1457,7 +1471,7 @@ class CrateApiHeartbeatsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[HeartbeatRead]:
-        """Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators.
+        """Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via `update_heartbeat_in_tx`.
 
 
         :param heartbeat_id: (required)
@@ -1498,7 +1512,9 @@ class CrateApiHeartbeatsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "HeartbeatRead",
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1529,7 +1545,7 @@ class CrateApiHeartbeatsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators.
+        """Present-fields-only PATCH; explicit null for any field is a 422, mirroring `HeartbeatUpdateRequest`'s field validators. Update a heartbeat. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) update normally; the copilot bypasses via `update_heartbeat_in_tx`.
 
 
         :param heartbeat_id: (required)
@@ -1570,7 +1586,9 @@ class CrateApiHeartbeatsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "HeartbeatRead",
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,

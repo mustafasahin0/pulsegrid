@@ -15,7 +15,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
 use pulsegrid_rust::app::build_router;
 use pulsegrid_rust::config::Config;
-use pulsegrid_rust::core::security::create_token;
+use pulsegrid_rust::core::security::{create_token, hash_token};
 use pulsegrid_rust::state::AppState;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -74,6 +74,17 @@ CREATE TABLE IF NOT EXISTS heartbeats (
     last_ping_ip TEXT,
     last_payload TEXT,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    hashed_key TEXT NOT NULL UNIQUE,
+    key_prefix TEXT NOT NULL,
+    scopes_json TEXT NOT NULL DEFAULT '[\"read\"]',
+    last_used_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS incidents (
@@ -210,7 +221,7 @@ async fn setup() -> Option<(PgPool, axum::Router)> {
     let pool = per_binary_pool().await?;
     sqlx::raw_sql(SCHEMA).execute(&pool).await.ok()?;
     sqlx::query(
-        "TRUNCATE organizations, users, memberships, audit_logs, heartbeats, \
+        "TRUNCATE organizations, users, memberships, audit_logs, heartbeats, api_keys, \
          incidents, incident_updates, tracked_certificates, external_dependencies, \
          external_dependency_events, monitors, services, service_monitors, \
          service_dependencies RESTART IDENTITY CASCADE",
@@ -323,16 +334,39 @@ async fn insert_membership(pool: &PgPool, user_id: i32, org_id: i32, role: &str)
         .unwrap();
 }
 
-async fn create_heartbeat(app: &axum::Router, owner: i32, name: &str) -> serde_json::Value {
-    let (status, body) = post(
-        app,
-        "/api/v1/heartbeats",
-        bearer(owner),
-        &format!(r#"{{"name": "{name}"}}"#),
+fn api_key_headers(raw_key: &str) -> Vec<(&'static str, String)> {
+    vec![("X-API-Key", raw_key.to_string())]
+}
+
+async fn insert_api_key(pool: &PgPool, org_id: i32, raw_key: &str, scopes_json: &str) -> i32 {
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO api_keys (org_id, name, hashed_key, key_prefix, scopes_json) \
+         VALUES ($1, 'fixture', $2, $3, $4) RETURNING id",
     )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    serde_json::from_str(&body).unwrap()
+    .bind(org_id)
+    .bind(hash_token(raw_key))
+    .bind(&raw_key[..16])
+    .bind(scopes_json)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Seed a heartbeat row directly: session POST is deprecated (410,
+/// covered by `heartbeats_deprecation.rs`), so ping/read fixtures go
+/// straight to the table with a known token.
+async fn seed_heartbeat(pool: &PgPool, org_id: i32, name: &str) -> (i32, String) {
+    let token = format!("seed-token-{name}");
+    let id: i32 = sqlx::query_scalar(
+        "INSERT INTO heartbeats (org_id, name, token) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .bind(&token)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (id, token)
 }
 
 async fn insert_monitor(
@@ -366,8 +400,13 @@ async fn heartbeat_crud_masks_token_for_members() {
     let org = insert_org(&pool, "Heartbeat Org", "heartbeat-org").await;
     insert_membership(&pool, owner, org, "owner").await;
     insert_membership(&pool, member, org, "member").await;
+    const WRITE_KEY: &str = "pg_live_phase3b_write_0001";
+    insert_api_key(&pool, org, WRITE_KEY, r#"["read", "write"]"#).await;
 
-    // Members cannot create heartbeats; out-of-range intervals are 422.
+    // Members still get 403 (require_writer runs before the 410 gate);
+    // session writes are deprecated (410, covered in depth by
+    // heartbeats_deprecation.rs); API-key create returns the freshly
+    // minted token (capture moment).
     let (status, _) = post(
         &app,
         "/api/v1/heartbeats",
@@ -380,13 +419,19 @@ async fn heartbeat_crud_masks_token_for_members() {
         &app,
         "/api/v1/heartbeats",
         bearer(owner),
-        r#"{"name": "bad", "expected_interval_seconds": 10}"#,
+        r#"{"name": "nightly"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Create returns the freshly minted token (capture moment).
-    let created = create_heartbeat(&app, owner, "nightly").await;
+    assert_eq!(status, StatusCode::GONE);
+    let (status, body) = post(
+        &app,
+        "/api/v1/heartbeats",
+        api_key_headers(WRITE_KEY),
+        r#"{"name": "nightly"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
     let id = created["id"].as_i64().unwrap();
     let token = created["token"].as_str().unwrap().to_string();
     assert!(!token.is_empty());
@@ -408,7 +453,9 @@ async fn heartbeat_crud_masks_token_for_members() {
     let owner_view: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
     assert_eq!(owner_view[0]["token"], serde_json::json!(token));
 
-    // Explicit null on PATCH is a 422; member PATCH is 403.
+    // Session PATCH is 410 (even for an invalid body: gate precedes
+    // parsing); member PATCH is 403; API-key PATCH validates (null 422)
+    // and applies.
     let (status, _) = patch(
         &app,
         &format!("/api/v1/heartbeats/{id}"),
@@ -416,7 +463,7 @@ async fn heartbeat_crud_masks_token_for_members() {
         r#"{"name": null}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::GONE);
     let (status, _) = patch(
         &app,
         &format!("/api/v1/heartbeats/{id}"),
@@ -425,10 +472,18 @@ async fn heartbeat_crud_masks_token_for_members() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = patch(
+        &app,
+        &format!("/api/v1/heartbeats/{id}"),
+        api_key_headers(WRITE_KEY),
+        r#"{"name": null}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, body) = patch(
         &app,
         &format!("/api/v1/heartbeats/{id}"),
-        bearer(owner),
+        api_key_headers(WRITE_KEY),
         r#"{"grace_seconds": 120}"#,
     )
     .await;
@@ -438,7 +493,15 @@ async fn heartbeat_crud_masks_token_for_members() {
         serde_json::json!(120)
     );
 
+    // Session DELETE is 410 and the row survives; API-key DELETE works.
     let (status, _) = delete(&app, &format!("/api/v1/heartbeats/{id}"), bearer(owner)).await;
+    assert_eq!(status, StatusCode::GONE);
+    let (status, _) = delete(
+        &app,
+        &format!("/api/v1/heartbeats/{id}"),
+        api_key_headers(WRITE_KEY),
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, body) = get(&app, "/api/v1/heartbeats", bearer(owner)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -459,8 +522,7 @@ async fn heartbeat_ping_get_post_payload_and_caps() {
     let owner = insert_user(&pool, "ping-owner@example.com").await;
     let org = insert_org(&pool, "Ping Org", "ping-org").await;
     insert_membership(&pool, owner, org, "owner").await;
-    let created = create_heartbeat(&app, owner, "backup-job").await;
-    let token = created["token"].as_str().unwrap().to_string();
+    let (_id, token) = seed_heartbeat(&pool, org, "backup-job").await;
 
     // Unknown token -> 404.
     let (status, _) = get(&app, "/api/v1/ping/does-not-exist", vec![]).await;
@@ -537,9 +599,7 @@ async fn heartbeat_ping_resolves_open_incidents() {
     let owner = insert_user(&pool, "ping-inc-owner@example.com").await;
     let org = insert_org(&pool, "Ping Incident Org", "ping-incident-org").await;
     insert_membership(&pool, owner, org, "owner").await;
-    let created = create_heartbeat(&app, owner, "cron").await;
-    let heartbeat_id = created["id"].as_i64().unwrap() as i32;
-    let token = created["token"].as_str().unwrap().to_string();
+    let (heartbeat_id, token) = seed_heartbeat(&pool, org, "cron").await;
 
     sqlx::query_scalar::<_, i32>(
         "INSERT INTO incidents (org_id, heartbeat_id, title, severity, status) \
@@ -591,8 +651,7 @@ async fn heartbeat_ping_fails_open_without_redis() {
     let owner = insert_user(&pool, "ping-failopen-owner@example.com").await;
     let org = insert_org(&pool, "Ping Failopen Org", "ping-failopen-org").await;
     insert_membership(&pool, owner, org, "owner").await;
-    let created = create_heartbeat(&app, owner, "frequent").await;
-    let token = created["token"].as_str().unwrap().to_string();
+    let (_id, token) = seed_heartbeat(&pool, org, "frequent").await;
     for _ in 0..130 {
         let (status, _) = get(&app, &format!("/api/v1/ping/{token}"), vec![]).await;
         assert_eq!(status, StatusCode::OK);
@@ -612,8 +671,7 @@ async fn heartbeat_cross_tenant_isolation() {
     insert_membership(&pool, owner_a, org_a, "owner").await;
     insert_membership(&pool, owner_b, org_b, "owner").await;
 
-    let created = create_heartbeat(&app, owner_a, "a-only").await;
-    let id = created["id"].as_i64().unwrap();
+    let (id, _token) = seed_heartbeat(&pool, org_a, "a-only").await;
 
     let (status, _) = patch(
         &app,

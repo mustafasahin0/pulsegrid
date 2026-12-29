@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, HeartPulse, Loader2, Plus, Trash2 } from "lucide-react";
 
@@ -12,6 +13,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { API_BASE, api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type { Heartbeat } from "@/lib/types";
@@ -57,6 +59,10 @@ export default function HeartbeatsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // R0: manual create/delete hide behind the effective ai_first_ui
+  // flag (mirrors action-items / saved-searches); a failed settings
+  // fetch fails open and keeps the legacy forms.
+  const [deprecated, setDeprecated] = useState(false);
 
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({
@@ -81,6 +87,19 @@ export default function HeartbeatsPage() {
 
   useEffect(() => {
     void load();
+    let stale = false;
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!stale) setDeprecated(isAiFirstUiEnabled(settings));
+      })
+      .catch(() => {
+        // Settings fetch failure fails open: keep the legacy forms.
+        if (!stale) setDeprecated(false);
+      });
+    return () => {
+      stale = true;
+    };
   }, [load]);
 
   // Live badges: the worker flips a heartbeat to "down" when it misses its
@@ -154,11 +173,34 @@ export default function HeartbeatsPage() {
             check-in opens an incident automatically.
           </p>
         </div>
-        <button onClick={() => setShowCreate(true)} className={primaryBtnCls}>
-          <Plus className="h-4 w-4" />
-          New heartbeat
-        </button>
+        {!deprecated ? (
+          <button onClick={() => setShowCreate(true)} className={primaryBtnCls}>
+            <Plus className="h-4 w-4" />
+            New heartbeat
+          </button>
+        ) : null}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual heartbeat writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            Heartbeats are now created, edited, and retired through the
+            copilot — ask it in natural language instead of using the
+            form. The heartbeat list, ping URLs, and check-in history
+            are unchanged, and API-key clients (Terraform) keep full
+            write access — no heartbeats are deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Ask the copilot
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -223,13 +265,15 @@ export default function HeartbeatsPage() {
                     </>
                   )}
                 </button>
-                <button
-                  onClick={() => void deleteHeartbeat(hb)}
-                  className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
-                  title="Delete heartbeat"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {!deprecated ? (
+                  <button
+                    onClick={() => void deleteHeartbeat(hb)}
+                    className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
+                    title="Delete heartbeat"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
               </div>
               <p className="mt-2.5 truncate rounded-lg bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-500">
                 curl -fsS {pingUrl(hb.token)}
@@ -240,7 +284,7 @@ export default function HeartbeatsPage() {
       )}
 
       {/* Create modal */}
-      {showCreate ? (
+      {showCreate && !deprecated ? (
         <Modal title="New Heartbeat" onClose={() => setShowCreate(false)}>
           <form onSubmit={createHeartbeat} className="space-y-4">
             <div>
