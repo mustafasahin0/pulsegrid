@@ -600,14 +600,17 @@ async fn escalation_policies_reads_steps_and_isolation() {
 }
 
 #[tokio::test]
-async fn routing_rules_crud_simulate_and_isolation() {
+async fn routing_rules_reads_simulate_and_isolation() {
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
         return;
     };
     let (owner, member, outsider, org, _other) = seed_org(&pool, "route", "owner").await;
-    let _ = org;
 
+    // R0/R1 (A6): manual rule writes are 410 for writers (member
+    // writes stay 403). Seed the rules directly; copilot intents
+    // write through insert_routing_rule_in_tx / update_routing_rule_in_tx.
+    // 410 behaviour is covered by backend/tests/routing_rules_deprecation.rs.
     let (status, _) = post(
         &app,
         "/api/v1/routing-rules",
@@ -616,38 +619,51 @@ async fn routing_rules_crud_simulate_and_isolation() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-
-    let (status, body) = post(
+    let (status, _) = post(
         &app,
         "/api/v1/routing-rules",
         bearer(owner),
         r#"{"name": "crit", "priority": 10, "match_severity": "critical", "target_channel": "pagerduty", "target_config": {"service_id": "svc-1"}}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let crit: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let crit_id = crit["id"].as_i64().unwrap();
-    assert_eq!(
-        crit["target_config"]["service_id"],
-        serde_json::json!("svc-1")
+    assert_eq!(status, StatusCode::GONE);
+
+    let crit_id = i64::from(
+        sqlx::query_scalar::<_, i32>(
+            "INSERT INTO routing_rules (org_id, name, priority, match_severity, \
+             target_channel, target_config_json, is_active) \
+             VALUES ($1, 'crit', 10, 'critical', 'pagerduty', \
+             $2, TRUE) RETURNING id",
+        )
+        .bind(org)
+        .bind(r#"{"service_id":"svc-1"}"#)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
     );
-
-    let (status, body) = post(
-        &app,
-        "/api/v1/routing-rules",
-        bearer(owner),
-        r#"{"name": "all", "priority": 50, "target_channel": "email", "target_config": {"emails": ["ops@example.com"]}}"#,
+    let _all_id: i32 = sqlx::query_scalar(
+        "INSERT INTO routing_rules (org_id, name, priority, target_channel, \
+         target_config_json, is_active) \
+         VALUES ($1, 'all', 50, 'email', $2, TRUE) RETURNING id",
     )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
+    .bind(org)
+    .bind(r#"{"emails":["ops@example.com"]}"#)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
-    // List orders by priority, then id.
+    // List orders by priority, then id; the critical rule echoes its
+    // stored target_config.
     let (status, body) = get(&app, "/api/v1/routing-rules", bearer(owner)).await;
     assert_eq!(status, StatusCode::OK);
     let list: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         list.as_array().unwrap()[0]["id"],
         serde_json::json!(crit_id)
+    );
+    assert_eq!(
+        list.as_array().unwrap()[0]["target_config"]["service_id"],
+        serde_json::json!("svc-1")
     );
 
     // Simulate: critical hits both rules, major hits only the catch-all.
@@ -672,7 +688,8 @@ async fn routing_rules_crud_simulate_and_isolation() {
     let sim: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(sim.as_array().unwrap().len(), 1);
 
-    // Cross-tenant read/patch are 404; member patch is 403.
+    // Cross-tenant read/patch are 404; member patch is 403; a
+    // writer patch is 410 (deprecation) and leaves the row untouched.
     let (status, _) = get(
         &app,
         &format!("/api/v1/routing-rules/{crit_id}"),
@@ -688,29 +705,33 @@ async fn routing_rules_crud_simulate_and_isolation() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-
-    // Explicit null clears match_severity/match_tag (Python parity);
-    // a plain absent field leaves them untouched.
-    let (status, body) = patch(
+    let (status, _) = patch(
         &app,
         &format!("/api/v1/routing-rules/{crit_id}"),
         bearer(owner),
-        r#"{"match_severity": null, "match_tag": null}"#,
+        r#"{"priority": 1}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let cleared: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(cleared["match_severity"], serde_json::Value::Null);
-    assert_eq!(cleared["match_tag"], serde_json::Value::Null);
-    assert_eq!(cleared["priority"], serde_json::json!(10));
-
+    assert_eq!(status, StatusCode::GONE);
     let (status, _) = delete(
         &app,
         &format!("/api/v1/routing-rules/{crit_id}"),
         bearer(owner),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::GONE);
+
+    // The gated writes had no side effects.
+    let (status, body) = get(
+        &app,
+        &format!("/api/v1/routing-rules/{crit_id}"),
+        bearer(owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kept: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(kept["priority"], serde_json::json!(10));
+    assert_eq!(kept["match_severity"], serde_json::json!("critical"));
 }
 
 #[tokio::test]

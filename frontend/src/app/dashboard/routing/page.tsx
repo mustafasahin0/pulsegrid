@@ -17,7 +17,10 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import Link from "next/link";
+
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { parseIso } from "@/lib/time";
 import type { MeResponse, RoutingRule } from "@/lib/types";
 
@@ -74,6 +77,10 @@ export default function RoutingPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ruleModal, setRuleModal] = useState<RuleModalState | null>(null);
+  // R0: manual create/edit/delete hide behind the effective ai_first_ui
+  // flag (mirrors silences/runbooks/escalation-policies); a failed
+  // settings fetch fails open and keeps the legacy controls.
+  const [deprecated, setDeprecated] = useState(false);
 
   // Route simulator state.
   const [simSeverity, setSimSeverity] = useState("");
@@ -87,6 +94,14 @@ export default function RoutingPage() {
   const isWriter = me?.role === "owner" || me?.role === "admin";
 
   const refresh = useCallback(async () => {
+    // R0/R1: resolve the deprecation flag before loading rows so the
+    // write controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     const list = await api.listRoutingRules();
     setRules(list);
   }, []);
@@ -271,13 +286,34 @@ export default function RoutingPage() {
             fire.
           </p>
         </div>
-        {isWriter && !loading ? (
+        {isWriter && !deprecated && !loading ? (
           <button onClick={openCreate} className={primaryBtnCls}>
             <Plus className="h-4 w-4" />
             New rule
           </button>
         ) : null}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual routing rule writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            Routing rules are now created through the AI copilot — ask it in
+            natural language instead of using the form. The rule list and
+            detail views, route simulation, and the worker delivery engine
+            that fires existing rules remain available until the API is
+            removed — no rules are deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Ask the copilot
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -387,7 +423,7 @@ export default function RoutingPage() {
             Add rules to decide where alerts go — filter by severity or tag,
             or leave a rule as the catch-all.
           </p>
-          {isWriter ? (
+          {isWriter && !deprecated ? (
             <button onClick={openCreate} className={`${primaryBtnCls} mx-auto mt-4`}>
               <Plus className="h-4 w-4" />
               New rule
@@ -443,7 +479,7 @@ export default function RoutingPage() {
                     <span>Added {fmtDateTime(rule.created_at)}</span>
                   </p>
                 </div>
-                {isWriter ? (
+                {isWriter && !deprecated ? (
                   <div className="flex shrink-0 items-center gap-2">
                     <button
                       onClick={() => void toggleActive(rule)}
@@ -477,7 +513,7 @@ export default function RoutingPage() {
       )}
 
       {/* Create / edit routing-rule modal */}
-      {ruleModal ? (
+      {ruleModal && !deprecated ? (
         <Modal
           title={
             ruleModal.mode === "create" ? "New routing rule" : "Edit routing rule"
