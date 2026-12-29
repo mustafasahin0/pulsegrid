@@ -6,6 +6,8 @@
 
 Name | Type
 ------------ | -------------
+`deleted_id` | number
+`deleted_name` | string
 `fallback` | boolean
 `fallback_reason` | string
 `heartbeat` | [HeartbeatRead](HeartbeatRead.md)
@@ -23,6 +25,8 @@ import type { CopilotExecuteResponse } from '@pulsegrid/sdk'
 
 // TODO: Update the object below with actual values
 const example = {
+  "deleted_id": null,
+  "deleted_name": null,
   "fallback": null,
   "fallback_reason": null,
   "heartbeat": null,
