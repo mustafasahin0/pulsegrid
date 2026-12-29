@@ -536,18 +536,44 @@ async fn incident_comments_mentions_rbac_and_soft_delete() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Owner comments, mentioning the member by id (syntax: @[Name]:<id>).
-    let (status, body) = post(
+    // Seed a comment directly (manual HTTP creation is now 410;
+    // copilot creation is covered in copilot.rs), mentioning the
+    // member by id (syntax: @[Name]:<id>).
+    let comment_id = sqlx::query_scalar::<_, i32>(
+        "INSERT INTO incident_comments (org_id, incident_id, author_id, body) \
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(org)
+    .bind(incident_id)
+    .bind(owner)
+    .bind(format!("ping @[Comment Member]:{member} please"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO incident_comment_mentions (comment_id, org_id, mentioned_user_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(comment_id)
+    .bind(org)
+    .bind(member)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The seeded comment reads back with its mention resolved.
+    let (status, body) = get(
         &app,
         &format!("/api/v1/incidents/{incident_id}/comments"),
-        bearer(owner),
-        &format!(r#"{{"body": "ping @[Comment Member]:{member} please"}}"#),
+        bearer(member),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let comment: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(comment["mentioned_user_ids"], serde_json::json!([member]));
-    let comment_id = comment["id"].as_i64().unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(list["total"], serde_json::json!(1));
+    assert_eq!(
+        list["items"][0]["mentioned_user_ids"],
+        serde_json::json!([member])
+    );
 
     // Non-author patch is forbidden.
     let (status, _) = patch(

@@ -2,12 +2,24 @@
 //! mentions, ported from `backend/app/api/v1/incident_comments.py`.
 //!
 //! Comments are internal-only and separate from the public incident
-//! timeline. Writes require WriterRole plus a human JWT (API keys
-//! cannot post author-less comments); reads are open to any org
-//! member. PATCH is last-writer-wins; DELETE is a soft delete that
+//! timeline. PATCH is last-writer-wins; DELETE is a soft delete that
 //! clears mention rows and redacts the read body. Mention email is
 //! best-effort worker-side mail — skipped here, as in the other Phase
 //! 4a ports.
+//!
+//! R0/R1 deprecation (manual-surface retirement, A13): manual comment
+//! creation (POST `/api/v1/incidents/{incident_id}/comments`) returns
+//! `410 Gone` pointing at the copilot `post_incident_comment` intent.
+//! The list/get reads and the PATCH/DELETE correction path stay
+//! working — they remain the human correction path for AI-posted
+//! comments. No Terraform resource or other machine/API-key caller
+//! posts incident comments (creation was already human-JWT-only), so
+//! the 410 is a plain `require_writer`-gated gate with an org-scoped
+//! incident check first (cross-tenant/unknown incident is 404, not
+//! 410). The `incident_comments` and `incident_comment_mentions`
+//! tables are untouched — the incident record is kept forever — and
+//! no migration ships with this change. Copilot creation goes through
+//! `insert_incident_comment_in_tx` directly.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -299,6 +311,24 @@ pub(crate) async fn list_incident_comments(
     }))
 }
 
+/// R0/R1 deprecation (manual-surface retirement, A13): manual
+/// comment creation is read-only. Creation returns `410 Gone`
+/// pointing at the copilot `post_incident_comment` intent; existing
+/// comments stay readable and patchable/deletable until the API is
+/// removed. The incident is resolved org-scoped first, so a
+/// cross-tenant or unknown incident still gets 404 rather than
+/// leaking existence via a 410 ordering difference.
+pub(crate) fn incident_comments_deprecated() -> ApiError {
+    ApiError::gone(
+        "Incident comments are deprecated for manual creation: post \
+         comments through the AI copilot instead — ask it in natural \
+         language on the dashboard (for example, to add a comment to \
+         an incident). Existing comments remain readable, and editing \
+         or deleting them still works until the API is removed — no \
+         comments are deleted by this change.",
+    )
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/incidents/{incident_id}/comments",
@@ -308,42 +338,28 @@ pub(crate) async fn list_incident_comments(
     ),
     request_body(content = serde_json::Value, description = "Create incident comment request"),
     responses(
-        (status = 201, description = "Create incident comment", body = serde_json::Value),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual incident comment creation is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_incident_comment(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     membership: CurrentMembership,
     Path(incident_id): Path<i32>,
-    body: axum::body::Bytes,
-) -> Result<(StatusCode, Json<IncidentCommentRead>), ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
-    require_human(&membership.principal)?;
     let pool = state.require_pool()?;
-    let text = parse_comment_body(&body)?;
-    let org_id = membership.membership.org_id;
-    get_org_incident(pool, org_id, incident_id).await?;
-    let mut tx = begin(pool).await?;
-    let row = insert_incident_comment_in_tx(
-        &mut tx,
-        pool,
-        org_id,
-        actor_id(&membership.principal),
-        incident_id,
-        &text,
-        audit_ip(&headers, peer, &state).as_deref(),
-        false,
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    // Mention email is best-effort worker-side mail; skipped here.
-    let reads = comment_reads(pool, std::slice::from_ref(&row)).await?;
-    Ok((StatusCode::CREATED, Json(reads.into_iter().next().unwrap())))
+    // Resolve the org-owned incident first so a cross-tenant or
+    // unknown incident is 404, not 410; only then refuse the
+    // (deprecated) create. No body parsing, insert, or audit row
+    // follows. Copilot creation goes through
+    // `insert_incident_comment_in_tx` directly.
+    get_org_incident(pool, membership.membership.org_id, incident_id).await?;
+    Err(incident_comments_deprecated())
 }
 
 /// Shared write path for incident comment creation, used by the form

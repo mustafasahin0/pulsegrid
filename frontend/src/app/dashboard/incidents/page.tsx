@@ -151,6 +151,12 @@ function IncidentsPageInner() {
   const [commentBusy, setCommentBusy] = useState(false);
   const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
   const [editBody, setEditBody] = useState("");
+  // R0: when the AI-first UI is on, the manual comment composer is
+  // hidden behind a deprecation notice linking to the copilot; the
+  // comment list and edit/delete correction controls stay visible. A
+  // settings fetch failure fails open (composer visible).
+  const [commentComposerDeprecated, setCommentComposerDeprecated] =
+    useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -288,6 +294,25 @@ function IncidentsPageInner() {
       .then((settings) => {
         if (!cancelled && isAiFirstUiEnabled(settings)) {
           setSimilarDeprecated(true);
+        }
+      })
+      .catch(() => {
+        // Settings fetch failure fails open: keep the legacy UI.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // R0: resolve the AI-first flag for the manual comment composer.
+  // Fail open on fetch error so the legacy composer stays visible.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!cancelled && isAiFirstUiEnabled(settings)) {
+          setCommentComposerDeprecated(true);
         }
       })
       .catch(() => {
@@ -1619,7 +1644,21 @@ function IncidentsPageInner() {
                       Load more
                     </button>
                   )}
-                  {isWriter && (
+                  {commentComposerDeprecated ? (
+                    <p className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-400">
+                      Manual comment creation is deprecated — comments are
+                      now posted through the{" "}
+                      <Link
+                        href="/dashboard"
+                        className="text-zinc-200 underline underline-offset-2 hover:text-zinc-100"
+                      >
+                        AI copilot
+                      </Link>
+                      . Existing comments remain readable, and editing or
+                      deleting them still works until the API is removed.
+                    </p>
+                  ) : (
+                    isWriter && (
                     <form onSubmit={submitComment} className="mt-4 space-y-2">
                       <div className="relative">
                         <textarea
@@ -1679,6 +1718,7 @@ function IncidentsPageInner() {
                         Comment
                       </button>
                     </form>
+                    )
                   )}
                 </div>
               </div>
