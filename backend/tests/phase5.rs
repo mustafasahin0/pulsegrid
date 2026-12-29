@@ -1233,25 +1233,32 @@ async fn global_search_and_saved_searches() {
         serde_json::json!(0)
     );
 
-    // Saved searches are personal: a member may create one.
-    let (status, body) = post(
+    // Saved searches are personal and, since M7 R1, read-only via
+    // the API: seed the row directly and assert reads plus the
+    // deprecation contract (writer 410, member 403, personal 404).
+    let saved_id: i32 = sqlx::query_scalar(
+        "INSERT INTO saved_searches (org_id, user_id, name, query, entity_types_json) \
+         VALUES ($1, $2, 'GW', 'gateway', '[\"monitors\",\"services\"]') RETURNING id",
+    )
+    .bind(org)
+    .bind(member)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let (status, body) = get(
         &app,
-        "/api/v1/search/saved",
+        &format!("/api/v1/search/saved/{saved_id}"),
         bearer(member),
-        r#"{"name": "GW", "query": "gateway", "entity_types": ["monitors", "services"]}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
     let saved: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let saved_id = saved["id"].as_i64().unwrap();
     assert_eq!(
         saved["entity_types"],
         serde_json::json!(["monitors", "services"])
     );
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap()["user_id"],
-        serde_json::json!(member)
-    );
+    assert_eq!(saved["user_id"], serde_json::json!(member));
 
     let (status, _) = get(
         &app,
@@ -1261,14 +1268,29 @@ async fn global_search_and_saved_searches() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
+    let (status, _) = post(
+        &app,
+        "/api/v1/search/saved",
+        bearer(owner),
+        r#"{"name": "New", "query": "gateway"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE);
     let (status, _) = patch(
         &app,
         &format!("/api/v1/search/saved/{saved_id}"),
-        bearer(member),
-        r#"{"query": null}"#,
+        bearer(owner),
+        r#"{"name": "GW2"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = delete(
+        &app,
+        &format!("/api/v1/search/saved/{saved_id}"),
+        bearer(owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = patch(
         &app,
         &format!("/api/v1/search/saved/{saved_id}"),
@@ -1276,14 +1298,14 @@ async fn global_search_and_saved_searches() {
         r#"{"name": "GW2"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = delete(
         &app,
         &format!("/api/v1/search/saved/{saved_id}"),
         bearer(member),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

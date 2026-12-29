@@ -13,14 +13,13 @@ Method | HTTP request | Description
 
 
 # **create_saved_search**
-> SavedSearchRead create_saved_search(body)
+> create_saved_search(body)
 
 ### Example
 
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.saved_search_read import SavedSearchRead
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -38,9 +37,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | SavedSearchCreateRequest
 
     try:
-        api_response = api_instance.create_saved_search(body)
-        print("The response of CrateApiSearchApi->create_saved_search:\n")
-        pprint(api_response)
+        api_instance.create_saved_search(body)
     except Exception as e:
         print("Exception when calling CrateApiSearchApi->create_saved_search: %s\n" % e)
 ```
@@ -56,7 +53,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**SavedSearchRead**](SavedSearchRead.md)
+void (empty response body)
 
 ### Authorization
 
@@ -65,13 +62,15 @@ No authorization required
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Created saved query |  -  |
+**401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**410** | Manual saved-search creation is deprecated; use the copilot&#39;s natural-language search intent |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -131,7 +130,10 @@ No authorization required
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**204** | Deleted |  -  |
+**401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**404** | Saved search not found |  -  |
+**410** | Manual saved-search deletion is deprecated; use the copilot&#39;s natural-language search intent |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -323,14 +325,13 @@ No authorization required
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **update_saved_search**
-> SavedSearchRead update_saved_search(saved_id, body)
+> update_saved_search(saved_id, body)
 
 ### Example
 
 
 ```python
 import pulsegrid_sdk
-from pulsegrid_sdk.models.saved_search_read import SavedSearchRead
 from pulsegrid_sdk.rest import ApiException
 from pprint import pprint
 
@@ -349,9 +350,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | SavedSearchPatchRequest
 
     try:
-        api_response = api_instance.update_saved_search(saved_id, body)
-        print("The response of CrateApiSearchApi->update_saved_search:\n")
-        pprint(api_response)
+        api_instance.update_saved_search(saved_id, body)
     except Exception as e:
         print("Exception when calling CrateApiSearchApi->update_saved_search: %s\n" % e)
 ```
@@ -368,7 +367,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-[**SavedSearchRead**](SavedSearchRead.md)
+void (empty response body)
 
 ### Authorization
 
@@ -377,13 +376,16 @@ No authorization required
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: Not defined
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Updated saved query |  -  |
+**401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**404** | Saved search not found |  -  |
+**410** | Manual saved-search edits are deprecated; use the copilot&#39;s natural-language search intent |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

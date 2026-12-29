@@ -15,7 +15,7 @@ All URIs are relative to *http://localhost*
 
 ## createSavedSearch
 
-> SavedSearchRead createSavedSearch(body)
+> createSavedSearch(body)
 
 
 
@@ -58,7 +58,7 @@ example().catch(console.error);
 
 ### Return type
 
-[**SavedSearchRead**](SavedSearchRead.md)
+`void` (Empty response body)
 
 ### Authorization
 
@@ -67,13 +67,15 @@ No authorization required
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **201** | Created saved query |  -  |
+| **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
+| **410** | Manual saved-search creation is deprecated; use the copilot\&#39;s natural-language search intent |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -138,7 +140,10 @@ No authorization required
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **204** | Deleted |  -  |
+| **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
+| **404** | Saved search not found |  -  |
+| **410** | Manual saved-search deletion is deprecated; use the copilot\&#39;s natural-language search intent |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
@@ -335,7 +340,7 @@ No authorization required
 
 ## updateSavedSearch
 
-> SavedSearchRead updateSavedSearch(savedId, body)
+> updateSavedSearch(savedId, body)
 
 
 
@@ -381,7 +386,7 @@ example().catch(console.error);
 
 ### Return type
 
-[**SavedSearchRead**](SavedSearchRead.md)
+`void` (Empty response body)
 
 ### Authorization
 
@@ -390,13 +395,16 @@ No authorization required
 ### HTTP request headers
 
 - **Content-Type**: `application/json`
-- **Accept**: `application/json`
+- **Accept**: Not defined
 
 
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Updated saved query |  -  |
+| **401** | Unauthorized |  -  |
+| **403** | Requires a writer role |  -  |
+| **404** | Saved search not found |  -  |
+| **410** | Manual saved-search edits are deprecated; use the copilot\&#39;s natural-language search intent |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)
 
