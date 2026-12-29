@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Boxes,
   Check,
@@ -21,6 +22,7 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import { safeHttpUrl } from "@/lib/safe-url";
 import type {
@@ -113,6 +115,10 @@ export default function ServicesPage() {
     useState<AiClusterProposalRead | null>(null);
   const [clusterBusy, setClusterBusy] = useState(false);
   const [clusterError, setClusterError] = useState<string | null>(null);
+  // R0: manual create/edit/delete hide behind the effective ai_first_ui
+  // flag (mirrors silences/runbooks/escalation-policies/routing); a failed
+  // settings fetch fails open and keeps the legacy controls.
+  const [deprecated, setDeprecated] = useState(false);
   const isWriter = me?.role === "owner" || me?.role === "admin";
 
   // Create / edit modal state.
@@ -137,6 +143,14 @@ export default function ServicesPage() {
     useState<DependencyRelationship>("hard");
 
   const load = useCallback(async () => {
+    // R0/R1: resolve the deprecation flag before loading rows so the
+    // write controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     setLoading(true);
     setError(null);
     try {
@@ -363,10 +377,33 @@ export default function ServicesPage() {
             and failures propagate impact downstream.
           </p>
         </div>
-        <button onClick={openCreate} className={primaryBtnCls}>
-          <Plus className="h-4 w-4" /> New service
-        </button>
+        {!deprecated ? (
+          <button onClick={openCreate} className={primaryBtnCls}>
+            <Plus className="h-4 w-4" /> New service
+          </button>
+        ) : null}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual service writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            Services are now created through the AI copilot — ask it in natural
+            language instead of using the form. The service list and detail
+            views, the dependency graph, monitor links, and dependency edges
+            remain available until the API is removed — no services are
+            deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Ask the copilot
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
@@ -484,9 +521,11 @@ export default function ServicesPage() {
             Group your monitors into logical services, set their tier, and map
             how they depend on each other — so a failure shows you what breaks.
           </p>
-          <button onClick={openCreate} className={`${primaryBtnCls} mt-4`}>
-            <Plus className="h-4 w-4" /> New service
-          </button>
+          {!deprecated ? (
+            <button onClick={openCreate} className={`${primaryBtnCls} mt-4`}>
+              <Plus className="h-4 w-4" /> New service
+            </button>
+          ) : null}
         </div>
       ) : (
         <div className="grid gap-6 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
@@ -565,22 +604,24 @@ export default function ServicesPage() {
                       </p>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      onClick={() => openEdit(selectedService)}
-                      className={iconBtnCls}
-                      title="Edit service"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => void removeService(selectedService)}
-                      className={iconBtnDangerCls}
-                      title="Delete service"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  {!deprecated ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        onClick={() => openEdit(selectedService)}
+                        className={iconBtnCls}
+                        title="Edit service"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => void removeService(selectedService)}
+                        className={iconBtnDangerCls}
+                        title="Delete service"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
 
                 {/* Impact banner */}
@@ -759,7 +800,7 @@ export default function ServicesPage() {
       )}
 
       {/* Create / edit service modal */}
-      {showForm ? (
+      {showForm && !deprecated ? (
         <Modal
           title={editing ? "Edit service" : "New service"}
           onClose={() => setShowForm(false)}
