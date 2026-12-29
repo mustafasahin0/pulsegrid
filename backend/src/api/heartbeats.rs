@@ -29,7 +29,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
+use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Transaction};
 use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
@@ -173,7 +173,7 @@ fn ranged_int_present(value: &Value, field: &str, min: i64, max: i64) -> Result<
     Ok(value as i32)
 }
 
-async fn get_org_heartbeat(
+pub(crate) async fn get_org_heartbeat(
     pool: &PgPool,
     org_id: i32,
     heartbeat_id: i32,
@@ -305,6 +305,125 @@ pub(crate) async fn insert_heartbeat_in_tx(
     Ok(created)
 }
 
+/// Present-fields-only PATCH parsing; explicit null for any field is a
+/// 422, mirroring `HeartbeatUpdateRequest`'s field validators. Shared by
+/// the form handler and the copilot `update_heartbeat` intent (which
+/// synthesizes a body from its validated draft).
+pub(crate) fn parse_heartbeat_update(body: &Value) -> Result<Vec<(&'static str, Value)>, ApiError> {
+    let obj = as_object(body)?;
+    let mut updates: Vec<(&'static str, Value)> = Vec::new();
+    if field_present(body, "name") {
+        let value = obj.get("name").expect("field_present checked");
+        if value.is_null() {
+            return Err(ApiError::unprocessable("name cannot be null"));
+        }
+        let text = value.as_str().ok_or_else(|| {
+            validation_error(loc("name"), "Input should be a valid string", "string_type")
+        })?;
+        if text.is_empty() {
+            return Err(validation_error(
+                loc("name"),
+                "String should have at least 1 character",
+                "string_too_short",
+            ));
+        }
+        if text.len() > 120 {
+            return Err(validation_error(
+                loc("name"),
+                "String should have at most 120 characters",
+                "string_too_long",
+            ));
+        }
+        updates.push(("name", Value::String(text.to_string())));
+    }
+    for (field, min, max) in [
+        ("expected_interval_seconds", 30_i64, 31_536_000_i64),
+        ("grace_seconds", 0_i64, 86_400_i64),
+    ] {
+        if field_present(body, field) {
+            let value = obj.get(field).expect("field_present checked");
+            if value.is_null() {
+                return Err(ApiError::unprocessable(format!("{field} cannot be null")));
+            }
+            let parsed = ranged_int_present(value, field, min, max)?;
+            updates.push((field, Value::Number(parsed.into())));
+        }
+    }
+    if field_present(body, "is_active") {
+        let value = obj.get("is_active").expect("field_present checked");
+        if value.is_null() {
+            return Err(ApiError::unprocessable("is_active cannot be null"));
+        }
+        let flag = value.as_bool().ok_or_else(|| {
+            validation_error(
+                loc("is_active"),
+                "Input should be a valid boolean",
+                "bool_type",
+            )
+        })?;
+        updates.push(("is_active", Value::Bool(flag)));
+    }
+    Ok(updates)
+}
+
+/// Shared PATCH core for the form handler and the copilot
+/// `update_heartbeat` intent: present-fields UPDATE (skipped when the
+/// update set is empty) plus the `heartbeat.update` audit row, which is
+/// written even for a no-op update. Runs inside the caller's transaction.
+pub(crate) async fn update_heartbeat_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    current: HeartbeatRow,
+    updates: Vec<(&'static str, Value)>,
+    ip: Option<&str>,
+) -> Result<HeartbeatRow, ApiError> {
+    let mut updated = current.clone();
+    if !updates.is_empty() {
+        let mut qb = QueryBuilder::<Postgres>::new("UPDATE heartbeats SET ");
+        let mut first = true;
+        for (field, value) in &updates {
+            if !first {
+                qb.push(", ");
+            }
+            first = false;
+            qb.push(*field).push(" = ");
+            match value {
+                Value::String(text) => qb.push_bind(text.clone()),
+                Value::Number(n) => qb.push_bind(n.as_i64().unwrap_or_default()),
+                Value::Bool(flag) => qb.push_bind(*flag),
+                _ => unreachable!("updates only carry strings, integers, or booleans"),
+            };
+        }
+        qb.push(" WHERE id = ").push_bind(current.id);
+        qb.push(" AND org_id = ").push_bind(org_id);
+        qb.push(
+            " RETURNING id, org_id, name, token, expected_interval_seconds, grace_seconds, \
+             status, last_ping_at, last_ping_ip, last_payload, is_active, created_at",
+        );
+        updated = qb
+            .build_query_as::<HeartbeatRow>()
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|_| ApiError::Internal)?
+            .ok_or_else(|| ApiError::not_found(NOT_FOUND))?;
+    }
+    let mut changed: Vec<&str> = updates.iter().map(|(field, _)| *field).collect();
+    changed.sort_unstable();
+    record_audit(
+        &mut **tx,
+        org_id,
+        "heartbeat.update",
+        "heartbeat",
+        Some(&updated.id.to_string()),
+        actor,
+        Some(&serde_json::json!({ "name": updated.name, "changed": changed })),
+        ip,
+    )
+    .await?;
+    Ok(updated)
+}
+
 /// Present-fields-only PATCH; explicit null for any field is a 422,
 /// mirroring `HeartbeatUpdateRequest`'s field validators.
 #[utoipa::path(
@@ -335,106 +454,25 @@ pub(crate) async fn update_heartbeat(
     let org_id = membership.membership.org_id;
     let current = get_org_heartbeat(pool, org_id, heartbeat_id).await?;
     let body = parse_json_body(&body_bytes)?;
-    let obj = as_object(&body)?;
-
-    let mut updates: Vec<(&str, Value)> = Vec::new();
-    if field_present(&body, "name") {
-        let value = obj.get("name").expect("field_present checked");
-        if value.is_null() {
-            return Err(ApiError::unprocessable("name cannot be null"));
-        }
-        let text = value.as_str().ok_or_else(|| {
-            validation_error(loc("name"), "Input should be a valid string", "string_type")
-        })?;
-        if text.is_empty() {
-            return Err(validation_error(
-                loc("name"),
-                "String should have at least 1 character",
-                "string_too_short",
-            ));
-        }
-        if text.len() > 120 {
-            return Err(validation_error(
-                loc("name"),
-                "String should have at most 120 characters",
-                "string_too_long",
-            ));
-        }
-        updates.push(("name", Value::String(text.to_string())));
-    }
-    for (field, min, max) in [
-        ("expected_interval_seconds", 30_i64, 31_536_000_i64),
-        ("grace_seconds", 0_i64, 86_400_i64),
-    ] {
-        if field_present(&body, field) {
-            let value = obj.get(field).expect("field_present checked");
-            if value.is_null() {
-                return Err(ApiError::unprocessable(format!("{field} cannot be null")));
-            }
-            let parsed = ranged_int_present(value, field, min, max)?;
-            updates.push((field, Value::Number(parsed.into())));
-        }
-    }
-    if field_present(&body, "is_active") {
-        let value = obj.get("is_active").expect("field_present checked");
-        if value.is_null() {
-            return Err(ApiError::unprocessable("is_active cannot be null"));
-        }
-        let flag = value.as_bool().ok_or_else(|| {
-            validation_error(
-                loc("is_active"),
-                "Input should be a valid boolean",
-                "bool_type",
-            )
-        })?;
-        updates.push(("is_active", Value::Bool(flag)));
-    }
-
+    let updates = parse_heartbeat_update(&body)?;
     let mut tx = begin(pool).await?;
-    let mut updated = current.clone();
-    if !updates.is_empty() {
-        let mut qb = QueryBuilder::<Postgres>::new("UPDATE heartbeats SET ");
-        let mut first = true;
-        for (field, value) in &updates {
-            if !first {
-                qb.push(", ");
-            }
-            first = false;
-            qb.push(*field).push(" = ");
-            match value {
-                Value::String(text) => qb.push_bind(text.clone()),
-                Value::Number(n) => qb.push_bind(n.as_i64().unwrap_or_default()),
-                Value::Bool(flag) => qb.push_bind(*flag),
-                _ => unreachable!("updates only carry strings, integers, or booleans"),
-            };
-        }
-        qb.push(" WHERE id = ").push_bind(heartbeat_id);
-        qb.push(" AND org_id = ").push_bind(org_id);
-        qb.push(
-            " RETURNING id, org_id, name, token, expected_interval_seconds, grace_seconds, \
-             status, last_ping_at, last_ping_ip, last_payload, is_active, created_at",
-        );
-        updated = qb
-            .build_query_as::<HeartbeatRow>()
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|_| ApiError::Internal)?
-            .ok_or_else(|| ApiError::not_found(NOT_FOUND))?;
-    }
-    let mut changed: Vec<&str> = updates.iter().map(|(field, _)| *field).collect();
-    changed.sort_unstable();
     let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
-    record_audit(
-        &mut *tx,
+    let updated = match update_heartbeat_in_tx(
+        &mut tx,
         org_id,
-        "heartbeat.update",
-        "heartbeat",
-        Some(&updated.id.to_string()),
         actor_id(&membership.principal),
-        Some(&serde_json::json!({ "name": updated.name, "changed": changed })),
+        current,
+        updates,
         ip.as_deref(),
     )
-    .await?;
+    .await
+    {
+        Ok(updated) => updated,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return Err(err);
+        }
+    };
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     Ok(Json(heartbeat_read(&updated, reveal_for(&membership))))
 }
@@ -466,25 +504,51 @@ pub(crate) async fn delete_heartbeat(
     let heartbeat = get_org_heartbeat(pool, org_id, heartbeat_id).await?;
     let mut tx = begin(pool).await?;
     let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
+    if let Err(err) = delete_heartbeat_in_tx(
+        &mut tx,
+        org_id,
+        actor_id(&membership.principal),
+        &heartbeat,
+        ip.as_deref(),
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return Err(err);
+    }
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Shared delete core for the form handler and the copilot
+/// `delete_heartbeat` intent: audit row, then the org-scoped DELETE.
+/// Child rows (incidents) fall through the DB's `ON DELETE CASCADE`.
+/// Runs inside the caller's transaction.
+pub(crate) async fn delete_heartbeat_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    heartbeat: &HeartbeatRow,
+    ip: Option<&str>,
+) -> Result<(), ApiError> {
     record_audit(
-        &mut *tx,
+        &mut **tx,
         org_id,
         "heartbeat.delete",
         "heartbeat",
         Some(&heartbeat.id.to_string()),
-        actor_id(&membership.principal),
+        actor,
         Some(&serde_json::json!({ "name": heartbeat.name })),
-        ip.as_deref(),
+        ip,
     )
     .await?;
     sqlx::query("DELETE FROM heartbeats WHERE id = $1 AND org_id = $2")
-        .bind(heartbeat_id)
+        .bind(heartbeat.id)
         .bind(org_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 /// Public check-in. Unauthenticated: the token is the credential.

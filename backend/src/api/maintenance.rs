@@ -22,7 +22,7 @@ use axum::Json;
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::FromRow;
+use sqlx::{FromRow, Postgres, Transaction};
 use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
@@ -180,7 +180,7 @@ fn audit_ip(headers: &HeaderMap, peer: SocketAddr, state: &Arc<AppState>) -> Opt
     request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
 }
 
-async fn get_org_window(
+pub(crate) async fn get_org_window(
     pool: &sqlx::PgPool,
     org_id: i32,
     window_id: i32,
@@ -196,7 +196,7 @@ async fn get_org_window(
     .ok_or_else(|| ApiError::not_found("Maintenance window not found"))
 }
 
-async fn check_monitor<'a, E>(
+pub(crate) async fn check_monitor<'a, E>(
     executor: E,
     org_id: i32,
     monitor_id: Option<i32>,
@@ -296,7 +296,7 @@ fn query_bool(
 /// Cross-field rule checks shared by create and (merged-state) PATCH.
 /// Returns the normalized `recurrence_days` CSV. Bare 422 string details,
 /// mirroring the Python HTTPExceptions / model-validator messages.
-fn validate_rules(
+pub(crate) fn validate_rules(
     starts_at: DateTime<Utc>,
     ends_at: DateTime<Utc>,
     recurrence: &str,
@@ -390,7 +390,7 @@ fn parse_create(body: &Value) -> Result<CreateParams, ApiError> {
 
 /// Materialize later occurrences of recurring templates (worker port,
 /// staged in the caller's transaction instead of committing itself).
-async fn materialize_occurrences(
+pub(crate) async fn materialize_occurrences(
     executor: &mut sqlx::PgConnection,
     now: DateTime<Utc>,
 ) -> Result<(), ApiError> {
@@ -465,7 +465,7 @@ const NOTICE_KINDS: &[(&str, i64)] = &[
 
 /// Plan subscriber notices for upcoming windows (worker port, staged in
 /// the caller's transaction).
-async fn plan_notices(
+pub(crate) async fn plan_notices(
     executor: &mut sqlx::PgConnection,
     now: DateTime<Utc>,
 ) -> Result<(), ApiError> {
@@ -855,6 +855,212 @@ pub async fn create_window(
     Ok((StatusCode::CREATED, Json(window_read(&row, Utc::now()))))
 }
 
+/// Shared PATCH core for the form handler and the copilot
+/// `patch_maintenance` intent: merge onto the stored row, validate the
+/// whole rule together, rewrite the series, then rematerialize future
+/// occurrences / replan notices when the schedule changed (or propagate
+/// title/visibility/notify flags to future children when it did not).
+/// Series-only: editing an occurrence is a 400. Runs inside the caller's
+/// transaction; an empty body is a no-op returning the stored row.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn patch_window_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    row: WindowRow,
+    body: &Value,
+    ip: Option<&str>,
+) -> Result<WindowRow, ApiError> {
+    let window_id = row.id;
+    if row.parent_id.is_some() {
+        return Err(ApiError::bad_request("Edit the series, not an occurrence"));
+    }
+    let obj = as_object(body)?;
+    reject_explicit_nulls(
+        body,
+        &[
+            "title",
+            "starts_at",
+            "ends_at",
+            "recurrence",
+            "recurrence_interval",
+            "is_public",
+            "notify_subscribers",
+        ],
+    )?;
+    if obj.is_empty() {
+        return Ok(row);
+    }
+    // Merge onto stored state and validate the whole rule together.
+    let title = match field_present(body, "title") {
+        true => opt_string_len(body, "title", Some(1), Some(255))?.unwrap_or_default(),
+        false => row.title.clone(),
+    };
+    let monitor_id = match field_present(body, "monitor_id") {
+        true => opt_id(body, "monitor_id")?,
+        false => row.monitor_id,
+    };
+    let starts_at = match field_present(body, "starts_at") {
+        true => opt_datetime(body, "starts_at")?.unwrap_or(row.starts_at),
+        false => row.starts_at,
+    };
+    let ends_at = match field_present(body, "ends_at") {
+        true => opt_datetime(body, "ends_at")?.unwrap_or(row.ends_at),
+        false => row.ends_at,
+    };
+    let recurrence = match field_present(body, "recurrence") {
+        true => opt_string(body, "recurrence", None)?
+            .map(|r| {
+                if RECURRENCES.contains(&r.as_str()) {
+                    Ok(r)
+                } else {
+                    Err(validation_error(
+                        vec![json!("body"), json!("recurrence")],
+                        &format!("Input should be {RECURRENCES:?}"),
+                        "enum",
+                    ))
+                }
+            })
+            .transpose()?
+            .unwrap_or_else(|| row.recurrence.clone()),
+        false => row.recurrence.clone(),
+    };
+    let recurrence_interval = match field_present(body, "recurrence_interval") {
+        true => opt_int_range(body, "recurrence_interval", Some(1), Some(12))?
+            .map(|n| i32::try_from(n).map_err(|_| value_error("recurrence_interval out of range")))
+            .transpose()?
+            .unwrap_or(row.recurrence_interval),
+        false => row.recurrence_interval,
+    };
+    let recurrence_days_raw = match field_present(body, "recurrence_days") {
+        true => opt_string(body, "recurrence_days", None)?,
+        false => row.recurrence_days.clone(),
+    };
+    let recurrence_until = match field_present(body, "recurrence_until") {
+        true => opt_datetime(body, "recurrence_until")?,
+        false => row.recurrence_until,
+    };
+    let is_public = match field_present(body, "is_public") {
+        true => opt_bool(body, "is_public")?.unwrap_or(row.is_public),
+        false => row.is_public,
+    };
+    let notify_subscribers = match field_present(body, "notify_subscribers") {
+        true => opt_bool(body, "notify_subscribers")?.unwrap_or(row.notify_subscribers),
+        false => row.notify_subscribers,
+    };
+    let recurrence_days = validate_rules(
+        starts_at,
+        ends_at,
+        &recurrence,
+        recurrence_interval,
+        recurrence_days_raw.as_deref(),
+        recurrence_until,
+    )?;
+    check_monitor(&mut **tx, org_id, monitor_id).await?;
+
+    let schedule_fields: [(&str, bool); 7] = [
+        ("starts_at", starts_at != row.starts_at),
+        ("ends_at", ends_at != row.ends_at),
+        ("monitor_id", monitor_id != row.monitor_id),
+        ("recurrence", recurrence != row.recurrence),
+        (
+            "recurrence_interval",
+            recurrence_interval != row.recurrence_interval,
+        ),
+        ("recurrence_days", recurrence_days != row.recurrence_days),
+        ("recurrence_until", recurrence_until != row.recurrence_until),
+    ];
+    let schedule_changed = schedule_fields.iter().any(|(_, changed)| *changed);
+    let old_notify_subscribers = row.notify_subscribers;
+    let mut changed: Vec<&str> = obj.keys().map(String::as_str).collect();
+    changed.sort_unstable();
+
+    if schedule_changed {
+        let now = Utc::now();
+        sqlx::query(
+            "DELETE FROM maintenance_notices WHERE window_id = $1 OR window_id IN \
+             (SELECT id FROM maintenance_windows WHERE parent_id = $1 AND starts_at > $2)",
+        )
+        .bind(window_id)
+        .bind(now)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+        sqlx::query("DELETE FROM maintenance_windows WHERE parent_id = $1 AND starts_at > $2")
+            .bind(window_id)
+            .bind(now)
+            .execute(&mut **tx)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+    }
+    let updated: WindowRow = sqlx::query_as::<_, WindowRow>(sqlx::AssertSqlSafe(format!(
+        "UPDATE maintenance_windows SET title = $1, monitor_id = $2, starts_at = $3, \
+         ends_at = $4, recurrence = $5, recurrence_interval = $6, recurrence_days = $7, \
+         recurrence_until = $8, is_public = $9, notify_subscribers = $10 \
+         WHERE id = $11 AND org_id = $12 RETURNING {WINDOW_COLUMNS}"
+    )))
+    .bind(&title)
+    .bind(monitor_id)
+    .bind(starts_at)
+    .bind(ends_at)
+    .bind(&recurrence)
+    .bind(recurrence_interval)
+    .bind(&recurrence_days)
+    .bind(recurrence_until)
+    .bind(is_public)
+    .bind(notify_subscribers)
+    .bind(window_id)
+    .bind(org_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "maintenance_window.update",
+        "maintenance_window",
+        Some(&window_id.to_string()),
+        actor,
+        Some(&json!({ "title": updated.title, "changes": changed })),
+        ip,
+    )
+    .await?;
+    if schedule_changed {
+        materialize_occurrences(tx, Utc::now()).await?;
+        plan_notices(tx, Utc::now()).await?;
+    } else {
+        let propagatable = ["title", "is_public", "notify_subscribers"];
+        if propagatable.iter().any(|f| changed.contains(f)) {
+            sqlx::query(
+                "UPDATE maintenance_windows SET title = $1, is_public = $2, \
+                 notify_subscribers = $3 WHERE parent_id = $4 AND starts_at > $5",
+            )
+            .bind(&updated.title)
+            .bind(updated.is_public)
+            .bind(updated.notify_subscribers)
+            .bind(window_id)
+            .bind(Utc::now())
+            .execute(&mut **tx)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+            if old_notify_subscribers != updated.notify_subscribers {
+                sqlx::query(
+                    "DELETE FROM maintenance_notices WHERE status = 'pending' AND \
+                     (window_id = $1 OR window_id IN \
+                     (SELECT id FROM maintenance_windows WHERE parent_id = $1 AND starts_at > $2))",
+                )
+                .bind(window_id)
+                .bind(Utc::now())
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+                plan_notices(tx, Utc::now()).await?;
+            }
+        }
+    }
+    Ok(updated)
+}
+
 #[utoipa::path(
     patch,
     path = "/api/v1/maintenance-windows/{window_id}",
@@ -884,195 +1090,25 @@ pub async fn patch_window(
     .await?;
     let pool = state.require_pool()?;
     let row = get_org_window(pool, membership.org_id, window_id).await?;
-    if row.parent_id.is_some() {
-        return Err(ApiError::bad_request("Edit the series, not an occurrence"));
-    }
     let body = parse_json_body(&body_bytes)?;
-    let obj = as_object(&body)?;
-    reject_explicit_nulls(
-        &body,
-        &[
-            "title",
-            "starts_at",
-            "ends_at",
-            "recurrence",
-            "recurrence_interval",
-            "is_public",
-            "notify_subscribers",
-        ],
-    )?;
-    if obj.is_empty() {
-        return Ok(Json(window_read(&row, Utc::now())));
-    }
-    // Merge onto stored state and validate the whole rule together.
-    let title = match field_present(&body, "title") {
-        true => opt_string_len(&body, "title", Some(1), Some(255))?.unwrap_or_default(),
-        false => row.title.clone(),
-    };
-    let monitor_id = match field_present(&body, "monitor_id") {
-        true => opt_id(&body, "monitor_id")?,
-        false => row.monitor_id,
-    };
-    let starts_at = match field_present(&body, "starts_at") {
-        true => opt_datetime(&body, "starts_at")?.unwrap_or(row.starts_at),
-        false => row.starts_at,
-    };
-    let ends_at = match field_present(&body, "ends_at") {
-        true => opt_datetime(&body, "ends_at")?.unwrap_or(row.ends_at),
-        false => row.ends_at,
-    };
-    let recurrence = match field_present(&body, "recurrence") {
-        true => opt_string(&body, "recurrence", None)?
-            .map(|r| {
-                if RECURRENCES.contains(&r.as_str()) {
-                    Ok(r)
-                } else {
-                    Err(validation_error(
-                        vec![json!("body"), json!("recurrence")],
-                        &format!("Input should be {RECURRENCES:?}"),
-                        "enum",
-                    ))
-                }
-            })
-            .transpose()?
-            .unwrap_or_else(|| row.recurrence.clone()),
-        false => row.recurrence.clone(),
-    };
-    let recurrence_interval = match field_present(&body, "recurrence_interval") {
-        true => opt_int_range(&body, "recurrence_interval", Some(1), Some(12))?
-            .map(|n| i32::try_from(n).map_err(|_| value_error("recurrence_interval out of range")))
-            .transpose()?
-            .unwrap_or(row.recurrence_interval),
-        false => row.recurrence_interval,
-    };
-    let recurrence_days_raw = match field_present(&body, "recurrence_days") {
-        true => opt_string(&body, "recurrence_days", None)?,
-        false => row.recurrence_days.clone(),
-    };
-    let recurrence_until = match field_present(&body, "recurrence_until") {
-        true => opt_datetime(&body, "recurrence_until")?,
-        false => row.recurrence_until,
-    };
-    let is_public = match field_present(&body, "is_public") {
-        true => opt_bool(&body, "is_public")?.unwrap_or(row.is_public),
-        false => row.is_public,
-    };
-    let notify_subscribers = match field_present(&body, "notify_subscribers") {
-        true => opt_bool(&body, "notify_subscribers")?.unwrap_or(row.notify_subscribers),
-        false => row.notify_subscribers,
-    };
-    let recurrence_days = validate_rules(
-        starts_at,
-        ends_at,
-        &recurrence,
-        recurrence_interval,
-        recurrence_days_raw.as_deref(),
-        recurrence_until,
-    )?;
-    check_monitor(pool, membership.org_id, monitor_id).await?;
-
-    let schedule_fields: [(&str, bool); 7] = [
-        ("starts_at", starts_at != row.starts_at),
-        ("ends_at", ends_at != row.ends_at),
-        ("monitor_id", monitor_id != row.monitor_id),
-        ("recurrence", recurrence != row.recurrence),
-        (
-            "recurrence_interval",
-            recurrence_interval != row.recurrence_interval,
-        ),
-        ("recurrence_days", recurrence_days != row.recurrence_days),
-        ("recurrence_until", recurrence_until != row.recurrence_until),
-    ];
-    let schedule_changed = schedule_fields.iter().any(|(_, changed)| *changed);
-    let old_notify_subscribers = row.notify_subscribers;
-    let mut changed: Vec<&str> = obj.keys().map(String::as_str).collect();
-    changed.sort_unstable();
-
     let mut tx = begin(pool).await?;
-    if schedule_changed {
-        let now = Utc::now();
-        sqlx::query(
-            "DELETE FROM maintenance_notices WHERE window_id = $1 OR window_id IN \
-             (SELECT id FROM maintenance_windows WHERE parent_id = $1 AND starts_at > $2)",
-        )
-        .bind(window_id)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-        sqlx::query("DELETE FROM maintenance_windows WHERE parent_id = $1 AND starts_at > $2")
-            .bind(window_id)
-            .bind(now)
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| ApiError::Internal)?;
-    }
-    let updated: WindowRow = sqlx::query_as::<_, WindowRow>(sqlx::AssertSqlSafe(format!(
-        "UPDATE maintenance_windows SET title = $1, monitor_id = $2, starts_at = $3, \
-         ends_at = $4, recurrence = $5, recurrence_interval = $6, recurrence_days = $7, \
-         recurrence_until = $8, is_public = $9, notify_subscribers = $10 \
-         WHERE id = $11 AND org_id = $12 RETURNING {WINDOW_COLUMNS}"
-    )))
-    .bind(&title)
-    .bind(monitor_id)
-    .bind(starts_at)
-    .bind(ends_at)
-    .bind(&recurrence)
-    .bind(recurrence_interval)
-    .bind(&recurrence_days)
-    .bind(recurrence_until)
-    .bind(is_public)
-    .bind(notify_subscribers)
-    .bind(window_id)
-    .bind(membership.org_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
     let ip = audit_ip(&headers, peer, &state);
-    record_audit(
-        &mut *tx,
+    let updated = match patch_window_in_tx(
+        &mut tx,
         membership.org_id,
-        "maintenance_window.update",
-        "maintenance_window",
-        Some(&window_id.to_string()),
         actor_id(&principal),
-        Some(&json!({ "title": updated.title, "changes": changed })),
+        row,
+        &body,
         ip.as_deref(),
     )
-    .await?;
-    if schedule_changed {
-        materialize_occurrences(&mut tx, Utc::now()).await?;
-        plan_notices(&mut tx, Utc::now()).await?;
-    } else {
-        let propagatable = ["title", "is_public", "notify_subscribers"];
-        if propagatable.iter().any(|f| changed.contains(f)) {
-            sqlx::query(
-                "UPDATE maintenance_windows SET title = $1, is_public = $2, \
-                 notify_subscribers = $3 WHERE parent_id = $4 AND starts_at > $5",
-            )
-            .bind(&updated.title)
-            .bind(updated.is_public)
-            .bind(updated.notify_subscribers)
-            .bind(window_id)
-            .bind(Utc::now())
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| ApiError::Internal)?;
-            if old_notify_subscribers != updated.notify_subscribers {
-                sqlx::query(
-                    "DELETE FROM maintenance_notices WHERE status = 'pending' AND \
-                     (window_id = $1 OR window_id IN \
-                     (SELECT id FROM maintenance_windows WHERE parent_id = $1 AND starts_at > $2))",
-                )
-                .bind(window_id)
-                .bind(Utc::now())
-                .execute(&mut *tx)
-                .await
-                .map_err(|_| ApiError::Internal)?;
-                plan_notices(&mut tx, Utc::now()).await?;
-            }
+    .await
+    {
+        Ok(updated) => updated,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return Err(err);
         }
-    }
+    };
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     Ok(Json(window_read(&updated, Utc::now())))
 }
@@ -1154,45 +1190,72 @@ pub async fn delete_window(
     .await?;
     let pool = state.require_pool()?;
     let row = get_org_window(pool, membership.org_id, window_id).await?;
+    let mut tx = begin(pool).await?;
+    let ip = audit_ip(&headers, peer, &state);
+    if let Err(err) = delete_window_in_tx(
+        &mut tx,
+        membership.org_id,
+        actor_id(&principal),
+        row,
+        ip.as_deref(),
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return Err(err);
+    }
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Shared delete core for the form handler and the copilot
+/// `delete_maintenance` intent: remove the series' notices and future
+/// children, audit, then delete the parent row. Series-only. Runs inside
+/// the caller's transaction.
+pub(crate) async fn delete_window_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    row: WindowRow,
+    ip: Option<&str>,
+) -> Result<(), ApiError> {
+    let window_id = row.id;
     if row.parent_id.is_some() {
         return Err(ApiError::bad_request(
             "Delete the series, not an occurrence",
         ));
     }
-    let mut tx = begin(pool).await?;
     sqlx::query(
         "DELETE FROM maintenance_notices WHERE window_id = $1 OR window_id IN \
          (SELECT id FROM maintenance_windows WHERE parent_id = $1)",
     )
     .bind(window_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|_| ApiError::Internal)?;
     sqlx::query("DELETE FROM maintenance_windows WHERE parent_id = $1")
         .bind(window_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|_| ApiError::Internal)?;
-    let ip = audit_ip(&headers, peer, &state);
     record_audit(
-        &mut *tx,
-        membership.org_id,
+        &mut **tx,
+        org_id,
         "maintenance_window.delete",
         "maintenance_window",
         Some(&window_id.to_string()),
-        actor_id(&principal),
+        actor,
         Some(&json!({ "title": row.title, "series": row.recurrence != "none" })),
-        ip.as_deref(),
+        ip,
     )
     .await?;
     sqlx::query("DELETE FROM maintenance_windows WHERE id = $1 AND org_id = $2")
         .bind(window_id)
-        .bind(membership.org_id)
-        .execute(&mut *tx)
+        .bind(org_id)
+        .execute(&mut **tx)
         .await
         .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[cfg(test)]

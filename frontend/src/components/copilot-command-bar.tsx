@@ -27,6 +27,30 @@ function describeResult(result: CopilotExecuteResponse): string {
         : "Maintenance window created.";
     case "silence":
       return result.silence ? `Silence "${result.silence.name}" created.` : "Silence created.";
+    case "update_monitor":
+      return result.monitor
+        ? `Monitor "${result.monitor.name}" updated.`
+        : "Monitor updated.";
+    case "delete_monitor":
+      return result.deleted_name
+        ? `Monitor "${result.deleted_name}" deleted.`
+        : "Monitor deleted.";
+    case "update_heartbeat":
+      return result.heartbeat
+        ? `Heartbeat "${result.heartbeat.name}" updated.`
+        : "Heartbeat updated.";
+    case "delete_heartbeat":
+      return result.deleted_name
+        ? `Heartbeat "${result.deleted_name}" deleted.`
+        : "Heartbeat deleted.";
+    case "patch_maintenance":
+      return result.maintenance_window
+        ? `Maintenance window "${result.maintenance_window.title}" updated.`
+        : "Maintenance window updated.";
+    case "delete_maintenance":
+      return result.deleted_name
+        ? `Maintenance window "${result.deleted_name}" deleted.`
+        : "Maintenance window deleted.";
     case "search":
       return result.query ? `Search for "${result.query}".` : "Search.";
     case "navigate":
@@ -80,7 +104,7 @@ export function CopilotCommandBar({
         <input
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
-          placeholder="Ask PulseGrid… e.g. monitor https://example.com or create a heartbeat"
+          placeholder="Ask PulseGrid… e.g. monitor https://example.com, update a heartbeat, or delete a monitor"
           aria-label="Copilot prompt"
           className={inputCls + " flex-1 border-0 bg-transparent px-1 py-1 shadow-none focus:ring-0"}
         />

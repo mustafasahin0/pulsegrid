@@ -17,6 +17,7 @@ use pulsegrid_rust::app::build_router;
 use pulsegrid_rust::config::Config;
 use pulsegrid_rust::core::security::create_token;
 use pulsegrid_rust::state::AppState;
+use serde_json::json;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
@@ -118,7 +119,7 @@ CREATE TABLE IF NOT EXISTS monitor_dependencies (
 );
 CREATE TABLE IF NOT EXISTS check_results (
     id SERIAL PRIMARY KEY,
-    monitor_id INTEGER NOT NULL,
+    monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
     status TEXT NOT NULL,
     region TEXT NOT NULL,
     latency_ms INTEGER,
@@ -195,6 +196,23 @@ CREATE TABLE IF NOT EXISTS heartbeats (
     last_ping_ip VARCHAR(64),
     last_payload TEXT,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Minimal child tables, only the FK columns matter: the delete tests
+-- prove production ON DELETE CASCADE semantics for monitors and
+-- heartbeats (the baseline migration declares the same cascades).
+CREATE TABLE IF NOT EXISTS browser_runs (
+    id SERIAL PRIMARY KEY,
+    monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS incidents (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    monitor_id INTEGER REFERENCES monitors(id) ON DELETE CASCADE,
+    heartbeat_id INTEGER REFERENCES heartbeats(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'open',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS maintenance_windows (
@@ -284,25 +302,112 @@ async fn per_binary_pool() -> Option<PgPool> {
         .ok()
 }
 
-async fn setup() -> Option<(PgPool, axum::Router)> {
+async fn fresh_pool() -> Option<PgPool> {
     let pool = per_binary_pool().await?;
     sqlx::raw_sql(SCHEMA).execute(&pool).await.ok()?;
     sqlx::query(
         "TRUNCATE organizations, users, memberships, monitors, monitor_revisions, \
          monitor_groups, monitor_dependencies, check_results, probe_agents, copilot_commands, ai_runs, audit_logs, \
-         ai_settings, heartbeats, maintenance_windows, maintenance_notices, alert_silences \
+         ai_settings, heartbeats, maintenance_windows, maintenance_notices, alert_silences, \
+         browser_runs, incidents \
          RESTART IDENTITY CASCADE",
     )
     .execute(&pool)
     .await
     .ok()?;
+    Some(pool)
+}
+
+async fn setup() -> Option<(PgPool, axum::Router)> {
+    setup_with_config(fresh_pool().await?, Config::default()).await
+}
+
+async fn setup_with_config(pool: PgPool, config: Config) -> Option<(PgPool, axum::Router)> {
     let config = Config {
         secret_key: Some(SECRET.to_string()),
         redis_url: None,
-        ..Config::default()
+        ..config
     };
     let app = build_router(Arc::new(AppState::new(config, Some(pool.clone()))));
     Some((pool, app))
+}
+
+/// Start an OpenAI-compatible chat-completions stub on `127.0.0.1:0`
+/// that always returns the given copilot draft as its assistant
+/// content. Returns the full endpoint URL and the server handle (abort
+/// it when the test ends).
+async fn start_llm_stub(
+    draft: serde_json::Value,
+) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
+    use axum::{response::IntoResponse, routing::post};
+    let content = serde_json::json!({
+        "kind": draft["kind"].clone(),
+        "draft": draft["draft"].clone(),
+    })
+    .to_string();
+    let body = serde_json::json!({
+        "id": "chatcmpl-stub",
+        "object": "chat.completion",
+        "model": "stub",
+        "choices": [
+            { "index": 0, "message": { "role": "assistant", "content": content }, "finish_reason": "stop" }
+        ],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
+    })
+    .to_string();
+    let handler = move |_: axum::extract::Json<serde_json::Value>| {
+        let body = body.clone();
+        async move { body.into_response() }
+    };
+    let app = axum::Router::new().route("/v1/chat/completions", post(handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move { axum::serve(listener, app).await });
+    (
+        format!("http://127.0.0.1:{port}/v1/chat/completions"),
+        handle,
+    )
+}
+
+/// Like [`setup`], but with a configured LLM stub so edit/delete kinds
+/// resolve through the real LLM path instead of the fallback. The SSRF
+/// config opts out only the stub host (`127.0.0.1`), so monitor URL
+/// changes to other private addresses stay blocked. Builds on an
+/// already-prepared pool so callers can seed rows (and read their ids)
+/// before the draft is fixed.
+async fn setup_llm_on_pool(
+    pool: PgPool,
+    draft: serde_json::Value,
+) -> Option<(
+    PgPool,
+    axum::Router,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+)> {
+    let (url, handle) = start_llm_stub(draft).await;
+    let mut ssrf = pulsegrid_rust::core::ssrf::SsrfConfig::default();
+    ssrf.allowed_hosts.push("127.0.0.1".to_string());
+    let config = Config {
+        agent_llm_api_url: url,
+        agent_llm_api_key: "test-stub-key".to_string(),
+        agent_llm_model: "stub-model".to_string(),
+        ssrf,
+        ..Config::default()
+    };
+    let Some((pool, app)) = setup_with_config(pool, config).await else {
+        handle.abort();
+        return None;
+    };
+    Some((pool, app, handle))
+}
+
+async fn setup_llm(
+    draft: serde_json::Value,
+) -> Option<(
+    PgPool,
+    axum::Router,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+)> {
+    setup_llm_on_pool(fresh_pool().await?, draft).await
 }
 
 fn token(user_id: i32) -> String {
@@ -492,6 +597,101 @@ async fn insert_ai_settings(pool: &PgPool, org_id: i32, enabled: bool) {
     .execute(pool)
     .await
     .unwrap();
+}
+
+async fn insert_monitor(pool: &PgPool, org_id: i32, name: &str, url: &str) -> i32 {
+    sqlx::query_scalar("INSERT INTO monitors (org_id, name, url) VALUES ($1, $2, $3) RETURNING id")
+        .bind(org_id)
+        .bind(name)
+        .bind(url)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn insert_heartbeat(pool: &PgPool, org_id: i32, name: &str) -> i32 {
+    sqlx::query_scalar(
+        "INSERT INTO heartbeats (org_id, name, token, expected_interval_seconds, grace_seconds) \
+         VALUES ($1, $2, $3, 3600, 60) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .bind(format!("seed-token-{name}"))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_window(
+    pool: &PgPool,
+    org_id: i32,
+    title: &str,
+    recurrence: &str,
+    recurrence_days: Option<&str>,
+) -> i32 {
+    sqlx::query_scalar(
+        "INSERT INTO maintenance_windows \
+         (org_id, title, starts_at, ends_at, recurrence, recurrence_days, recurrence_until) \
+         VALUES ($1, $2, now() + interval '2 hours', now() + interval '3 hours', $3, $4, \
+                 CASE WHEN $3 = 'none' THEN NULL ELSE now() + interval '30 days' END) \
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind(title)
+    .bind(recurrence)
+    .bind(recurrence_days)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_window_child(pool: &PgPool, org_id: i32, parent_id: i32, title: &str) -> i32 {
+    sqlx::query_scalar(
+        "INSERT INTO maintenance_windows (org_id, title, starts_at, ends_at, parent_id) \
+         VALUES ($1, $2, now() + interval '2 days', now() + interval '2 days 1 hour', $3) \
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind(title)
+    .bind(parent_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_notice(pool: &PgPool, org_id: i32, window_id: i32, kind: &str) {
+    sqlx::query(
+        "INSERT INTO maintenance_notices (org_id, window_id, kind, scheduled_for) \
+         VALUES ($1, $2, $3, now() + interval '1 hour')",
+    )
+    .bind(org_id)
+    .bind(window_id)
+    .bind(kind)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn revision_count(pool: &PgPool, monitor_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM monitor_revisions WHERE monitor_id = $1")
+        .bind(monitor_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn child_count(pool: &PgPool, table: &str, column: &str, id: i32) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM {table} WHERE {column} = $1"
+    )))
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn llm_draft(kind: &str, draft: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "kind": kind, "draft": draft })
 }
 
 #[tokio::test]
@@ -745,4 +945,605 @@ async fn confirm_and_discard_routes_404() {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Edit/delete intents (LLM-resolved): target resolution, audit parity,
+// cascade semantics, kill switch, and the fallback verb guard.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn update_monitor_by_id_changes_fields_and_records_revision() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = insert_monitor(&pool, org_a, "api", "https://example.com").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_monitor",
+            json!({ "target_id": monitor_id, "interval_seconds": 120 }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change the api monitor interval to 120 seconds"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "update_monitor");
+    assert_eq!(executed["monitor"]["id"], monitor_id);
+    assert_eq!(executed["monitor"]["interval_seconds"], 120);
+    assert_eq!(revision_count(&pool, monitor_id).await, 1);
+    // Audit parity with the form handler: a revision, no resource event.
+    assert_eq!(audit_count(&pool, org_a, "monitor.update").await, 0);
+    assert_eq!(audit_count(&pool, org_a, "copilot.executed").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_monitor_by_name_and_url() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "update_monitor",
+        json!({
+            "target_name": "api",
+            "target_url": "https://example.com",
+            "timeout_ms": 9000,
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = insert_monitor(&pool, org_a, "api", "https://example.com").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Set the timeout for api to 9 seconds"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["monitor"]["id"], monitor_id);
+    assert_eq!(executed["monitor"]["timeout_ms"], 9000);
+    assert_eq!(revision_count(&pool, monitor_id).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_monitor_noop_returns_201_without_revision() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "update_monitor",
+        json!({ "target_name": "api", "interval_seconds": 60 }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = insert_monitor(&pool, org_a, "api", "https://example.com").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Set the api monitor interval to 60 seconds"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "update_monitor");
+    // Stored value already 60: no revision, but still a successful
+    // execution (the command row and copilot audit are recorded).
+    assert_eq!(revision_count(&pool, monitor_id).await, 0);
+    assert_eq!(executed_command_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_monitor_ssrf_url_change_422() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "update_monitor",
+        json!({
+            "target_name": "api",
+            "url": "http://169.254.169.254/latest/meta-data/",
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = insert_monitor(&pool, org_a, "api", "https://example.com").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Point api at the cloud metadata endpoint"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let url: String = sqlx::query_scalar("SELECT url FROM monitors WHERE id = $1")
+        .bind(monitor_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(url, "https://example.com");
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_monitor_target_not_found_422() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "update_monitor",
+        json!({ "target_id": 99999, "interval_seconds": 120 }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change the missing monitor interval"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_monitor_target_ambiguous_422() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "update_monitor",
+        json!({
+            "target_url": "https://shared.example.com",
+            "interval_seconds": 120,
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    // Two monitors in the same org share a URL but have distinct names.
+    insert_monitor(&pool, org_a, "alpha", "https://shared.example.com").await;
+    insert_monitor(&pool, org_a, "beta", "https://shared.example.com").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change the interval of https://shared.example.com"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_ambiguous"), "{body}");
+    // Only the match count leaks; neither candidate name is revealed.
+    assert!(!body.contains("alpha"), "{body}");
+    assert!(!body.contains("beta"), "{body}");
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_monitor_cross_tenant_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let victim = insert_monitor(&pool, org_b, "b-secret", "https://b.example.com").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_monitor",
+            json!({ "target_id": victim, "interval_seconds": 120 }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change that monitor interval"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    // Cross-tenant target is indistinguishable from nonexistent, and
+    // the victim row is untouched.
+    let interval: i32 = sqlx::query_scalar("SELECT interval_seconds FROM monitors WHERE id = $1")
+        .bind(victim)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(interval, 60);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn delete_monitor_cascades_children() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = insert_monitor(&pool, org_a, "api", "https://example.com").await;
+    sqlx::query("INSERT INTO check_results (monitor_id, status, region) VALUES ($1, 'up', 'us')")
+        .bind(monitor_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO browser_runs (monitor_id) VALUES ($1)")
+        .bind(monitor_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO incidents (org_id, monitor_id) VALUES ($1, $2)")
+        .bind(org_a)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("delete_monitor", json!({ "target_id": monitor_id })),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Delete the api monitor"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "delete_monitor");
+    assert_eq!(executed["deleted_id"], monitor_id);
+    assert_eq!(executed["deleted_name"], "api");
+    assert_eq!(monitor_count(&pool, org_a).await, 0);
+    assert_eq!(
+        child_count(&pool, "check_results", "monitor_id", monitor_id).await,
+        0
+    );
+    assert_eq!(
+        child_count(&pool, "browser_runs", "monitor_id", monitor_id).await,
+        0
+    );
+    assert_eq!(
+        child_count(&pool, "incidents", "monitor_id", monitor_id).await,
+        0
+    );
+    assert_eq!(audit_count(&pool, org_a, "monitor.delete").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn delete_monitor_target_not_found_422() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "delete_monitor",
+        json!({ "target_name": "no-such-monitor" }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Delete the no-such-monitor"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_heartbeat_by_name() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "update_heartbeat",
+        json!({
+            "target_name": "nightly-backup",
+            "expected_interval_seconds": 7200,
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_heartbeat(&pool, org_a, "nightly-backup").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change nightly-backup to ping every two hours"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "update_heartbeat");
+    assert_eq!(executed["heartbeat"]["expected_interval_seconds"], 7200);
+    // The stored token is never echoed back by an update.
+    assert_ne!(
+        executed["heartbeat"]["token"].as_str().unwrap(),
+        "seed-token-nightly-backup"
+    );
+    assert_eq!(heartbeat_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "heartbeat.update").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn delete_heartbeat_removes_and_audits() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "delete_heartbeat",
+        json!({ "target_name": "nightly-backup" }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let heartbeat_id = insert_heartbeat(&pool, org_a, "nightly-backup").await;
+    sqlx::query("INSERT INTO incidents (org_id, heartbeat_id) VALUES ($1, $2)")
+        .bind(org_a)
+        .bind(heartbeat_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Delete the nightly-backup heartbeat"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "delete_heartbeat");
+    assert_eq!(executed["deleted_id"], heartbeat_id);
+    assert_eq!(executed["deleted_name"], "nightly-backup");
+    assert_eq!(heartbeat_count(&pool, org_a).await, 0);
+    assert_eq!(
+        child_count(&pool, "incidents", "heartbeat_id", heartbeat_id).await,
+        0
+    );
+    assert_eq!(audit_count(&pool, org_a, "heartbeat.delete").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn patch_maintenance_by_title_normalizes_days() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "patch_maintenance",
+        json!({
+            "target_title": "Deploy window",
+            "title": "Deploy window v2",
+            "recurrence_days": [1, 3],
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let window_id = insert_window(&pool, org_a, "Deploy window", "weekly", Some("mon")).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Rename the Deploy window and run it on Mondays and Wednesdays"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "patch_maintenance");
+    assert_eq!(executed["maintenance_window"]["id"], window_id);
+    assert_eq!(executed["maintenance_window"]["title"], "Deploy window v2");
+    assert_eq!(executed["maintenance_window"]["recurrence_days"], "mon,wed");
+    // The schedule change materialized future occurrences over the
+    // 90-day horizon, and the new title propagated to them.
+    assert!(maintenance_count(&pool, org_a).await > 1);
+    let (title, days): (String, String) =
+        sqlx::query_as("SELECT title, recurrence_days FROM maintenance_windows WHERE id = $1")
+            .bind(window_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(title, "Deploy window v2");
+    assert_eq!(days, "mon,wed");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn patch_maintenance_occurrence_returns_400() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let parent_id = insert_window(&pool, org_a, "Deploy window", "weekly", Some("mon")).await;
+    let child_id = insert_window_child(&pool, org_a, parent_id, "Deploy window").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "patch_maintenance",
+            json!({ "target_id": child_id, "title": "Renamed occurrence" }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Rename that occurrence"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("series"), "{body}");
+    assert_eq!(maintenance_count(&pool, org_a).await, 2);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn delete_maintenance_recurring_cleans_children_and_notices() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "delete_maintenance",
+        json!({ "target_title": "Deploy window" }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let parent_id = insert_window(&pool, org_a, "Deploy window", "weekly", Some("mon")).await;
+    insert_window_child(&pool, org_a, parent_id, "Deploy window").await;
+    insert_window_child(&pool, org_a, parent_id, "Deploy window").await;
+    insert_notice(&pool, org_a, parent_id, "start").await;
+    insert_notice(&pool, org_a, parent_id, "reminder").await;
+    assert_eq!(maintenance_count(&pool, org_a).await, 3);
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Delete the Deploy window series"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "delete_maintenance");
+    assert_eq!(executed["deleted_id"], parent_id);
+    assert_eq!(executed["deleted_name"], "Deploy window");
+    assert_eq!(maintenance_count(&pool, org_a).await, 0);
+    let notices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM maintenance_notices")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(notices, 0);
+    assert_eq!(
+        audit_count(&pool, org_a, "maintenance_window.delete").await,
+        1
+    );
+    stub.abort();
+}
+
+#[tokio::test]
+async fn edit_delete_kinds_503_when_ai_disabled() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "update_monitor",
+        json!({ "target_name": "api", "interval_seconds": 120 }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+    insert_monitor(&pool, org_a, "api", "https://example.com").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change the api interval to 120"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("ai_disabled"), "{body}");
+    assert_eq!(monitor_count(&pool, org_a).await, 1);
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn fallback_delete_prompt_degrades_to_search() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+
+    // LLM unconfigured: a delete-sounding prompt must degrade to a
+    // read-only search, never execute as a create or a delete.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Delete https://example.com"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert_eq!(monitor_count(&pool, org_a).await, 0);
+    assert_eq!(executed_command_count(&pool, org_a).await, 1);
 }
