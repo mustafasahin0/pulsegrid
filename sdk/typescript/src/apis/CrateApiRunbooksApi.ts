@@ -200,18 +200,17 @@ export class CrateApiRunbooksApi extends runtime.BaseAPI {
 
     /**
      */
-    async createRunbookRaw(requestParameters: CreateRunbookRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<RunbookRead>> {
+    async createRunbookRaw(requestParameters: CreateRunbookRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.createRunbookRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => RunbookReadFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async createRunbook(requestParameters: CreateRunbookRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<RunbookRead> {
-        const response = await this.createRunbookRaw(requestParameters, initOverrides);
-        return await response.value();
+    async createRunbook(requestParameters: CreateRunbookRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.createRunbookRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -549,18 +548,17 @@ export class CrateApiRunbooksApi extends runtime.BaseAPI {
 
     /**
      */
-    async updateRunbookRaw(requestParameters: UpdateRunbookRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<RunbookRead>> {
+    async updateRunbookRaw(requestParameters: UpdateRunbookRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.updateRunbookRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => RunbookReadFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async updateRunbook(requestParameters: UpdateRunbookRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<RunbookRead> {
-        const response = await this.updateRunbookRaw(requestParameters, initOverrides);
-        return await response.value();
+    async updateRunbook(requestParameters: UpdateRunbookRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.updateRunbookRaw(requestParameters, initOverrides);
     }
 
 }
