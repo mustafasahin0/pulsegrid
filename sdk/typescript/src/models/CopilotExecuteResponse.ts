@@ -55,6 +55,13 @@ import {
     RoutingRuleReadToJSON,
     RoutingRuleReadToJSONTyped,
 } from './RoutingRuleRead';
+import type { ServiceRead } from './ServiceRead';
+import {
+    ServiceReadFromJSON,
+    ServiceReadFromJSONTyped,
+    ServiceReadToJSON,
+    ServiceReadToJSONTyped,
+} from './ServiceRead';
 import type { MonitorRead } from './MonitorRead';
 import {
     MonitorReadFromJSON,
@@ -150,6 +157,10 @@ export interface CopilotExecuteResponse {
     /**
      * 
      */
+    service?: ServiceRead | null;
+    /**
+     * 
+     */
     silence?: SilenceRow | null;
     /**
      * 
@@ -194,6 +205,7 @@ export function CopilotExecuteResponseFromJSONTyped(json: any, ignoreDiscriminat
         'route': json['route'] === undefined ? undefined : json['route'] === null ? null : json['route'],
         'routing_rule': json['routing_rule'] === undefined ? undefined : json['routing_rule'] === null ? null : RoutingRuleReadFromJSON(json['routing_rule']),
         'runbook': json['runbook'] === undefined ? undefined : json['runbook'] === null ? null : RunbookReadFromJSON(json['runbook']),
+        'service': json['service'] === undefined ? undefined : json['service'] === null ? null : ServiceReadFromJSON(json['service']),
         'silence': json['silence'] === undefined ? undefined : json['silence'] === null ? null : SilenceRowFromJSON(json['silence']),
         'sla_policy': json['sla_policy'] === undefined ? undefined : json['sla_policy'] === null ? null : SlaPolicyRowFromJSON(json['sla_policy']),
         'slo': json['slo'] === undefined ? undefined : json['slo'] === null ? null : SloReadFromJSON(json['slo']),
@@ -225,6 +237,7 @@ export function CopilotExecuteResponseToJSONTyped(value?: CopilotExecuteResponse
         'route': value['route'],
         'routing_rule': RoutingRuleReadToJSON(value['routing_rule']),
         'runbook': RunbookReadToJSON(value['runbook']),
+        'service': ServiceReadToJSON(value['service']),
         'silence': SilenceRowToJSON(value['silence']),
         'sla_policy': SlaPolicyRowToJSON(value['sla_policy']),
         'slo': SloReadToJSON(value['slo']),

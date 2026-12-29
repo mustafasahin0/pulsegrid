@@ -1394,6 +1394,16 @@
               }
             ]
           },
+          "service": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ServiceRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "silence": {
             "oneOf": [
               {

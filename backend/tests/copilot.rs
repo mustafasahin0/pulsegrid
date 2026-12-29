@@ -366,6 +366,24 @@ CREATE TABLE IF NOT EXISTS routing_rules (
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS services (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT 'tier2',
+    owner_email TEXT,
+    repo_url TEXT,
+    description TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (org_id, slug)
+);
+CREATE TABLE IF NOT EXISTS service_monitors (
+    id SERIAL PRIMARY KEY,
+    service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+    monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+    UNIQUE (service_id, monitor_id)
+);
 ";
 
 async fn per_binary_pool() -> Option<PgPool> {
@@ -416,7 +434,8 @@ async fn fresh_pool() -> Option<PgPool> {
          monitor_groups, monitor_dependencies, check_results, probe_agents, copilot_commands, ai_runs, audit_logs, \
          ai_settings, heartbeats, maintenance_windows, maintenance_notices, alert_silences, \
          browser_runs, incidents, runbooks, slo_targets, sla_policies, incident_comments, \
-         incident_comment_mentions, alert_channels, escalation_policies, escalation_steps, routing_rules \
+         incident_comment_mentions, alert_channels, escalation_policies, escalation_steps, routing_rules, \
+         services, service_monitors \
          RESTART IDENTITY CASCADE",
     )
     .execute(&pool)
@@ -973,6 +992,52 @@ async fn routing_rule_row(
          target_config_json, is_active FROM routing_rules WHERE id = $1",
     )
     .bind(rule_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_service(pool: &PgPool, org_id: i32, name: &str, slug: &str) -> i32 {
+    sqlx::query_scalar("INSERT INTO services (org_id, name, slug) VALUES ($1, $2, $3) RETURNING id")
+        .bind(org_id)
+        .bind(name)
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn service_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM services WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn service_link_count(pool: &PgPool, service_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM service_monitors WHERE service_id = $1")
+        .bind(service_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn service_row(
+    pool: &PgPool,
+    service_id: i32,
+) -> (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    sqlx::query_as(
+        "SELECT name, slug, tier, owner_email, repo_url, description FROM services WHERE id = $1",
+    )
+    .bind(service_id)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -3617,4 +3682,553 @@ async fn routing_rule_fallback_never_mutates() {
     assert!(executed["routing_rule"].is_null());
     assert_eq!(routing_rule_count(&pool, org_a).await, 0);
     assert_eq!(audit_count(&pool, org_a, "routing_rule.create").await, 0);
+}
+
+#[tokio::test]
+async fn create_service_via_llm_links_monitors() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_a = insert_monitor(&pool, org_a, "api-health", "https://example.com/api").await;
+    let monitor_b = insert_monitor(&pool, org_a, "api-auth", "https://example.com/auth").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_service",
+            json!({
+                "name": "Payments API",
+                "tier": "tier1",
+                "owner_email": "owner@example.com",
+                "repo_url": "https://github.com/acme/payments",
+                "description": "Handles card payments",
+                "monitor_ids": [monitor_a, monitor_b],
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Register the Payments API service and link its two monitors"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "create_service");
+    assert_eq!(executed["service"]["name"], "Payments API");
+    assert_eq!(executed["service"]["slug"], "payments-api");
+    assert_eq!(executed["service"]["tier"], "tier1");
+    assert_eq!(service_count(&pool, org_a).await, 1);
+    let service_id = executed["service"]["id"].as_i64().unwrap() as i32;
+    assert_eq!(service_link_count(&pool, service_id).await, 2);
+    assert_eq!(audit_count(&pool, org_a, "service.create").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_service_derives_slug_and_defaults() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("create_service", json!({"name": "Billing Worker"})),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create a service for the Billing Worker"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["service"]["slug"], "billing-worker");
+    assert_eq!(executed["service"]["tier"], "tier2");
+    assert!(executed["service"]["owner_email"].is_null());
+    assert_eq!(service_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_service_slug_collision_409() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_service(&pool, org_a, "Existing", "payments-api").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("create_service", json!({"name": "Payments API"})),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create the Payments API service"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(service_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_service_unknown_monitor_422_all_or_nothing() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_service",
+            json!({"name": "Payments API", "monitor_ids": [99999]}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create the Payments API service and link monitor 99999"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(service_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "service.create").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_service_cross_tenant_monitor_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let foreign_monitor =
+        insert_monitor(&pool, org_b, "other-api", "https://example.com/other").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_service",
+            json!({"name": "Payments API", "monitor_ids": [foreign_monitor]}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create the Payments API service and link that monitor"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(service_count(&pool, org_a).await, 0);
+    assert_eq!(service_count(&pool, org_b).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_service_ssrf_repo_url_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_service",
+            json!({"name": "Internal", "repo_url": "https://10.0.0.1/repo"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create a service with repo https://10.0.0.1/repo"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(service_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_service_by_id_renames_and_clears() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let service_id = insert_service(&pool, org_a, "Payments API", "payments-api").await;
+    sqlx::query("UPDATE services SET owner_email = $1 WHERE id = $2")
+        .bind("owner@example.com")
+        .bind(service_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_service",
+            json!({
+                "id": service_id,
+                "name": "Payments Platform",
+                "tier": "tier1",
+                "owner_email": Value::Null,
+                "description": "Renamed",
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Rename the Payments API service and clear its owner email"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "update_service");
+    assert_eq!(executed["service"]["name"], "Payments Platform");
+    let (name, slug, tier, owner_email, _repo_url, description) =
+        service_row(&pool, service_id).await;
+    assert_eq!(name, "Payments Platform");
+    assert_eq!(slug, "payments-api");
+    assert_eq!(tier, "tier1");
+    assert_eq!(owner_email, None);
+    assert_eq!(description.as_deref(), Some("Renamed"));
+    assert_eq!(audit_count(&pool, org_a, "service.update").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_service_by_slug_and_by_name() {
+    let _guard = LOCK.lock().await;
+    let Some(mut pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let by_slug_id = insert_service(&pool, org_a, "Payments API", "payments-api").await;
+    let by_name_id = insert_service(&pool, org_a, "Billing Worker", "billing-worker").await;
+    for draft in [
+        llm_draft(
+            "update_service",
+            json!({"slug": "payments-api", "name": "Payments Platform"}),
+        ),
+        llm_draft(
+            "update_service",
+            json!({"name": "Billing Worker", "tier": "tier1"}),
+        ),
+    ] {
+        let Some((pool2, app, stub)) = setup_llm_on_pool(pool.clone(), draft).await else {
+            return;
+        };
+        let (status, body) = post(
+            &app,
+            "/api/v1/copilot/commands",
+            bearer(admin_a),
+            &prompt_body("Update that service"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        stub.abort();
+        pool = pool2;
+    }
+    assert_eq!(service_row(&pool, by_slug_id).await.0, "Payments Platform");
+    assert_eq!(service_row(&pool, by_name_id).await.2, "tier1");
+    assert_eq!(audit_count(&pool, org_a, "service.update").await, 2);
+}
+
+#[tokio::test]
+async fn update_service_ambiguous_name_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_service(&pool, org_a, "Payments API", "payments-api-1").await;
+    insert_service(&pool, org_a, "Payments API", "payments-api-2").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_service",
+            json!({"name": "Payments API", "tier": "tier1"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make the Payments API tier1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_ambiguous"), "{body}");
+    assert_eq!(audit_count(&pool, org_a, "service.update").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_service_cross_tenant_id_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let foreign_id = insert_service(&pool, org_b, "Other API", "other-api").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_service",
+            json!({"id": foreign_id, "name": "Hijacked"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Rename that service"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(service_row(&pool, foreign_id).await.0, "Other API");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_service_slug_rename_collision_409() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_service(&pool, org_a, "First", "first").await;
+    let second_id = insert_service(&pool, org_a, "Second", "second").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("update_service", json!({"id": second_id, "slug": "first"})),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change the second service's slug to first"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(service_row(&pool, second_id).await.1, "second");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn service_intents_503_when_ai_disabled() {
+    let _guard = LOCK.lock().await;
+    let Some(mut pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+    for draft in [
+        llm_draft("create_service", json!({"name": "Payments API"})),
+        llm_draft("update_service", json!({"id": 1, "tier": "tier1"})),
+    ] {
+        let Some((pool2, app, stub)) = setup_llm_on_pool(pool.clone(), draft).await else {
+            return;
+        };
+        let (status, body) = post(
+            &app,
+            "/api/v1/copilot/commands",
+            bearer(admin_a),
+            &prompt_body("Do it"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("ai_disabled"), "{body}");
+        stub.abort();
+        pool = pool2;
+    }
+    assert_eq!(service_count(&pool, org_a).await, 0);
+}
+
+#[tokio::test]
+async fn service_intents_503_without_ai_settings() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    // No ai_settings row at all: the kill switch fails closed.
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("create_service", json!({"name": "Payments API"})),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create the Payments API service"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(service_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn service_intents_member_forbidden() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("create_service", json!({"name": "Payments API"})),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(member_a),
+        &prompt_body("Create the Payments API service"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(service_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_service_via_api_key_has_null_audit_actor() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let raw_key = "pg_live_copilot-service-test-key";
+    insert_api_key(&pool, org_a, raw_key).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("create_service", json!({"name": "Key service"})),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        api_key_headers(raw_key),
+        &prompt_body("Create a service via API key"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["service"]["name"], "Key service");
+    assert_eq!(service_count(&pool, org_a).await, 1);
+    let actor_id: Option<i32> = sqlx::query_scalar(
+        "SELECT actor_user_id FROM audit_logs WHERE org_id = $1 AND action = 'service.create'",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actor_id, None);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn service_fallback_never_mutates() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    // No LLM configured: the deterministic fallback must not author
+    // a service from a prompt alone.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create a service for the Payments API"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_ne!(executed["kind"], "create_service");
+    assert_ne!(executed["kind"], "update_service");
+    assert!(executed["service"].is_null());
+    assert_eq!(service_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "service.create").await, 0);
+    assert_eq!(audit_count(&pool, org_a, "service.update").await, 0);
 }

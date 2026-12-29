@@ -66,6 +66,10 @@ use crate::api::routing_rules::{
     RoutingRuleRead,
 };
 use crate::api::runbooks::{insert_runbook_in_tx, runbook_read, slugify, valid_slug, RunbookStep};
+use crate::api::services::{
+    insert_service_in_tx, update_service_in_tx, ServiceRead, SERVICE_TIERS,
+};
+use crate::api::services::{slugify as service_slugify, valid_slug as service_valid_slug};
 use crate::api::silences::{insert_silence_in_tx, SilenceRow};
 use crate::api::sla_policies::{insert_sla_policy_in_tx, SEVERITIES};
 use crate::api::slos::{
@@ -96,7 +100,7 @@ const EDIT_DELETE_VERBS: &[&str] = &[
     "set the",
 ];
 const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JSON draft. \
-    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\", \"draft\": {...}}. \
+    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\"|\"create_service\"|\"update_service\", \"draft\": {...}}. \
     Monitor drafts: {\"name\", \"url\", \"method\" (GET/POST/PUT/PATCH/DELETE/HEAD), \
     \"interval_seconds\", \"timeout_ms\", \"expected_status\", \"monitor_type\" \
     (http/tcp/dns/grpc/udp/browser), \"keyword\", \"regions\" (us-east/eu-west/ap-south), \
@@ -145,6 +149,19 @@ const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JS
     replace, same shape as create), \"is_active\"}; at least one updatable \
     field besides the locator must be present, and an update must never \
     leave both filters unset. \
+    Create_service drafts: {\"name\", \"slug\" (optional; derived from the \
+    name as lowercase, hyphens), \"tier\" (tier1/tier2/tier3, default \
+    tier2), \"owner_email\", \"repo_url\" (URL verbatim from the prompt), \
+    \"description\", \"monitor_ids\" (array of numeric ids of EXISTING \
+    monitors to link, only when the user names them)}. Never invent a \
+    slug, email, repo_url, or monitor_id. Update_service drafts: {\"id\" \
+    (preferred) or \"slug\" or \"name\" (target an EXISTING service by \
+    id, then slug, then unique name), \"name\" (new name, only when \
+    targeting by id or by slug), \"slug\" (new slug, only when \
+    targeting by id), \"tier\" (tier1/tier2/tier3), \"owner_email\" / \
+    \"repo_url\" / \"description\" (explicit null clears the field)}; at \
+    least one updatable field besides the target locator must be \
+    present. \
     Edit/delete drafts target an EXISTING resource: include \"target_id\" (preferred) or \
     a natural key — monitors: \"target_name\" or \"target_url\"; heartbeats: \"target_name\"; \
     maintenance: \"target_title\". Never invent an id. update_monitor drafts carry only the \
@@ -207,6 +224,8 @@ pub struct CopilotExecuteResponse {
     pub escalation_policy: Option<EscalationPolicyRead>,
     #[schema(nullable = true)]
     pub routing_rule: Option<RoutingRuleRead>,
+    #[schema(nullable = true)]
+    pub service: Option<ServiceRead>,
 }
 
 fn clean_text(text: &str) -> String {
@@ -250,6 +269,8 @@ fn validate_copilot_draft(kind: &str, raw: &Value) -> Result<Value, String> {
         "update_escalation_policy" => validate_update_escalation_policy_draft(obj),
         "create_routing_rule" => validate_create_routing_rule_draft(obj),
         "update_routing_rule" => validate_update_routing_rule_draft(obj),
+        "create_service" => validate_create_service_draft(obj),
+        "update_service" => validate_update_service_draft(obj),
         "search" => {
             reject_unknown_fields(obj, &["query"])?;
             let query = req_string_len(raw, "query", 1, 200).map_err(|_| {
@@ -1930,6 +1951,339 @@ fn validate_update_routing_rule_draft(obj: &Map<String, Value>) -> Result<Value,
     Ok(Value::Object(out))
 }
 
+/// Strict integer id array (service `monitor_ids`): rejects floats,
+/// strings, duplicates, non-positive ids, and arrays longer than
+/// `max_items`. Unlike `draft_string_array` this never truncates.
+/// An empty array is valid and canonicalizes to no links.
+fn draft_int_array(
+    obj: &Map<String, Value>,
+    key: &str,
+    max_items: usize,
+) -> Result<Vec<i32>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            if items.len() > max_items {
+                return Err(draft_error(&format!(
+                    "field {key} must have at most {max_items} entries"
+                )));
+            }
+            let mut out = Vec::new();
+            for item in items {
+                let Some(value) = item.as_i64().filter(|_| !item.is_f64()) else {
+                    return Err(draft_error(&format!(
+                        "field {key} must be an array of positive integers"
+                    )));
+                };
+                if value < 1 || value > i64::from(i32::MAX) {
+                    return Err(draft_error(&format!(
+                        "field {key} must be an array of positive integers"
+                    )));
+                }
+                let id = value as i32;
+                if out.contains(&id) {
+                    return Err(draft_error(&format!(
+                        "field {key} must not contain duplicates"
+                    )));
+                }
+                out.push(id);
+            }
+            Ok(out)
+        }
+        Some(_) => Err(draft_error(&format!(
+            "field {key} must be an array of integers"
+        ))),
+    }
+}
+
+/// Email shape shared by the create and clearable validators:
+/// exactly one `@`, non-empty local and domain, a dot in the domain,
+/// no whitespace.
+fn check_email_value(key: &str, text: &str) -> Result<(), String> {
+    let invalid = || draft_error(&format!("field {key} must be a valid email address"));
+    if text.chars().any(|c| c.is_whitespace()) || text.matches('@').count() != 1 {
+        return Err(invalid());
+    }
+    let Some((local, domain)) = text.split_once('@') else {
+        return Err(invalid());
+    };
+    if local.is_empty() || domain.is_empty() || !domain.contains('.') {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Optional email field (create `owner_email`): absent or null is
+/// unset; a present value must be a well-formed email address.
+fn draft_email(obj: &Map<String, Value>, key: &str, max: usize) -> Result<Option<String>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let cleaned = clean_text(text);
+            if cleaned.chars().count() > max {
+                return Err(draft_error(&format!(
+                    "field {key} must be at most {max} characters"
+                )));
+            }
+            check_email_value(key, &cleaned)?;
+            Ok(Some(cleaned))
+        }
+        Some(_) => Err(draft_error(&format!("field {key} must be a string"))),
+    }
+}
+
+/// http/https scheme check mirroring `require_http_url` (no
+/// whitespace or control characters, `://` separator, non-empty
+/// remainder). Dispatch re-checks with the SSRF resolver before
+/// writing; this only keeps non-URL garbage out of the draft.
+fn check_http_url_value(key: &str, text: &str) -> Result<(), String> {
+    let invalid = || draft_error(&format!("field {key} must be a valid http or https URL"));
+    if text
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'))
+    {
+        return Err(invalid());
+    }
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return Err(invalid());
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" || rest.trim().is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Clearable update field, preserving the absent/null/value
+/// tri-state for dispatch: absent → `None` (leave unchanged),
+/// explicit null → `Some(None)` (clear), string → `Some(Some(...))`
+/// after the length cap and `check`.
+fn draft_clearable(
+    obj: &Map<String, Value>,
+    key: &str,
+    max: usize,
+    check: impl Fn(&str) -> Result<(), String>,
+) -> Result<Option<Option<String>>, String> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(text)) => {
+            let cleaned = clean_text(text);
+            if cleaned.chars().count() > max {
+                return Err(draft_error(&format!(
+                    "field {key} must be at most {max} characters"
+                )));
+            }
+            check(&cleaned)?;
+            Ok(Some(Some(cleaned)))
+        }
+        Some(_) => Err(draft_error(&format!("field {key} must be a string"))),
+    }
+}
+
+fn validate_create_service_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "name",
+            "slug",
+            "tier",
+            "owner_email",
+            "repo_url",
+            "description",
+            "monitor_ids",
+        ],
+    )?;
+    let name = draft_string(obj, "name", 1, 120)?;
+    if contains_secret_like(&name) {
+        return Err(draft_error(
+            "service draft looks like it contains a secret; refusing to author it",
+        ));
+    }
+    // Slug: explicit values are validated; absent/null derives from
+    // the name via the same slugify the form handler uses. A name
+    // that derives to an invalid slug is rejected, never guessed.
+    let slug = match obj.get("slug") {
+        None | Some(Value::Null) => {
+            let derived = service_slugify(&name);
+            if derived.is_empty() || !service_valid_slug(&derived) {
+                return Err(draft_error(
+                    "could not derive a slug from the name — provide one explicitly",
+                ));
+            }
+            derived
+        }
+        Some(Value::String(text)) => {
+            let cleaned = clean_text(text);
+            if cleaned.chars().count() > 120 {
+                return Err(draft_error("field slug must be at most 120 characters"));
+            }
+            if !service_valid_slug(&cleaned) {
+                return Err(draft_error(
+                    "field slug must match pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$",
+                ));
+            }
+            cleaned
+        }
+        Some(_) => return Err(draft_error("field slug must be a string")),
+    };
+    let tier = draft_enum(obj, "tier", &SERVICE_TIERS, "tier2")?;
+    let owner_email = draft_email(obj, "owner_email", 255)?;
+    let repo_url = match obj.get("repo_url") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            let cleaned = clean_text(text);
+            if cleaned.chars().count() > 2048 {
+                return Err(draft_error(
+                    "field repo_url must be at most 2048 characters",
+                ));
+            }
+            check_http_url_value("repo_url", &cleaned)?;
+            Some(cleaned)
+        }
+        Some(_) => return Err(draft_error("field repo_url must be a string")),
+    };
+    let description = match draft_opt_string(obj, "description", 500)? {
+        Some(text) => {
+            if contains_secret_like(&text) {
+                return Err(draft_error(
+                    "service draft looks like it contains a secret; refusing to author it",
+                ));
+            }
+            Some(text)
+        }
+        None => None,
+    };
+    let monitor_ids = draft_int_array(obj, "monitor_ids", 50)?;
+    Ok(json!({
+        "name": name,
+        "slug": slug,
+        "tier": tier,
+        "owner_email": owner_email,
+        "repo_url": repo_url,
+        "description": description,
+        "monitor_ids": monitor_ids,
+    }))
+}
+
+fn validate_update_service_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "id",
+            "slug",
+            "name",
+            "tier",
+            "owner_email",
+            "repo_url",
+            "description",
+        ],
+    )?;
+    let id = draft_opt_int_strict(obj, "id", 1, i64::from(i32::MAX))?;
+    // A slug locator is a targeting key only when no id is present
+    // (id wins); a name locator similarly yields to id and slug.
+    // With an id, both slug and name are renames.
+    let slug_locator = id.is_none() && obj.get("slug").is_some_and(Value::is_string);
+    let name_locator =
+        id.is_none() && !slug_locator && obj.get("name").is_some_and(Value::is_string);
+    let slug = match obj.get("slug") {
+        None => None,
+        Some(Value::String(text)) => {
+            let cleaned = clean_text(text);
+            if cleaned.chars().count() > 120 {
+                return Err(draft_error("field slug must be at most 120 characters"));
+            }
+            if !service_valid_slug(&cleaned) {
+                return Err(draft_error(
+                    "field slug must match pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$",
+                ));
+            }
+            Some(cleaned)
+        }
+        Some(_) => return Err(draft_error("field slug must be a string")),
+    };
+    let name = match obj.get("name") {
+        None => None,
+        Some(Value::String(text)) => {
+            let cleaned = clean_text(text);
+            if cleaned.chars().count() < 1 || cleaned.chars().count() > 120 {
+                return Err(draft_error("field name must be 1..=120 characters"));
+            }
+            if contains_secret_like(&cleaned) {
+                return Err(draft_error(
+                    "service draft looks like it contains a secret; refusing to author it",
+                ));
+            }
+            Some(cleaned)
+        }
+        Some(_) => return Err(draft_error("field name must be a string")),
+    };
+    let tier = draft_opt_enum(obj, "tier", &SERVICE_TIERS)?;
+    let owner_email = draft_clearable(obj, "owner_email", 255, |text| {
+        check_email_value("owner_email", text)
+    })?;
+    let repo_url = draft_clearable(obj, "repo_url", 2048, |text| {
+        check_http_url_value("repo_url", text)
+    })?;
+    let description = draft_clearable(obj, "description", 500, |text| {
+        if contains_secret_like(text) {
+            return Err(draft_error(
+                "service draft looks like it contains a secret; refusing to author it",
+            ));
+        }
+        Ok(())
+    })?;
+    // Updatable-field requirement depends on the locator priority:
+    // id allows name/slug/tier renames; a slug locator allows name
+    // and tier (slug is the locator); a name locator allows only
+    // tier and the clearable fields (name is the locator). A
+    // locator-only draft changes nothing.
+    let has_change = tier.is_some()
+        || owner_email.is_some()
+        || repo_url.is_some()
+        || description.is_some()
+        || (id.is_some() && (name.is_some() || slug.is_some()))
+        || (slug_locator && name.is_some());
+    if !has_change {
+        return Err(draft_error(
+            "update_service draft must change at least one field besides the target locator",
+        ));
+    }
+    let mut out = Map::new();
+    if let Some(id) = id {
+        out.insert("id".to_string(), json!(id));
+    }
+    if slug_locator {
+        out.insert("target_slug".to_string(), json!(slug.expect("validated")));
+    } else if let Some(slug) = slug {
+        out.insert("slug".to_string(), json!(slug));
+    }
+    if name_locator {
+        out.insert("target_name".to_string(), json!(name.expect("validated")));
+    } else if let Some(name) = name {
+        out.insert("name".to_string(), json!(name));
+    }
+    if let Some(tier) = tier {
+        out.insert("tier".to_string(), json!(tier));
+    }
+    for (key, value) in [
+        ("owner_email", owner_email),
+        ("repo_url", repo_url),
+        ("description", description),
+    ] {
+        if let Some(inner) = value {
+            out.insert(
+                key.to_string(),
+                match inner {
+                    Some(text) => json!(text),
+                    None => Value::Null,
+                },
+            );
+        }
+    }
+    Ok(Value::Object(out))
+}
+
 /// Strip `target_*` fields from a validated edit/delete draft,
 /// leaving the updatable-field body the form handlers' parse paths
 /// expect.
@@ -2235,6 +2589,63 @@ async fn resolve_routing_rule_target(
     .map_err(|_| ApiError::Internal)?;
     match ids.len() {
         1 => Ok((ids[0], false)),
+        0 => Err(target_not_found()),
+        count => Err(target_ambiguous(count)),
+    }
+}
+
+/// Resolve an `update_service` draft's target to a service id,
+/// org-scoped, by locator priority: `id` (preferred) maps a miss to
+/// the opaque `target_not_found`; `target_slug` (services slugs are
+/// unique per org, so a match is never ambiguous); `target_name`
+/// requires a unique org match — duplicate names are legal, so >1 is
+/// `target_ambiguous`. Returns `(service_id, targeted_by_id,
+/// targeted_by_slug)` — a slug target keeps its slug as the locator
+/// but `name` is a rename; a name target keeps its name as the
+/// locator, never as a rename.
+async fn resolve_service_target(
+    pool: &PgPool,
+    org_id: i32,
+    draft: &Value,
+) -> Result<(i32, bool, bool), ApiError> {
+    if let Some(Value::Number(n)) = draft.get("id") {
+        let service_id = n.as_i64().unwrap_or(0) as i32;
+        let owned: Option<i32> =
+            sqlx::query_scalar("SELECT id FROM services WHERE id = $1 AND org_id = $2")
+                .bind(service_id)
+                .bind(org_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+        return owned
+            .map(|id| (id, true, false))
+            .ok_or_else(target_not_found);
+    }
+    if let Some(slug) = draft.get("target_slug").and_then(Value::as_str) {
+        let owned: Option<i32> =
+            sqlx::query_scalar("SELECT id FROM services WHERE org_id = $1 AND slug = $2")
+                .bind(org_id)
+                .bind(slug)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+        return owned
+            .map(|id| (id, false, true))
+            .ok_or_else(target_not_found);
+    }
+    let name = draft
+        .get("target_name")
+        .and_then(Value::as_str)
+        .ok_or_else(target_not_found)?;
+    let ids: Vec<i32> =
+        sqlx::query_scalar("SELECT id FROM services WHERE org_id = $1 AND name = $2 ORDER BY id")
+            .bind(org_id)
+            .bind(name)
+            .fetch_all(pool)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+    match ids.len() {
+        1 => Ok((ids[0], false, false)),
         0 => Err(target_not_found()),
         count => Err(target_ambiguous(count)),
     }
@@ -2551,6 +2962,8 @@ pub async fn create_copilot_command(
             | "update_escalation_policy"
             | "create_routing_rule"
             | "update_routing_rule"
+            | "create_service"
+            | "update_service"
     ) && !ai_enabled(pool, org_id).await
     {
         return Err(ApiError::service_unavailable("ai_disabled"));
@@ -2616,6 +3029,7 @@ pub async fn create_copilot_command(
     let mut comment_pending: Option<CommentRow> = None;
     let mut escalation_policy: Option<EscalationPolicyRead> = None;
     let mut routing_rule: Option<RoutingRuleRead> = None;
+    let mut service: Option<ServiceRead> = None;
 
     match kind.as_str() {
         "monitor" => {
@@ -3336,6 +3750,125 @@ pub async fn create_copilot_command(
             resource_id = Some(row.id.to_string());
             routing_rule = Some(to_read(&row, reveal_for(&membership)));
         }
+        "create_service" => {
+            // SSRF check on the repo URL at dispatch, before any
+            // write; a blocked URL rolls the command row back too.
+            if let Some(url) = draft.get("repo_url").and_then(Value::as_str) {
+                if let Err(err) = validate_http_url(&state.config.ssrf, &SystemResolver, url) {
+                    let _ = tx.rollback().await;
+                    return Err(ssrf_error(err));
+                }
+            }
+            let monitor_ids: Vec<i32> = draft
+                .get("monitor_ids")
+                .and_then(Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|v| v.as_i64().map(|n| n as i32))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let read = match insert_service_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                draft.get("name").and_then(Value::as_str).unwrap_or(""),
+                draft.get("slug").and_then(Value::as_str).unwrap_or(""),
+                draft.get("tier").and_then(Value::as_str).unwrap_or("tier2"),
+                draft.get("owner_email").and_then(Value::as_str),
+                draft.get("repo_url").and_then(Value::as_str),
+                draft.get("description").and_then(Value::as_str),
+                &monitor_ids,
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    // A missing or foreign monitor is an invalid
+                    // command, not the route: opaque 422, no write.
+                    return Err(match err {
+                        ApiError::NotFound(_) => target_not_found(),
+                        other => other,
+                    });
+                }
+            };
+            resource_id = Some(read.id.to_string());
+            service = Some(read);
+        }
+        "update_service" => {
+            let (service_id, targeted_by_id, targeted_by_slug) =
+                match resolve_service_target(pool, org_id, &draft).await {
+                    Ok(target) => target,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+            // SSRF check only on a present, non-null repo_url.
+            if let Some(Value::String(url)) = draft.get("repo_url") {
+                if let Err(err) = validate_http_url(&state.config.ssrf, &SystemResolver, url) {
+                    let _ = tx.rollback().await;
+                    return Err(ssrf_error(err));
+                }
+            }
+            // A name is a rename when targeted by id or by slug
+            // (the canonical draft keeps it under `name`); a slug
+            // is a rename only when targeted by id, since a
+            // slug-targeted update carries the locator under
+            // `target_slug` and a name-targeted update carries it
+            // under `target_name`.
+            let name = if targeted_by_id || targeted_by_slug {
+                draft.get("name").and_then(Value::as_str)
+            } else {
+                None
+            };
+            let slug = if targeted_by_id {
+                draft.get("slug").and_then(Value::as_str)
+            } else {
+                None
+            };
+            // Outer Option = field present; inner Option = value
+            // (explicit null clears the field). Validators
+            // guarantee a string or null when the key is present.
+            let clearable = |key: &str| -> Option<Option<&str>> {
+                match draft.get(key) {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(text)) => Some(Some(text.as_str())),
+                    Some(_) => None,
+                }
+            };
+            let read = match update_service_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                service_id,
+                name,
+                slug,
+                draft.get("tier").and_then(Value::as_str),
+                clearable("owner_email"),
+                clearable("repo_url"),
+                clearable("description"),
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(match err {
+                        ApiError::NotFound(_) => target_not_found(),
+                        other => other,
+                    });
+                }
+            };
+            resource_id = Some(read.id.to_string());
+            service = Some(read);
+        }
         "search" => {
             query = draft
                 .get("query")
@@ -3415,6 +3948,7 @@ pub async fn create_copilot_command(
             incident_comment,
             escalation_policy,
             routing_rule,
+            service,
         }),
     ))
 }
@@ -4353,5 +4887,159 @@ mod tests {
         assert!(COPILOT_SYSTEM_PROMPT.contains(r#""update_routing_rule""#));
         assert!(COPILOT_SYSTEM_PROMPT.contains("never create a catch-all rule"));
         assert!(COPILOT_SYSTEM_PROMPT.contains("never include bot_token"));
+    }
+
+    #[test]
+    fn create_service_draft_strict_bounds() {
+        // Minimal draft: slug derived from the name, tier defaults.
+        let minimal = obj(&[("name", json!("Payments API"))]);
+        let validated = validate_copilot_draft("create_service", &minimal).unwrap();
+        assert_eq!(validated["slug"], json!("payments-api"));
+        assert_eq!(validated["tier"], json!("tier2"));
+        assert_eq!(validated["monitor_ids"], json!([]));
+        // Explicit slug, tier, email, URL, and monitor ids accepted.
+        let full = obj(&[
+            ("name", json!("Payments API")),
+            ("slug", json!("payments-api-v2")),
+            ("tier", json!("tier1")),
+            ("owner_email", json!("owner@example.com")),
+            ("repo_url", json!("https://github.com/acme/payments")),
+            ("description", json!("Handles card payments")),
+            ("monitor_ids", json!([1, 2, 3])),
+        ]);
+        let validated = validate_copilot_draft("create_service", &full).unwrap();
+        assert_eq!(validated["slug"], json!("payments-api-v2"));
+        assert_eq!(validated["monitor_ids"], json!([1, 2, 3]));
+        for bad in [
+            // Empty / over-long name, bad tier, bad email, bad URL.
+            obj(&[("name", json!(""))]),
+            obj(&[("name", json!("n".repeat(121)))]),
+            obj(&[("name", json!("X")), ("tier", json!("tier9"))]),
+            obj(&[("name", json!("X")), ("owner_email", json!("not-an-email"))]),
+            obj(&[("name", json!("X")), ("owner_email", json!("a@b"))]),
+            obj(&[("name", json!("X")), ("owner_email", json!("a@@b.co"))]),
+            obj(&[("name", json!("X")), ("repo_url", json!("ftp://x"))]),
+            obj(&[("name", json!("X")), ("repo_url", json!("https://"))]),
+            // Bad explicit slug; a name that derives to no slug.
+            obj(&[("name", json!("X")), ("slug", json!("Bad_Slug"))]),
+            obj(&[("name", json!("!!!"))]),
+            // monitor_ids: floats, strings, zero, duplicates, over 50.
+            obj(&[("name", json!("X")), ("monitor_ids", json!([1.5]))]),
+            obj(&[("name", json!("X")), ("monitor_ids", json!(["1"]))]),
+            obj(&[("name", json!("X")), ("monitor_ids", json!([0]))]),
+            obj(&[("name", json!("X")), ("monitor_ids", json!([1, 1]))]),
+            obj(&[
+                ("name", json!("X")),
+                ("monitor_ids", json!((1..=51).collect::<Vec<_>>())),
+            ]),
+            // Secret-like content in name or description.
+            obj(&[("name", json!("token=abc123"))]),
+            obj(&[
+                ("name", json!("X")),
+                ("description", json!("password: hunter2")),
+            ]),
+            // Unknown field.
+            obj(&[("name", json!("X")), ("surprise", json!(1))]),
+        ] {
+            assert!(
+                validate_copilot_draft("create_service", &bad).is_err(),
+                "draft: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_service_draft_strict_bounds() {
+        // Id-targeted rename.
+        let rename = obj(&[("id", json!(3)), ("name", json!("Renamed"))]);
+        assert!(validate_copilot_draft("update_service", &rename).is_ok());
+        // Slug-targeted name change: name is a rename, slug is the locator.
+        let by_slug = obj(&[
+            ("slug", json!("payments-api")),
+            ("name", json!("Payments v2")),
+        ]);
+        let validated = validate_copilot_draft("update_service", &by_slug).unwrap();
+        assert_eq!(validated["target_slug"], json!("payments-api"));
+        assert_eq!(validated["name"], json!("Payments v2"));
+        assert!(validated.get("slug").is_none());
+        // Name-targeted tier change: name is the locator.
+        let by_name = obj(&[("name", json!("Payments API")), ("tier", json!("tier1"))]);
+        let validated = validate_copilot_draft("update_service", &by_name).unwrap();
+        assert_eq!(validated["target_name"], json!("Payments API"));
+        assert!(validated.get("name").is_none());
+        // Explicit null clear is accepted and preserved as null.
+        let clear = obj(&[("id", json!(3)), ("owner_email", json!(Value::Null))]);
+        let validated = validate_copilot_draft("update_service", &clear).unwrap();
+        assert_eq!(validated["owner_email"], Value::Null);
+        assert!(validated.get("repo_url").is_none());
+        // Locator-only drafts change nothing.
+        assert!(validate_copilot_draft("update_service", &obj(&[("id", json!(3))])).is_err());
+        assert!(
+            validate_copilot_draft("update_service", &obj(&[("slug", json!("payments-api"))]))
+                .is_err()
+        );
+        assert!(
+            validate_copilot_draft("update_service", &obj(&[("name", json!("Payments API"))]))
+                .is_err()
+        );
+        // Non-integer id and bad values rejected.
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[("id", json!(1.5)), ("tier", json!("tier1"))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[("id", json!(3)), ("tier", json!("tier9"))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[("id", json!(3)), ("owner_email", json!("bad"))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[("id", json!(3)), ("repo_url", json!("not-a-url"))])
+        )
+        .is_err());
+        // monitor_ids is create-only.
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[("id", json!(3)), ("monitor_ids", json!([1]))])
+        )
+        .is_err());
+        // Secret-like descriptions are rejected on update, matching
+        // create_service (regression: the clearable used a no-op check).
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[("id", json!(3)), ("description", json!("password=hunter2")),])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[
+                ("id", json!(3)),
+                ("description", json!("ghp_abcdefghijklmnopqrstuvwx")),
+            ])
+        )
+        .is_err());
+        // A benign description still validates.
+        assert!(validate_copilot_draft(
+            "update_service",
+            &obj(&[
+                ("id", json!(3)),
+                ("description", json!("Primary payments API")),
+            ])
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn copilot_prompt_lists_service_kinds() {
+        assert!(COPILOT_SYSTEM_PROMPT.contains(r#""create_service""#));
+        assert!(COPILOT_SYSTEM_PROMPT.contains(r#""update_service""#));
+        assert!(COPILOT_SYSTEM_PROMPT.contains("URL verbatim from the prompt"));
+        assert!(COPILOT_SYSTEM_PROMPT.contains("Never invent a"));
     }
 }

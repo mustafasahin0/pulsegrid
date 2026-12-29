@@ -79,6 +79,14 @@ function describeResult(result: CopilotExecuteResponse): string {
       return result.routing_rule
         ? `Routing rule "${result.routing_rule.name}" updated.`
         : "Routing rule updated.";
+    case "create_service":
+      return result.service
+        ? `Created service "${result.service.name}" (slug "${result.service.slug}").`
+        : "Service created.";
+    case "update_service":
+      return result.service
+        ? `Updated service "${result.service.name}".`
+        : "Service updated.";
     case "search":
       return result.query ? `Search for "${result.query}".` : "Search.";
     case "navigate":

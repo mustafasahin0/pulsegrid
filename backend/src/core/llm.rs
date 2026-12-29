@@ -296,6 +296,8 @@ pub fn parse_copilot_response(data: &Value) -> Result<CopilotParsed, String> {
             | "update_escalation_policy"
             | "create_routing_rule"
             | "update_routing_rule"
+            | "create_service"
+            | "update_service"
     ) {
         return Err("invalid_llm_payload".to_string());
     }
@@ -589,6 +591,8 @@ mod tests {
             "delete_heartbeat",
             "patch_maintenance",
             "delete_maintenance",
+            "create_service",
+            "update_service",
         ] {
             let ok_kind = json!({
                 "choices": [{"message": {"content": json!({ "kind": kind, "draft": {} }).to_string()}}]

@@ -88,8 +88,8 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        12,
-        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5, M6, agentic-autonomy, copilot edit/delete, copilot authoring, copilot escalation-policy and copilot routing-rule migrations"
+        13,
+        "baseline plus the AI settings/usage, copilot, anomaly-explanation, suppression-dedup, M5, M6, agentic-autonomy, copilot edit/delete, copilot authoring, copilot escalation-policy, copilot routing-rule and copilot service-discovery migrations"
     );
     assert!(
         regclass_exists(&pool, "ai_settings").await,
@@ -107,7 +107,7 @@ async fn fresh_database_applies_baseline_and_is_idempotent() {
         .expect("re-running migrations on a migrated database succeeds");
     assert_eq!(
         applied_migrations(&pool).await.len(),
-        12,
+        13,
         "second run must not record a duplicate migration"
     );
     assert!(
@@ -268,7 +268,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     let applied = applied_migrations(&pool).await;
     assert_eq!(
         applied.len(),
-        12,
+        13,
         "adoption records the baseline once and runs newer migrations"
     );
     assert!(applied[0].1, "adopted baseline must be recorded successful");
@@ -291,7 +291,7 @@ async fn alembic_head_database_is_adopted_without_running_ddl() {
     apply_migrations(&pool)
         .await
         .expect("re-running adoption must succeed");
-    assert_eq!(applied_migrations(&pool).await.len(), 12);
+    assert_eq!(applied_migrations(&pool).await.len(), 13);
 }
 
 #[tokio::test]
@@ -502,6 +502,16 @@ async fn agentic_autonomy_migration_enforces_frozen_autonomy_and_new_intents() {
         "create_slo",
         "create_sla_policy",
         "post_incident_comment",
+        // Escalation-policy (20260111000000) and routing-rule
+        // (20260112000000) intents widen the CHECK to 20 values.
+        "create_escalation_policy",
+        "update_escalation_policy",
+        "create_routing_rule",
+        "update_routing_rule",
+        // Service-discovery intents (20260113000000) widen the CHECK
+        // to 22 values.
+        "create_service",
+        "update_service",
     ] {
         sqlx::query(
             "INSERT INTO copilot_commands (org_id, kind, prompt, draft, status, expires_at) \
