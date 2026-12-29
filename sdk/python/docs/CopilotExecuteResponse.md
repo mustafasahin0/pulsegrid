@@ -7,6 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **deleted_id** | **int** | Set only for delete kinds: the id of the deleted resource. | [optional] 
 **deleted_name** | **str** | Set only for delete kinds: the resource&#39;s name (or maintenance title) at deletion time. | [optional] 
+**escalation_policy** | [**EscalationPolicyRead**](EscalationPolicyRead.md) |  | [optional] 
 **fallback** | **bool** |  | 
 **fallback_reason** | **str** |  | [optional] 
 **heartbeat** | [**HeartbeatRead**](HeartbeatRead.md) |  | [optional] 

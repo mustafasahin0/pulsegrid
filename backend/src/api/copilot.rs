@@ -42,6 +42,10 @@ use utoipa::ToSchema;
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::{fetch_org, CurrentMembership};
+use crate::api::escalation_policies::{
+    insert_escalation_policy_in_tx, update_escalation_policy_in_tx, EscalationPolicyRead,
+    ParsedStep,
+};
 use crate::api::heartbeats::{
     delete_heartbeat_in_tx, get_org_heartbeat, heartbeat_read, insert_heartbeat_in_tx,
     parse_heartbeat_update, update_heartbeat_in_tx, HeartbeatRow,
@@ -86,7 +90,7 @@ const EDIT_DELETE_VERBS: &[&str] = &[
     "set the",
 ];
 const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JSON draft. \
-    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\", \"draft\": {...}}. \
+    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\", \"draft\": {...}}. \
     Monitor drafts: {\"name\", \"url\", \"method\" (GET/POST/PUT/PATCH/DELETE/HEAD), \
     \"interval_seconds\", \"timeout_ms\", \"expected_status\", \"monitor_type\" \
     (http/tcp/dns/grpc/udp/browser), \"keyword\", \"regions\" (us-east/eu-west/ap-south), \
@@ -110,6 +114,17 @@ const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JS
     Post_incident_comment drafts: {\"target_id\" (preferred) or \"target_title\", \
     \"body\" (1-4000 characters)} targeting an EXISTING incident; never include \
     @[mention] syntax — comments are plain text. \
+    Create_escalation_policy drafts: {\"name\", \"description\", \"steps\" \
+    (non-empty array of {\"alert_channel_id\" or \"channel_type\", \
+    \"delay_minutes\" (0-10080, default 0)})}. Each step names exactly one \
+    channel locator: \"alert_channel_id\" only when the user states the \
+    numeric id, otherwise \"channel_type\" (slack/email/telegram/discord/\
+    teams) — never invent an alert_channel_id. Update_escalation_policy \
+    drafts: {\"id\" (preferred) or \"name\" (target an EXISTING policy by its \
+    unique name), \"name\" (new name, only when targeting by id), \
+    \"description\", \"steps\" (same step shape; when present, replaces the \
+    whole chain)}; at least one of description/steps, or a new name with \
+    an id, must be present. \
     Edit/delete drafts target an EXISTING resource: include \"target_id\" (preferred) or \
     a natural key — monitors: \"target_name\" or \"target_url\"; heartbeats: \"target_name\"; \
     maintenance: \"target_title\". Never invent an id. update_monitor drafts carry only the \
@@ -168,6 +183,8 @@ pub struct CopilotExecuteResponse {
     pub sla_policy: Option<crate::api::sla_policies::SlaPolicyRow>,
     #[schema(nullable = true)]
     pub incident_comment: Option<crate::api::incident_comments::IncidentCommentRead>,
+    #[schema(nullable = true)]
+    pub escalation_policy: Option<EscalationPolicyRead>,
 }
 
 fn clean_text(text: &str) -> String {
@@ -207,6 +224,8 @@ fn validate_copilot_draft(kind: &str, raw: &Value) -> Result<Value, String> {
         "create_slo" => validate_create_slo_draft(obj),
         "create_sla_policy" => validate_create_sla_policy_draft(obj),
         "post_incident_comment" => validate_post_incident_comment_draft(obj),
+        "create_escalation_policy" => validate_create_escalation_policy_draft(obj),
+        "update_escalation_policy" => validate_update_escalation_policy_draft(obj),
         "search" => {
             reject_unknown_fields(obj, &["query"])?;
             let query = req_string_len(raw, "query", 1, 200).map_err(|_| {
@@ -1388,6 +1407,132 @@ fn validate_post_incident_comment_draft(obj: &Map<String, Value>) -> Result<Valu
     Ok(Value::Object(out))
 }
 
+/// Channel types an escalation step may name when the user does not
+/// state a numeric `alert_channel_id` (the values the escalations UI
+/// labels; the DB `type` column is opaque to drafts).
+const ESCALATION_CHANNEL_TYPES: &[&str] = &["slack", "email", "telegram", "discord", "teams"];
+
+/// Validate one escalation step: exactly one channel locator
+/// (`alert_channel_id` xor `channel_type`) and a strict
+/// `delay_minutes` in 0..=10_080 (default 0). Returns the canonical
+/// step object, carrying only the fields present.
+fn validate_escalation_step_draft(item: &Value) -> Result<Value, String> {
+    let Some(step_obj) = item.as_object() else {
+        return Err(draft_error("each escalation step must be an object"));
+    };
+    reject_unknown_fields(
+        step_obj,
+        &["alert_channel_id", "channel_type", "delay_minutes"],
+    )?;
+    let channel_id = draft_opt_int_strict(step_obj, "alert_channel_id", 1, i64::from(i32::MAX))?;
+    let channel_type = draft_opt_enum(step_obj, "channel_type", ESCALATION_CHANNEL_TYPES)?;
+    match (channel_id, channel_type.as_ref()) {
+        (Some(_), Some(_)) => {
+            return Err(draft_error(
+                "escalation step must name exactly one of alert_channel_id or channel_type",
+            ));
+        }
+        (None, None) => {
+            return Err(draft_error(
+                "escalation step requires alert_channel_id or channel_type",
+            ));
+        }
+        _ => {}
+    }
+    let delay_minutes = draft_int_strict(step_obj, "delay_minutes", 0, 0, 10_080)?;
+    let mut step = Map::new();
+    if let Some(id) = channel_id {
+        step.insert("alert_channel_id".to_string(), json!(id));
+    }
+    if let Some(kind) = channel_type {
+        step.insert("channel_type".to_string(), json!(kind));
+    }
+    step.insert("delay_minutes".to_string(), json!(delay_minutes));
+    Ok(Value::Object(step))
+}
+
+/// Validate an escalation-policy `steps` array: required, non-empty,
+/// each entry through [`validate_escalation_step_draft`].
+fn validate_escalation_steps_draft(obj: &Map<String, Value>) -> Result<Vec<Value>, String> {
+    let items = obj
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or_else(|| draft_error("field steps must be an array"))?;
+    if items.is_empty() {
+        return Err(draft_error(
+            "escalation policy draft requires at least one step",
+        ));
+    }
+    items.iter().map(validate_escalation_step_draft).collect()
+}
+
+fn validate_create_escalation_policy_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(obj, &["name", "description", "steps"])?;
+    let name = draft_string(obj, "name", 1, 120)?;
+    let description = draft_opt_string(obj, "description", 500)?;
+    if contains_secret_like(&name) || description.as_deref().is_some_and(contains_secret_like) {
+        return Err(draft_error(
+            "escalation policy draft looks like it contains a secret; refusing to author it",
+        ));
+    }
+    Ok(json!({
+        "name": name,
+        "description": description,
+        "steps": validate_escalation_steps_draft(obj)?,
+    }))
+}
+
+fn validate_update_escalation_policy_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(obj, &["id", "name", "description", "steps"])?;
+    let id = draft_opt_int_strict(obj, "id", 1, i64::from(i32::MAX))?;
+    let mut name: Option<String> = None;
+    if let Some(Value::String(text)) = obj.get("name") {
+        let cleaned = clean_text(text);
+        if cleaned.chars().count() < 1 || cleaned.chars().count() > 120 {
+            return Err(draft_error("field name must be 1..=120 characters"));
+        }
+        if contains_secret_like(&cleaned) {
+            return Err(draft_error(
+                "escalation policy draft looks like it contains a secret; refusing to author it",
+            ));
+        }
+        name = Some(cleaned);
+    } else if obj.contains_key("name") {
+        return Err(draft_error("field name must be a string"));
+    }
+    let description = draft_opt_string(obj, "description", 500)?;
+    if description.as_deref().is_some_and(contains_secret_like) {
+        return Err(draft_error(
+            "escalation policy draft looks like it contains a secret; refusing to author it",
+        ));
+    }
+    let steps = match obj.get("steps") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(validate_escalation_steps_draft(obj)?),
+    };
+    // A draft that only locates the target (id alone, or a name used
+    // purely as the locator) changes nothing.
+    if description.is_none() && steps.is_none() && !(id.is_some() && name.is_some()) {
+        return Err(draft_error(
+            "update_escalation_policy draft must change at least one of description, steps, or name (with an id)",
+        ));
+    }
+    let mut out = Map::new();
+    if let Some(id) = id {
+        out.insert("id".to_string(), json!(id));
+    }
+    if let Some(name) = name {
+        out.insert("name".to_string(), json!(name));
+    }
+    if let Some(description) = description {
+        out.insert("description".to_string(), json!(description));
+    }
+    if let Some(steps) = steps {
+        out.insert("steps".to_string(), json!(steps));
+    }
+    Ok(Value::Object(out))
+}
+
 /// Strip `target_*` fields from a validated edit/delete draft,
 /// leaving the updatable-field body the form handlers' parse paths
 /// expect.
@@ -1553,6 +1698,108 @@ async fn resolve_incident_target(
         |id| get_org_incident(pool, org_id, id),
     )
     .await
+}
+
+/// Resolve a validated escalation-policy draft's steps to concrete
+/// channel ids, org-scoped. `alert_channel_id` steps must belong to
+/// the caller's org (a foreign or missing id is the opaque
+/// `target_not_found`, never a channel-existence oracle);
+/// `channel_type` steps require exactly one org channel of that type
+/// (0 → `target_not_found`, >1 → `target_ambiguous` with the count
+/// only — never guess by lowest id). Channel config/secrets are
+/// never read. The `*_in_tx` helpers re-check with `check_channels`
+/// inside the transaction.
+async fn resolve_step_channels(
+    pool: &PgPool,
+    org_id: i32,
+    steps: &[Value],
+) -> Result<Vec<ParsedStep>, ApiError> {
+    let mut resolved = Vec::with_capacity(steps.len());
+    for step in steps {
+        let delay_minutes = step
+            .get("delay_minutes")
+            .and_then(Value::as_i64)
+            .unwrap_or(0) as i32;
+        if let Some(Value::Number(n)) = step.get("alert_channel_id") {
+            let channel_id = n.as_i64().unwrap_or(0) as i32;
+            let owned: Option<i32> =
+                sqlx::query_scalar("SELECT id FROM alert_channels WHERE id = $1 AND org_id = $2")
+                    .bind(channel_id)
+                    .bind(org_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|_| ApiError::Internal)?;
+            if owned.is_none() {
+                return Err(target_not_found());
+            }
+            resolved.push(ParsedStep {
+                alert_channel_id: channel_id,
+                delay_minutes,
+            });
+        } else if let Some(channel_type) = step.get("channel_type").and_then(Value::as_str) {
+            let ids: Vec<i32> = sqlx::query_scalar(
+                "SELECT id FROM alert_channels WHERE org_id = $1 AND type = $2 ORDER BY id",
+            )
+            .bind(org_id)
+            .bind(channel_type)
+            .fetch_all(pool)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+            match ids.len() {
+                1 => resolved.push(ParsedStep {
+                    alert_channel_id: ids[0],
+                    delay_minutes,
+                }),
+                0 => return Err(target_not_found()),
+                count => return Err(target_ambiguous(count)),
+            }
+        } else {
+            // Validators guarantee exactly one locator.
+            return Err(target_not_found());
+        }
+    }
+    Ok(resolved)
+}
+
+/// Resolve an `update_escalation_policy` draft's target to a policy
+/// id, org-scoped. `id` (preferred) maps a miss to the opaque
+/// `target_not_found`; a name locator requires a unique org match
+/// (duplicate names are legal, so >1 is `target_ambiguous`).
+/// Returns `(policy_id, targeted_by_id)` — a name-only target keeps
+/// its name as the locator, never as a rename.
+async fn resolve_escalation_policy_target(
+    pool: &PgPool,
+    org_id: i32,
+    draft: &Value,
+) -> Result<(i32, bool), ApiError> {
+    if let Some(Value::Number(n)) = draft.get("id") {
+        let policy_id = n.as_i64().unwrap_or(0) as i32;
+        let owned: Option<i32> =
+            sqlx::query_scalar("SELECT id FROM escalation_policies WHERE id = $1 AND org_id = $2")
+                .bind(policy_id)
+                .bind(org_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+        return owned.map(|id| (id, true)).ok_or_else(target_not_found);
+    }
+    let name = draft
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(target_not_found)?;
+    let ids: Vec<i32> = sqlx::query_scalar(
+        "SELECT id FROM escalation_policies WHERE org_id = $1 AND name = $2 ORDER BY id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    match ids.len() {
+        1 => Ok((ids[0], false)),
+        0 => Err(target_not_found()),
+        count => Err(target_ambiguous(count)),
+    }
 }
 
 /// Deterministic, LLM-free draft from a free-text prompt. A verb
@@ -1853,6 +2100,8 @@ pub async fn create_copilot_command(
             | "create_slo"
             | "create_sla_policy"
             | "post_incident_comment"
+            | "create_escalation_policy"
+            | "update_escalation_policy"
     ) && !ai_enabled(pool, org_id).await
     {
         return Err(ApiError::service_unavailable("ai_disabled"));
@@ -1916,6 +2165,7 @@ pub async fn create_copilot_command(
     let mut slo_pending: Option<(SloTargetRow, SloMonitorRow)> = None;
     let mut sla_policy: Option<crate::api::sla_policies::SlaPolicyRow> = None;
     let mut comment_pending: Option<CommentRow> = None;
+    let mut escalation_policy: Option<EscalationPolicyRead> = None;
 
     match kind.as_str() {
         "monitor" => {
@@ -2401,6 +2651,100 @@ pub async fn create_copilot_command(
             resource_id = Some(row.id.to_string());
             comment_pending = Some(row);
         }
+        "create_escalation_policy" => {
+            let steps = match resolve_step_channels(
+                pool,
+                org_id,
+                draft
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+            )
+            .await
+            {
+                Ok(steps) => steps,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            let read = match insert_escalation_policy_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                draft.get("name").and_then(Value::as_str).unwrap_or(""),
+                draft.get("description").and_then(Value::as_str),
+                &steps,
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(match err {
+                        ApiError::NotFound(_) | ApiError::BadRequest(_) => target_not_found(),
+                        other => other,
+                    });
+                }
+            };
+            resource_id = Some(read.policy.id.to_string());
+            escalation_policy = Some(read);
+        }
+        "update_escalation_policy" => {
+            let (policy_id, targeted_by_id) =
+                match resolve_escalation_policy_target(pool, org_id, &draft).await {
+                    Ok(target) => target,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+            let steps = match draft.get("steps").and_then(Value::as_array) {
+                Some(raw_steps) => match resolve_step_channels(pool, org_id, raw_steps).await {
+                    Ok(steps) => Some(steps),
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                },
+                None => None,
+            };
+            // A name is a rename only when the target was resolved by
+            // id; for a name-targeted update it is the locator.
+            let name = if targeted_by_id {
+                draft.get("name").and_then(Value::as_str)
+            } else {
+                None
+            };
+            let description = draft.get("description").and_then(Value::as_str);
+            let read = match update_escalation_policy_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                policy_id,
+                name,
+                description.map(Some),
+                steps.as_deref(),
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(match err {
+                        ApiError::NotFound(_) | ApiError::BadRequest(_) => target_not_found(),
+                        other => other,
+                    });
+                }
+            };
+            resource_id = Some(read.policy.id.to_string());
+            escalation_policy = Some(read);
+        }
         "search" => {
             query = draft
                 .get("query")
@@ -2478,6 +2822,7 @@ pub async fn create_copilot_command(
             slo,
             sla_policy,
             incident_comment,
+            escalation_policy,
         }),
     ))
 }
@@ -3075,5 +3420,110 @@ mod tests {
         let mut extra = good.clone();
         extra["status"] = json!("resolved");
         assert!(validate_copilot_draft("post_incident_comment", &extra).is_err());
+    }
+
+    #[test]
+    fn create_escalation_policy_draft_strict_bounds() {
+        let good = obj(&[
+            ("name", json!("On-call")),
+            ("description", json!("Primary")),
+            (
+                "steps",
+                json!([
+                    {"alert_channel_id": 7, "delay_minutes": 15},
+                    {"channel_type": "email"},
+                ]),
+            ),
+        ]);
+        let validated = validate_copilot_draft("create_escalation_policy", &good).unwrap();
+        // Channel-type steps default the delay to 0.
+        assert_eq!(validated["steps"][1]["delay_minutes"], json!(0));
+        assert!(validated["steps"][1].get("alert_channel_id").is_none());
+
+        for bad_step in [
+            json!({"alert_channel_id": 7, "delay_minutes": -1}),
+            json!({"alert_channel_id": 7, "delay_minutes": 10081}),
+            json!({"alert_channel_id": 7, "delay_minutes": 1.5}),
+            json!({"alert_channel_id": 7, "channel_type": "slack"}),
+            json!({"delay_minutes": 5}),
+            json!({"channel_type": "pager"}),
+            json!({"alert_channel_id": 0}),
+            json!({"alert_channel_id": 7, "webhook_url": "https://x"}),
+        ] {
+            let draft = obj(&[("name", json!("P")), ("steps", json!([bad_step]))]);
+            assert!(
+                validate_copilot_draft("create_escalation_policy", &draft).is_err(),
+                "step: {bad_step}"
+            );
+        }
+        // Empty steps, missing name, over-long name/description.
+        let empty_steps = obj(&[("name", json!("P")), ("steps", json!([]))]);
+        assert!(validate_copilot_draft("create_escalation_policy", &empty_steps).is_err());
+        let no_steps = obj(&[("name", json!("P"))]);
+        assert!(validate_copilot_draft("create_escalation_policy", &no_steps).is_err());
+        let empty_name = obj(&[
+            ("name", json!("")),
+            ("steps", json!([{"alert_channel_id": 1}])),
+        ]);
+        assert!(validate_copilot_draft("create_escalation_policy", &empty_name).is_err());
+        let long_name = obj(&[
+            ("name", json!("n".repeat(121))),
+            ("steps", json!([{"alert_channel_id": 1}])),
+        ]);
+        assert!(validate_copilot_draft("create_escalation_policy", &long_name).is_err());
+        let long_desc = obj(&[
+            ("name", json!("P")),
+            ("description", json!("d".repeat(501))),
+            ("steps", json!([{"alert_channel_id": 1}])),
+        ]);
+        assert!(validate_copilot_draft("create_escalation_policy", &long_desc).is_err());
+        // Boundary delays and name lengths are accepted.
+        let edge = obj(&[
+            ("name", json!("n".repeat(120))),
+            (
+                "steps",
+                json!([{"alert_channel_id": 1, "delay_minutes": 10080}]),
+            ),
+        ]);
+        assert!(validate_copilot_draft("create_escalation_policy", &edge).is_ok());
+    }
+
+    #[test]
+    fn update_escalation_policy_draft_requires_a_change() {
+        // Name-only rename targeted by id is accepted.
+        let rename = obj(&[("id", json!(3)), ("name", json!("Renamed"))]);
+        assert!(validate_copilot_draft("update_escalation_policy", &rename).is_ok());
+        // Name-only update targeted by name is a locator-only no-op.
+        let locator_only = obj(&[("name", json!("Existing"))]);
+        assert!(validate_copilot_draft("update_escalation_policy", &locator_only).is_err());
+        // Only an id is not a change.
+        let id_only = obj(&[("id", json!(3))]);
+        assert!(validate_copilot_draft("update_escalation_policy", &id_only).is_err());
+        // Empty steps and non-integer ids are rejected, not clamped.
+        let empty_steps = obj(&[("id", json!(3)), ("steps", json!([]))]);
+        assert!(validate_copilot_draft("update_escalation_policy", &empty_steps).is_err());
+        let frac_id = obj(&[("id", json!(1.5)), ("name", json!("X"))]);
+        assert!(validate_copilot_draft("update_escalation_policy", &frac_id).is_err());
+        let zero_id = obj(&[("id", json!(0)), ("name", json!("X"))]);
+        assert!(validate_copilot_draft("update_escalation_policy", &zero_id).is_err());
+        // Steps replacement targeted by name is accepted.
+        let by_name = obj(&[
+            ("name", json!("Existing")),
+            (
+                "steps",
+                json!([{"channel_type": "teams", "delay_minutes": 30}]),
+            ),
+        ]);
+        assert!(validate_copilot_draft("update_escalation_policy", &by_name).is_ok());
+        // Explicit null description counts as absent, not a change.
+        let null_desc = obj(&[("id", json!(3)), ("description", json!(Value::Null))]);
+        assert!(validate_copilot_draft("update_escalation_policy", &null_desc).is_err());
+    }
+
+    #[test]
+    fn copilot_prompt_lists_escalation_policy_kinds() {
+        assert!(COPILOT_SYSTEM_PROMPT.contains(r#""create_escalation_policy""#));
+        assert!(COPILOT_SYSTEM_PROMPT.contains(r#""update_escalation_policy""#));
+        assert!(COPILOT_SYSTEM_PROMPT.contains("Each step names exactly one channel locator"));
     }
 }

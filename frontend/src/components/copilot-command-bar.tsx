@@ -63,6 +63,14 @@ function describeResult(result: CopilotExecuteResponse): string {
       return result.incident_comment
         ? `Comment posted on incident #${result.incident_comment.incident_id}.`
         : "Comment posted.";
+    case "create_escalation_policy":
+      return result.escalation_policy
+        ? `Escalation policy "${result.escalation_policy.name}" created with ${result.escalation_policy.steps.length} step(s).`
+        : "Escalation policy created.";
+    case "update_escalation_policy":
+      return result.escalation_policy
+        ? `Escalation policy "${result.escalation_policy.name}" updated.`
+        : "Escalation policy updated.";
     case "search":
       return result.query ? `Search for "${result.query}".` : "Search.";
     case "navigate":

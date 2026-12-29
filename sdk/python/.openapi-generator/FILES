@@ -105,6 +105,9 @@ docs/DependencyRead.md
 docs/DependencySummary.md
 docs/DiffPreviewEntry.md
 docs/DowntimeImpactReport.md
+docs/EscalationPolicyRead.md
+docs/EscalationPolicyRow.md
+docs/EscalationStepRow.md
 docs/GlobalSearchResponse.md
 docs/HealthResponse.md
 docs/HeartbeatPingResponse.md
@@ -336,6 +339,9 @@ pulsegrid_sdk/models/dependency_read.py
 pulsegrid_sdk/models/dependency_summary.py
 pulsegrid_sdk/models/diff_preview_entry.py
 pulsegrid_sdk/models/downtime_impact_report.py
+pulsegrid_sdk/models/escalation_policy_read.py
+pulsegrid_sdk/models/escalation_policy_row.py
+pulsegrid_sdk/models/escalation_step_row.py
 pulsegrid_sdk/models/global_search_response.py
 pulsegrid_sdk/models/health_response.py
 pulsegrid_sdk/models/heartbeat_ping_response.py
@@ -565,6 +571,9 @@ test/test_dependency_read.py
 test/test_dependency_summary.py
 test/test_diff_preview_entry.py
 test/test_downtime_impact_report.py
+test/test_escalation_policy_read.py
+test/test_escalation_policy_row.py
+test/test_escalation_step_row.py
 test/test_global_search_response.py
 test/test_health_response.py
 test/test_heartbeat_ping_response.py

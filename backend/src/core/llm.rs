@@ -292,6 +292,8 @@ pub fn parse_copilot_response(data: &Value) -> Result<CopilotParsed, String> {
             | "create_slo"
             | "create_sla_policy"
             | "post_incident_comment"
+            | "create_escalation_policy"
+            | "update_escalation_policy"
     ) {
         return Err("invalid_llm_payload".to_string());
     }

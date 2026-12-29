@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::FromRow;
+use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
@@ -37,8 +38,8 @@ fn loc(field: &str) -> Vec<Value> {
     vec![json!("body"), json!(field)]
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
-pub(crate) struct EscalationPolicyRow {
+#[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
+pub struct EscalationPolicyRow {
     pub id: i32,
     pub org_id: i32,
     pub name: String,
@@ -46,8 +47,8 @@ pub(crate) struct EscalationPolicyRow {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
-pub(crate) struct EscalationStepRow {
+#[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
+pub struct EscalationStepRow {
     pub id: i32,
     pub policy_id: i32,
     pub step_order: i32,
@@ -55,16 +56,21 @@ pub(crate) struct EscalationStepRow {
     pub alert_channel_id: i32,
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct EscalationPolicyRead {
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EscalationPolicyRead {
     #[serde(flatten)]
     pub policy: EscalationPolicyRow,
     pub steps: Vec<EscalationStepRow>,
 }
 
-struct ParsedStep {
-    alert_channel_id: i32,
-    delay_minutes: i32,
+/// One resolved escalation step: a concrete, org-owned channel id
+/// and its delay in minutes. Shared by the form handlers and the
+/// copilot authoring intents (which resolve channel locators to ids
+/// before calling the `*_in_tx` helpers).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ParsedStep {
+    pub alert_channel_id: i32,
+    pub delay_minutes: i32,
 }
 
 fn parse_steps(value: &Value) -> Result<Vec<ParsedStep>, ApiError> {
@@ -107,9 +113,13 @@ fn parse_steps(value: &Value) -> Result<Vec<ParsedStep>, ApiError> {
     Ok(steps)
 }
 
-async fn check_channels<E>(executor: E, org_id: i32, steps: &[ParsedStep]) -> Result<(), ApiError>
+async fn check_channels<'q, E>(
+    executor: E,
+    org_id: i32,
+    steps: &[ParsedStep],
+) -> Result<(), ApiError>
 where
-    E: sqlx::PgExecutor<'static>,
+    E: sqlx::PgExecutor<'q>,
 {
     let mut unique: Vec<i32> = steps.iter().map(|s| s.alert_channel_id).collect();
     unique.sort_unstable();
@@ -157,6 +167,146 @@ where
     .await
     .map_err(|_| ApiError::Internal)?;
     Ok(EscalationPolicyRead { policy, steps })
+}
+
+/// Org-scoped fetch on a transaction connection, for the
+/// `*_in_tx` helpers. Same queries as [`fetch_policy`] but on a
+/// single `&mut PgConnection` (the pool version needs two
+/// executors; a connection is reborrowed per query).
+async fn fetch_policy_on_conn(
+    conn: &mut sqlx::PgConnection,
+    org_id: i32,
+    policy_id: i32,
+) -> Result<EscalationPolicyRead, ApiError> {
+    let policy: EscalationPolicyRow = sqlx::query_as(
+        "SELECT id, org_id, name, description, created_at FROM escalation_policies \
+         WHERE id = $1 AND org_id = $2",
+    )
+    .bind(policy_id)
+    .bind(org_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|_| ApiError::Internal)?
+    .ok_or_else(|| ApiError::not_found("Escalation policy not found"))?;
+    let steps = sqlx::query_as::<_, EscalationStepRow>(
+        "SELECT id, policy_id, step_order, delay_minutes, alert_channel_id \
+         FROM escalation_steps WHERE policy_id = $1 ORDER BY step_order, id",
+    )
+    .bind(policy_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    Ok(EscalationPolicyRead { policy, steps })
+}
+
+/// Shared write path for escalation-policy creation, used by the
+/// form handler and the copilot `create_escalation_policy` intent.
+/// Validates channels org-scoped on the caller's transaction, inserts
+/// the policy and its steps, and audits `escalation_policy.create`
+/// inside the same transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_escalation_policy_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    _pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    name: &str,
+    description: Option<&str>,
+    steps: &[ParsedStep],
+    ip: Option<&str>,
+) -> Result<EscalationPolicyRead, ApiError> {
+    check_channels(&mut **tx, org_id, steps).await?;
+    let policy_id: i32 = sqlx::query_scalar(
+        "INSERT INTO escalation_policies (org_id, name, description, created_at) \
+         VALUES ($1, $2, $3, now()) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .bind(description)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    insert_steps(tx, policy_id, steps).await?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "escalation_policy.create",
+        "escalation_policy",
+        Some(&policy_id.to_string()),
+        actor,
+        Some(&json!({
+            "name": name,
+            "step_count": steps.len(),
+        })),
+        ip,
+    )
+    .await?;
+    fetch_policy_on_conn(tx, org_id, policy_id).await
+}
+
+/// Shared write path for escalation-policy updates, used by the
+/// form handler and the copilot `update_escalation_policy` intent.
+/// Org-scoped fetch first (404 on miss), partial name/description
+/// via COALESCE/CASE, steps replace-all when present, and audits
+/// `escalation_policy.update` inside the same transaction.
+///
+/// `description` distinguishes three states: `None` leaves it
+/// unchanged, `Some(None)` clears it, `Some(Some(text))` sets it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn update_escalation_policy_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    _pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    policy_id: i32,
+    name: Option<&str>,
+    description: Option<Option<&str>>,
+    steps: Option<&[ParsedStep]>,
+    ip: Option<&str>,
+) -> Result<EscalationPolicyRead, ApiError> {
+    let current = fetch_policy_on_conn(tx, org_id, policy_id).await?;
+    if let Some(steps) = steps {
+        check_channels(&mut **tx, org_id, steps).await?;
+    }
+    if name.is_some() || description.is_some() {
+        sqlx::query(
+            "UPDATE escalation_policies SET \
+             name = COALESCE($2, name), \
+             description = CASE WHEN $3 THEN $4 ELSE description END \
+             WHERE id = $1 AND org_id = $5",
+        )
+        .bind(current.policy.id)
+        .bind(name)
+        .bind(description.is_some())
+        .bind(description.flatten())
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    }
+    if let Some(steps) = steps {
+        sqlx::query("DELETE FROM escalation_steps WHERE policy_id = $1")
+            .bind(current.policy.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+        insert_steps(tx, current.policy.id, steps).await?;
+    }
+    let updated_name = name.unwrap_or(&current.policy.name);
+    record_audit(
+        &mut **tx,
+        org_id,
+        "escalation_policy.update",
+        "escalation_policy",
+        Some(&current.policy.id.to_string()),
+        actor,
+        Some(&json!({
+            "name": updated_name,
+        })),
+        ip,
+    )
+    .await?;
+    fetch_policy_on_conn(tx, org_id, current.policy.id).await
 }
 
 async fn insert_steps(
@@ -264,38 +414,20 @@ pub(crate) async fn create_escalation_policy(
     };
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
-    check_channels(pool, org_id, &steps).await?;
     let mut tx = begin(pool).await?;
-    let policy_id: i32 = sqlx::query_scalar(
-        "INSERT INTO escalation_policies (org_id, name, description, created_at) \
-         VALUES ($1, $2, $3, now()) RETURNING id",
-    )
-    .bind(org_id)
-    .bind(&name)
-    .bind(&description)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    insert_steps(&mut tx, policy_id, &steps).await?;
-    record_audit(
-        &mut *tx,
+    let read = insert_escalation_policy_in_tx(
+        &mut tx,
+        pool,
         org_id,
-        "escalation_policy.create",
-        "escalation_policy",
-        Some(&policy_id.to_string()),
         actor_id(&membership.principal),
-        Some(&json!({
-            "name": name,
-            "step_count": steps.len(),
-        })),
+        &name,
+        description.as_deref(),
+        &steps,
         audit_ip(&headers, peer, &state).as_deref(),
     )
     .await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((
-        StatusCode::CREATED,
-        axum::Json(fetch_policy(pool, org_id, policy_id).await?),
-    ))
+    Ok((StatusCode::CREATED, axum::Json(read)))
 }
 
 #[utoipa::path(
@@ -330,8 +462,10 @@ pub(crate) async fn update_escalation_policy(
     } else {
         None
     };
-    let description = if field_present(&parsed, "description") {
-        opt_string_len(&parsed, "description", None, Some(500))?
+    // Three states for description: absent (leave unchanged),
+    // explicit null (clear), or a new value.
+    let description: Option<Option<String>> = if field_present(&parsed, "description") {
+        Some(opt_string_len(&parsed, "description", None, Some(500))?)
     } else {
         None
     };
@@ -341,51 +475,21 @@ pub(crate) async fn update_escalation_policy(
     };
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
-    let current = fetch_policy(pool, org_id, policy_id).await?;
-    if let Some(steps) = &new_steps {
-        check_channels(pool, org_id, steps).await?;
-    }
     let mut tx = begin(pool).await?;
-    if name.is_some() || field_present(&parsed, "description") {
-        sqlx::query(
-            "UPDATE escalation_policies SET \
-             name = COALESCE($2, name), \
-             description = CASE WHEN $3 THEN $4 ELSE description END \
-             WHERE id = $1 AND org_id = $5",
-        )
-        .bind(current.policy.id)
-        .bind(&name)
-        .bind(field_present(&parsed, "description"))
-        .bind(&description)
-        .bind(org_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    }
-    if let Some(steps) = &new_steps {
-        sqlx::query("DELETE FROM escalation_steps WHERE policy_id = $1")
-            .bind(current.policy.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| ApiError::Internal)?;
-        insert_steps(&mut tx, current.policy.id, steps).await?;
-    }
-    let updated_name = name.clone().unwrap_or_else(|| current.policy.name.clone());
-    record_audit(
-        &mut *tx,
+    let read = update_escalation_policy_in_tx(
+        &mut tx,
+        pool,
         org_id,
-        "escalation_policy.update",
-        "escalation_policy",
-        Some(&current.policy.id.to_string()),
         actor_id(&membership.principal),
-        Some(&json!({
-            "name": updated_name,
-        })),
+        policy_id,
+        name.as_deref(),
+        description.as_ref().map(|value| value.as_deref()),
+        new_steps.as_deref(),
         audit_ip(&headers, peer, &state).as_deref(),
     )
     .await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(axum::Json(fetch_policy(pool, org_id, policy_id).await?))
+    Ok(axum::Json(read))
 }
 
 #[utoipa::path(
