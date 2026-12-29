@@ -3,6 +3,14 @@
 //! A silence suppresses incident alert dispatch while its window is
 //! active (`starts_at <= now <= ends_at` and `is_active`). Mutations are
 //! writer-gated and audited; every lookup is org-scoped.
+//!
+//! M7 R1 (deprecation wave 1): manual creation, editing and deletion
+//! return `410 Gone` pointing at AI-proposed silences; the `expire`
+//! lifecycle transition and the list/active reads keep working so
+//! existing silences stay visible and stoppable until M8 removes the
+//! API. The `alert_silences` table is untouched — the worker's
+//! delivery/escalation suppression and analytics fatigue reads still
+//! depend on it — and no migration ships with this change.
 
 use std::net::SocketAddr;
 
@@ -11,7 +19,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use sqlx::FromRow;
 use utoipa::ToSchema;
 
@@ -19,14 +27,27 @@ use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::CurrentMembership;
 use crate::api::monitors::require_writer;
-use crate::api::validation::{
-    as_object, field_present, opt_bool, opt_enum, opt_int_range, opt_string_len, parse_json_body,
-    range_violation, reject_explicit_nulls, req_datetime, req_string_len,
-};
 use crate::error::ApiError;
 use crate::state::AppState;
 
-const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];
+/// M7 R1 (deprecation wave 1): manual silence writes are read-only.
+/// Creation, editing and deletion return `410 Gone` pointing at
+/// AI-proposed silences (copilot execute-on-create and the agent
+/// triage surface); existing silences stay readable and expirable
+/// until M8 removes the API. Id-scoped writes resolve the org-owned
+/// silence first, so a cross-tenant write still gets 404 rather than
+/// leaking existence via a 410 ordering difference.
+pub(crate) fn silences_deprecated() -> ApiError {
+    ApiError::gone(
+        "Silences are deprecated for manual writes: silences are now \
+         proposed by AI (copilot or the agent triage surface) with \
+         guardrails. Use the AI agent triage surface at \
+         /dashboard/agent-triage, or ask the copilot on the dashboard, \
+         instead of creating, editing, or deleting silences manually. \
+         Existing silences remain readable and can still be expired \
+         until the API is removed.",
+    )
+}
 
 fn audit_ip(
     headers: &HeaderMap,
@@ -159,48 +180,23 @@ pub(crate) async fn list_active_silences(
     operation_id = "create_silence",
     request_body(content = serde_json::Value, description = "Create silence request"),
     responses(
-        (status = 200, description = "Create silence"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual silence creation is deprecated; use AI-proposed silences"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_silence(
-    State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    State(_state): State<std::sync::Arc<AppState>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    let name = req_string_len(&parsed, "name", 1, 120)?;
-    let monitor_id = opt_int_range(&parsed, "monitor_id", None, None)?.map(|v| v as i32);
-    let match_severity = opt_enum(&parsed, "match_severity", &SEVERITIES)?;
-    let reason = opt_string_len(&parsed, "reason", None, Some(500))?;
-    let starts_at = req_datetime(&parsed, "starts_at")?;
-    let ends_at = req_datetime(&parsed, "ends_at")?;
-    if ends_at <= starts_at {
-        return Err(range_violation("ends_at must be after starts_at"));
-    }
-    let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let mut tx = begin(pool).await?;
-    let row = insert_silence_in_tx(
-        &mut tx,
-        org_id,
-        membership.membership.user_id,
-        actor_id(&membership.principal),
-        &name,
-        monitor_id,
-        match_severity.as_deref(),
-        reason.as_deref(),
-        starts_at,
-        ends_at,
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, axum::Json(row)))
+    // M7 R1: refuse before any body parsing or side effects. Agent
+    // creation goes through `insert_silence_in_tx` directly.
+    Err(silences_deprecated())
 }
 
 /// Insert one silence inside the caller's transaction, including the
@@ -266,159 +262,28 @@ pub(crate) async fn insert_silence_in_tx(
     ),
     request_body(content = serde_json::Value, description = "Update silence request"),
     responses(
-        (status = 200, description = "Update silence"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual silence edits are deprecated; use AI-proposed silences"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn update_silence(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(silence_id): Path<i32>,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    reject_explicit_nulls(&parsed, &["name", "is_active"])?;
-    let obj = as_object(&parsed)?;
-    let name = if field_present(&parsed, "name") {
-        opt_string_len(&parsed, "name", Some(1), Some(120))?
-    } else {
-        None
-    };
-    let monitor_id = if field_present(&parsed, "monitor_id") {
-        opt_int_range(&parsed, "monitor_id", None, None)?.map(|v| v as i32)
-    } else {
-        None
-    };
-    let match_severity = if field_present(&parsed, "match_severity") {
-        opt_enum(&parsed, "match_severity", &SEVERITIES)?
-    } else {
-        None
-    };
-    let reason = if field_present(&parsed, "reason") {
-        opt_string_len(&parsed, "reason", None, Some(500))?
-    } else {
-        None
-    };
-    let starts_at = if field_present(&parsed, "starts_at") {
-        match obj.get("starts_at") {
-            Some(Value::Null) => None,
-            Some(value) => Some(crate::api::validation::parse_datetime_value(
-                "starts_at",
-                value,
-            )?),
-            None => None,
-        }
-    } else {
-        None
-    };
-    let ends_at = if field_present(&parsed, "ends_at") {
-        match obj.get("ends_at") {
-            Some(Value::Null) => None,
-            Some(value) => Some(crate::api::validation::parse_datetime_value(
-                "ends_at", value,
-            )?),
-            None => None,
-        }
-    } else {
-        None
-    };
-    let is_active = if field_present(&parsed, "is_active") {
-        opt_bool(&parsed, "is_active")?
-    } else {
-        None
-    };
-
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    if field_present(&parsed, "monitor_id") {
-        check_monitor(pool, org_id, monitor_id).await?;
-    }
-    let current = get_org_silence(pool, org_id, silence_id).await?;
-    let new_name = name.unwrap_or_else(|| current.name.clone());
-    let new_monitor_id = if field_present(&parsed, "monitor_id") {
-        monitor_id
-    } else {
-        current.monitor_id
-    };
-    let new_match_severity = if field_present(&parsed, "match_severity") {
-        match_severity
-    } else {
-        current.match_severity.clone()
-    };
-    let new_reason = if field_present(&parsed, "reason") {
-        reason
-    } else {
-        current.reason.clone()
-    };
-    let new_starts_at = starts_at.unwrap_or(current.starts_at);
-    let new_ends_at = ends_at.unwrap_or(current.ends_at);
-    let new_is_active = is_active.unwrap_or(current.is_active);
-    if new_ends_at <= new_starts_at {
-        return Err(ApiError::unprocessable("ends_at must be after starts_at"));
-    }
-    let mut changed: Vec<&str> = Vec::new();
-    if field_present(&parsed, "name") {
-        changed.push("name");
-    }
-    if field_present(&parsed, "monitor_id") {
-        changed.push("monitor_id");
-    }
-    if field_present(&parsed, "match_severity") {
-        changed.push("match_severity");
-    }
-    if field_present(&parsed, "reason") {
-        changed.push("reason");
-    }
-    if obj.get("starts_at").is_some_and(|v| !v.is_null()) {
-        changed.push("starts_at");
-    }
-    if obj.get("ends_at").is_some_and(|v| !v.is_null()) {
-        changed.push("ends_at");
-    }
-    if field_present(&parsed, "is_active") {
-        changed.push("is_active");
-    }
-    changed.sort_unstable();
-
-    let mut tx = begin(pool).await?;
-    let row: SilenceRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE alert_silences SET name = $2, monitor_id = $3, match_severity = $4, \
-         reason = $5, starts_at = $6, ends_at = $7, is_active = $8 \
-         WHERE id = $1 AND org_id = $9 RETURNING {COLUMNS}"
-    )))
-    .bind(current.id)
-    .bind(&new_name)
-    .bind(new_monitor_id)
-    .bind(&new_match_severity)
-    .bind(&new_reason)
-    .bind(new_starts_at)
-    .bind(new_ends_at)
-    .bind(new_is_active)
-    .bind(org_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "silence.update",
-        "alert_silence",
-        Some(&row.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "name": row.name,
-            "changed": changed,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(axum::Json(row))
+    // Resolve the org-owned silence first so a cross-tenant write is
+    // 404, not 410; only then refuse the (deprecated) edit. No body
+    // parsing, update, or audit row follows.
+    let _current = get_org_silence(pool, membership.membership.org_id, silence_id).await?;
+    Err(silences_deprecated())
 }
 
 #[utoipa::path(
@@ -482,55 +347,25 @@ pub(crate) async fn expire_silence(
         ("silence_id" = i32, Path),
     ),
     responses(
-        (status = 204, description = "Delete silence"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual silence deletion is deprecated; use AI-proposed silences"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn delete_silence(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(silence_id): Path<i32>,
     membership: CurrentMembership,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<StatusCode, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let current = get_org_silence(pool, org_id, silence_id).await?;
-    let mut tx = begin(pool).await?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "silence.delete",
-        "alert_silence",
-        Some(&current.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "name": current.name,
-            "suppressed_count": current.suppressed_count,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    sqlx::query("DELETE FROM alert_silences WHERE id = $1 AND org_id = $2")
-        .bind(current.id)
-        .bind(org_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn create_range_violation_is_value_error_shape() {
-        let err = range_violation("ends_at must be after starts_at");
-        assert!(matches!(err, ApiError::Validation(_)));
-    }
+    // Resolve the org-owned silence first so a cross-tenant write is
+    // 404, not 410; only then refuse the (deprecated) deletion. No
+    // delete or audit row follows. Expire remains available.
+    let _current = get_org_silence(pool, membership.membership.org_id, silence_id).await?;
+    Err(silences_deprecated())
 }
