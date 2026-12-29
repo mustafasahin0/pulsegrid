@@ -103,6 +103,9 @@ docs/DependencyRead.md
 docs/DependencySummary.md
 docs/DiffPreviewEntry.md
 docs/DowntimeImpactReport.md
+docs/EscalationPolicyRead.md
+docs/EscalationPolicyRow.md
+docs/EscalationStepRow.md
 docs/GlobalSearchResponse.md
 docs/HealthResponse.md
 docs/HeartbeatPingResponse.md
@@ -329,6 +332,9 @@ src/models/DependencyRead.ts
 src/models/DependencySummary.ts
 src/models/DiffPreviewEntry.ts
 src/models/DowntimeImpactReport.ts
+src/models/EscalationPolicyRead.ts
+src/models/EscalationPolicyRow.ts
+src/models/EscalationStepRow.ts
 src/models/GlobalSearchResponse.ts
 src/models/HealthResponse.ts
 src/models/HeartbeatPingResponse.ts

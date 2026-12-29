@@ -19,6 +19,7 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
+from pulsegrid_sdk.models.escalation_policy_read import EscalationPolicyRead
 from pulsegrid_sdk.models.heartbeat_read import HeartbeatRead
 from pulsegrid_sdk.models.incident_comment_read import IncidentCommentRead
 from pulsegrid_sdk.models.maintenance_window_read import MaintenanceWindowRead
@@ -37,6 +38,7 @@ class CopilotExecuteResponse(BaseModel):
     """ # noqa: E501
     deleted_id: Optional[StrictInt] = Field(default=None, description="Set only for delete kinds: the id of the deleted resource.")
     deleted_name: Optional[StrictStr] = Field(default=None, description="Set only for delete kinds: the resource's name (or maintenance title) at deletion time.")
+    escalation_policy: Optional[EscalationPolicyRead] = None
     fallback: StrictBool
     fallback_reason: Optional[StrictStr] = None
     heartbeat: Optional[HeartbeatRead] = None
@@ -50,7 +52,7 @@ class CopilotExecuteResponse(BaseModel):
     silence: Optional[SilenceRow] = None
     sla_policy: Optional[SlaPolicyRow] = None
     slo: Optional[SloRead] = None
-    __properties: ClassVar[List[str]] = ["deleted_id", "deleted_name", "fallback", "fallback_reason", "heartbeat", "incident_comment", "kind", "maintenance_window", "monitor", "query", "route", "runbook", "silence", "sla_policy", "slo"]
+    __properties: ClassVar[List[str]] = ["deleted_id", "deleted_name", "escalation_policy", "fallback", "fallback_reason", "heartbeat", "incident_comment", "kind", "maintenance_window", "monitor", "query", "route", "runbook", "silence", "sla_policy", "slo"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -91,6 +93,9 @@ class CopilotExecuteResponse(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
+        # override the default output from pydantic by calling `to_dict()` of escalation_policy
+        if self.escalation_policy:
+            _dict['escalation_policy'] = self.escalation_policy.to_dict()
         # override the default output from pydantic by calling `to_dict()` of heartbeat
         if self.heartbeat:
             _dict['heartbeat'] = self.heartbeat.to_dict()
@@ -124,6 +129,11 @@ class CopilotExecuteResponse(BaseModel):
         # and model_fields_set contains the field
         if self.deleted_name is None and "deleted_name" in self.model_fields_set:
             _dict['deleted_name'] = None
+
+        # set to None if escalation_policy (nullable) is None
+        # and model_fields_set contains the field
+        if self.escalation_policy is None and "escalation_policy" in self.model_fields_set:
+            _dict['escalation_policy'] = None
 
         # set to None if fallback_reason (nullable) is None
         # and model_fields_set contains the field
@@ -194,6 +204,7 @@ class CopilotExecuteResponse(BaseModel):
         _obj = cls.model_validate({
             "deleted_id": obj.get("deleted_id"),
             "deleted_name": obj.get("deleted_name"),
+            "escalation_policy": EscalationPolicyRead.from_dict(obj["escalation_policy"]) if obj.get("escalation_policy") is not None else None,
             "fallback": obj.get("fallback"),
             "fallback_reason": obj.get("fallback_reason"),
             "heartbeat": HeartbeatRead.from_dict(obj["heartbeat"]) if obj.get("heartbeat") is not None else None,

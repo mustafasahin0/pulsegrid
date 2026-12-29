@@ -55,6 +55,13 @@ import {
     MonitorReadToJSON,
     MonitorReadToJSONTyped,
 } from './MonitorRead';
+import type { EscalationPolicyRead } from './EscalationPolicyRead';
+import {
+    EscalationPolicyReadFromJSON,
+    EscalationPolicyReadFromJSONTyped,
+    EscalationPolicyReadToJSON,
+    EscalationPolicyReadToJSONTyped,
+} from './EscalationPolicyRead';
 import type { RunbookRead } from './RunbookRead';
 import {
     RunbookReadFromJSON,
@@ -85,6 +92,10 @@ export interface CopilotExecuteResponse {
      * title) at deletion time.
      */
     deleted_name?: string | null;
+    /**
+     * 
+     */
+    escalation_policy?: EscalationPolicyRead | null;
     /**
      * 
      */
@@ -160,6 +171,7 @@ export function CopilotExecuteResponseFromJSONTyped(json: any, ignoreDiscriminat
         
         'deleted_id': json['deleted_id'] === undefined ? undefined : json['deleted_id'] === null ? null : json['deleted_id'],
         'deleted_name': json['deleted_name'] === undefined ? undefined : json['deleted_name'] === null ? null : json['deleted_name'],
+        'escalation_policy': json['escalation_policy'] === undefined ? undefined : json['escalation_policy'] === null ? null : EscalationPolicyReadFromJSON(json['escalation_policy']),
         'fallback': json['fallback'],
         'fallback_reason': json['fallback_reason'] === undefined ? undefined : json['fallback_reason'] === null ? null : json['fallback_reason'],
         'heartbeat': json['heartbeat'] === undefined ? undefined : json['heartbeat'] === null ? null : HeartbeatReadFromJSON(json['heartbeat']),
@@ -189,6 +201,7 @@ export function CopilotExecuteResponseToJSONTyped(value?: CopilotExecuteResponse
         
         'deleted_id': value['deleted_id'],
         'deleted_name': value['deleted_name'],
+        'escalation_policy': EscalationPolicyReadToJSON(value['escalation_policy']),
         'fallback': value['fallback'],
         'fallback_reason': value['fallback_reason'],
         'heartbeat': HeartbeatReadToJSON(value['heartbeat']),

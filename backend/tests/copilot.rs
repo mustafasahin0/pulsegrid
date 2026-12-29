@@ -330,6 +330,30 @@ CREATE TABLE IF NOT EXISTS alert_silences (
     created_by_id INTEGER,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS alert_channels (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    type VARCHAR(10) NOT NULL,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    active_hours_json TEXT,
+    secrets_json TEXT
+);
+CREATE TABLE IF NOT EXISTS escalation_policies (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    description TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS escalation_steps (
+    id SERIAL PRIMARY KEY,
+    policy_id INTEGER NOT NULL,
+    step_order INTEGER NOT NULL,
+    delay_minutes INTEGER NOT NULL DEFAULT 0,
+    alert_channel_id INTEGER NOT NULL
+);
 ";
 
 async fn per_binary_pool() -> Option<PgPool> {
@@ -380,7 +404,7 @@ async fn fresh_pool() -> Option<PgPool> {
          monitor_groups, monitor_dependencies, check_results, probe_agents, copilot_commands, ai_runs, audit_logs, \
          ai_settings, heartbeats, maintenance_windows, maintenance_notices, alert_silences, \
          browser_runs, incidents, runbooks, slo_targets, sla_policies, incident_comments, \
-         incident_comment_mentions \
+         incident_comment_mentions, alert_channels, escalation_policies, escalation_steps \
          RESTART IDENTITY CASCADE",
     )
     .execute(&pool)
@@ -809,6 +833,85 @@ async fn comment_count(pool: &PgPool, org_id: i32) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+async fn insert_alert_channel(pool: &PgPool, org_id: i32, channel_type: &str) -> i32 {
+    sqlx::query_scalar(
+        "INSERT INTO alert_channels (org_id, type, config_json) VALUES ($1, $2, '{}') RETURNING id",
+    )
+    .bind(org_id)
+    .bind(channel_type)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_policy(pool: &PgPool, org_id: i32, name: &str, description: Option<&str>) -> i32 {
+    sqlx::query_scalar(
+        "INSERT INTO escalation_policies (org_id, name, description) \
+         VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .bind(description)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_policy_step(
+    pool: &PgPool,
+    policy_id: i32,
+    step_order: i32,
+    delay_minutes: i32,
+    channel_id: i32,
+) {
+    sqlx::query(
+        "INSERT INTO escalation_steps (policy_id, step_order, delay_minutes, alert_channel_id) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(policy_id)
+    .bind(step_order)
+    .bind(delay_minutes)
+    .bind(channel_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn policy_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM escalation_policies WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn policy_step_count(pool: &PgPool, policy_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM escalation_steps WHERE policy_id = $1")
+        .bind(policy_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn policy_row(pool: &PgPool, policy_id: i32) -> (String, Option<String>) {
+    sqlx::query_as("SELECT name, description FROM escalation_policies WHERE id = $1")
+        .bind(policy_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn policy_step_rows(pool: &PgPool, policy_id: i32) -> Vec<(i32, i32, i32)> {
+    sqlx::query_as(
+        "SELECT step_order, delay_minutes, alert_channel_id FROM escalation_steps \
+         WHERE policy_id = $1 ORDER BY step_order",
+    )
+    .bind(policy_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 async fn insert_incident(pool: &PgPool, org_id: i32, title: &str) -> i32 {
@@ -2359,4 +2462,484 @@ async fn post_incident_comment_503_when_ai_disabled() {
     assert!(body.contains("ai_disabled"), "{body}");
     assert_eq!(comment_count(&pool, org_a).await, 0);
     stub.abort();
+}
+
+#[tokio::test]
+async fn create_escalation_policy_by_channel_type() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let slack_id = insert_alert_channel(&pool, org_a, "slack").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_escalation_policy",
+            json!({
+                "name": "Primary on-call",
+                "description": "Pager rotation",
+                "steps": [
+                    {"channel_type": "slack", "delay_minutes": 0},
+                    {"alert_channel_id": slack_id, "delay_minutes": 15},
+                ],
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create an escalation policy that pages Slack, then again after 15 minutes"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "create_escalation_policy");
+    assert_eq!(executed["escalation_policy"]["name"], "Primary on-call");
+    assert_eq!(
+        executed["escalation_policy"]["steps"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        executed["escalation_policy"]["steps"][0]["alert_channel_id"],
+        slack_id
+    );
+    assert_eq!(
+        executed["escalation_policy"]["steps"][1]["delay_minutes"],
+        15
+    );
+    assert_eq!(policy_count(&pool, org_a).await, 1);
+    let policy_id = executed["escalation_policy"]["id"].as_i64().unwrap() as i32;
+    assert_eq!(policy_step_count(&pool, policy_id).await, 2);
+    assert_eq!(
+        audit_count(&pool, org_a, "escalation_policy.create").await,
+        1
+    );
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_escalation_policy_ambiguous_channel_type_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_alert_channel(&pool, org_a, "email").await;
+    insert_alert_channel(&pool, org_a, "email").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_escalation_policy",
+            json!({"name": "Dup", "steps": [{"channel_type": "email"}]}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create an escalation policy paging email"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_ambiguous"), "{body}");
+    assert_eq!(policy_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_escalation_policy_unknown_channel_422() {
+    let _guard = LOCK.lock().await;
+    let Some(mut pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let foreign_id = insert_alert_channel(&pool, org_b, "slack").await;
+    // Unknown type and foreign id are both the opaque target_not_found.
+    for draft in [
+        json!({"name": "NoType", "steps": [{"channel_type": "teams"}]}),
+        json!({"name": "Foreign", "steps": [{"alert_channel_id": foreign_id}]}),
+        json!({"name": "Missing", "steps": [{"alert_channel_id": 999_999}]}),
+    ] {
+        let Some((pool2, app, stub)) =
+            setup_llm_on_pool(pool.clone(), llm_draft("create_escalation_policy", draft)).await
+        else {
+            return;
+        };
+        let (status, body) = post(
+            &app,
+            "/api/v1/copilot/commands",
+            bearer(admin_a),
+            &prompt_body("Create an escalation policy"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains("target_not_found"), "{body}");
+        stub.abort();
+        pool = pool2;
+    }
+    assert_eq!(policy_count(&pool, org_a).await, 0);
+    assert_eq!(
+        audit_count(&pool, org_a, "escalation_policy.create").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn update_escalation_policy_by_id_replaces_steps_and_audits() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let slack_id = insert_alert_channel(&pool, org_a, "slack").await;
+    let email_id = insert_alert_channel(&pool, org_a, "email").await;
+    let policy_id = insert_policy(&pool, org_a, "Old name", Some("old")).await;
+    insert_policy_step(&pool, policy_id, 0, 0, slack_id).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_escalation_policy",
+            json!({
+                "id": policy_id,
+                "name": "New name",
+                "description": "new",
+                "steps": [
+                    {"alert_channel_id": email_id, "delay_minutes": 10},
+                    {"channel_type": "slack", "delay_minutes": 45},
+                ],
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Rename the policy and replace its steps"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "update_escalation_policy");
+    assert_eq!(executed["escalation_policy"]["name"], "New name");
+    assert_eq!(
+        policy_row(&pool, policy_id).await,
+        ("New name".into(), Some("new".into()))
+    );
+    assert_eq!(
+        policy_step_rows(&pool, policy_id).await,
+        // insert_steps is 1-based, matching the form handler.
+        vec![(1, 10, email_id), (2, 45, slack_id)]
+    );
+    assert_eq!(
+        audit_count(&pool, org_a, "escalation_policy.update").await,
+        1
+    );
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_escalation_policy_by_name_unique_and_duplicate() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let slack_id = insert_alert_channel(&pool, org_a, "slack").await;
+    let unique_id = insert_policy(&pool, org_a, "Unique", None).await;
+    insert_policy_step(&pool, unique_id, 0, 0, slack_id).await;
+    insert_policy(&pool, org_a, "Dup", None).await;
+    insert_policy(&pool, org_a, "Dup", None).await;
+
+    // Unique name: description change only.
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_escalation_policy",
+            json!({"name": "Unique", "description": "via name"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Set the description on the Unique policy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // The name was a locator, not a rename target.
+    assert_eq!(
+        policy_row(&pool, unique_id).await,
+        ("Unique".into(), Some("via name".into()))
+    );
+    stub.abort();
+
+    // Duplicate name: ambiguous, no write.
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_escalation_policy",
+            json!({"name": "Dup", "description": "nope"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Set the description on the Dup policy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_ambiguous"), "{body}");
+    stub.abort();
+
+    // Unknown name: opaque not-found.
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_escalation_policy",
+            json!({"name": "Ghost", "description": "nope"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Set the description on the Ghost policy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(
+        audit_count(&pool, org_a, "escalation_policy.update").await,
+        1
+    );
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_escalation_policy_cross_tenant_by_id_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_ai_settings(&pool, org_b, true).await;
+    let slack_b = insert_alert_channel(&pool, org_b, "slack").await;
+    let policy_b = insert_policy(&pool, org_b, "B policy", None).await;
+    insert_policy_step(&pool, policy_b, 0, 0, slack_b).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_escalation_policy",
+            json!({"id": policy_b, "name": "Stolen"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    // admin_a belongs to org_a; the policy belongs to org_b.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Rename that policy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(policy_row(&pool, policy_b).await.0, "B policy");
+    assert_eq!(
+        audit_count(&pool, org_a, "escalation_policy.update").await,
+        0
+    );
+    // Sanity: the owner can still update it.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_b),
+        &prompt_body("Rename that policy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(policy_row(&pool, policy_b).await.0, "Stolen");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn escalation_policy_intents_503_when_ai_disabled() {
+    let _guard = LOCK.lock().await;
+    let Some(mut pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+    insert_alert_channel(&pool, org_a, "slack").await;
+    for draft in [
+        llm_draft(
+            "create_escalation_policy",
+            json!({"name": "P", "steps": [{"channel_type": "slack"}]}),
+        ),
+        llm_draft("update_escalation_policy", json!({"id": 1, "name": "X"})),
+    ] {
+        let Some((pool2, app, stub)) = setup_llm_on_pool(pool.clone(), draft).await else {
+            return;
+        };
+        let (status, body) = post(
+            &app,
+            "/api/v1/copilot/commands",
+            bearer(admin_a),
+            &prompt_body("Do it"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("ai_disabled"), "{body}");
+        stub.abort();
+        pool = pool2;
+    }
+    assert_eq!(policy_count(&pool, org_a).await, 0);
+}
+
+#[tokio::test]
+async fn escalation_policy_intents_member_forbidden() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_alert_channel(&pool, org_a, "slack").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_escalation_policy",
+            json!({"name": "P", "steps": [{"channel_type": "slack"}]}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(member_a),
+        &prompt_body("Create an escalation policy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(policy_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_escalation_policy_via_api_key_has_null_audit_actor() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_alert_channel(&pool, org_a, "slack").await;
+    let raw_key = "pg_live_copilot-escalation-test-key";
+    insert_api_key(&pool, org_a, raw_key).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_escalation_policy",
+            json!({"name": "Key policy", "steps": [{"channel_type": "slack", "delay_minutes": 5}]}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        api_key_headers(raw_key),
+        &prompt_body("Create an escalation policy via API key"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["escalation_policy"]["name"], "Key policy");
+    assert_eq!(policy_count(&pool, org_a).await, 1);
+    let actor_id: Option<i32> = sqlx::query_scalar(
+        "SELECT actor_user_id FROM audit_logs WHERE org_id = $1 AND action = 'escalation_policy.create'",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actor_id, None);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn escalation_policy_fallback_never_mutates() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_alert_channel(&pool, org_a, "slack").await;
+    // No LLM configured: the deterministic fallback must not author
+    // an escalation policy from a prompt alone.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create an escalation policy that pages Slack"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_ne!(executed["kind"], "create_escalation_policy");
+    assert_ne!(executed["kind"], "update_escalation_policy");
+    assert!(executed["escalation_policy"].is_null());
+    assert_eq!(policy_count(&pool, org_a).await, 0);
+    assert_eq!(
+        audit_count(&pool, org_a, "escalation_policy.create").await,
+        0
+    );
 }

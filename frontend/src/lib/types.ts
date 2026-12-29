@@ -2402,6 +2402,33 @@ export interface CopilotPostIncidentCommentDraft {
   body: string;
 }
 
+/** One escalation step draft: exactly one channel locator —
+ *  `alert_channel_id` (numeric id) xor `channel_type`
+ *  (slack/email/telegram/discord/teams) — plus a delay in
+ *  0..=10080 minutes (default 0). */
+export interface CopilotEscalationStepDraft {
+  alert_channel_id?: number;
+  channel_type?: string;
+  delay_minutes?: number;
+}
+
+/** Escalation policy draft: a name plus a non-empty step chain. */
+export interface CopilotCreateEscalationPolicyDraft {
+  name: string;
+  description?: string | null;
+  steps: CopilotEscalationStepDraft[];
+}
+
+/** Escalation policy update draft: target by `id` (preferred) or a
+ *  unique `name`; at least one of description/steps, or a new name
+ *  with an id. A name with steps/description only is the locator. */
+export interface CopilotUpdateEscalationPolicyDraft {
+  id?: number;
+  name?: string;
+  description?: string;
+  steps?: CopilotEscalationStepDraft[];
+}
+
 export type CopilotDraft =
   | CopilotMonitorDraft
   | CopilotHeartbeatDraft
@@ -2416,7 +2443,9 @@ export type CopilotDraft =
   | CopilotCreateRunbookDraft
   | CopilotCreateSloDraft
   | CopilotCreateSlaPolicyDraft
-  | CopilotPostIncidentCommentDraft;
+  | CopilotPostIncidentCommentDraft
+  | CopilotCreateEscalationPolicyDraft
+  | CopilotUpdateEscalationPolicyDraft;
 
 export interface CopilotExecuteResponse {
   kind:
@@ -2435,7 +2464,9 @@ export interface CopilotExecuteResponse {
     | "create_runbook"
     | "create_slo"
     | "create_sla_policy"
-    | "post_incident_comment";
+    | "post_incident_comment"
+    | "create_escalation_policy"
+    | "update_escalation_policy";
   fallback: boolean;
   fallback_reason?: string | null;
   monitor?: Monitor | null;
@@ -2446,6 +2477,7 @@ export interface CopilotExecuteResponse {
   slo?: SloTarget | null;
   sla_policy?: SlaPolicy | null;
   incident_comment?: IncidentComment | null;
+  escalation_policy?: EscalationPolicy | null;
   query?: string | null;
   route?: string | null;
   /** Set only for `delete_*` kinds: the removed row's id and display name. */

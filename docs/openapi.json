@@ -1300,6 +1300,16 @@
               "null"
             ]
           },
+          "escalation_policy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EscalationPolicyRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "fallback": {
             "type": "boolean"
           },
@@ -1960,6 +1970,91 @@
           "total_sla_penalty_usd",
           "total_impact_usd",
           "by_severity"
+        ],
+        "type": "object"
+      },
+      "EscalationPolicyRead": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EscalationPolicyRow"
+          },
+          {
+            "properties": {
+              "steps": {
+                "items": {
+                  "$ref": "#/components/schemas/EscalationStepRow"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "steps"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "EscalationPolicyRow": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "name",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "EscalationStepRow": {
+        "properties": {
+          "alert_channel_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "delay_minutes": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "policy_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "step_order": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "policy_id",
+          "step_order",
+          "delay_minutes",
+          "alert_channel_id"
         ],
         "type": "object"
       },

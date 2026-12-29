@@ -8,6 +8,7 @@ Name | Type
 ------------ | -------------
 `deleted_id` | number
 `deleted_name` | string
+`escalation_policy` | [EscalationPolicyRead](EscalationPolicyRead.md)
 `fallback` | boolean
 `fallback_reason` | string
 `heartbeat` | [HeartbeatRead](HeartbeatRead.md)
@@ -31,6 +32,7 @@ import type { CopilotExecuteResponse } from '@pulsegrid/sdk'
 const example = {
   "deleted_id": null,
   "deleted_name": null,
+  "escalation_policy": null,
   "fallback": null,
   "fallback_reason": null,
   "heartbeat": null,
