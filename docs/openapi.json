@@ -6408,11 +6408,14 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Create action item"
-          },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "410": {
+            "description": "Manual action-item creation is deprecated; use AI agent triage"
           }
         },
         "security": [

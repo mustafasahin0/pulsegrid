@@ -8,6 +8,15 @@
 //! and cleared when an item is reopened; "overdue" means `due_date`
 //! strictly before today with a status other than `done`. This router
 //! has no audit calls in Python, so none are ported.
+//!
+//! M7 R1 (deprecation wave 2, A17): manual creation returns `410
+//! Gone` pointing at the AI `create_action_item` triage executor;
+//! reads (list, summary, get, incident scope) and the operator
+//! lifecycle (PATCH status advance/complete, DELETE) keep working so
+//! existing and agent-created items stay manageable until M8 removes
+//! the API. The `action_items` table is untouched — the executor
+//! inserts into it directly — and no migration ships with this
+//! change.
 
 use std::collections::HashMap;
 
@@ -226,6 +235,23 @@ fn today() -> NaiveDate {
     Utc::now().date_naive()
 }
 
+/// M7 R1 (deprecation wave 2, A17): manual action-item creation is
+/// read-only. Creation returns `410 Gone` pointing at the AI
+/// `create_action_item` triage executor; existing items stay readable
+/// and manageable (PATCH advance/complete, DELETE) until M8 removes
+/// the API. The gate runs after `require_writer` and before any body
+/// parsing or side effects.
+pub(crate) fn action_items_deprecated() -> ApiError {
+    ApiError::gone(
+        "Action item creation is deprecated for manual writes: action \
+         items are now created by the AI agent during incident triage. \
+         Use the AI agent triage surface at /dashboard/agent-triage \
+         instead of creating action items manually. Existing action \
+         items remain readable and can still be advanced or completed \
+         until the API is removed.",
+    )
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/action-items",
@@ -361,57 +387,21 @@ pub(crate) async fn get_action_item(
     operation_id = "create_action_item",
     request_body(content = serde_json::Value, description = "Create action item request"),
     responses(
-        (status = 200, description = "Create action item"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual action-item creation is deprecated; use AI agent triage"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_action_item(
-    State(state): State<std::sync::Arc<AppState>>,
+    State(_state): State<std::sync::Arc<AppState>>,
     membership: crate::api::deps::CurrentMembership,
-    body: Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
     require_writer(&membership).await?;
-    let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let body = parse_json_body(&body)?;
-    as_object(&body)?;
-    let title = req_string_len(&body, "title", 1, 255)?;
-    let description = opt_string(&body, "description", None)?;
-    let incident_id = opt_int_field(&body, "incident_id")?;
-    let postmortem_id = opt_int_field(&body, "postmortem_id")?;
-    let owner_user_id = opt_int_field(&body, "owner_user_id")?;
-    let priority =
-        opt_enum_field(&body, "priority", &PRIORITIES)?.unwrap_or_else(|| "medium".to_string());
-    let status = opt_enum_field(&body, "status", &STATUSES)?.unwrap_or_else(|| "open".to_string());
-    let due_date = opt_date_field(&body, "due_date")?;
-    validate_links(pool, org_id, incident_id, postmortem_id, owner_user_id).await?;
-    let completed_at = if status == "done" {
-        Some(Utc::now())
-    } else {
-        None
-    };
-    let row_id: i32 = sqlx::query_scalar(
-        "INSERT INTO action_items \
-         (org_id, title, description, incident_id, postmortem_id, owner_user_id, \
-          priority, status, due_date, completed_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
-    )
-    .bind(org_id)
-    .bind(&title)
-    .bind(&description)
-    .bind(incident_id)
-    .bind(postmortem_id)
-    .bind(owner_user_id)
-    .bind(&priority)
-    .bind(&status)
-    .bind(due_date)
-    .bind(completed_at)
-    .fetch_one(pool)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    let row = get_org_item(pool, org_id, row_id).await?;
-    Ok((StatusCode::CREATED, Json(item_read(row))))
+    // M7 R1: refuse before any body parsing or side effects. Agent
+    // creation goes through `execute_create_action_item` directly.
+    Err(action_items_deprecated())
 }
 
 #[utoipa::path(

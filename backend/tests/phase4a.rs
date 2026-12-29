@@ -840,16 +840,19 @@ async fn action_items_lifecycle_overdue_summary_and_isolation() {
     insert_membership(&pool, owner, org, "owner").await;
     insert_membership(&pool, outsider, other_org, "owner").await;
 
-    let (status, body) = post(
-        &app,
-        "/api/v1/action-items",
-        bearer(owner),
-        r#"{"title": "Postmortem follow-up", "status": "open", "due_date": "2000-01-01"}"#,
+    // Manual creation via the API is deprecated (M7 R1, A17: POST
+    // returns 410), so seed the item directly — the overdue/summary/
+    // complete/isolation behavior under test is unchanged.
+    let item_id: i32 = sqlx::query_scalar(
+        "INSERT INTO action_items \
+         (org_id, title, status, due_date) \
+         VALUES ($1, 'Postmortem follow-up', 'open', DATE '2000-01-01') \
+         RETURNING id",
     )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let item: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let item_id = item["id"].as_i64().unwrap();
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     // Cross-tenant read is 404.
     let (status, _) = get(
