@@ -294,9 +294,9 @@ Class | Method | HTTP request | Description
 *CrateApiMonitorRevisionsApi* | [**get_revision**](docs/CrateApiMonitorRevisionsApi.md#get_revision) | **GET** /api/v1/monitors/{monitor_id}/revisions/{revision_id} | 
 *CrateApiMonitorRevisionsApi* | [**list_revisions**](docs/CrateApiMonitorRevisionsApi.md#list_revisions) | **GET** /api/v1/monitors/{monitor_id}/revisions | 
 *CrateApiMonitorRevisionsApi* | [**restore_revision**](docs/CrateApiMonitorRevisionsApi.md#restore_revision) | **POST** /api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore | Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors &#x60;restore_revision&#x60; in the Python router.
-*CrateApiMonitorsApi* | [**bulk_monitors**](docs/CrateApiMonitorsApi.md#bulk_monitors) | **POST** /api/v1/monitors/bulk | 
+*CrateApiMonitorsApi* | [**bulk_monitors**](docs/CrateApiMonitorsApi.md#bulk_monitors) | **POST** /api/v1/monitors/bulk | Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
 *CrateApiMonitorsApi* | [**check_now**](docs/CrateApiMonitorsApi.md#check_now) | **POST** /api/v1/monitors/{monitor_id}/check-now | 
-*CrateApiMonitorsApi* | [**create_monitor**](docs/CrateApiMonitorsApi.md#create_monitor) | **POST** /api/v1/monitors | 
+*CrateApiMonitorsApi* | [**create_monitor**](docs/CrateApiMonitorsApi.md#create_monitor) | **POST** /api/v1/monitors | Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
 *CrateApiMonitorsApi* | [**delete_monitor**](docs/CrateApiMonitorsApi.md#delete_monitor) | **DELETE** /api/v1/monitors/{monitor_id} | 
 *CrateApiMonitorsApi* | [**get_monitor**](docs/CrateApiMonitorsApi.md#get_monitor) | **GET** /api/v1/monitors/{monitor_id} | 
 *CrateApiMonitorsApi* | [**list_monitors**](docs/CrateApiMonitorsApi.md#list_monitors) | **GET** /api/v1/monitors | 

@@ -59,7 +59,7 @@ class CrateApiMonitorsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> MonitorBulkResult:
-        """bulk_monitors
+        """Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
 
 
         :param body: Bulk monitors request (required)
@@ -97,6 +97,8 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MonitorBulkResult",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -126,7 +128,7 @@ class CrateApiMonitorsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[MonitorBulkResult]:
-        """bulk_monitors
+        """Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
 
 
         :param body: Bulk monitors request (required)
@@ -164,6 +166,8 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MonitorBulkResult",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -193,7 +197,7 @@ class CrateApiMonitorsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """bulk_monitors
+        """Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
 
 
         :param body: Bulk monitors request (required)
@@ -231,6 +235,8 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MonitorBulkResult",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -599,7 +605,7 @@ class CrateApiMonitorsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> MonitorRead:
-        """create_monitor
+        """Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
 
 
         :param body: Create monitor request (required)
@@ -637,6 +643,8 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MonitorRead",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -666,7 +674,7 @@ class CrateApiMonitorsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[MonitorRead]:
-        """create_monitor
+        """Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
 
 
         :param body: Create monitor request (required)
@@ -704,6 +712,8 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MonitorRead",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -733,7 +743,7 @@ class CrateApiMonitorsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """create_monitor
+        """Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
 
 
         :param body: Create monitor request (required)
@@ -771,6 +781,8 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MonitorRead",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -912,7 +924,9 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '204': None,
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -980,7 +994,9 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '204': None,
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1048,7 +1064,9 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '204': None,
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -2481,7 +2499,9 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "MonitorRead",
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -2553,7 +2573,9 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "MonitorRead",
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -2625,7 +2647,9 @@ class CrateApiMonitorsApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "MonitorRead",
             '401': None,
+            '403': None,
             '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,

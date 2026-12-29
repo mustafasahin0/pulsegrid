@@ -25,6 +25,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import type {
   ActionItem,
   ActionItemSummary,
@@ -108,6 +109,10 @@ export default function ActionItemsPage() {
   const [members, setMembers] = useState<OrgMember[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [isWriter, setIsWriter] = useState(false);
+  // M7 R1 (A17) follow-up: manual creation is deprecated behind the
+  // effective ai_first_ui flag, mirroring action-items-panel. Edit,
+  // status cycling, and delete stay available; only creation hides.
+  const [deprecated, setDeprecated] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState("");
   const [ownerFilter, setOwnerFilter] = useState("");
@@ -128,6 +133,15 @@ export default function ActionItemsPage() {
         if (!stale) setIsWriter(me.role === "owner" || me.role === "admin");
       })
       .catch(() => undefined);
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!stale) setDeprecated(isAiFirstUiEnabled(settings));
+      })
+      .catch(() => {
+        // Settings fetch failure fails open: keep the legacy form.
+        if (!stale) setDeprecated(false);
+      });
     api
       .listMembers()
       .then((data) => {
@@ -276,13 +290,27 @@ export default function ActionItemsPage() {
             Follow-ups from incidents and postmortems.
           </p>
         </div>
-        {isWriter ? (
+        {isWriter && !deprecated ? (
           <button onClick={openCreate} className={primaryBtnCls}>
             <Plus className="h-4 w-4" />
             New action item
           </button>
         ) : null}
       </div>
+
+      {isWriter && deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <p className="font-medium">
+            Action items are deprecated for manual creation.
+          </p>
+          <p className="mt-2 text-amber-100/80">
+            Action items are now created by the AI agent during incident
+            triage. Existing items remain readable and can still be
+            edited, advanced, or completed until the API is removed —
+            no data is deleted by this change.
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
@@ -475,8 +503,8 @@ export default function ActionItemsPage() {
         </div>
       )}
 
-      {/* Create / edit modal */}
-      {modalOpen ? (
+      {/* Create / edit modal: creation hides while deprecated; edits stay. */}
+      {modalOpen && (!deprecated || editing) ? (
         <Modal
           title={editing ? "Edit action item" : "New action item"}
           onClose={() => setModalOpen(false)}

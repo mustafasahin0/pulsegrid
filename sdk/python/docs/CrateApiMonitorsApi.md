@@ -4,9 +4,9 @@ All URIs are relative to *http://localhost*
 
 Method | HTTP request | Description
 ------------- | ------------- | -------------
-[**bulk_monitors**](CrateApiMonitorsApi.md#bulk_monitors) | **POST** /api/v1/monitors/bulk | 
+[**bulk_monitors**](CrateApiMonitorsApi.md#bulk_monitors) | **POST** /api/v1/monitors/bulk | Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
 [**check_now**](CrateApiMonitorsApi.md#check_now) | **POST** /api/v1/monitors/{monitor_id}/check-now | 
-[**create_monitor**](CrateApiMonitorsApi.md#create_monitor) | **POST** /api/v1/monitors | 
+[**create_monitor**](CrateApiMonitorsApi.md#create_monitor) | **POST** /api/v1/monitors | Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
 [**delete_monitor**](CrateApiMonitorsApi.md#delete_monitor) | **DELETE** /api/v1/monitors/{monitor_id} | 
 [**get_monitor**](CrateApiMonitorsApi.md#get_monitor) | **GET** /api/v1/monitors/{monitor_id} | 
 [**list_monitors**](CrateApiMonitorsApi.md#list_monitors) | **GET** /api/v1/monitors | 
@@ -18,6 +18,8 @@ Method | HTTP request | Description
 
 # **bulk_monitors**
 > MonitorBulkResult bulk_monitors(body)
+
+Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
 
 ### Example
 
@@ -59,6 +61,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Bulk monitors request
 
     try:
+        # Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
         api_response = api_instance.bulk_monitors(body)
         print("The response of CrateApiMonitorsApi->bulk_monitors:\n")
         pprint(api_response)
@@ -92,8 +95,10 @@ Name | Type | Description  | Notes
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Bulk monitors |  -  |
+**201** | Bulk monitors (API-key callers only) |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**410** | Manual bulk monitor actions are deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -182,6 +187,8 @@ Name | Type | Description  | Notes
 # **create_monitor**
 > MonitorRead create_monitor(body)
 
+Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
+
 ### Example
 
 * Api Key Authentication (ApiKeyHeader):
@@ -222,6 +229,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | Create monitor request
 
     try:
+        # Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
         api_response = api_instance.create_monitor(body)
         print("The response of CrateApiMonitorsApi->create_monitor:\n")
         pprint(api_response)
@@ -255,8 +263,10 @@ Name | Type | Description  | Notes
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Create monitor |  -  |
+**201** | Create monitor (API-key callers only) |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**410** | Manual monitor creation is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -333,9 +343,11 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**204** | Delete monitor |  -  |
+**204** | Delete monitor (API-key callers only) |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual monitor deletion is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -822,9 +834,11 @@ Name | Type | Description  | Notes
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Update monitor |  -  |
+**200** | Update monitor (API-key callers only) |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual monitor edits are deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

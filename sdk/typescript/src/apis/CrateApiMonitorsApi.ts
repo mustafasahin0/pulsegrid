@@ -153,6 +153,7 @@ export class CrateApiMonitorsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
      */
     async bulkMonitorsRaw(requestParameters: BulkMonitorsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<MonitorBulkResult>> {
         const requestOptions = await this.bulkMonitorsRequestOpts(requestParameters);
@@ -162,6 +163,7 @@ export class CrateApiMonitorsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Bulk monitor actions. UI-only surface (the Terraform provider does not call it), so session-authenticated callers get 410 before any body parsing; API-key callers keep full access.
      */
     async bulkMonitors(requestParameters: BulkMonitorsRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<MonitorBulkResult> {
         const response = await this.bulkMonitorsRaw(requestParameters, initOverrides);
@@ -265,6 +267,7 @@ export class CrateApiMonitorsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
      */
     async createMonitorRaw(requestParameters: CreateMonitorRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<MonitorRead>> {
         const requestOptions = await this.createMonitorRequestOpts(requestParameters);
@@ -274,6 +277,7 @@ export class CrateApiMonitorsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Create a monitor. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally.
      */
     async createMonitor(requestParameters: CreateMonitorRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<MonitorRead> {
         const response = await this.createMonitorRaw(requestParameters, initOverrides);

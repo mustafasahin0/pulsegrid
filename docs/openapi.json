@@ -14042,10 +14042,16 @@
                 }
               }
             },
-            "description": "Create monitor"
+            "description": "Create monitor (API-key callers only)"
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "410": {
+            "description": "Manual monitor creation is deprecated for session callers; use the AI copilot"
           }
         },
         "security": [
@@ -14056,6 +14062,7 @@
             "ApiKeyHeader": []
           }
         ],
+        "summary": "Create a monitor. Session-authenticated callers get 410 before any\nbody parsing or insert; API-key callers (Terraform) create normally.",
         "tags": [
           "crate::api::monitors"
         ]
@@ -14082,10 +14089,16 @@
                 }
               }
             },
-            "description": "Bulk monitors"
+            "description": "Bulk monitors (API-key callers only)"
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "410": {
+            "description": "Manual bulk monitor actions are deprecated for session callers; use the AI copilot"
           }
         },
         "security": [
@@ -14096,6 +14109,7 @@
             "ApiKeyHeader": []
           }
         ],
+        "summary": "Bulk monitor actions. UI-only surface (the Terraform provider does\nnot call it), so session-authenticated callers get 410 before any\nbody parsing; API-key callers keep full access.",
         "tags": [
           "crate::api::monitors"
         ]
@@ -14117,13 +14131,19 @@
         ],
         "responses": {
           "204": {
-            "description": "Delete monitor"
+            "description": "Delete monitor (API-key callers only)"
           },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual monitor deletion is deprecated for session callers; use the AI copilot"
           }
         },
         "security": [
@@ -14212,13 +14232,19 @@
                 }
               }
             },
-            "description": "Update monitor"
+            "description": "Update monitor (API-key callers only)"
           },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual monitor edits are deprecated for session callers; use the AI copilot"
           }
         },
         "security": [

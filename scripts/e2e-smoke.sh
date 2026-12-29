@@ -417,15 +417,42 @@ if [ "$code" != "200" ] || [ "$me_email" != "$E2E_EMAIL" ]; then
     fail "auth-me"
 fi
 
+# Manual monitor writes are deprecated for session (UI) callers
+# (410); API-key clients (Terraform) keep full write access through
+# the same endpoints. Verify both halves of that split live.
+printf '{"name":"e2e-smoke-key","scopes":["write"]}' > "$TMP/api-key-body.json"
+code=$(curl -sS -o "$TMP/api-key.json" -w '%{http_code}' --max-time 15 \
+    -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
+    -X POST --data-binary "@$TMP/api-key-body.json" \
+    "$BASE_URL/api/v1/api-keys" 2>/dev/null || true)
+API_KEY=$(json_field "$TMP/api-key.json" "key")
+if [ "$code" != "201" ] || [ -z "$API_KEY" ]; then
+    echo "--- create-api-key response body ---"
+    head -c 500 "$TMP/api-key.json" 2>/dev/null || true
+    echo
+    fail "api-key-create"
+fi
+
 printf '{"name":"e2e-smoke-http","url":"https://example.com","monitor_type":"http","interval_seconds":60}' \
     > "$TMP/monitor-body.json"
-code=$(curl -sS -o "$TMP/monitor.json" -w '%{http_code}' --max-time 15 \
+code=$(curl -sS -o "$TMP/monitor-session.json" -w '%{http_code}' --max-time 15 \
     -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
+    -X POST --data-binary "@$TMP/monitor-body.json" \
+    "$BASE_URL/api/v1/monitors" 2>/dev/null || true)
+if [ "$code" != "410" ]; then
+    echo "--- session create-monitor response body (expected 410) ---"
+    head -c 500 "$TMP/monitor-session.json" 2>/dev/null || true
+    echo
+    fail "monitor-create-session-deprecated"
+fi
+
+code=$(curl -sS -o "$TMP/monitor.json" -w '%{http_code}' --max-time 15 \
+    -H 'Content-Type: application/json' -H "X-API-Key: $API_KEY" \
     -X POST --data-binary "@$TMP/monitor-body.json" \
     "$BASE_URL/api/v1/monitors" 2>/dev/null || true)
 monitor_name=$(json_field "$TMP/monitor.json" "name")
 if [ "$code" != "201" ] || [ "$monitor_name" != "e2e-smoke-http" ]; then
-    echo "--- create-monitor response body ---"
+    echo "--- api-key create-monitor response body ---"
     head -c 500 "$TMP/monitor.json" 2>/dev/null || true
     echo
     fail "monitor-create"
