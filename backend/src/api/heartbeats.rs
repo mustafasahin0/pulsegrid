@@ -55,23 +55,23 @@ const PING_MAX_BODY_BYTES: usize = 1 << 14;
 const PING_BODY_SNIPPET_LIMIT: usize = 2000;
 
 #[derive(Debug, Clone, FromRow)]
-struct HeartbeatRow {
-    id: i32,
-    org_id: i32,
-    name: String,
-    token: String,
-    expected_interval_seconds: i32,
-    grace_seconds: i32,
-    status: String,
-    last_ping_at: Option<DateTime<Utc>>,
-    last_ping_ip: Option<String>,
-    last_payload: Option<String>,
-    is_active: bool,
-    created_at: DateTime<Utc>,
+pub(crate) struct HeartbeatRow {
+    pub id: i32,
+    pub org_id: i32,
+    pub name: String,
+    pub token: String,
+    pub expected_interval_seconds: i32,
+    pub grace_seconds: i32,
+    pub status: String,
+    pub last_ping_at: Option<DateTime<Utc>>,
+    pub last_ping_ip: Option<String>,
+    pub last_payload: Option<String>,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
 }
 
-#[derive(Serialize, ToSchema)]
-pub(crate) struct HeartbeatRead {
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HeartbeatRead {
     id: i32,
     org_id: i32,
     name: String,
@@ -92,7 +92,7 @@ pub(crate) struct HeartbeatPingResponse {
     name: String,
 }
 
-fn heartbeat_read(row: &HeartbeatRow, reveal_secrets: bool) -> HeartbeatRead {
+pub(crate) fn heartbeat_read(row: &HeartbeatRow, reveal_secrets: bool) -> HeartbeatRead {
     HeartbeatRead {
         id: row.id,
         org_id: row.org_id,
@@ -248,6 +248,35 @@ pub(crate) async fn create_heartbeat(
     let org_id = membership.membership.org_id;
     let pool = state.require_pool()?;
     let mut tx = begin(pool).await?;
+    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
+    let created = insert_heartbeat_in_tx(
+        &mut tx,
+        org_id,
+        actor_id(&membership.principal),
+        &name,
+        expected_interval_seconds,
+        grace_seconds,
+        ip.as_deref(),
+    )
+    .await?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    // Capture moment: the create response returns the freshly minted token.
+    Ok((StatusCode::CREATED, Json(heartbeat_read(&created, true))))
+}
+
+/// Insert one heartbeat row inside the caller's transaction and audit
+/// the create, so the HTTP handler and the copilot executor share one
+/// write path. The token is minted server-side and only ever leaves
+/// through the create response.
+pub(crate) async fn insert_heartbeat_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    name: &str,
+    expected_interval_seconds: i32,
+    grace_seconds: i32,
+    ip: Option<&str>,
+) -> Result<HeartbeatRow, ApiError> {
     let created = sqlx::query_as::<_, HeartbeatRow>(
         "INSERT INTO heartbeats (org_id, name, token, expected_interval_seconds, \
          grace_seconds) VALUES ($1, $2, $3, $4, $5) \
@@ -255,28 +284,25 @@ pub(crate) async fn create_heartbeat(
          status, last_ping_at, last_ping_ip, last_payload, is_active, created_at",
     )
     .bind(org_id)
-    .bind(&name)
+    .bind(name)
     .bind(new_token_urlsafe32())
     .bind(expected_interval_seconds)
     .bind(grace_seconds)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|_| ApiError::Internal)?;
-    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
     record_audit(
-        &mut *tx,
+        &mut **tx,
         org_id,
         "heartbeat.create",
         "heartbeat",
         Some(&created.id.to_string()),
-        actor_id(&membership.principal),
+        actor,
         Some(&serde_json::json!({ "name": created.name })),
-        ip.as_deref(),
+        ip,
     )
     .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    // Capture moment: the create response returns the freshly minted token.
-    Ok((StatusCode::CREATED, Json(heartbeat_read(&created, true))))
+    Ok(created)
 }
 
 /// Present-fields-only PATCH; explicit null for any field is a 422,

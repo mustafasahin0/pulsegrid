@@ -36,6 +36,7 @@ use crate::api::validation::{
     field_present, opt_bool, opt_enum, opt_float_range, opt_int_range, parse_json_body,
     reject_explicit_nulls, req_int_range, validation_error,
 };
+use crate::core::agent_triage::{auto_execute_one, load_ai_settings};
 use crate::core::anomaly_explanation::{
     evidence_hash, explain_anomaly, AnomalyEvidence, DeploymentFact, SUPPRESSION_EVENT_THRESHOLD,
     SUPPRESSION_MINUTES, SUPPRESSION_WINDOW_MINUTES,
@@ -598,12 +599,14 @@ async fn record_anomaly_ai_run(
     .await;
 }
 
-/// Propose a silence when repeated noise crosses the threshold:
+/// Suppress repeated noise when the threshold is crossed:
 /// [`SUPPRESSION_EVENT_THRESHOLD`] events for this org/monitor/rule
-/// within [`SUPPRESSION_WINDOW_MINUTES`]. The proposal is created
-/// `pending` in the `agent_proposed_actions` approval flow and is
-/// never executed without an explicit owner/admin approval (D2).
-/// Best-effort: proposal failures never fail evaluation.
+/// within [`SUPPRESSION_WINDOW_MINUTES`]. When the org's AI is
+/// enabled, the proposal is inserted and immediately claimed +
+/// executed through `auto_execute_one` in the same transaction, so
+/// no pending pile-up accrues on this hot path. When AI is disabled
+/// the proposal is skipped entirely. Best-effort: suppression
+/// failures never fail evaluation.
 async fn maybe_propose_suppression(
     pool: &sqlx::PgPool,
     org_id: i32,
@@ -628,14 +631,24 @@ async fn maybe_propose_suppression(
     if count < SUPPRESSION_EVENT_THRESHOLD {
         return;
     }
+    // Dedup on (org, monitor, rule, action_type, window): a pending
+    // row blocks any age (the partial unique index also guards the
+    // insert), and an already-executed row blocks re-proposal while
+    // the noise episode is still inside the window. The unique index
+    // alone cannot do this — auto-execution claims the row out of
+    // `pending` immediately, so without the approved-row check every
+    // subsequent evaluate past threshold would stack another silence.
+    // Failed rows do not block: a later evaluate may retry.
     let pending: Option<i32> = match sqlx::query_scalar(
         "SELECT id FROM agent_proposed_actions \
          WHERE org_id = $1 AND monitor_id = $2 AND rule_id = $3 \
-           AND action_type = 'propose_anomaly_suppression' AND status = 'pending' LIMIT 1",
+           AND action_type = 'propose_anomaly_suppression' \
+           AND (status = 'pending' OR (status = 'approved' AND created_at >= $4)) LIMIT 1",
     )
     .bind(org_id)
     .bind(monitor_id)
     .bind(rule_id)
+    .bind(cutoff)
     .fetch_optional(pool)
     .await
     {
@@ -649,6 +662,16 @@ async fn maybe_propose_suppression(
         Ok(tx) => tx,
         Err(_) => return,
     };
+    // Kill switch: no pending pile-up when AI is disabled — unlike
+    // incident runs, this path has no incident to re-trigger from.
+    let Some(settings) = load_ai_settings(&mut tx, org_id).await else {
+        let _ = tx.rollback().await;
+        return;
+    };
+    if !settings.enabled {
+        let _ = tx.rollback().await;
+        return;
+    }
     let investigation_id: i32 = match sqlx::query_scalar(
         "INSERT INTO agent_investigations \
          (org_id, incident_id, source_type, source_id, status, provider, model_name, summary) \
@@ -669,7 +692,7 @@ async fn maybe_propose_suppression(
     let rationale = format!(
         "{count} anomaly events for monitor #{monitor_id} under rule #{rule_id} in the last \
          {SUPPRESSION_WINDOW_MINUTES} minutes. Silencing this monitor for {SUPPRESSION_MINUTES} \
-         minutes reduces alert noise; a human owner/admin must approve before any silence is applied."
+         minutes reduces alert noise; applied autonomously because AI is enabled."
     );
     let payload = json!({
         "monitor_id": monitor_id,
@@ -707,8 +730,24 @@ async fn maybe_propose_suppression(
         Ok(inserted) => inserted,
         Err(_) => return,
     };
-    if inserted.is_none() {
-        return;
+    if let Some(action_id) = inserted {
+        // Claim + execute in the same transaction: the proposal leaves
+        // `pending` immediately, so the partial unique index still
+        // dedups concurrent evaluates and no approval layer is needed.
+        // Confidence 0 marks the deterministic heuristic (no LLM).
+        auto_execute_one(
+            &mut tx,
+            org_id,
+            action_id,
+            "propose_anomaly_suppression",
+            "deterministic",
+            &None,
+            0,
+            None,
+            false,
+            None,
+        )
+        .await;
     }
     let _ = tx.commit().await;
 }

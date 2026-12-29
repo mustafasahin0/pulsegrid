@@ -34,6 +34,7 @@ import {
 import { useOrgEvents, type OrgEvent } from "@/hooks/useOrgEvents";
 import { api, errorMessage } from "@/lib/api";
 import { CopilotCommandBar } from "@/components/copilot-command-bar";
+import { AgentHome } from "@/components/agent-home";
 import { validateBrowserSteps } from "@/lib/browser-steps";
 import { parseIso } from "@/lib/time";
 import type {
@@ -118,7 +119,7 @@ function sslPillCls(days: number): string {
   return "border-emerald-500/40 bg-emerald-500/10 text-emerald-400";
 }
 
-export default function DashboardPage() {
+function LegacyHome() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [stats, setStats] = useState<Record<number, MonitorStats>>({});
@@ -579,7 +580,7 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <CopilotCommandBar onConfirmed={() => void load()} />
+      <CopilotCommandBar onExecuted={() => void load()} />
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -1547,4 +1548,30 @@ export default function DashboardPage() {
       ) : null}
     </div>
   );
+}
+/** Gate: render the autonomous agent home only when both the global
+ *  operator flag and the per-org toggle are on. Fail open to the legacy
+ *  home while loading or when the settings fetch fails. */
+export default function DashboardPage() {
+  const [agentHome, setAgentHome] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .getAiSettings()
+      .then((settings) => {
+        if (!cancelled) {
+          setAgentHome(Boolean(settings.ai_first_ui_global && settings.ai_first_ui));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAgentHome(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (agentHome) return <AgentHome />;
+  return <LegacyHome />;
 }

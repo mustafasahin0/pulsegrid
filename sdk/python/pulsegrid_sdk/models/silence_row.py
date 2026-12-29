@@ -24,24 +24,23 @@ from typing import Optional, Set
 from typing_extensions import Self
 from pydantic_core import to_jsonable_python
 
-class CopilotCommandRead(BaseModel):
+class SilenceRow(BaseModel):
     """
-    CopilotCommandRead
+    SilenceRow
     """ # noqa: E501
     created_at: datetime
-    created_by: Optional[StrictInt] = None
-    draft: Optional[Any]
-    expires_at: datetime
-    fallback: StrictBool
-    fallback_reason: Optional[StrictStr] = None
-    hint: Optional[StrictStr] = None
-    id: StrictStr
-    kind: StrictStr
+    created_by_id: Optional[StrictInt] = None
+    ends_at: datetime
+    id: StrictInt
+    is_active: StrictBool
+    match_severity: Optional[StrictStr] = None
+    monitor_id: Optional[StrictInt] = None
+    name: StrictStr
     org_id: StrictInt
-    prompt: StrictStr
-    status: StrictStr
-    updated_at: datetime
-    __properties: ClassVar[List[str]] = ["created_at", "created_by", "draft", "expires_at", "fallback", "fallback_reason", "hint", "id", "kind", "org_id", "prompt", "status", "updated_at"]
+    reason: Optional[StrictStr] = None
+    starts_at: datetime
+    suppressed_count: StrictInt
+    __properties: ClassVar[List[str]] = ["created_at", "created_by_id", "ends_at", "id", "is_active", "match_severity", "monitor_id", "name", "org_id", "reason", "starts_at", "suppressed_count"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -61,7 +60,7 @@ class CopilotCommandRead(BaseModel):
 
     @classmethod
     def from_json(cls, json_str: str) -> Optional[Self]:
-        """Create an instance of CopilotCommandRead from a JSON string"""
+        """Create an instance of SilenceRow from a JSON string"""
         return cls.from_dict(json.loads(json_str))
 
     def to_dict(self) -> Dict[str, Any]:
@@ -82,31 +81,31 @@ class CopilotCommandRead(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
-        # set to None if created_by (nullable) is None
+        # set to None if created_by_id (nullable) is None
         # and model_fields_set contains the field
-        if self.created_by is None and "created_by" in self.model_fields_set:
-            _dict['created_by'] = None
+        if self.created_by_id is None and "created_by_id" in self.model_fields_set:
+            _dict['created_by_id'] = None
 
-        # set to None if draft (nullable) is None
+        # set to None if match_severity (nullable) is None
         # and model_fields_set contains the field
-        if self.draft is None and "draft" in self.model_fields_set:
-            _dict['draft'] = None
+        if self.match_severity is None and "match_severity" in self.model_fields_set:
+            _dict['match_severity'] = None
 
-        # set to None if fallback_reason (nullable) is None
+        # set to None if monitor_id (nullable) is None
         # and model_fields_set contains the field
-        if self.fallback_reason is None and "fallback_reason" in self.model_fields_set:
-            _dict['fallback_reason'] = None
+        if self.monitor_id is None and "monitor_id" in self.model_fields_set:
+            _dict['monitor_id'] = None
 
-        # set to None if hint (nullable) is None
+        # set to None if reason (nullable) is None
         # and model_fields_set contains the field
-        if self.hint is None and "hint" in self.model_fields_set:
-            _dict['hint'] = None
+        if self.reason is None and "reason" in self.model_fields_set:
+            _dict['reason'] = None
 
         return _dict
 
     @classmethod
     def from_dict(cls, obj: Optional[Dict[str, Any]]) -> Optional[Self]:
-        """Create an instance of CopilotCommandRead from a dict"""
+        """Create an instance of SilenceRow from a dict"""
         if obj is None:
             return None
 
@@ -115,18 +114,17 @@ class CopilotCommandRead(BaseModel):
 
         _obj = cls.model_validate({
             "created_at": obj.get("created_at"),
-            "created_by": obj.get("created_by"),
-            "draft": obj.get("draft"),
-            "expires_at": obj.get("expires_at"),
-            "fallback": obj.get("fallback"),
-            "fallback_reason": obj.get("fallback_reason"),
-            "hint": obj.get("hint"),
+            "created_by_id": obj.get("created_by_id"),
+            "ends_at": obj.get("ends_at"),
             "id": obj.get("id"),
-            "kind": obj.get("kind"),
+            "is_active": obj.get("is_active"),
+            "match_severity": obj.get("match_severity"),
+            "monitor_id": obj.get("monitor_id"),
+            "name": obj.get("name"),
             "org_id": obj.get("org_id"),
-            "prompt": obj.get("prompt"),
-            "status": obj.get("status"),
-            "updated_at": obj.get("updated_at")
+            "reason": obj.get("reason"),
+            "starts_at": obj.get("starts_at"),
+            "suppressed_count": obj.get("suppressed_count")
         })
         return _obj
 

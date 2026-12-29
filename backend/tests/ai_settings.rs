@@ -67,9 +67,10 @@ CREATE TABLE IF NOT EXISTS ai_settings (
     model CHARACTER VARYING(128) NOT NULL DEFAULT 'gpt-4o-mini',
     base_url CHARACTER VARYING(2048),
     api_key_hash CHARACTER VARYING(128),
-    autonomy CHARACTER VARYING(32) NOT NULL DEFAULT 'low_risk_auto',
+    autonomy CHARACTER VARYING(32) NOT NULL DEFAULT 'full_auto',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ai_settings_autonomy_check CHECK (autonomy = 'full_auto'),
     CONSTRAINT ai_settings_pkey PRIMARY KEY (id),
     CONSTRAINT ai_settings_org_id_unique UNIQUE (org_id)
 );
@@ -271,7 +272,10 @@ async fn get_ai_settings_defaults_without_row() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["enabled"], false);
-    assert_eq!(v["autonomy"], "low_risk_auto");
+    assert!(
+        v.get("autonomy").is_none(),
+        "autonomy is frozen, not exposed: {body}"
+    );
     assert_eq!(v["model"], "gpt-4o-mini");
     assert_eq!(v["has_byok_key"], false);
     assert_eq!(v["configured"], false);
@@ -305,13 +309,12 @@ async fn patch_ai_settings_admin_only_and_persists() {
         &app,
         "/api/v1/ai-settings",
         bearer(admin_a),
-        r#"{"enabled": true, "autonomy": "always_approve", "model": "gpt-4o"}"#,
+        r#"{"enabled": true, "model": "gpt-4o"}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["enabled"], true);
-    assert_eq!(v["autonomy"], "always_approve");
     assert_eq!(v["model"], "gpt-4o");
 
     let (status, body) = get(&app, "/api/v1/ai-settings", bearer(member_a)).await;
@@ -321,15 +324,24 @@ async fn patch_ai_settings_admin_only_and_persists() {
         true
     );
 
-    // full_auto refused (Phase 1, D6).
-    let (status, _) = patch(
-        &app,
-        "/api/v1/ai-settings",
-        bearer(admin_a),
-        r#"{"autonomy": "full_auto"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    // The autonomy key is frozen: any value (even 'full_auto') is a 422,
+    // and nothing is persisted from the rejected patch.
+    for value in ["full_auto", "always_approve", "low_risk_auto"] {
+        let (status, body) = patch(
+            &app,
+            "/api/v1/ai-settings",
+            bearer(admin_a),
+            &format!(r#"{{"autonomy": "{value}", "enabled": false}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{value}: {body}");
+    }
+    let (status, body) = get(&app, "/api/v1/ai-settings", bearer(admin_a)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["enabled"],
+        true
+    );
 
     // Private-literal base_url rejected by the save-time SSRF guard.
     let (status, _) = patch(
@@ -484,14 +496,17 @@ async fn ai_settings_are_tenant_isolated() {
         &app,
         "/api/v1/ai-settings",
         bearer(admin_b),
-        r#"{"autonomy": "always_approve"}"#,
+        r#"{"enabled": true}"#,
     )
     .await;
     let (status, body) = get(&app, "/api/v1/ai-settings", bearer(admin_a)).await;
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["enabled"], true);
-    assert_eq!(v["autonomy"], "low_risk_auto");
+    assert!(
+        v.get("autonomy").is_none(),
+        "autonomy is frozen, not exposed: {body}"
+    );
     assert_eq!(v["has_byok_key"], true);
 
     // Usage is tenant-scoped too: seed one run for A, B sees zero.

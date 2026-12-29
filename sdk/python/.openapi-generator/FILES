@@ -34,8 +34,7 @@ docs/CheckoutResponse.md
 docs/Components.md
 docs/ConfigSnapshotListResponse.md
 docs/ConfigSnapshotRead.md
-docs/CopilotCommandRead.md
-docs/CopilotConfirmResponse.md
+docs/CopilotExecuteResponse.md
 docs/CrateApiActionItemsApi.md
 docs/CrateApiAgentTriageApi.md
 docs/CrateApiAiConfigApi.md
@@ -188,6 +187,7 @@ docs/ServiceGraphResponse.md
 docs/ServiceHealth.md
 docs/ServiceMonitorRead.md
 docs/ServiceRead.md
+docs/SilenceRow.md
 docs/SlaMonitorRow.md
 docs/SlaReport.md
 docs/SlaSummary.md
@@ -319,8 +319,7 @@ pulsegrid_sdk/models/checkout_response.py
 pulsegrid_sdk/models/components.py
 pulsegrid_sdk/models/config_snapshot_list_response.py
 pulsegrid_sdk/models/config_snapshot_read.py
-pulsegrid_sdk/models/copilot_command_read.py
-pulsegrid_sdk/models/copilot_confirm_response.py
+pulsegrid_sdk/models/copilot_execute_response.py
 pulsegrid_sdk/models/custom_dashboard_read.py
 pulsegrid_sdk/models/dashboard_data_response.py
 pulsegrid_sdk/models/dashboard_stats.py
@@ -415,6 +414,7 @@ pulsegrid_sdk/models/service_graph_response.py
 pulsegrid_sdk/models/service_health.py
 pulsegrid_sdk/models/service_monitor_read.py
 pulsegrid_sdk/models/service_read.py
+pulsegrid_sdk/models/silence_row.py
 pulsegrid_sdk/models/sla_monitor_row.py
 pulsegrid_sdk/models/sla_report.py
 pulsegrid_sdk/models/sla_summary.py
@@ -488,8 +488,7 @@ test/test_checkout_response.py
 test/test_components.py
 test/test_config_snapshot_list_response.py
 test/test_config_snapshot_read.py
-test/test_copilot_command_read.py
-test/test_copilot_confirm_response.py
+test/test_copilot_execute_response.py
 test/test_crate_api_action_items_api.py
 test/test_crate_api_agent_triage_api.py
 test/test_crate_api_ai_config_api.py
@@ -642,6 +641,7 @@ test/test_service_graph_response.py
 test/test_service_health.py
 test/test_service_monitor_read.py
 test/test_service_read.py
+test/test_silence_row.py
 test/test_sla_monitor_row.py
 test/test_sla_report.py
 test/test_sla_summary.py

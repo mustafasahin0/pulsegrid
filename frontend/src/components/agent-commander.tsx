@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bot, Check, Loader2, Play, X } from "lucide-react";
-import { inputCls, labelCls, primaryBtnCls, secondaryBtnCls } from "@/components/modal";
+import { Bot, Loader2, Play } from "lucide-react";
+import { primaryBtnCls } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
 import { ACTION_LABELS, describeProposalPayload } from "@/lib/agent-commander";
 import { parseIso } from "@/lib/time";
@@ -11,8 +11,6 @@ import type {
   AgentProposedAction,
 } from "@/lib/types";
 
-/** Mirrors ``AgentProposedActionRejectRequest.reason`` max_length server-side. */
-const REASON_MAX = 500;
 
 function fmtTime(iso: string): string {
   return parseIso(iso).toLocaleString([], {
@@ -45,10 +43,9 @@ function confidenceCls(score: number): string {
   return "bg-rose-500";
 }
 
-/** M3 AI commander view: latest investigation for one incident plus its
- *  proposals with inline approve/reject. Members see the same read view;
- *  decision buttons only render for writers (owner/admin), matching the
- *  backend's writer-only decision endpoints. */
+/** AI commander view: latest investigation for one incident plus its
+ *  proposals and execution results. Fully automatic — when AI is
+ *  enabled, proposals execute without human approval. */
 export function AgentCommander({
   incidentId,
   canWrite,
@@ -60,8 +57,6 @@ export function AgentCommander({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [triggering, setTriggering] = useState(false);
-  const [decidingId, setDecidingId] = useState<number | null>(null);
-  const [reasons, setReasons] = useState<Record<number, string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -98,23 +93,6 @@ export function AgentCommander({
     }
   };
 
-  const decide = async (action: AgentProposedAction, approve: boolean) => {
-    setDecidingId(action.id);
-    setError(null);
-    try {
-      if (approve) {
-        await api.approveAgentAction(action.id);
-      } else {
-        await api.rejectAgentAction(action.id, reasons[action.id]);
-      }
-      // Refresh so the proposal row and pending counts reflect the decision.
-      await load();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setDecidingId(null);
-    }
-  };
 
   return (
     <div>
@@ -195,7 +173,6 @@ export function AgentCommander({
           ) : (
             <ul className="space-y-3">
               {detail.proposed_actions.map((action) => {
-                const deciding = decidingId === action.id;
                 const isPending = action.status === "pending";
                 return (
                   <li
@@ -224,46 +201,11 @@ export function AgentCommander({
                       </div>
                       <ActionStatusBadge status={action.status} />
                     </div>
-                    {isPending && canWrite ? (
-                      <div className="space-y-2">
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => void decide(action, true)}
-                            disabled={deciding}
-                            className={`${primaryBtnCls} inline-flex items-center gap-1.5 px-3 py-1.5 text-xs`}
-                          >
-                            {deciding ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Check className="h-3.5 w-3.5" />
-                            )}
-                            Approve
-                          </button>
-                          <button
-                            onClick={() => void decide(action, false)}
-                            disabled={deciding}
-                            className={`${secondaryBtnCls} inline-flex items-center gap-1.5 px-3 py-1.5 text-xs`}
-                          >
-                            <X className="h-3.5 w-3.5" />
-                            Reject
-                          </button>
-                        </div>
-                        <div>
-                          <label className={labelCls} htmlFor={`reject-reason-${action.id}`}>
-                            Rejection reason (optional)
-                          </label>
-                          <input
-                            id={`reject-reason-${action.id}`}
-                            className={inputCls}
-                            value={reasons[action.id] ?? ""}
-                            maxLength={REASON_MAX}
-                            onChange={(e) =>
-                              setReasons((prev) => ({ ...prev, [action.id]: e.target.value }))
-                            }
-                            placeholder="Why is this proposal being declined?"
-                          />
-                        </div>
-                      </div>
+                    {isPending ? (
+                      <p className="text-xs text-amber-300/80">
+                        Pre-autonomy pending proposal — executes automatically on the
+                        next investigation run when AI is enabled.
+                      </p>
                     ) : null}
                   </li>
                 );

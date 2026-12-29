@@ -60,11 +60,9 @@ All URIs are relative to *http://localhost*
 *CrateApiActionItemsApi* | [**listActionItems**](docs/CrateApiActionItemsApi.md#listactionitems) | **GET** /api/v1/action-items | 
 *CrateApiActionItemsApi* | [**listIncidentActionItems**](docs/CrateApiActionItemsApi.md#listincidentactionitems) | **GET** /api/v1/incidents/{incident_id}/action-items | 
 *CrateApiActionItemsApi* | [**patchActionItem**](docs/CrateApiActionItemsApi.md#patchactionitem) | **PATCH** /api/v1/action-items/{item_id} | 
-*CrateApiAgentTriageApi* | [**approveAgentAction**](docs/CrateApiAgentTriageApi.md#approveagentaction) | **POST** /api/v1/agent-proposed-actions/{action_id}/approve | 
 *CrateApiAgentTriageApi* | [**getInvestigation**](docs/CrateApiAgentTriageApi.md#getinvestigation) | **GET** /api/v1/agent-investigations/{investigation_id} | 
 *CrateApiAgentTriageApi* | [**listIncidentInvestigations**](docs/CrateApiAgentTriageApi.md#listincidentinvestigations) | **GET** /api/v1/incidents/{incident_id}/investigations | 
 *CrateApiAgentTriageApi* | [**listInvestigations**](docs/CrateApiAgentTriageApi.md#listinvestigations) | **GET** /api/v1/agent-investigations | 
-*CrateApiAgentTriageApi* | [**rejectAgentAction**](docs/CrateApiAgentTriageApi.md#rejectagentaction) | **POST** /api/v1/agent-proposed-actions/{action_id}/reject | 
 *CrateApiAgentTriageApi* | [**triggerIncidentInvestigation**](docs/CrateApiAgentTriageApi.md#triggerincidentinvestigation) | **POST** /api/v1/incidents/{incident_id}/investigations | 
 *CrateApiAiConfigApi* | [**applyAiConfigDiff**](docs/CrateApiAiConfigApi.md#applyaiconfigdiff) | **POST** /api/v1/ai-config/diffs/{id}/apply | 
 *CrateApiAiConfigApi* | [**approveAiCluster**](docs/CrateApiAiConfigApi.md#approveaicluster) | **POST** /api/v1/ai-config/clusters/{id}/approve | 
@@ -144,9 +142,7 @@ All URIs are relative to *http://localhost*
 *CrateApiConfigAsCodeApi* | [**exportConfig**](docs/CrateApiConfigAsCodeApi.md#exportconfig) | **GET** /api/v1/config/export | 
 *CrateApiConfigAsCodeApi* | [**importConfig**](docs/CrateApiConfigAsCodeApi.md#importconfig) | **POST** /api/v1/config/import | 
 *CrateApiConfigAsCodeApi* | [**listConfigSnapshots**](docs/CrateApiConfigAsCodeApi.md#listconfigsnapshots) | **GET** /api/v1/config/snapshots | 
-*CrateApiCopilotApi* | [**confirmCopilotCommand**](docs/CrateApiCopilotApi.md#confirmcopilotcommand) | **POST** /api/v1/copilot/commands/{id}/confirm | 
 *CrateApiCopilotApi* | [**createCopilotCommand**](docs/CrateApiCopilotApi.md#createcopilotcommand) | **POST** /api/v1/copilot/commands | 
-*CrateApiCopilotApi* | [**discardCopilotCommand**](docs/CrateApiCopilotApi.md#discardcopilotcommand) | **POST** /api/v1/copilot/commands/{id}/discard | 
 *CrateApiCostProfilesApi* | [**createCostProfile**](docs/CrateApiCostProfilesApi.md#createcostprofile) | **POST** /api/v1/cost-profiles | 
 *CrateApiCostProfilesApi* | [**deleteCostProfile**](docs/CrateApiCostProfilesApi.md#deletecostprofile) | **DELETE** /api/v1/cost-profiles/{profile_id} | 
 *CrateApiCostProfilesApi* | [**downtimeImpact**](docs/CrateApiCostProfilesApi.md#downtimeimpact) | **GET** /api/v1/cost-profiles/impact | 
@@ -432,8 +428,7 @@ All URIs are relative to *http://localhost*
 - [Components](docs/Components.md)
 - [ConfigSnapshotListResponse](docs/ConfigSnapshotListResponse.md)
 - [ConfigSnapshotRead](docs/ConfigSnapshotRead.md)
-- [CopilotCommandRead](docs/CopilotCommandRead.md)
-- [CopilotConfirmResponse](docs/CopilotConfirmResponse.md)
+- [CopilotExecuteResponse](docs/CopilotExecuteResponse.md)
 - [CustomDashboardRead](docs/CustomDashboardRead.md)
 - [DashboardDataResponse](docs/DashboardDataResponse.md)
 - [DashboardStats](docs/DashboardStats.md)
@@ -528,6 +523,7 @@ All URIs are relative to *http://localhost*
 - [ServiceHealth](docs/ServiceHealth.md)
 - [ServiceMonitorRead](docs/ServiceMonitorRead.md)
 - [ServiceRead](docs/ServiceRead.md)
+- [SilenceRow](docs/SilenceRow.md)
 - [SlaMonitorRow](docs/SlaMonitorRow.md)
 - [SlaReport](docs/SlaReport.md)
 - [SlaSummary](docs/SlaSummary.md)

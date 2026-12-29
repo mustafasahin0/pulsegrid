@@ -1,46 +1,38 @@
 
-# CopilotCommandRead
+# CopilotExecuteResponse
 
 
 ## Properties
 
 Name | Type
 ------------ | -------------
-`created_at` | Date
-`created_by` | number
-`draft` | any
-`expires_at` | Date
 `fallback` | boolean
 `fallback_reason` | string
-`hint` | string
-`id` | string
+`heartbeat` | [HeartbeatRead](HeartbeatRead.md)
 `kind` | string
-`org_id` | number
-`prompt` | string
-`status` | string
-`updated_at` | Date
+`maintenance_window` | [MaintenanceWindowRead](MaintenanceWindowRead.md)
+`monitor` | [MonitorRead](MonitorRead.md)
+`query` | string
+`route` | string
+`silence` | [SilenceRow](SilenceRow.md)
 
 ## Example
 
 ```typescript
-import type { CopilotCommandRead } from '@pulsegrid/sdk'
+import type { CopilotExecuteResponse } from '@pulsegrid/sdk'
 
 // TODO: Update the object below with actual values
 const example = {
-  "created_at": null,
-  "created_by": null,
-  "draft": null,
-  "expires_at": null,
   "fallback": null,
   "fallback_reason": null,
-  "hint": null,
-  "id": null,
+  "heartbeat": null,
   "kind": null,
-  "org_id": null,
-  "prompt": null,
-  "status": null,
-  "updated_at": null,
-} satisfies CopilotCommandRead
+  "maintenance_window": null,
+  "monitor": null,
+  "query": null,
+  "route": null,
+  "silence": null,
+} satisfies CopilotExecuteResponse
 
 console.log(example)
 
@@ -49,7 +41,7 @@ const exampleJSON: string = JSON.stringify(example)
 console.log(exampleJSON)
 
 // Parse the JSON string back to an object
-const exampleParsed = JSON.parse(exampleJSON) as CopilotCommandRead
+const exampleParsed = JSON.parse(exampleJSON) as CopilotExecuteResponse
 console.log(exampleParsed)
 ```
 

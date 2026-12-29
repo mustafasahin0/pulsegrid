@@ -14,13 +14,6 @@
 
 import * as runtime from '../runtime';
 
-export interface ApproveAgentActionRequest {
-    /**
-     * 
-     */
-    actionId: number;
-}
-
 export interface GetInvestigationRequest {
     /**
      * 
@@ -35,17 +28,6 @@ export interface ListIncidentInvestigationsRequest {
     incidentId: number;
 }
 
-export interface RejectAgentActionRequest {
-    /**
-     * 
-     */
-    actionId: number;
-    /**
-     * Reject agent action request
-     */
-    body: any | null;
-}
-
 export interface TriggerIncidentInvestigationRequest {
     /**
      * 
@@ -57,65 +39,6 @@ export interface TriggerIncidentInvestigationRequest {
  * 
  */
 export class CrateApiAgentTriageApi extends runtime.BaseAPI {
-
-    /**
-     * Creates request options for approveAgentAction without sending the request
-     */
-    async approveAgentActionRequestOpts(requestParameters: ApproveAgentActionRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['actionId'] == null) {
-            throw new runtime.RequiredError(
-                'actionId',
-                'Required parameter "actionId" was null or undefined when calling approveAgentAction().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("bearer_auth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/v1/agent-proposed-actions/{action_id}/approve`;
-        urlPath = urlPath.replace('{action_id}', encodeURIComponent(String(requestParameters['actionId'])));
-
-        return {
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     */
-    async approveAgentActionRaw(requestParameters: ApproveAgentActionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<any>> {
-        const requestOptions = await this.approveAgentActionRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        if (this.isJsonMime(response.headers.get('content-type'))) {
-            return new runtime.JSONApiResponse<any>(response);
-        } else {
-            return new runtime.TextApiResponse(response) as any;
-        }
-    }
-
-    /**
-     */
-    async approveAgentAction(requestParameters: ApproveAgentActionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<any> {
-        const response = await this.approveAgentActionRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
 
     /**
      * Creates request options for getInvestigation without sending the request
@@ -283,75 +206,6 @@ export class CrateApiAgentTriageApi extends runtime.BaseAPI {
      */
     async listInvestigations(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<any> {
         const response = await this.listInvestigationsRaw(initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for rejectAgentAction without sending the request
-     */
-    async rejectAgentActionRequestOpts(requestParameters: RejectAgentActionRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['actionId'] == null) {
-            throw new runtime.RequiredError(
-                'actionId',
-                'Required parameter "actionId" was null or undefined when calling rejectAgentAction().'
-            );
-        }
-
-        if (requestParameters['body'] === undefined) {
-            throw new runtime.RequiredError(
-                'body',
-                'Required parameter "body" was undefined when calling rejectAgentAction().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("bearer_auth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/v1/agent-proposed-actions/{action_id}/reject`;
-        urlPath = urlPath.replace('{action_id}', encodeURIComponent(String(requestParameters['actionId'])));
-
-        return {
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-            body: requestParameters['body'] as any,
-        };
-    }
-
-    /**
-     */
-    async rejectAgentActionRaw(requestParameters: RejectAgentActionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<any>> {
-        const requestOptions = await this.rejectAgentActionRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        if (this.isJsonMime(response.headers.get('content-type'))) {
-            return new runtime.JSONApiResponse<any>(response);
-        } else {
-            return new runtime.TextApiResponse(response) as any;
-        }
-    }
-
-    /**
-     */
-    async rejectAgentAction(requestParameters: RejectAgentActionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<any> {
-        const response = await this.rejectAgentActionRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

@@ -115,8 +115,7 @@ __all__ = [
     "Components",
     "ConfigSnapshotListResponse",
     "ConfigSnapshotRead",
-    "CopilotCommandRead",
-    "CopilotConfirmResponse",
+    "CopilotExecuteResponse",
     "CustomDashboardRead",
     "DashboardDataResponse",
     "DashboardStats",
@@ -211,6 +210,7 @@ __all__ = [
     "ServiceHealth",
     "ServiceMonitorRead",
     "ServiceRead",
+    "SilenceRow",
     "SlaMonitorRow",
     "SlaReport",
     "SlaSummary",
@@ -350,8 +350,7 @@ from pulsegrid_sdk.models.checkout_response import CheckoutResponse as CheckoutR
 from pulsegrid_sdk.models.components import Components as Components
 from pulsegrid_sdk.models.config_snapshot_list_response import ConfigSnapshotListResponse as ConfigSnapshotListResponse
 from pulsegrid_sdk.models.config_snapshot_read import ConfigSnapshotRead as ConfigSnapshotRead
-from pulsegrid_sdk.models.copilot_command_read import CopilotCommandRead as CopilotCommandRead
-from pulsegrid_sdk.models.copilot_confirm_response import CopilotConfirmResponse as CopilotConfirmResponse
+from pulsegrid_sdk.models.copilot_execute_response import CopilotExecuteResponse as CopilotExecuteResponse
 from pulsegrid_sdk.models.custom_dashboard_read import CustomDashboardRead as CustomDashboardRead
 from pulsegrid_sdk.models.dashboard_data_response import DashboardDataResponse as DashboardDataResponse
 from pulsegrid_sdk.models.dashboard_stats import DashboardStats as DashboardStats
@@ -446,6 +445,7 @@ from pulsegrid_sdk.models.service_graph_response import ServiceGraphResponse as 
 from pulsegrid_sdk.models.service_health import ServiceHealth as ServiceHealth
 from pulsegrid_sdk.models.service_monitor_read import ServiceMonitorRead as ServiceMonitorRead
 from pulsegrid_sdk.models.service_read import ServiceRead as ServiceRead
+from pulsegrid_sdk.models.silence_row import SilenceRow as SilenceRow
 from pulsegrid_sdk.models.sla_monitor_row import SlaMonitorRow as SlaMonitorRow
 from pulsegrid_sdk.models.sla_report import SlaReport as SlaReport
 from pulsegrid_sdk.models.sla_summary import SlaSummary as SlaSummary

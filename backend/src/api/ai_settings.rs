@@ -1,8 +1,9 @@
 //! Per-org AI settings (M1, AI platform core).
 //!
 //! One row per org in `ai_settings`: feature toggles, model / base URL
-//! overrides, the autonomy level (D2: `low_risk_auto` default; enforcement
-//! lands in M3), and a BYOK LLM key.
+//! overrides, and a BYOK LLM key. `enabled` is the single autonomy kill
+//! switch: when false, agent actions and mutating copilot intents are
+//! never executed (the frozen `autonomy` column is not read by the API).
 //!
 //! Security invariants:
 //! - Every query is scoped by the authenticated membership's `org_id`
@@ -36,8 +37,8 @@ use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::{require_human, require_role, CurrentMembership};
 use crate::api::validation::{
-    as_object, field_present, opt_bool, opt_enum, opt_string_len, parse_json_body,
-    reject_explicit_nulls, validation_error,
+    as_object, field_present, opt_bool, opt_string_len, parse_json_body, reject_explicit_nulls,
+    validation_error,
 };
 use crate::core::security::hash_token;
 use crate::core::ssrf::{validate_http_url, SystemResolver};
@@ -45,10 +46,6 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 pub const DEFAULT_AI_MODEL: &str = "gpt-4o-mini";
-pub const DEFAULT_AUTONOMY: &str = "low_risk_auto";
-/// Autonomy levels accepted by the API. `full_auto` is refused until a
-/// later milestone (Phase 1 is M0–M4 only, decision D6).
-pub const AUTONOMY_LEVELS: [&str; 2] = ["always_approve", "low_risk_auto"];
 /// Masked placeholders a UI may round-trip for a stored BYOK key; PATCH
 /// must never treat these as a new key.
 const MASKED_KEY_PLACEHOLDERS: [&str; 3] = ["********", "••••••••", ""];
@@ -67,7 +64,6 @@ pub struct AiSettingsRead {
     pub platform_configured: bool,
     /// Global operator kill switch (`AI_FIRST_UI_ENABLED`).
     pub ai_first_ui_global: bool,
-    pub autonomy: String,
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
 }
@@ -87,7 +83,6 @@ struct AiSettingsRow {
     model: String,
     base_url: Option<String>,
     api_key_hash: Option<String>,
-    autonomy: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -111,7 +106,6 @@ fn to_read(state: &AppState, row: Option<AiSettingsRow>) -> AiSettingsRead {
                 configured: state.config.agent_llm_configured_for_org(has_byok_key),
                 platform_configured,
                 ai_first_ui_global: state.config.ai_first_ui_enabled,
-                autonomy: row.autonomy,
                 created_at: Some(row.created_at),
                 updated_at: Some(row.updated_at),
             }
@@ -126,7 +120,6 @@ fn to_read(state: &AppState, row: Option<AiSettingsRow>) -> AiSettingsRead {
             configured: platform_configured,
             platform_configured,
             ai_first_ui_global: state.config.ai_first_ui_enabled,
-            autonomy: DEFAULT_AUTONOMY.to_string(),
             created_at: None,
             updated_at: None,
         },
@@ -138,7 +131,7 @@ async fn fetch_settings(
     org_id: i32,
 ) -> Result<Option<AiSettingsRow>, ApiError> {
     sqlx::query_as::<_, AiSettingsRow>(
-        "SELECT org_id, enabled, ai_first_ui, model, base_url, api_key_hash, autonomy, \
+        "SELECT org_id, enabled, ai_first_ui, model, base_url, api_key_hash, \
          created_at, updated_at FROM ai_settings WHERE org_id = $1",
     )
     .bind(org_id)
@@ -201,15 +194,18 @@ pub async fn update_ai_settings(
     let pool = state.require_pool()?;
     let body = parse_json_body(&bytes)?;
     as_object(&body)?;
-    reject_explicit_nulls(
-        &body,
-        &["enabled", "ai_first_ui", "model", "base_url", "autonomy"],
-    )?;
+    reject_explicit_nulls(&body, &["enabled", "ai_first_ui", "model", "base_url"])?;
+    if field_present(&body, "autonomy") {
+        return Err(validation_error(
+            loc("autonomy"),
+            "autonomy is frozen to full_auto and cannot be changed",
+            "value_error",
+        ));
+    }
     let enabled = opt_bool(&body, "enabled")?;
     let ai_first_ui = opt_bool(&body, "ai_first_ui")?;
     let model = opt_string_len(&body, "model", None, Some(128))?;
     let base_url = opt_string_len(&body, "base_url", None, Some(2048))?;
-    let autonomy = opt_enum(&body, "autonomy", &AUTONOMY_LEVELS)?;
     if let Some(Value::String(v)) = body.get("api_key") {
         if !MASKED_KEY_PLACEHOLDERS.contains(&v.as_str()) && v.len() > 1024 {
             return Err(validation_error(
@@ -249,7 +245,6 @@ pub async fn update_ai_settings(
         model: DEFAULT_AI_MODEL.to_string(),
         base_url: None,
         api_key_hash: None,
-        autonomy: DEFAULT_AUTONOMY.to_string(),
         created_at: Utc::now(),
         updated_at: Utc::now(),
     });
@@ -261,7 +256,6 @@ pub async fn update_ai_settings(
         Some(v) => Some(v),
         None => current.base_url.clone(),
     };
-    let new_autonomy = autonomy.unwrap_or(current.autonomy);
     // Masked placeholders, empty, and whitespace-only values never clobber
     // a stored hash (same rule as the dedicated POST /byok path).
     let new_hash = match body.get("api_key").and_then(Value::as_str) {
@@ -274,12 +268,12 @@ pub async fn update_ai_settings(
     let mut tx = begin(pool).await?;
     sqlx::query(
         "INSERT INTO ai_settings \
-         (org_id, enabled, ai_first_ui, model, base_url, api_key_hash, autonomy, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now()) \
+         (org_id, enabled, ai_first_ui, model, base_url, api_key_hash, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, now(), now()) \
          ON CONFLICT (org_id) DO UPDATE SET \
            enabled = EXCLUDED.enabled, ai_first_ui = EXCLUDED.ai_first_ui, \
            model = EXCLUDED.model, base_url = EXCLUDED.base_url, \
-           api_key_hash = EXCLUDED.api_key_hash, autonomy = EXCLUDED.autonomy, \
+           api_key_hash = EXCLUDED.api_key_hash, \
            updated_at = now()",
     )
     .bind(org_id)
@@ -288,7 +282,6 @@ pub async fn update_ai_settings(
     .bind(&new_model)
     .bind(&new_base_url)
     .bind(&new_hash)
-    .bind(&new_autonomy)
     .execute(&mut *tx)
     .await
     .map_err(|_| ApiError::Internal)?;
@@ -304,7 +297,6 @@ pub async fn update_ai_settings(
             "enabled": new_enabled,
             "ai_first_ui": new_ai_first_ui,
             "model": new_model,
-            "autonomy": new_autonomy,
             "has_byok_key": new_hash.is_some(),
             "base_url_set": new_base_url.is_some(),
         })),
@@ -366,14 +358,13 @@ pub async fn set_ai_byok_key(
     let mut tx = begin(pool).await?;
     sqlx::query(
         "INSERT INTO ai_settings \
-         (org_id, enabled, ai_first_ui, model, base_url, api_key_hash, autonomy, created_at, updated_at) \
-         VALUES ($1, false, false, $2, NULL, $3, $4, now(), now()) \
+         (org_id, enabled, ai_first_ui, model, base_url, api_key_hash, created_at, updated_at) \
+         VALUES ($1, false, false, $2, NULL, $3, now(), now()) \
          ON CONFLICT (org_id) DO UPDATE SET api_key_hash = EXCLUDED.api_key_hash, updated_at = now()",
     )
     .bind(org_id)
     .bind(DEFAULT_AI_MODEL)
     .bind(&hash)
-    .bind(DEFAULT_AUTONOMY)
     .execute(&mut *tx)
     .await
     .map_err(|_| ApiError::Internal)?;

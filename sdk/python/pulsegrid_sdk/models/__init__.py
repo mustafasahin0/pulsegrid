@@ -42,8 +42,7 @@ from pulsegrid_sdk.models.checkout_response import CheckoutResponse
 from pulsegrid_sdk.models.components import Components
 from pulsegrid_sdk.models.config_snapshot_list_response import ConfigSnapshotListResponse
 from pulsegrid_sdk.models.config_snapshot_read import ConfigSnapshotRead
-from pulsegrid_sdk.models.copilot_command_read import CopilotCommandRead
-from pulsegrid_sdk.models.copilot_confirm_response import CopilotConfirmResponse
+from pulsegrid_sdk.models.copilot_execute_response import CopilotExecuteResponse
 from pulsegrid_sdk.models.custom_dashboard_read import CustomDashboardRead
 from pulsegrid_sdk.models.dashboard_data_response import DashboardDataResponse
 from pulsegrid_sdk.models.dashboard_stats import DashboardStats
@@ -138,6 +137,7 @@ from pulsegrid_sdk.models.service_graph_response import ServiceGraphResponse
 from pulsegrid_sdk.models.service_health import ServiceHealth
 from pulsegrid_sdk.models.service_monitor_read import ServiceMonitorRead
 from pulsegrid_sdk.models.service_read import ServiceRead
+from pulsegrid_sdk.models.silence_row import SilenceRow
 from pulsegrid_sdk.models.sla_monitor_row import SlaMonitorRow
 from pulsegrid_sdk.models.sla_report import SlaReport
 from pulsegrid_sdk.models.sla_summary import SlaSummary

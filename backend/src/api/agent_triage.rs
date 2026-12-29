@@ -1,4 +1,4 @@
-//! Agentic incident triage — read-back and the human decision loop.
+//! Agentic incident triage — read-back and the autonomous execution trigger.
 //!
 //! Port of `backend/app/api/v1/agent_triage.py`. The engine in
 //! `crate::core::agent_triage` does the work; this module only gates,
@@ -14,7 +14,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
-    body::Bytes,
     extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, StatusCode},
     Json,
@@ -28,11 +27,8 @@ use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::CurrentMembership;
 use crate::api::monitors::require_writer;
-use crate::api::validation::{as_object, opt_string_len, parse_json_body, validation_error};
-use crate::core::agent_triage::{
-    approve_proposed_action, reject_proposed_action, run_incident_investigation, AgentTriageError,
-    IncidentInfo, InvestigationSnapshot, ProposedAction,
-};
+use crate::api::validation::validation_error;
+use crate::core::agent_triage::{run_incident_investigation, IncidentInfo, InvestigationSnapshot};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -170,6 +166,7 @@ pub struct ActionRead {
     pub decided_at: Option<DateTime<Utc>>,
     pub execution_result: Option<String>,
     pub executed_resource_id: Option<i32>,
+    pub execution_source: String,
     pub created_at: DateTime<Utc>,
 }
 
@@ -251,6 +248,7 @@ struct ActionRow {
     decided_at: Option<DateTime<Utc>>,
     execution_result: Option<String>,
     executed_resource_id: Option<i32>,
+    execution_source: String,
     created_at: DateTime<Utc>,
 }
 
@@ -310,25 +308,8 @@ fn action_read_from_row(row: ActionRow) -> ActionRead {
         decided_at: row.decided_at,
         execution_result: row.execution_result,
         executed_resource_id: row.executed_resource_id,
+        execution_source: row.execution_source,
         created_at: row.created_at,
-    }
-}
-
-fn action_read_from_proposed(action: &ProposedAction) -> ActionRead {
-    ActionRead {
-        id: action.id,
-        investigation_id: action.investigation_id,
-        org_id: action.org_id,
-        action_type: action.action_type.clone(),
-        title: action.title.clone(),
-        rationale: action.rationale.clone(),
-        payload: action.payload.clone(),
-        status: action.status.clone(),
-        decided_by_user_id: action.decided_by_user_id,
-        decided_at: action.decided_at,
-        execution_result: action.execution_result.clone(),
-        executed_resource_id: action.executed_resource_id,
-        created_at: action.created_at,
     }
 }
 
@@ -529,7 +510,7 @@ async fn investigation_detail(
     let actions = sqlx::query_as::<_, ActionRow>(
         "SELECT id, investigation_id, org_id, action_type, title, rationale, \
          payload_json, status, decided_by_user_id, decided_at, \
-         execution_result, executed_resource_id, created_at \
+         execution_result, executed_resource_id, execution_source, created_at \
          FROM agent_proposed_actions \
          WHERE investigation_id = $1 AND org_id = $2 ORDER BY id ASC",
     )
@@ -702,165 +683,4 @@ pub(crate) async fn trigger_incident_investigation(
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     let detail = investigation_detail(pool, org_id, snapshot.id).await?;
     Ok((StatusCode::CREATED, Json(detail)))
-}
-
-// --- Handlers: approve / reject ------------------------------------------------
-
-#[utoipa::path(
-    post,
-    path = "/api/v1/agent-proposed-actions/{action_id}/approve",
-    operation_id = "approve_agent_action",
-    params(
-        ("action_id" = i32, Path),
-    ),
-    responses(
-        (status = 201, description = "Approve agent action", body = serde_json::Value),
-        (status = 401, description = "Unauthorized"),
-        (status = 404, description = "Resource not found"),
-    ),
-    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
-)]
-pub(crate) async fn approve_agent_action(
-    State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    membership: CurrentMembership,
-    Path(action_id): Path<i32>,
-) -> Result<Json<ActionRead>, ApiError> {
-    require_writer(&membership).await?;
-    let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let actor = actor_id(&membership.principal);
-    let mut tx = begin(pool).await?;
-    let outcome = match approve_proposed_action(&mut tx, org_id, action_id, actor).await {
-        Ok(outcome) => outcome,
-        Err(AgentTriageError::Conflict(msg)) => {
-            let _ = tx.rollback().await;
-            return Err(ApiError::conflict(msg));
-        }
-        // The core parked the proposal as `failed` before raising; commit
-        // that state so it survives, then surface the HTTP status.
-        Err(AgentTriageError::TargetMissing(msg)) => {
-            tx.commit().await.map_err(|_| ApiError::Internal)?;
-            return Err(ApiError::not_found(msg));
-        }
-        Err(AgentTriageError::Invalid(msg) | AgentTriageError::Unsupported(msg)) => {
-            tx.commit().await.map_err(|_| ApiError::Internal)?;
-            return Err(ApiError::unprocessable(msg));
-        }
-        Err(AgentTriageError::Db(_)) => {
-            let _ = tx.rollback().await;
-            return Err(ApiError::Internal);
-        }
-    };
-    // Anomaly-sourced investigations have a NULL `incident_id`;
-    // decode as `Option<Option<i32>>` so that row does not 500.
-    let incident_id: Option<Option<i32>> = sqlx::query_scalar(
-        "SELECT incident_id FROM agent_investigations WHERE id = $1 AND org_id = $2",
-    )
-    .bind(outcome.action.investigation_id)
-    .bind(org_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    let incident_id = incident_id.flatten();
-    record_audit(
-        &mut *tx,
-        org_id,
-        "agent_action.approved",
-        "agent_proposed_action",
-        Some(&outcome.action.id.to_string()),
-        actor,
-        Some(&json!({
-            "action_type": outcome.action.action_type,
-            "investigation_id": outcome.action.investigation_id,
-            "incident_id": incident_id,
-            // Audit the clipped value stamped on the row (Python parity).
-            "execution_result": outcome.action.execution_result,
-            "executed_resource_id": outcome.executed_resource_id,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(action_read_from_proposed(&outcome.action)))
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/v1/agent-proposed-actions/{action_id}/reject",
-    operation_id = "reject_agent_action",
-    params(
-        ("action_id" = i32, Path),
-    ),
-    request_body(content = serde_json::Value, description = "Reject agent action request"),
-    responses(
-        (status = 201, description = "Reject agent action", body = serde_json::Value),
-        (status = 401, description = "Unauthorized"),
-        (status = 404, description = "Resource not found"),
-    ),
-    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
-)]
-pub(crate) async fn reject_agent_action(
-    State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    membership: CurrentMembership,
-    Path(action_id): Path<i32>,
-    body: Bytes,
-) -> Result<Json<ActionRead>, ApiError> {
-    require_writer(&membership).await?;
-    let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let actor = actor_id(&membership.principal);
-    // The reject body is optional: a bare POST or `{}` rejects with no
-    // reason. When present, `reason` is at most 500 chars (Python).
-    let reason: Option<String> = if body.is_empty() {
-        None
-    } else {
-        let parsed = parse_json_body(&body)?;
-        as_object(&parsed)?;
-        opt_string_len(&parsed, "reason", None, Some(500))?
-    };
-    let mut tx = begin(pool).await?;
-    let action =
-        match reject_proposed_action(&mut tx, org_id, action_id, actor, reason.as_deref()).await {
-            Ok(action) => action,
-            Err(AgentTriageError::Conflict(msg)) => {
-                let _ = tx.rollback().await;
-                return Err(ApiError::conflict(msg));
-            }
-            Err(AgentTriageError::TargetMissing(msg)) => {
-                let _ = tx.rollback().await;
-                return Err(ApiError::not_found(msg));
-            }
-            // Reject never raises these by construction; if it somehow
-            // does, treat it as an internal error rather than leak it.
-            Err(
-                AgentTriageError::Db(_)
-                | AgentTriageError::Invalid(_)
-                | AgentTriageError::Unsupported(_),
-            ) => {
-                let _ = tx.rollback().await;
-                return Err(ApiError::Internal);
-            }
-        };
-    // The reason lives only on the row (`execution_result`); audit
-    // metadata carries just the type and investigation link.
-    record_audit(
-        &mut *tx,
-        org_id,
-        "agent_action.rejected",
-        "agent_proposed_action",
-        Some(&action.id.to_string()),
-        actor,
-        Some(&json!({
-            "action_type": action.action_type,
-            "investigation_id": action.investigation_id,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(action_read_from_proposed(&action)))
 }

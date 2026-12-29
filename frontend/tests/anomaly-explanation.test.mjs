@@ -121,28 +121,23 @@ test("page renders explanation rows with an AI / fallback distinction", () => {
   );
 });
 
-test("page shows pending suppression proposals with writer-gated approve/reject", () => {
+test("page shows suppression proposals read-only (auto-executed)", () => {
   assert.ok(
     anomaliesPage.includes("Suppression proposals"),
     "page must render a Suppression proposals section"
   );
   assert.ok(
-    /listAnomalySuppressionProposals\(\{\s*status:\s*"pending"/.test(
-      anomaliesPage
-    ),
-    "page must fetch only pending proposals for the approval queue"
+    anomaliesPage.includes('api.listAnomalySuppressionProposals({ limit: 50 })'),
+    "page must fetch suppression proposals for display"
   );
   assert.ok(
-    anomaliesPage.includes("approveAgentAction") &&
-      anomaliesPage.includes("rejectAgentAction"),
-    "decisions must reuse the agent-proposed-actions approve/reject flow"
+    !anomaliesPage.includes("approveAgentAction") &&
+      !anomaliesPage.includes("rejectAgentAction") &&
+      !anomaliesPage.includes("decideProposal"),
+    "suppression proposals must be read-only — no decision flow"
   );
   assert.ok(
-    /isWriter[\s\S]{0,400}decideProposal/.test(anomaliesPage),
-    "approve/reject controls must be gated behind the writer (owner/admin) check"
-  );
-  assert.ok(
-    anomaliesPage.includes("Owner or admin approval required"),
-    "non-writers must see the approval-required notice instead of buttons"
+    anomaliesPage.includes("silenced automatically"),
+    "empty state must explain autonomous silencing when AI is enabled"
   );
 });

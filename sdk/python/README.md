@@ -112,11 +112,9 @@ Class | Method | HTTP request | Description
 *CrateApiActionItemsApi* | [**list_action_items**](docs/CrateApiActionItemsApi.md#list_action_items) | **GET** /api/v1/action-items | 
 *CrateApiActionItemsApi* | [**list_incident_action_items**](docs/CrateApiActionItemsApi.md#list_incident_action_items) | **GET** /api/v1/incidents/{incident_id}/action-items | 
 *CrateApiActionItemsApi* | [**patch_action_item**](docs/CrateApiActionItemsApi.md#patch_action_item) | **PATCH** /api/v1/action-items/{item_id} | 
-*CrateApiAgentTriageApi* | [**approve_agent_action**](docs/CrateApiAgentTriageApi.md#approve_agent_action) | **POST** /api/v1/agent-proposed-actions/{action_id}/approve | 
 *CrateApiAgentTriageApi* | [**get_investigation**](docs/CrateApiAgentTriageApi.md#get_investigation) | **GET** /api/v1/agent-investigations/{investigation_id} | 
 *CrateApiAgentTriageApi* | [**list_incident_investigations**](docs/CrateApiAgentTriageApi.md#list_incident_investigations) | **GET** /api/v1/incidents/{incident_id}/investigations | 
 *CrateApiAgentTriageApi* | [**list_investigations**](docs/CrateApiAgentTriageApi.md#list_investigations) | **GET** /api/v1/agent-investigations | 
-*CrateApiAgentTriageApi* | [**reject_agent_action**](docs/CrateApiAgentTriageApi.md#reject_agent_action) | **POST** /api/v1/agent-proposed-actions/{action_id}/reject | 
 *CrateApiAgentTriageApi* | [**trigger_incident_investigation**](docs/CrateApiAgentTriageApi.md#trigger_incident_investigation) | **POST** /api/v1/incidents/{incident_id}/investigations | 
 *CrateApiAiConfigApi* | [**apply_ai_config_diff**](docs/CrateApiAiConfigApi.md#apply_ai_config_diff) | **POST** /api/v1/ai-config/diffs/{id}/apply | 
 *CrateApiAiConfigApi* | [**approve_ai_cluster**](docs/CrateApiAiConfigApi.md#approve_ai_cluster) | **POST** /api/v1/ai-config/clusters/{id}/approve | 
@@ -196,9 +194,7 @@ Class | Method | HTTP request | Description
 *CrateApiConfigAsCodeApi* | [**export_config**](docs/CrateApiConfigAsCodeApi.md#export_config) | **GET** /api/v1/config/export | 
 *CrateApiConfigAsCodeApi* | [**import_config**](docs/CrateApiConfigAsCodeApi.md#import_config) | **POST** /api/v1/config/import | 
 *CrateApiConfigAsCodeApi* | [**list_config_snapshots**](docs/CrateApiConfigAsCodeApi.md#list_config_snapshots) | **GET** /api/v1/config/snapshots | 
-*CrateApiCopilotApi* | [**confirm_copilot_command**](docs/CrateApiCopilotApi.md#confirm_copilot_command) | **POST** /api/v1/copilot/commands/{id}/confirm | 
 *CrateApiCopilotApi* | [**create_copilot_command**](docs/CrateApiCopilotApi.md#create_copilot_command) | **POST** /api/v1/copilot/commands | 
-*CrateApiCopilotApi* | [**discard_copilot_command**](docs/CrateApiCopilotApi.md#discard_copilot_command) | **POST** /api/v1/copilot/commands/{id}/discard | 
 *CrateApiCostProfilesApi* | [**create_cost_profile**](docs/CrateApiCostProfilesApi.md#create_cost_profile) | **POST** /api/v1/cost-profiles | 
 *CrateApiCostProfilesApi* | [**delete_cost_profile**](docs/CrateApiCostProfilesApi.md#delete_cost_profile) | **DELETE** /api/v1/cost-profiles/{profile_id} | 
 *CrateApiCostProfilesApi* | [**downtime_impact**](docs/CrateApiCostProfilesApi.md#downtime_impact) | **GET** /api/v1/cost-profiles/impact | 
@@ -484,8 +480,7 @@ Class | Method | HTTP request | Description
  - [Components](docs/Components.md)
  - [ConfigSnapshotListResponse](docs/ConfigSnapshotListResponse.md)
  - [ConfigSnapshotRead](docs/ConfigSnapshotRead.md)
- - [CopilotCommandRead](docs/CopilotCommandRead.md)
- - [CopilotConfirmResponse](docs/CopilotConfirmResponse.md)
+ - [CopilotExecuteResponse](docs/CopilotExecuteResponse.md)
  - [CustomDashboardRead](docs/CustomDashboardRead.md)
  - [DashboardDataResponse](docs/DashboardDataResponse.md)
  - [DashboardStats](docs/DashboardStats.md)
@@ -580,6 +575,7 @@ Class | Method | HTTP request | Description
  - [ServiceHealth](docs/ServiceHealth.md)
  - [ServiceMonitorRead](docs/ServiceMonitorRead.md)
  - [ServiceRead](docs/ServiceRead.md)
+ - [SilenceRow](docs/SilenceRow.md)
  - [SlaMonitorRow](docs/SlaMonitorRow.md)
  - [SlaReport](docs/SlaReport.md)
  - [SlaSummary](docs/SlaSummary.md)

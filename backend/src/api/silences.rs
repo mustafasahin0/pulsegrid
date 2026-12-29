@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::FromRow;
+use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
@@ -35,8 +36,8 @@ fn audit_ip(
     request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
-pub(crate) struct SilenceRow {
+#[derive(Debug, Clone, Serialize, ToSchema, FromRow)]
+pub struct SilenceRow {
     pub id: i32,
     pub org_id: i32,
     pub name: String,
@@ -73,9 +74,13 @@ where
     .ok_or_else(|| ApiError::not_found("Silence not found"))
 }
 
-async fn check_monitor<E>(executor: E, org_id: i32, monitor_id: Option<i32>) -> Result<(), ApiError>
+async fn check_monitor<'a, E>(
+    executor: E,
+    org_id: i32,
+    monitor_id: Option<i32>,
+) -> Result<(), ApiError>
 where
-    E: sqlx::PgExecutor<'static>,
+    E: sqlx::Executor<'a, Database = sqlx::Postgres>,
 {
     if let Some(monitor_id) = monitor_id {
         let found: Option<bool> = sqlx::query_scalar(
@@ -179,41 +184,77 @@ pub(crate) async fn create_silence(
     }
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
-    check_monitor(pool, org_id, monitor_id).await?;
     let mut tx = begin(pool).await?;
+    let row = insert_silence_in_tx(
+        &mut tx,
+        org_id,
+        membership.membership.user_id,
+        actor_id(&membership.principal),
+        &name,
+        monitor_id,
+        match_severity.as_deref(),
+        reason.as_deref(),
+        starts_at,
+        ends_at,
+        audit_ip(&headers, peer, &state).as_deref(),
+    )
+    .await?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok((StatusCode::CREATED, axum::Json(row)))
+}
+
+/// Insert one silence inside the caller's transaction, including the
+/// org-scoped monitor check and the audit row, so the HTTP handler and
+/// the copilot executor share one write path. `created_by` is the
+/// membership's user id (as the handler always used); `actor` is the
+/// audit actor.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_silence_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: i32,
+    created_by: Option<i32>,
+    actor: Option<i32>,
+    name: &str,
+    monitor_id: Option<i32>,
+    match_severity: Option<&str>,
+    reason: Option<&str>,
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    ip: Option<&str>,
+) -> Result<SilenceRow, ApiError> {
+    check_monitor(&mut **tx, org_id, monitor_id).await?;
     let row: SilenceRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO alert_silences (org_id, name, monitor_id, match_severity, reason, \
          starts_at, ends_at, is_active, suppressed_count, created_by_id, created_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 0, $8, now()) RETURNING {COLUMNS}"
     )))
     .bind(org_id)
-    .bind(&name)
+    .bind(name)
     .bind(monitor_id)
-    .bind(&match_severity)
-    .bind(&reason)
+    .bind(match_severity)
+    .bind(reason)
     .bind(starts_at)
     .bind(ends_at)
-    .bind(membership.membership.user_id)
-    .fetch_one(&mut *tx)
+    .bind(created_by)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|_| ApiError::Internal)?;
     record_audit(
-        &mut *tx,
+        &mut **tx,
         org_id,
         "silence.create",
         "alert_silence",
         Some(&row.id.to_string()),
-        actor_id(&membership.principal),
+        actor,
         Some(&json!({
             "name": row.name,
             "monitor_id": row.monitor_id,
             "match_severity": row.match_severity,
         })),
-        audit_ip(&headers, peer, &state).as_deref(),
+        ip,
     )
     .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, axum::Json(row)))
+    Ok(row)
 }
 
 #[utoipa::path(
