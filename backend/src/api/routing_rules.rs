@@ -3,11 +3,21 @@
 //! Org-scoped CRUD for the routing table plus the `/simulate` route.
 //! Reads are open to every org member but mask `target_config`
 //! credential keys (`webhook_url`, `bot_token`) for everyone but a
-//! human writer role (issue #87); writes refuse a redacted value
-//! round-tripped from a masked read (issue #371), and the PATCH
-//! response is masked too (issue #382).
+//! human writer role (issue #87).
+//!
+//! R0/R1 deprecation (manual-surface retirement, A6): manual routing
+//! rule writes (POST create, PATCH, DELETE on `/api/v1/routing-rules`)
+//! return `410 Gone` pointing at the copilot `create_routing_rule` /
+//! `update_routing_rule` intents (PR #495); the list/get reads and the
+//! `/simulate` diagnostic keep working, and the worker delivery engine
+//! that fires existing rules is untouched. No machine caller uses the
+//! write endpoints (no Terraform `routing_rule` resource and no
+//! config-as-code consumer), so the 410 is plain `require_writer`-
+//! gated rather than session-only. The `routing_rules` table is
+//! untouched — no migration ships with this change — and copilot
+//! writes go through `insert_routing_rule_in_tx` /
+//! `update_routing_rule_in_tx` directly.
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Path, State};
@@ -20,27 +30,15 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
-use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::CurrentMembership;
 use crate::api::monitors::require_writer;
-use crate::api::validation::{
-    as_object, field_present, opt_bool, opt_int_range, opt_string_len, parse_json_body,
-    reject_explicit_nulls, req_string_len, validation_error,
-};
-use crate::core::redact::{can_reveal_credentials, redacted_value_keys, REDACTED_VALUE};
+use crate::api::validation::{as_object, opt_string_len, parse_json_body, validation_error};
+use crate::core::redact::{can_reveal_credentials, REDACTED_VALUE};
 use crate::core::routing::{rules_firing, RuleMatchInput};
 use crate::error::ApiError;
 use crate::state::AppState;
 
 const SECRET_CONFIG_KEYS: [&str; 2] = ["webhook_url", "bot_token"];
-
-fn audit_ip(
-    headers: &HeaderMap,
-    peer: SocketAddr,
-    state: &std::sync::Arc<AppState>,
-) -> Option<String> {
-    request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
-}
 
 fn loc(field: &str) -> Vec<Value> {
     vec![json!("body"), json!(field)]
@@ -152,41 +150,6 @@ async fn fetch_org_rules(
     .map_err(|_| ApiError::Internal)
 }
 
-/// Parse a `target_config` value that must be a JSON object.
-fn parse_target_config(value: &Value) -> Result<Value, ApiError> {
-    match value {
-        Value::Object(_) => Ok(value.clone()),
-        _ => Err(validation_error(
-            loc("target_config"),
-            "Input should be a valid dictionary",
-            "dict_type",
-        )),
-    }
-}
-
-/// Refuse a `target_config` carrying the read-side mask on a credential
-/// key (issue #371). Non-string values never equal the sentinel.
-fn reject_masked_target_config(value: Option<&Value>) -> Result<(), ApiError> {
-    let Some(Value::Object(map)) = value else {
-        return Ok(());
-    };
-    let string_values: BTreeMap<String, String> = map
-        .iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-        .collect();
-    let masked = redacted_value_keys(&string_values, Some(&SECRET_CONFIG_KEYS));
-    if masked.is_empty() {
-        return Ok(());
-    }
-    let detail = masked
-        .iter()
-        .map(|key| format!("target_config.{key}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-        + " cannot be set to a redacted value";
-    Err(ApiError::unprocessable(&detail))
-}
-
 fn audit_metadata(rule: &RoutingRuleRow) -> Value {
     json!({
         "name": rule.name,
@@ -196,13 +159,12 @@ fn audit_metadata(rule: &RoutingRuleRow) -> Value {
     })
 }
 
-/// Shared write path for routing-rule creation, used by the form
-/// handler and the copilot `create_routing_rule` intent. Inserts the
+/// Shared write path for routing-rule creation, used by the copilot
+/// `create_routing_rule` intent (manual creation is 410). Inserts the
 /// row, audits `routing_rule.create`, and re-fetches the stored row
 /// inside the same transaction. Unlike the copilot draft layer, this
 /// helper imposes no closed severity/channel sets and no
-/// at-least-one-filter rule — the form path still allows free-form
-/// channels and catch-all rules.
+/// at-least-one-filter rule.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn insert_routing_rule_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -251,14 +213,14 @@ pub(crate) async fn insert_routing_rule_in_tx(
     Ok(row)
 }
 
-/// Shared write path for routing-rule updates, used by the form
-/// handler and the copilot `update_routing_rule` intent. Org-scoped
+/// Shared write path for routing-rule updates, used by the copilot
+/// `update_routing_rule` intent (manual edits are 410). Org-scoped
 /// fetch first (404 on miss), partial update via CASE with
 /// `target_config` replaced wholesale when present, audits
 /// `routing_rule.update` with the sorted `changed` field list, and
 /// re-fetches the stored row inside the same transaction. Unlike the
-/// copilot draft layer, this helper imposes no catch-all guard — the
-/// form path still allows clearing the last filter.
+/// copilot draft layer, this helper imposes no catch-all guard —
+/// clearing the last filter stays possible.
 ///
 /// `match_severity`/`match_tag` distinguish three states: `None`
 /// leaves the filter unchanged, `Some(None)` clears it, and
@@ -356,6 +318,26 @@ pub(crate) async fn update_routing_rule_in_tx(
     Ok(updated)
 }
 
+/// R0/R1 deprecation (manual-surface retirement, A6): manual
+/// routing-rule writes are read-only. Creation, editing and deletion
+/// return `410 Gone` pointing at the copilot `create_routing_rule` /
+/// `update_routing_rule` intents; existing rules stay readable and
+/// keep firing through the worker delivery engine until the API is
+/// removed. Id-scoped writes resolve the org-owned rule first, so a
+/// cross-tenant write still gets 404 rather than leaking existence
+/// via a 410 ordering difference.
+pub(crate) fn routing_rules_deprecated() -> ApiError {
+    ApiError::gone(
+        "Routing rules are deprecated for manual writes: create \
+         and update rules through the AI copilot instead — ask it \
+         in natural language on the dashboard. Manual edits and \
+         deletions are blocked too. The rule list and detail views, \
+         route simulation, and the worker delivery engine that fires \
+         existing rules, remain available until the API is removed \
+         — no rules are deleted by this change.",
+    )
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/routing-rules",
@@ -387,70 +369,23 @@ pub(crate) async fn list_routing_rules(
     operation_id = "create_routing_rule",
     request_body(content = serde_json::Value, description = "Create routing rule request"),
     responses(
-        (status = 200, description = "Create routing rule"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual routing rule creation is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_routing_rule(
-    State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    State(_state): State<std::sync::Arc<AppState>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    let name = req_string_len(&parsed, "name", 1, 120)?;
-    let priority = if field_present(&parsed, "priority") {
-        crate::api::validation::req_int_range(&parsed, "priority", Some(0), Some(1000))? as i32
-    } else {
-        100
-    };
-    let match_severity = opt_string_len(&parsed, "match_severity", Some(1), Some(20))?;
-    let match_tag = opt_string_len(&parsed, "match_tag", Some(1), Some(120))?;
-    let target_channel = if field_present(&parsed, "target_channel") {
-        req_string_len(&parsed, "target_channel", 1, 40)?
-    } else {
-        "email".to_string()
-    };
-    let target_config = match as_object(&parsed)?.get("target_config") {
-        Some(value) => parse_target_config(value)?,
-        None => Value::Object(serde_json::Map::new()),
-    };
-    let is_active = match as_object(&parsed)?.get("is_active") {
-        Some(Value::Bool(b)) => *b,
-        Some(_) => {
-            return Err(validation_error(
-                loc("is_active"),
-                "Input should be a valid boolean",
-                "bool_type",
-            ))
-        }
-        None => true,
-    };
-    reject_masked_target_config(Some(&target_config))?;
-    let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let mut tx = begin(pool).await?;
-    let row = insert_routing_rule_in_tx(
-        &mut tx,
-        pool,
-        org_id,
-        actor_id(&membership.principal),
-        &name,
-        priority,
-        match_severity.as_deref(),
-        match_tag.as_deref(),
-        &target_channel,
-        &target_config,
-        is_active,
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    // Echo-back: the caller supplied the values it gets back.
-    Ok((StatusCode::CREATED, axum::Json(to_read(&row, true))))
+    // R0/R1: refuse before any body parsing or side effects. Copilot
+    // creation goes through `insert_routing_rule_in_tx` directly.
+    Err(routing_rules_deprecated())
 }
 
 #[utoipa::path(
@@ -576,99 +511,28 @@ pub(crate) async fn get_routing_rule(
     ),
     request_body(content = serde_json::Value, description = "Update routing rule request"),
     responses(
-        (status = 200, description = "Update routing rule"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual routing rule edits are deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn update_routing_rule(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(rule_id): Path<i32>,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    reject_explicit_nulls(
-        &parsed,
-        &[
-            "name",
-            "priority",
-            "target_channel",
-            "target_config",
-            "is_active",
-        ],
-    )?;
-    let obj = as_object(&parsed)?;
-    let name = if field_present(&parsed, "name") {
-        opt_string_len(&parsed, "name", Some(1), Some(120))?
-    } else {
-        None
-    };
-    let priority = if field_present(&parsed, "priority") {
-        opt_int_range(&parsed, "priority", Some(0), Some(1000))?.map(|v| v as i32)
-    } else {
-        None
-    };
-    // Outer Option = field present; inner Option = value. An explicit
-    // null clears the filter (Python parity), which a plain
-    // `opt_string_len` result cannot distinguish from "absent".
-    let match_severity: Option<Option<String>> = if field_present(&parsed, "match_severity") {
-        Some(opt_string_len(
-            &parsed,
-            "match_severity",
-            Some(1),
-            Some(20),
-        )?)
-    } else {
-        None
-    };
-    let match_tag: Option<Option<String>> = if field_present(&parsed, "match_tag") {
-        Some(opt_string_len(&parsed, "match_tag", Some(1), Some(120))?)
-    } else {
-        None
-    };
-    let target_channel = if field_present(&parsed, "target_channel") {
-        opt_string_len(&parsed, "target_channel", Some(1), Some(40))?
-    } else {
-        None
-    };
-    let target_config = match obj.get("target_config") {
-        Some(value) => Some(parse_target_config(value)?),
-        None => None,
-    };
-    let is_active = if field_present(&parsed, "is_active") {
-        opt_bool(&parsed, "is_active")?
-    } else {
-        None
-    };
-    reject_masked_target_config(target_config.as_ref())?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    // 404-first, before any write (the helper re-checks inside the tx).
-    let _current = fetch_org_rule(pool, org_id, rule_id).await?;
-    let mut tx = begin(pool).await?;
-    let updated = update_routing_rule_in_tx(
-        &mut tx,
-        pool,
-        org_id,
-        actor_id(&membership.principal),
-        rule_id,
-        name.as_deref(),
-        priority,
-        match_severity.as_ref().map(|value| value.as_deref()),
-        match_tag.as_ref().map(|value| value.as_deref()),
-        target_channel.as_deref(),
-        target_config.as_ref(),
-        is_active,
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(axum::Json(to_read(&updated, reveal_for(&membership))))
+    // Resolve the org-owned rule first so a cross-tenant write is
+    // 404, not 410; only then refuse the (deprecated) edit. No body
+    // parsing, update, or audit row follows.
+    let _current = fetch_org_rule(pool, membership.membership.org_id, rule_id).await?;
+    Err(routing_rules_deprecated())
 }
 
 #[utoipa::path(
@@ -679,43 +543,27 @@ pub(crate) async fn update_routing_rule(
         ("rule_id" = i32, Path),
     ),
     responses(
-        (status = 204, description = "Delete routing rule"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual routing rule deletion is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn delete_routing_rule(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(rule_id): Path<i32>,
     membership: CurrentMembership,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<StatusCode, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let current = fetch_org_rule(pool, org_id, rule_id).await?;
-    let mut tx = begin(pool).await?;
-    sqlx::query("DELETE FROM routing_rules WHERE id = $1 AND org_id = $2")
-        .bind(rule_id)
-        .bind(org_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "routing_rule.delete",
-        "routing_rule",
-        Some(&rule_id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({ "name": current.name })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    // Resolve the org-owned rule first so a cross-tenant write is
+    // 404, not 410; only then refuse the (deprecated) deletion. No
+    // delete or audit row follows.
+    let _current = fetch_org_rule(pool, membership.membership.org_id, rule_id).await?;
+    Err(routing_rules_deprecated())
 }
 
 #[cfg(test)]
@@ -757,14 +605,5 @@ mod tests {
                 "{raw}"
             );
         }
-    }
-
-    #[test]
-    fn masked_target_config_rejected() {
-        let masked = json!({"webhook_url": "********"});
-        assert!(reject_masked_target_config(Some(&masked)).is_err());
-        let ok = json!({"webhook_url": "https://hook", "note": "********"});
-        assert!(reject_masked_target_config(Some(&ok)).is_ok());
-        assert!(reject_masked_target_config(None).is_ok());
     }
 }
