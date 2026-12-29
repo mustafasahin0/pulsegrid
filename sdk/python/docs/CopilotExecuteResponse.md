@@ -10,12 +10,16 @@ Name | Type | Description | Notes
 **fallback** | **bool** |  | 
 **fallback_reason** | **str** |  | [optional] 
 **heartbeat** | [**HeartbeatRead**](HeartbeatRead.md) |  | [optional] 
+**incident_comment** | [**IncidentCommentRead**](IncidentCommentRead.md) |  | [optional] 
 **kind** | **str** |  | 
 **maintenance_window** | [**MaintenanceWindowRead**](MaintenanceWindowRead.md) |  | [optional] 
 **monitor** | [**MonitorRead**](MonitorRead.md) |  | [optional] 
 **query** | **str** |  | [optional] 
 **route** | **str** |  | [optional] 
+**runbook** | [**RunbookRead**](RunbookRead.md) |  | [optional] 
 **silence** | [**SilenceRow**](SilenceRow.md) |  | [optional] 
+**sla_policy** | [**SlaPolicyRow**](SlaPolicyRow.md) |  | [optional] 
+**slo** | [**SloRead**](SloRead.md) |  | [optional] 
 
 ## Example
 

@@ -2366,6 +2366,42 @@ export interface CopilotPatchMaintenanceDraft extends CopilotTargetFields {
 /** Delete drafts are target-only. */
 export type CopilotDeleteDraft = CopilotTargetFields;
 
+/** Authoring drafts: the agent writes new rows through the same
+ *  validated form-handler paths as manual creates. `steps` requires
+ *  at least one entry; the slug is derived server-side. */
+export interface CopilotCreateRunbookDraft {
+  name: string;
+  description?: string | null;
+  steps: RunbookStep[];
+  trigger_monitor_id?: number | null;
+  auto_attach?: boolean;
+}
+
+/** SLO draft: an existing monitor target (id preferred) plus a
+ *  strict target percentage. */
+export interface CopilotCreateSloDraft extends CopilotTargetFields {
+  name: string;
+  target_pct: number;
+  window_days?: number;
+  burn_rate_threshold?: number;
+}
+
+/** SLA policy draft: one severity with ack/resolve targets in
+ *  minutes. */
+export interface CopilotCreateSlaPolicyDraft {
+  severity: IncidentSeverity;
+  ack_target_minutes?: number;
+  resolve_target_minutes?: number;
+}
+
+/** Comment draft: an existing incident target plus plain-text body
+ *  (mention syntax is not allowed in agent-authored comments). */
+export interface CopilotPostIncidentCommentDraft {
+  target_id?: number;
+  target_title?: string;
+  body: string;
+}
+
 export type CopilotDraft =
   | CopilotMonitorDraft
   | CopilotHeartbeatDraft
@@ -2376,7 +2412,11 @@ export type CopilotDraft =
   | CopilotUpdateMonitorDraft
   | CopilotUpdateHeartbeatDraft
   | CopilotPatchMaintenanceDraft
-  | CopilotDeleteDraft;
+  | CopilotDeleteDraft
+  | CopilotCreateRunbookDraft
+  | CopilotCreateSloDraft
+  | CopilotCreateSlaPolicyDraft
+  | CopilotPostIncidentCommentDraft;
 
 export interface CopilotExecuteResponse {
   kind:
@@ -2391,13 +2431,21 @@ export interface CopilotExecuteResponse {
     | "update_heartbeat"
     | "delete_heartbeat"
     | "patch_maintenance"
-    | "delete_maintenance";
+    | "delete_maintenance"
+    | "create_runbook"
+    | "create_slo"
+    | "create_sla_policy"
+    | "post_incident_comment";
   fallback: boolean;
   fallback_reason?: string | null;
   monitor?: Monitor | null;
   heartbeat?: Heartbeat | null;
   maintenance_window?: MaintenanceWindow | null;
   silence?: AlertSilence | null;
+  runbook?: Runbook | null;
+  slo?: SloTarget | null;
+  sla_policy?: SlaPolicy | null;
+  incident_comment?: IncidentComment | null;
   query?: string | null;
   route?: string | null;
   /** Set only for `delete_*` kinds: the removed row's id and display name. */

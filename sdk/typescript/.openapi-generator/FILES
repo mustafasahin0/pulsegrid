@@ -110,6 +110,7 @@ docs/HeartbeatRead.md
 docs/ImpactSeverityBreakdown.md
 docs/InboundEventRead.md
 docs/InboundIntegrationRead.md
+docs/IncidentCommentRead.md
 docs/IncidentRunbookRunRead.md
 docs/IngestResponse.md
 docs/InviteRead.md
@@ -187,8 +188,10 @@ docs/ServiceMonitorRead.md
 docs/ServiceRead.md
 docs/SilenceRow.md
 docs/SlaMonitorRow.md
+docs/SlaPolicyRow.md
 docs/SlaReport.md
 docs/SlaSummary.md
+docs/SloRead.md
 docs/StatusArchiveIncident.md
 docs/StatusArchiveMonth.md
 docs/StatusCalendarComponent.md
@@ -333,6 +336,7 @@ src/models/HeartbeatRead.ts
 src/models/ImpactSeverityBreakdown.ts
 src/models/InboundEventRead.ts
 src/models/InboundIntegrationRead.ts
+src/models/IncidentCommentRead.ts
 src/models/IncidentRunbookRunRead.ts
 src/models/IngestResponse.ts
 src/models/InviteRead.ts
@@ -409,8 +413,10 @@ src/models/ServiceMonitorRead.ts
 src/models/ServiceRead.ts
 src/models/SilenceRow.ts
 src/models/SlaMonitorRow.ts
+src/models/SlaPolicyRow.ts
 src/models/SlaReport.ts
 src/models/SlaSummary.ts
+src/models/SloRead.ts
 src/models/StatusArchiveIncident.ts
 src/models/StatusArchiveMonth.ts
 src/models/StatusCalendarComponent.ts

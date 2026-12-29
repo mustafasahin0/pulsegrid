@@ -34,6 +34,20 @@ import {
     SilenceRowToJSON,
     SilenceRowToJSONTyped,
 } from './SilenceRow';
+import type { IncidentCommentRead } from './IncidentCommentRead';
+import {
+    IncidentCommentReadFromJSON,
+    IncidentCommentReadFromJSONTyped,
+    IncidentCommentReadToJSON,
+    IncidentCommentReadToJSONTyped,
+} from './IncidentCommentRead';
+import type { SlaPolicyRow } from './SlaPolicyRow';
+import {
+    SlaPolicyRowFromJSON,
+    SlaPolicyRowFromJSONTyped,
+    SlaPolicyRowToJSON,
+    SlaPolicyRowToJSONTyped,
+} from './SlaPolicyRow';
 import type { MonitorRead } from './MonitorRead';
 import {
     MonitorReadFromJSON,
@@ -41,6 +55,20 @@ import {
     MonitorReadToJSON,
     MonitorReadToJSONTyped,
 } from './MonitorRead';
+import type { RunbookRead } from './RunbookRead';
+import {
+    RunbookReadFromJSON,
+    RunbookReadFromJSONTyped,
+    RunbookReadToJSON,
+    RunbookReadToJSONTyped,
+} from './RunbookRead';
+import type { SloRead } from './SloRead';
+import {
+    SloReadFromJSON,
+    SloReadFromJSONTyped,
+    SloReadToJSON,
+    SloReadToJSONTyped,
+} from './SloRead';
 
 /**
  * 
@@ -72,6 +100,10 @@ export interface CopilotExecuteResponse {
     /**
      * 
      */
+    incident_comment?: IncidentCommentRead | null;
+    /**
+     * 
+     */
     kind: string;
     /**
      * 
@@ -92,7 +124,19 @@ export interface CopilotExecuteResponse {
     /**
      * 
      */
+    runbook?: RunbookRead | null;
+    /**
+     * 
+     */
     silence?: SilenceRow | null;
+    /**
+     * 
+     */
+    sla_policy?: SlaPolicyRow | null;
+    /**
+     * 
+     */
+    slo?: SloRead | null;
 }
 
 /**
@@ -119,12 +163,16 @@ export function CopilotExecuteResponseFromJSONTyped(json: any, ignoreDiscriminat
         'fallback': json['fallback'],
         'fallback_reason': json['fallback_reason'] === undefined ? undefined : json['fallback_reason'] === null ? null : json['fallback_reason'],
         'heartbeat': json['heartbeat'] === undefined ? undefined : json['heartbeat'] === null ? null : HeartbeatReadFromJSON(json['heartbeat']),
+        'incident_comment': json['incident_comment'] === undefined ? undefined : json['incident_comment'] === null ? null : IncidentCommentReadFromJSON(json['incident_comment']),
         'kind': json['kind'],
         'maintenance_window': json['maintenance_window'] === undefined ? undefined : json['maintenance_window'] === null ? null : MaintenanceWindowReadFromJSON(json['maintenance_window']),
         'monitor': json['monitor'] === undefined ? undefined : json['monitor'] === null ? null : MonitorReadFromJSON(json['monitor']),
         'query': json['query'] === undefined ? undefined : json['query'] === null ? null : json['query'],
         'route': json['route'] === undefined ? undefined : json['route'] === null ? null : json['route'],
+        'runbook': json['runbook'] === undefined ? undefined : json['runbook'] === null ? null : RunbookReadFromJSON(json['runbook']),
         'silence': json['silence'] === undefined ? undefined : json['silence'] === null ? null : SilenceRowFromJSON(json['silence']),
+        'sla_policy': json['sla_policy'] === undefined ? undefined : json['sla_policy'] === null ? null : SlaPolicyRowFromJSON(json['sla_policy']),
+        'slo': json['slo'] === undefined ? undefined : json['slo'] === null ? null : SloReadFromJSON(json['slo']),
     };
 }
 
@@ -144,12 +192,16 @@ export function CopilotExecuteResponseToJSONTyped(value?: CopilotExecuteResponse
         'fallback': value['fallback'],
         'fallback_reason': value['fallback_reason'],
         'heartbeat': HeartbeatReadToJSON(value['heartbeat']),
+        'incident_comment': IncidentCommentReadToJSON(value['incident_comment']),
         'kind': value['kind'],
         'maintenance_window': MaintenanceWindowReadToJSON(value['maintenance_window']),
         'monitor': MonitorReadToJSON(value['monitor']),
         'query': value['query'],
         'route': value['route'],
+        'runbook': RunbookReadToJSON(value['runbook']),
         'silence': SilenceRowToJSON(value['silence']),
+        'sla_policy': SlaPolicyRowToJSON(value['sla_policy']),
+        'slo': SloReadToJSON(value['slo']),
     };
 }
 

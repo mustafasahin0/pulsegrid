@@ -21,6 +21,7 @@ use chrono::DateTime;
 use serde::Serialize;
 use serde_json::json;
 use sqlx::FromRow;
+use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
@@ -36,8 +37,8 @@ const COMMENT_COLUMNS: &str = "id, org_id, incident_id, author_id, body, \
      created_at, updated_at, edited_at, deleted_at";
 
 #[derive(Debug, Clone, FromRow)]
-struct CommentRow {
-    id: i32,
+pub(crate) struct CommentRow {
+    pub(crate) id: i32,
     org_id: i32,
     incident_id: i32,
     author_id: Option<i32>,
@@ -49,8 +50,8 @@ struct CommentRow {
     deleted_at: Option<DateTime<chrono::Utc>>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct IncidentCommentRead {
+#[derive(Debug, Serialize, ToSchema)]
+pub struct IncidentCommentRead {
     id: i32,
     org_id: i32,
     incident_id: i32,
@@ -104,7 +105,7 @@ where
 
 /// Build reads with author display fields and stored mention ids,
 /// mirroring `_comment_reads` (deleted rows redact body + mentions).
-async fn comment_reads(
+pub(crate) async fn comment_reads(
     pool: &sqlx::PgPool,
     rows: &[CommentRow],
 ) -> Result<Vec<IncidentCommentRead>, ApiError> {
@@ -326,47 +327,78 @@ pub(crate) async fn create_incident_comment(
     let pool = state.require_pool()?;
     let text = parse_comment_body(&body)?;
     let org_id = membership.membership.org_id;
-    let incident = get_org_incident(pool, org_id, incident_id).await?;
-    check_cap(&text)?;
-    let mentioned = resolve_mentions(
+    get_org_incident(pool, org_id, incident_id).await?;
+    let mut tx = begin(pool).await?;
+    let row = insert_incident_comment_in_tx(
+        &mut tx,
         pool,
         org_id,
-        membership.membership.user_id,
-        &parse_mention_ids(&text),
-    )
-    .await?;
-
-    let mut tx = begin(pool).await?;
-    let row = sqlx::query_as::<_, CommentRow>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO incident_comments (org_id, incident_id, author_id, body) \
-         VALUES ($1, $2, $3, $4) RETURNING {COMMENT_COLUMNS}"
-    )))
-    .bind(org_id)
-    .bind(incident.id)
-    .bind(membership.membership.user_id)
-    .bind(&text)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    replace_mentions(&mut tx, org_id, row.id, &mentioned).await?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "incident_comment.create",
-        "incident_comment",
-        Some(&row.id.to_string()),
         actor_id(&membership.principal),
-        Some(&json!({
-            "incident_id": incident.id,
-            "mentioned_user_ids": mentioned,
-        })),
+        incident_id,
+        &text,
         audit_ip(&headers, peer, &state).as_deref(),
+        false,
     )
     .await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     // Mention email is best-effort worker-side mail; skipped here.
     let reads = comment_reads(pool, std::slice::from_ref(&row)).await?;
     Ok((StatusCode::CREATED, Json(reads.into_iter().next().unwrap())))
+}
+
+/// Shared write path for incident comment creation, used by the form
+/// handler and the copilot `post_incident_comment` intent. `actor`
+/// is `Some(user_id)` for JWT callers and `None` for API keys, whose
+/// rows are attributed through the audit log / command row instead.
+/// `copilot` marks the `incident_comment.create` audit entry with
+/// `"copilot": true` so the agent-authored row stays distinguishable
+/// from operator posts (form path keeps byte-identical metadata).
+/// The incident is looked up org-scoped by the caller before the
+/// transaction begins.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_incident_comment_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    incident_id: i32,
+    text: &str,
+    ip: Option<&str>,
+    copilot: bool,
+) -> Result<CommentRow, ApiError> {
+    check_cap(text)?;
+    let mentioned = resolve_mentions(pool, org_id, actor, &parse_mention_ids(text)).await?;
+    let row = sqlx::query_as::<_, CommentRow>(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO incident_comments (org_id, incident_id, author_id, body) \
+         VALUES ($1, $2, $3, $4) RETURNING {COMMENT_COLUMNS}"
+    )))
+    .bind(org_id)
+    .bind(incident_id)
+    .bind(actor)
+    .bind(text)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    replace_mentions(&mut *tx, org_id, row.id, &mentioned).await?;
+    let mut metadata = json!({
+        "incident_id": incident_id,
+        "mentioned_user_ids": mentioned,
+    });
+    if copilot {
+        metadata["copilot"] = json!(true);
+    }
+    record_audit(
+        &mut **tx,
+        org_id,
+        "incident_comment.create",
+        "incident_comment",
+        Some(&row.id.to_string()),
+        actor,
+        Some(&metadata),
+        ip,
+    )
+    .await?;
+    Ok(row)
 }
 
 #[utoipa::path(

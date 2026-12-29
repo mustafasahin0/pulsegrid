@@ -51,6 +51,18 @@ function describeResult(result: CopilotExecuteResponse): string {
       return result.deleted_name
         ? `Maintenance window "${result.deleted_name}" deleted.`
         : "Maintenance window deleted.";
+    case "create_runbook":
+      return result.runbook ? `Runbook "${result.runbook.name}" created.` : "Runbook created.";
+    case "create_slo":
+      return result.slo ? `SLO "${result.slo.name}" created.` : "SLO created.";
+    case "create_sla_policy":
+      return result.sla_policy
+        ? `SLA policy for ${result.sla_policy.severity} created.`
+        : "SLA policy created.";
+    case "post_incident_comment":
+      return result.incident_comment
+        ? `Comment posted on incident #${result.incident_comment.incident_id}.`
+        : "Comment posted.";
     case "search":
       return result.query ? `Search for "${result.query}".` : "Search.";
     case "navigate":

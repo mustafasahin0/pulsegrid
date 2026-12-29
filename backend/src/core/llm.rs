@@ -288,6 +288,10 @@ pub fn parse_copilot_response(data: &Value) -> Result<CopilotParsed, String> {
             | "delete_heartbeat"
             | "patch_maintenance"
             | "delete_maintenance"
+            | "create_runbook"
+            | "create_slo"
+            | "create_sla_policy"
+            | "post_incident_comment"
     ) {
         return Err("invalid_llm_payload".to_string());
     }

@@ -2124,6 +2124,8 @@ export const api = {
   // paths, and returns the result. Edit/delete kinds return
   // `deleted_id`/`deleted_name` for deletes; `monitor`/`heartbeat`/
   // `maintenance_window` carry the updated row for updates/patches.
+  // Authoring kinds return the created `runbook` / `slo` / `sla_policy`
+  // / `incident_comment` row.
   createCopilotCommand: (prompt: string) =>
     request<CopilotExecuteResponse>("/copilot/commands", {
       method: "POST",

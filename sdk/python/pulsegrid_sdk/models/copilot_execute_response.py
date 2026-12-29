@@ -20,9 +20,13 @@ import json
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
 from pulsegrid_sdk.models.heartbeat_read import HeartbeatRead
+from pulsegrid_sdk.models.incident_comment_read import IncidentCommentRead
 from pulsegrid_sdk.models.maintenance_window_read import MaintenanceWindowRead
 from pulsegrid_sdk.models.monitor_read import MonitorRead
+from pulsegrid_sdk.models.runbook_read import RunbookRead
 from pulsegrid_sdk.models.silence_row import SilenceRow
+from pulsegrid_sdk.models.sla_policy_row import SlaPolicyRow
+from pulsegrid_sdk.models.slo_read import SloRead
 from typing import Optional, Set
 from typing_extensions import Self
 from pydantic_core import to_jsonable_python
@@ -36,13 +40,17 @@ class CopilotExecuteResponse(BaseModel):
     fallback: StrictBool
     fallback_reason: Optional[StrictStr] = None
     heartbeat: Optional[HeartbeatRead] = None
+    incident_comment: Optional[IncidentCommentRead] = None
     kind: StrictStr
     maintenance_window: Optional[MaintenanceWindowRead] = None
     monitor: Optional[MonitorRead] = None
     query: Optional[StrictStr] = None
     route: Optional[StrictStr] = None
+    runbook: Optional[RunbookRead] = None
     silence: Optional[SilenceRow] = None
-    __properties: ClassVar[List[str]] = ["deleted_id", "deleted_name", "fallback", "fallback_reason", "heartbeat", "kind", "maintenance_window", "monitor", "query", "route", "silence"]
+    sla_policy: Optional[SlaPolicyRow] = None
+    slo: Optional[SloRead] = None
+    __properties: ClassVar[List[str]] = ["deleted_id", "deleted_name", "fallback", "fallback_reason", "heartbeat", "incident_comment", "kind", "maintenance_window", "monitor", "query", "route", "runbook", "silence", "sla_policy", "slo"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -86,15 +94,27 @@ class CopilotExecuteResponse(BaseModel):
         # override the default output from pydantic by calling `to_dict()` of heartbeat
         if self.heartbeat:
             _dict['heartbeat'] = self.heartbeat.to_dict()
+        # override the default output from pydantic by calling `to_dict()` of incident_comment
+        if self.incident_comment:
+            _dict['incident_comment'] = self.incident_comment.to_dict()
         # override the default output from pydantic by calling `to_dict()` of maintenance_window
         if self.maintenance_window:
             _dict['maintenance_window'] = self.maintenance_window.to_dict()
         # override the default output from pydantic by calling `to_dict()` of monitor
         if self.monitor:
             _dict['monitor'] = self.monitor.to_dict()
+        # override the default output from pydantic by calling `to_dict()` of runbook
+        if self.runbook:
+            _dict['runbook'] = self.runbook.to_dict()
         # override the default output from pydantic by calling `to_dict()` of silence
         if self.silence:
             _dict['silence'] = self.silence.to_dict()
+        # override the default output from pydantic by calling `to_dict()` of sla_policy
+        if self.sla_policy:
+            _dict['sla_policy'] = self.sla_policy.to_dict()
+        # override the default output from pydantic by calling `to_dict()` of slo
+        if self.slo:
+            _dict['slo'] = self.slo.to_dict()
         # set to None if deleted_id (nullable) is None
         # and model_fields_set contains the field
         if self.deleted_id is None and "deleted_id" in self.model_fields_set:
@@ -114,6 +134,11 @@ class CopilotExecuteResponse(BaseModel):
         # and model_fields_set contains the field
         if self.heartbeat is None and "heartbeat" in self.model_fields_set:
             _dict['heartbeat'] = None
+
+        # set to None if incident_comment (nullable) is None
+        # and model_fields_set contains the field
+        if self.incident_comment is None and "incident_comment" in self.model_fields_set:
+            _dict['incident_comment'] = None
 
         # set to None if maintenance_window (nullable) is None
         # and model_fields_set contains the field
@@ -135,10 +160,25 @@ class CopilotExecuteResponse(BaseModel):
         if self.route is None and "route" in self.model_fields_set:
             _dict['route'] = None
 
+        # set to None if runbook (nullable) is None
+        # and model_fields_set contains the field
+        if self.runbook is None and "runbook" in self.model_fields_set:
+            _dict['runbook'] = None
+
         # set to None if silence (nullable) is None
         # and model_fields_set contains the field
         if self.silence is None and "silence" in self.model_fields_set:
             _dict['silence'] = None
+
+        # set to None if sla_policy (nullable) is None
+        # and model_fields_set contains the field
+        if self.sla_policy is None and "sla_policy" in self.model_fields_set:
+            _dict['sla_policy'] = None
+
+        # set to None if slo (nullable) is None
+        # and model_fields_set contains the field
+        if self.slo is None and "slo" in self.model_fields_set:
+            _dict['slo'] = None
 
         return _dict
 
@@ -157,12 +197,16 @@ class CopilotExecuteResponse(BaseModel):
             "fallback": obj.get("fallback"),
             "fallback_reason": obj.get("fallback_reason"),
             "heartbeat": HeartbeatRead.from_dict(obj["heartbeat"]) if obj.get("heartbeat") is not None else None,
+            "incident_comment": IncidentCommentRead.from_dict(obj["incident_comment"]) if obj.get("incident_comment") is not None else None,
             "kind": obj.get("kind"),
             "maintenance_window": MaintenanceWindowRead.from_dict(obj["maintenance_window"]) if obj.get("maintenance_window") is not None else None,
             "monitor": MonitorRead.from_dict(obj["monitor"]) if obj.get("monitor") is not None else None,
             "query": obj.get("query"),
             "route": obj.get("route"),
-            "silence": SilenceRow.from_dict(obj["silence"]) if obj.get("silence") is not None else None
+            "runbook": RunbookRead.from_dict(obj["runbook"]) if obj.get("runbook") is not None else None,
+            "silence": SilenceRow.from_dict(obj["silence"]) if obj.get("silence") is not None else None,
+            "sla_policy": SlaPolicyRow.from_dict(obj["sla_policy"]) if obj.get("sla_policy") is not None else None,
+            "slo": SloRead.from_dict(obj["slo"]) if obj.get("slo") is not None else None
         })
         return _obj
 

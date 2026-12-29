@@ -1319,6 +1319,16 @@
               }
             ]
           },
+          "incident_comment": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IncidentCommentRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "kind": {
             "type": "string"
           },
@@ -1354,10 +1364,40 @@
               "null"
             ]
           },
+          "runbook": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunbookRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "silence": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SilenceRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sla_policy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SlaPolicyRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SloRead"
               },
               {
                 "type": "null"
@@ -2183,6 +2223,73 @@
           "auto_create_incident",
           "is_active",
           "events_received",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "IncidentCommentRead": {
+        "properties": {
+          "author_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author_id": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "author_name": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "edited_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "incident_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "is_deleted": {
+            "type": "boolean"
+          },
+          "mentioned_user_ids": {
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "org_id": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "incident_id",
+          "author_name",
+          "body",
+          "mentioned_user_ids",
+          "is_deleted",
           "created_at"
         ],
         "type": "object"
@@ -5013,6 +5120,42 @@
         ],
         "type": "object"
       },
+      "SlaPolicyRow": {
+        "properties": {
+          "ack_target_minutes": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "org_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "resolve_target_minutes": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "severity": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "severity",
+          "ack_target_minutes",
+          "resolve_target_minutes",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "SlaReport": {
         "properties": {
           "days": {
@@ -5080,6 +5223,87 @@
           "total_checks",
           "total_downtime_minutes",
           "total_incidents"
+        ],
+        "type": "object"
+      },
+      "SloRead": {
+        "properties": {
+          "burn_rate": {
+            "format": "double",
+            "type": "number"
+          },
+          "burn_rate_threshold": {
+            "format": "double",
+            "type": "number"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "current_uptime_pct": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error_budget_remaining_minutes": {
+            "format": "double",
+            "type": "number"
+          },
+          "error_budget_remaining_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "error_budget_total_minutes": {
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "monitor_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "monitor_name": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "target_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "window_days": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "monitor_id",
+          "monitor_name",
+          "name",
+          "target_pct",
+          "window_days",
+          "burn_rate_threshold",
+          "created_at",
+          "error_budget_total_minutes",
+          "error_budget_remaining_minutes",
+          "error_budget_remaining_pct",
+          "burn_rate",
+          "status"
         ],
         "type": "object"
       },

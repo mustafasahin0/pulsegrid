@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::json;
 use sqlx::FromRow;
+use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, is_unique_violation, request_client_ip};
@@ -24,7 +25,7 @@ use crate::api::validation::{
 use crate::error::ApiError;
 use crate::state::AppState;
 
-const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];
+pub(crate) const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];
 
 fn audit_ip(
     headers: &HeaderMap,
@@ -34,8 +35,8 @@ fn audit_ip(
     request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
-pub(crate) struct SlaPolicyRow {
+#[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
+pub struct SlaPolicyRow {
     pub id: i32,
     pub org_id: i32,
     pub severity: String,
@@ -137,65 +138,94 @@ pub(crate) async fn create_sla_policy(
         None => 120,
     };
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
+    let mut tx = begin(pool).await?;
+    let row = insert_sla_policy_in_tx(
+        &mut tx,
+        pool,
+        membership.membership.org_id,
+        actor_id(&membership.principal),
+        &severity,
+        ack_target_minutes,
+        resolve_target_minutes,
+        audit_ip(&headers, peer, &state).as_deref(),
+    )
+    .await?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok((StatusCode::CREATED, axum::Json(row)))
+}
+
+/// Shared write path for SLA policy creation, used by the form
+/// handler and the copilot `create_sla_policy` intent. Probes the
+/// (org, severity) uniqueness, inserts, and audits
+/// `sla_policy.create`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_sla_policy_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &sqlx::PgPool,
+    org_id: i32,
+    actor: Option<i32>,
+    severity: &str,
+    ack_target_minutes: i32,
+    resolve_target_minutes: i32,
+    ip: Option<&str>,
+) -> Result<SlaPolicyRow, ApiError> {
     let existing: Option<i32> =
         sqlx::query_scalar("SELECT id FROM sla_policies WHERE org_id = $1 AND severity = $2")
             .bind(org_id)
-            .bind(&severity)
-            .fetch_optional(pool)
+            .bind(severity)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|_| ApiError::Internal)?;
     if existing.is_some() {
-        return Err(duplicate_error(&severity));
+        return Err(duplicate_error(severity));
     }
-    let mut tx = begin(pool).await?;
     let insert_result: Result<SlaPolicyRow, sqlx::Error> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO sla_policies (org_id, severity, ack_target_minutes, \
          resolve_target_minutes, created_at) VALUES ($1, $2, $3, $4, now()) RETURNING {COLUMNS}"
         )))
         .bind(org_id)
-        .bind(&severity)
+        .bind(severity)
         .bind(ack_target_minutes)
         .bind(resolve_target_minutes)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await;
     let row = match insert_result {
         Ok(row) => row,
         Err(err) if is_unique_violation(&err) => {
-            tx.rollback().await.map_err(|_| ApiError::Internal)?;
+            // The caller rolls the aborted transaction back; the
+            // winner probe runs on the pool, a separate connection.
             let winner: Option<i32> = sqlx::query_scalar(
                 "SELECT id FROM sla_policies WHERE org_id = $1 AND severity = $2",
             )
             .bind(org_id)
-            .bind(&severity)
+            .bind(severity)
             .fetch_optional(pool)
             .await
             .map_err(|_| ApiError::Internal)?;
             if winner.is_some() {
-                return Err(duplicate_error(&severity));
+                return Err(duplicate_error(severity));
             }
             return Err(ApiError::Internal);
         }
         Err(_) => return Err(ApiError::Internal),
     };
     record_audit(
-        &mut *tx,
+        &mut **tx,
         org_id,
         "sla_policy.create",
         "sla_policy",
         Some(&row.id.to_string()),
-        actor_id(&membership.principal),
+        actor,
         Some(&json!({
             "severity": row.severity,
             "ack_target_minutes": row.ack_target_minutes,
             "resolve_target_minutes": row.resolve_target_minutes,
         })),
-        audit_ip(&headers, peer, &state).as_deref(),
+        ip,
     )
     .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, axum::Json(row)))
+    Ok(row)
 }
 
 #[utoipa::path(
