@@ -162,8 +162,9 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Create action item |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**410** | Manual action-item creation is deprecated; use AI agent triage |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

@@ -4,10 +4,18 @@
  * V12.4: structured action items linked to one incident. Rendered on the
  * incident detail panel and inside the postmortem modal — a postmortem is
  * 1:1 with its incident, so both surfaces share this component. Members
- * get a read-only view; owner/admin (canWrite) can add, advance and
- * delete items.
+ * get a read-only view; owner/admin (canWrite) can advance and delete
+ * items.
+ *
+ * M7 R1 (A17): manual creation is deprecated behind the effective
+ * `ai_first_ui` flag — when it is on, writers see a deprecation notice
+ * linking to the AI agent triage surface instead of the create form.
+ * The list and the status-advance/complete controls stay in both flag
+ * states; the backend returns 410 for manual creates (see
+ * `backend/src/api/action_items.rs`).
  */
 import { useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
 import {
   CheckCircle2,
   Circle,
@@ -18,6 +26,7 @@ import {
 } from "lucide-react";
 
 import { inputCls } from "@/components/modal";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import type { ActionItem, OrgMember } from "@/lib/types";
 
@@ -76,29 +85,41 @@ export function ActionItemsPanel({
   const [priority, setPriority] = useState<ActionItem["priority"]>("medium");
   const [dueDate, setDueDate] = useState("");
   const [ownerId, setOwnerId] = useState("");
+  // M7 R1 (A17): manual creation is deprecated behind the effective
+  // ai_first_ui flag. Resolved before loading rows so the create form
+  // never flashes before the deprecation notice appears; a settings
+  // fetch failure fails open and keeps the legacy form.
+  const [deprecated, setDeprecated] = useState(false);
 
   useEffect(() => {
     let stale = false;
     setItems(null);
     setError(null);
-    api
-      .listIncidentActionItems(incidentId)
-      .then((data) => {
+    void (async () => {
+      try {
+        setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+      } catch {
+        // Settings fetch failure fails open: keep the legacy form.
+        setDeprecated(false);
+      }
+      if (stale) return;
+      try {
+        const data = await api.listIncidentActionItems(incidentId);
         if (!stale) setItems(data);
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!stale) setError(errorMessage(err));
-      });
-    if (canWrite) {
-      api
-        .listMembers()
-        .then((data) => {
-          if (!stale) setMembers(data.members);
-        })
-        .catch(() => {
-          // Owner picker is best-effort; the list still works without it.
-        });
-    }
+      }
+      if (canWrite && !stale) {
+        api
+          .listMembers()
+          .then((data) => {
+            if (!stale) setMembers(data.members);
+          })
+          .catch(() => {
+            // Owner picker is best-effort; the list still works without it.
+          });
+      }
+    })();
     return () => {
       stale = true;
     };
@@ -174,9 +195,11 @@ export function ActionItemsPanel({
         </p>
       ) : items.length === 0 ? (
         <p className="text-sm text-zinc-600">
-          {canWrite
+          {canWrite && !deprecated
             ? "No action items yet — add the follow-ups below."
-            : "No action items yet."}
+            : canWrite
+              ? "No action items yet — the AI agent creates follow-ups during triage."
+              : "No action items yet."}
         </p>
       ) : (
         <ul className="space-y-1.5">
@@ -243,7 +266,28 @@ export function ActionItemsPanel({
           })}
         </ul>
       )}
-      {canWrite ? (
+      {canWrite && deprecated ? (
+        <div className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <p className="font-medium">
+            Action items are deprecated for manual creation.
+          </p>
+          <p className="mt-2 text-amber-100/80">
+            Action items are now created by the AI agent during incident
+            triage. Existing items remain readable and can still be
+            advanced or completed until the API is removed — no data is
+            deleted by this change.
+          </p>
+          <p className="mt-3">
+            <Link
+              href="/dashboard/agent-triage"
+              className="inline-block rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Open AI agent triage
+            </Link>
+          </p>
+        </div>
+      ) : null}
+      {canWrite && !deprecated ? (
         <form onSubmit={addItem} className="mt-2 flex flex-wrap items-center gap-2">
           <input
             value={title}
