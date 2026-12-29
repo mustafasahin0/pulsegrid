@@ -103,18 +103,17 @@ export class CrateApiSearchApi extends runtime.BaseAPI {
 
     /**
      */
-    async createSavedSearchRaw(requestParameters: CreateSavedSearchRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SavedSearchRead>> {
+    async createSavedSearchRaw(requestParameters: CreateSavedSearchRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.createSavedSearchRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => SavedSearchReadFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async createSavedSearch(requestParameters: CreateSavedSearchRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SavedSearchRead> {
-        const response = await this.createSavedSearchRaw(requestParameters, initOverrides);
-        return await response.value();
+    async createSavedSearch(requestParameters: CreateSavedSearchRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.createSavedSearchRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -326,18 +325,17 @@ export class CrateApiSearchApi extends runtime.BaseAPI {
 
     /**
      */
-    async updateSavedSearchRaw(requestParameters: UpdateSavedSearchRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SavedSearchRead>> {
+    async updateSavedSearchRaw(requestParameters: UpdateSavedSearchRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.updateSavedSearchRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => SavedSearchReadFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async updateSavedSearch(requestParameters: UpdateSavedSearchRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SavedSearchRead> {
-        const response = await this.updateSavedSearchRaw(requestParameters, initOverrides);
-        return await response.value();
+    async updateSavedSearch(requestParameters: UpdateSavedSearchRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.updateSavedSearchRaw(requestParameters, initOverrides);
     }
 
 }

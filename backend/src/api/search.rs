@@ -5,7 +5,13 @@
 //! across monitors, incidents, services, runbooks and deployments,
 //! capped at 50 hits per type. Saved searches are personal — scoped
 //! to both the org and the saving human user (another user in the same
-//! org gets a 404) — and are member-writable, mirroring Python.
+//! org gets a 404) — and their reads stay unchanged.
+//!
+//! M7 R1 (deprecation wave 1): manual saved-search creation, editing
+//! and deletion return `410 Gone` pointing at the copilot's natural
+//! language search intent; the `saved_searches` table is kept so
+//! existing saved queries remain readable until M8 removes the API.
+//! No migration ships with this change.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -13,22 +19,18 @@ use std::sync::Arc;
 
 use axum::{
     extract::{ConnectInfo, Path, Query, State},
-    http::HeaderMap,
-    response::IntoResponse,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::FromRow;
 use utoipa::ToSchema;
 
-use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::{fetch_org, require_human, CurrentMembership};
-use crate::api::validation::{
-    field_present, parse_json_body, reject_explicit_nulls, req_string_len,
-};
+use crate::api::monitors::require_writer;
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -41,7 +43,25 @@ const SEARCH_ENTITY_TYPES: [&str; 5] = [
     "deployments",
 ];
 
-const DEFAULT_SAVED_SEARCH_TYPES: [&str; 4] = ["monitors", "incidents", "services", "runbooks"];
+/// M7 R1 (deprecation wave 1): manual saved-search writes are
+/// read-only. Creation, editing and deletion return `410 Gone`
+/// pointing at the copilot's natural-language search intent (the
+/// search page's `CopilotCommandBar` and the dashboard copilot);
+/// existing saved searches stay readable until M8 removes the API.
+/// Id-scoped writes resolve the caller's own saved search first, so
+/// a cross-tenant or another user's write still gets 404 rather
+/// than leaking existence via a 410 ordering difference.
+pub(crate) fn saved_searches_deprecated() -> ApiError {
+    ApiError::gone(
+        "Saved searches are deprecated for manual writes: searches are \
+         now run in natural language through the copilot (the command \
+         bar on the search page or the dashboard copilot at /dashboard), \
+         which executes the search intent directly. Use the copilot \
+         instead of creating, editing, or deleting saved searches \
+         manually. Existing saved searches remain readable until the \
+         API is removed.",
+    )
+}
 
 fn like_pattern(query: &str) -> String {
     // Backslash first (it is the escape character itself), then `%`
@@ -403,7 +423,7 @@ struct SavedSearchRow {
     created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct SavedSearchRead {
     id: i32,
     org_id: i32,
@@ -455,87 +475,6 @@ async fn get_own_saved(
     .ok_or_else(|| ApiError::not_found("Saved search not found"))
 }
 
-async fn get_own_saved_tx(
-    tx: &mut sqlx::PgConnection,
-    org_id: i32,
-    user_id: i32,
-    saved_id: i32,
-) -> Result<SavedSearchRow, ApiError> {
-    sqlx::query_as::<_, SavedSearchRow>(
-        "SELECT id, org_id, user_id, name, query, entity_types_json, created_at \
-         FROM saved_searches WHERE id = $1 AND org_id = $2 AND user_id = $3",
-    )
-    .bind(saved_id)
-    .bind(org_id)
-    .bind(user_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?
-    .ok_or_else(|| ApiError::not_found("Saved search not found"))
-}
-
-fn validate_entity_types(value: &[String]) -> Result<Vec<String>, ApiError> {
-    let loc = || vec![json!("body"), json!("entity_types")];
-    if value.is_empty() {
-        return Err(crate::api::validation::validation_error(
-            loc(),
-            "entity_types cannot be empty",
-            "value_error",
-        ));
-    }
-    let mut unknown: Vec<&str> = value
-        .iter()
-        .filter(|t| !SEARCH_ENTITY_TYPES.contains(&t.as_str()))
-        .map(|t| t.as_str())
-        .collect();
-    unknown.sort_unstable();
-    if !unknown.is_empty() {
-        return Err(crate::api::validation::validation_error(
-            loc(),
-            &format!(
-                "Unknown entity types: {} (allowed: {})",
-                unknown.join(", "),
-                SEARCH_ENTITY_TYPES.join(", ")
-            ),
-            "value_error",
-        ));
-    }
-    let mut deduped: Vec<String> = Vec::new();
-    for t in value {
-        if !deduped.iter().any(|d| d == t) {
-            deduped.push(t.clone());
-        }
-    }
-    Ok(deduped)
-}
-
-fn parse_entity_types_value(value: &Value) -> Result<Vec<String>, ApiError> {
-    let loc = || vec![json!("body"), json!("entity_types")];
-    let Some(items) = value.as_array() else {
-        return Err(crate::api::validation::validation_error(
-            loc(),
-            "Input should be a valid list",
-            "list_type",
-        ));
-    };
-    let mut parsed = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let Some(text) = item.as_str() else {
-            return Err(crate::api::validation::validation_error(
-                vec![json!("body"), json!("entity_types"), json!(index)],
-                "Input should be a valid string",
-                "string_type",
-            ));
-        };
-        parsed.push(text.to_string());
-    }
-    validate_entity_types(&parsed)
-}
-
-fn audit_ip(headers: &HeaderMap, peer: SocketAddr, state: &Arc<AppState>) -> Option<String> {
-    request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
-}
-
 fn human_user_id(principal: &crate::api::deps::Principal) -> Result<i32, ApiError> {
     require_human(principal)?;
     principal
@@ -580,69 +519,21 @@ pub async fn list_saved_searches(
     operation_id = "create_saved_search",
     request_body(content = serde_json::Value, description = "SavedSearchCreateRequest"),
     responses(
-        (status = 201, description = "Created saved query", body = SavedSearchRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual saved-search creation is deprecated; use the copilot's natural-language search intent"),
     ),
 )]
 pub async fn create_saved_search(
-    State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    CurrentMembership {
-        principal,
-        membership,
-    }: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<(axum::http::StatusCode, Json<SavedSearchRead>), ApiError> {
-    let user_id = human_user_id(&principal)?;
-    let body = parse_json_body(&body)?;
-    let obj = crate::api::validation::as_object(&body)?;
-    let name = req_string_len(&body, "name", 1, 120)?;
-    let query = req_string_len(&body, "query", 1, 500)?;
-    let entity_types = match obj.get("entity_types") {
-        None => DEFAULT_SAVED_SEARCH_TYPES
-            .iter()
-            .map(|t| t.to_string())
-            .collect(),
-        Some(Value::Null) => {
-            return Err(crate::api::validation::validation_error(
-                vec![json!("body"), json!("entity_types")],
-                "Input should be a valid list",
-                "list_type",
-            ));
-        }
-        Some(value) => parse_entity_types_value(value)?,
-    };
-    let pool = state.require_pool()?;
-    let mut tx = begin(pool).await?;
-    let row = sqlx::query_as::<_, SavedSearchRow>(
-        "INSERT INTO saved_searches (org_id, user_id, name, query, entity_types_json) \
-         VALUES ($1, $2, $3, $4, $5) RETURNING \
-         id, org_id, user_id, name, query, entity_types_json, created_at",
-    )
-    .bind(membership.org_id)
-    .bind(user_id)
-    .bind(&name)
-    .bind(&query)
-    .bind(serde_json::to_string(&entity_types).unwrap_or_default())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    crate::api::audit::record_audit(
-        &mut *tx,
-        membership.org_id,
-        "saved_search.create",
-        "saved_search",
-        Some(&row.id.to_string()),
-        actor_id(&principal),
-        Some(&json!({
-            "name": row.name,
-            "entity_types": entity_types,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((axum::http::StatusCode::CREATED, Json(to_read(&row))))
+    State(_state): State<Arc<AppState>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
+    membership: CurrentMembership,
+    _body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_writer(&membership).await?;
+    // M7 R1: refuse before any body parsing or side effects.
+    Err(saved_searches_deprecated())
 }
 
 #[utoipa::path(
@@ -675,90 +566,28 @@ pub async fn get_saved_search(
     params(("saved_id" = i32, Path, description = "Saved search id")),
     request_body(content = serde_json::Value, description = "SavedSearchPatchRequest"),
     responses(
-        (status = 200, description = "Updated saved query", body = SavedSearchRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 404, description = "Saved search not found"),
+        (status = 410, description = "Manual saved-search edits are deprecated; use the copilot's natural-language search intent"),
     ),
 )]
 pub async fn update_saved_search(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(saved_id): Path<i32>,
-    CurrentMembership {
-        principal,
-        membership,
-    }: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<Json<SavedSearchRead>, ApiError> {
-    let user_id = human_user_id(&principal)?;
-    let body = parse_json_body(&body)?;
-    reject_explicit_nulls(&body, &["name", "query", "entity_types"])?;
-    let obj = crate::api::validation::as_object(&body)?;
-    let new_name = if field_present(&body, "name") {
-        Some(req_string_len(&body, "name", 1, 120)?)
-    } else {
-        None
-    };
-    let new_query = if field_present(&body, "query") {
-        Some(req_string_len(&body, "query", 1, 500)?)
-    } else {
-        None
-    };
-    let new_entity_types = match obj.get("entity_types") {
-        None => None,
-        Some(value) => Some(parse_entity_types_value(value)?),
-    };
-    let mut changed: Vec<&str> = Vec::new();
-    if field_present(&body, "name") {
-        changed.push("name");
-    }
-    if field_present(&body, "query") {
-        changed.push("query");
-    }
-    if field_present(&body, "entity_types") {
-        changed.push("entity_types");
-    }
-    changed.sort_unstable();
+    membership: CurrentMembership,
+    _body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_writer(&membership).await?;
+    let user_id = human_user_id(&membership.principal)?;
     let pool = state.require_pool()?;
-    let mut tx = begin(pool).await?;
-    let mut row = get_own_saved_tx(&mut tx, membership.org_id, user_id, saved_id).await?;
-    if let Some(name) = &new_name {
-        row.name = name.clone();
-    }
-    if let Some(query) = &new_query {
-        row.query = query.clone();
-    }
-    if let Some(types) = &new_entity_types {
-        row.entity_types_json = serde_json::to_string(types).unwrap_or_default();
-    }
-    sqlx::query(
-        "UPDATE saved_searches SET name = $1, query = $2, entity_types_json = $3 \
-         WHERE id = $4 AND org_id = $5 AND user_id = $6",
-    )
-    .bind(&row.name)
-    .bind(&row.query)
-    .bind(&row.entity_types_json)
-    .bind(row.id)
-    .bind(membership.org_id)
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    crate::api::audit::record_audit(
-        &mut *tx,
-        membership.org_id,
-        "saved_search.update",
-        "saved_search",
-        Some(&row.id.to_string()),
-        actor_id(&principal),
-        Some(&json!({
-            "name": row.name,
-            "changed": changed,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(to_read(&row)))
+    // Resolve the caller's own saved search first so a cross-tenant
+    // or another user's write is 404, not 410; only then refuse the
+    // (deprecated) edit. No body parsing, update, or audit row follows.
+    let _row = get_own_saved(pool, membership.membership.org_id, user_id, saved_id).await?;
+    Err(saved_searches_deprecated())
 }
 
 #[utoipa::path(
@@ -766,42 +595,28 @@ pub async fn update_saved_search(
     path = "/api/v1/search/saved/{saved_id}",
     operation_id = "delete_saved_search",
     params(("saved_id" = i32, Path, description = "Saved search id")),
-    responses((status = 204, description = "Deleted")),
+    responses(
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 404, description = "Saved search not found"),
+        (status = 410, description = "Manual saved-search deletion is deprecated; use the copilot's natural-language search intent"),
+    ),
 )]
 pub async fn delete_saved_search(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(saved_id): Path<i32>,
-    CurrentMembership {
-        principal,
-        membership,
-    }: CurrentMembership,
-) -> Result<impl IntoResponse, ApiError> {
-    let user_id = human_user_id(&principal)?;
+    membership: CurrentMembership,
+) -> Result<StatusCode, ApiError> {
+    require_writer(&membership).await?;
+    let user_id = human_user_id(&membership.principal)?;
     let pool = state.require_pool()?;
-    let mut tx = begin(pool).await?;
-    let row = get_own_saved_tx(&mut tx, membership.org_id, user_id, saved_id).await?;
-    sqlx::query("DELETE FROM saved_searches WHERE id = $1 AND org_id = $2 AND user_id = $3")
-        .bind(row.id)
-        .bind(membership.org_id)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    crate::api::audit::record_audit(
-        &mut *tx,
-        membership.org_id,
-        "saved_search.delete",
-        "saved_search",
-        Some(&row.id.to_string()),
-        actor_id(&principal),
-        Some(&json!({ "name": row.name })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(axum::http::StatusCode::NO_CONTENT)
+    // Resolve the caller's own saved search first so a cross-tenant
+    // or another user's write is 404, not 410; only then refuse the
+    // (deprecated) deletion. No delete or audit row follows.
+    let _row = get_own_saved(pool, membership.membership.org_id, user_id, saved_id).await?;
+    Err(saved_searches_deprecated())
 }
 
 #[cfg(test)]
@@ -838,20 +653,5 @@ mod tests {
             parse_types(Some("monitors,widgets")),
             Err(ApiError::Unprocessable(_))
         ));
-    }
-
-    #[test]
-    fn validate_entity_types_rejects_bad_values() {
-        assert!(validate_entity_types(&[]).is_err());
-        assert!(validate_entity_types(&["monitors".to_string(), "nope".to_string()]).is_err());
-        assert_eq!(
-            validate_entity_types(&[
-                "monitors".to_string(),
-                "monitors".to_string(),
-                "services".to_string()
-            ])
-            .unwrap(),
-            vec!["monitors".to_string(), "services".to_string()]
-        );
     }
 }

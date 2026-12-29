@@ -55,7 +55,7 @@ class CrateApiSearchApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> SavedSearchRead:
+    ) -> None:
         """create_saved_search
 
 
@@ -92,7 +92,9 @@ class CrateApiSearchApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "SavedSearchRead",
+            '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -121,7 +123,7 @@ class CrateApiSearchApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[SavedSearchRead]:
+    ) -> ApiResponse[None]:
         """create_saved_search
 
 
@@ -158,7 +160,9 @@ class CrateApiSearchApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "SavedSearchRead",
+            '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -224,7 +228,9 @@ class CrateApiSearchApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '201': "SavedSearchRead",
+            '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -265,13 +271,6 @@ class CrateApiSearchApi:
             _body_params = body
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
         # set the HTTP header `Content-Type`
         if _content_type:
@@ -362,7 +361,10 @@ class CrateApiSearchApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '204': None,
+            '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -428,7 +430,10 @@ class CrateApiSearchApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '204': None,
+            '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -494,7 +499,10 @@ class CrateApiSearchApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '204': None,
+            '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1351,7 +1359,7 @@ class CrateApiSearchApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> SavedSearchRead:
+    ) -> None:
         """update_saved_search
 
 
@@ -1391,7 +1399,10 @@ class CrateApiSearchApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "SavedSearchRead",
+            '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1421,7 +1432,7 @@ class CrateApiSearchApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[SavedSearchRead]:
+    ) -> ApiResponse[None]:
         """update_saved_search
 
 
@@ -1461,7 +1472,10 @@ class CrateApiSearchApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "SavedSearchRead",
+            '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1531,7 +1545,10 @@ class CrateApiSearchApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': "SavedSearchRead",
+            '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1575,13 +1592,6 @@ class CrateApiSearchApi:
             _body_params = body
 
 
-        # set the HTTP header `Accept`
-        if not any(key.lower() == 'accept' for key in _header_params):
-            _header_params['Accept'] = self.api_client.select_header_accept(
-                [
-                    'application/json'
-                ]
-            )
 
         # set the HTTP header `Content-Type`
         if _content_type:

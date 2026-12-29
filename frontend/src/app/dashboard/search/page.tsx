@@ -23,6 +23,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { CopilotCommandBar } from "@/components/copilot-command-bar";
 import { parseIso } from "@/lib/time";
 import type {
@@ -145,8 +146,19 @@ export default function SearchPage() {
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  // M7 R1: manual saved-search writes are deprecated behind the
+  // effective ai_first_ui flag. Reads (list + run) stay visible.
+  const [deprecated, setDeprecated] = useState(false);
 
   const loadSaved = useCallback(async () => {
+    // Resolve the deprecation flag before loading rows so the write
+    // controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     try {
       setSaved(await api.listSavedSearches());
     } catch {
@@ -242,10 +254,34 @@ export default function SearchPage() {
           </h1>
           <p className="mt-1 text-sm text-zinc-500">
             Search monitors, incidents, services, runbooks and deployments —
-            and save queries for later.
+            {deprecated
+              ? " ask the copilot in natural language for the fastest path."
+              : " and save queries for later."}
           </p>
         </div>
       </div>
+
+      {deprecated && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Saved searches are deprecated for manual writes.</p>
+          <p className="mt-2 text-amber-100/80">
+            Searches are now run in natural language through the copilot —
+            use the command bar below or ask the copilot on the dashboard
+            instead of saving or deleting queries manually. Search itself
+            is unchanged, and existing saved queries remain readable and
+            runnable until the API is removed — no data is deleted by
+            this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Ask the copilot
+            </Link>
+          </p>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
@@ -291,19 +327,21 @@ export default function SearchPage() {
             )}
             Search
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSaveOpen(true);
-              setSaveError(null);
-            }}
-            disabled={!submitted}
-            className={secondaryBtnCls}
-            title={submitted ? "Save the current query" : "Run a search first"}
-          >
-            <Bookmark className="h-4 w-4" />
-            Save query
-          </button>
+          {!deprecated && (
+            <button
+              type="button"
+              onClick={() => {
+                setSaveOpen(true);
+                setSaveError(null);
+              }}
+              disabled={!submitted}
+              className={secondaryBtnCls}
+              title={submitted ? "Save the current query" : "Run a search first"}
+            >
+              <Bookmark className="h-4 w-4" />
+              Save query
+            </button>
+          )}
         </form>
         <div className="flex flex-wrap gap-2">
           {ALL_TYPES.map((type) => {
@@ -394,7 +432,9 @@ export default function SearchPage() {
         <h2 className="text-sm font-semibold text-zinc-200">Saved queries</h2>
         {saved.length === 0 ? (
           <p className="text-sm text-zinc-500">
-            Nothing saved yet — run a search and hit “Save query”.
+            {deprecated
+              ? "No saved queries — ask the copilot in natural language instead."
+              : "Nothing saved yet — run a search and hit “Save query”."}
           </p>
         ) : (
           <div className="space-y-2">
@@ -428,19 +468,21 @@ export default function SearchPage() {
                   <Play className="h-3.5 w-3.5" />
                   Run
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void deleteSaved(s.id)}
-                  disabled={deletingId === s.id}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-500 transition hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-50"
-                  title="Delete this saved query"
-                >
-                  {deletingId === s.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-3.5 w-3.5" />
-                  )}
-                </button>
+                {!deprecated && (
+                  <button
+                    type="button"
+                    onClick={() => void deleteSaved(s.id)}
+                    disabled={deletingId === s.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-500 transition hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-50"
+                    title="Delete this saved query"
+                  >
+                    {deletingId === s.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -448,7 +490,7 @@ export default function SearchPage() {
       </section>
 
       {/* Save-current-query modal */}
-      {saveOpen && (
+      {saveOpen && !deprecated && (
         <Modal title="Save current query" onClose={() => setSaveOpen(false)}>
           <div className="space-y-4">
             <div>

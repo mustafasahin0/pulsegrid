@@ -17773,15 +17773,14 @@
           "required": true
         },
         "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SavedSearchRead"
-                }
-              }
-            },
-            "description": "Created saved query"
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "410": {
+            "description": "Manual saved-search creation is deprecated; use the copilot's natural-language search intent"
           }
         },
         "tags": [
@@ -17805,8 +17804,17 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Deleted"
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "404": {
+            "description": "Saved search not found"
+          },
+          "410": {
+            "description": "Manual saved-search deletion is deprecated; use the copilot's natural-language search intent"
           }
         },
         "tags": [
@@ -17867,15 +17875,17 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SavedSearchRead"
-                }
-              }
-            },
-            "description": "Updated saved query"
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Requires a writer role"
+          },
+          "404": {
+            "description": "Saved search not found"
+          },
+          "410": {
+            "description": "Manual saved-search edits are deprecated; use the copilot's natural-language search intent"
           }
         },
         "tags": [
