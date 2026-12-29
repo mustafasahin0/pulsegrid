@@ -47,8 +47,8 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 #[derive(Debug, FromRow)]
-struct RevisionRow {
-    id: i32,
+pub(crate) struct RevisionRow {
+    pub(crate) id: i32,
     #[allow(dead_code)]
     org_id: i32,
     monitor_id: i32,
@@ -170,7 +170,7 @@ fn revision_read(row: &RevisionRow, reveal: bool) -> MonitorRevisionRead {
     }
 }
 
-async fn get_org_revision(
+pub(crate) async fn get_org_revision(
     pool: &PgPool,
     org_id: i32,
     monitor_id: i32,
@@ -190,7 +190,7 @@ async fn get_org_revision(
     .ok_or_else(|| ApiError::not_found(REVISION_NOT_FOUND))
 }
 
-async fn get_revision_by_version(
+pub(crate) async fn get_revision_by_version(
     pool: &PgPool,
     org_id: i32,
     monitor_id: i32,
@@ -715,33 +715,26 @@ fn opt_int_presence(value: Option<&Value>) -> Option<i32> {
 
 /// Restore one revision over its monitor, revalidating the snapshot against
 /// the effective row. Mirrors `restore_revision` in the Python router.
-#[utoipa::path(
-    post,
-    path = "/api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore",
-    params(
-        ("monitor_id" = i32, Path),
-        ("revision_id" = i32, Path),
-    ),
-    responses(
-        (status = 200, description = "Monitor restored from the revision", body = MonitorRead),
-        (status = 401, description = "Unauthorized"),
-        (status = 403, description = "Forbidden"),
-        (status = 404, description = "Monitor or revision not found"),
-        (status = 409, description = "Name conflict or revision race"),
-        (status = 422, description = "Invalid revision snapshot"),
-    ),
-)]
-pub(crate) async fn restore_revision(
-    State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    membership: CurrentMembership,
-    Path((monitor_id, revision_id)): Path<(i32, i32)>,
-) -> Result<Json<MonitorRead>, ApiError> {
-    require_writer(&membership).await?;
-    let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-
+/// Restore `monitor_id` to the snapshot stored in `revision_id`, in
+/// the caller's transaction. Shared by the form handler
+/// (`restore_revision`) and the copilot `restore_monitor_revision`
+/// intent: same validation order (snapshot shape, FK existence, SSRF,
+/// probe-agent type and browser rules, name uniqueness), same
+/// `UPDATE ... WHERE id AND org_id RETURNING`, same unconditional
+/// `Restored from vN` revision and `monitor.restore` audit row.
+/// Reads (FK/name checks) use `pool`; the write and audit use `tx`.
+/// The caller commits (or rolls back) the transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn restore_revision_in_tx(
+    pool: &PgPool,
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    ssrf: &SsrfConfig,
+    org_id: i32,
+    actor: Option<i32>,
+    ip: Option<&str>,
+    monitor_id: i32,
+    revision_id: i32,
+) -> Result<MonitorRow, ApiError> {
     let monitor = get_org_monitor(pool, org_id, monitor_id).await?;
     let revision = get_org_revision(pool, org_id, monitor_id, revision_id).await?;
     let snapshot = parse_snapshot(&revision.snapshot);
@@ -795,14 +788,13 @@ pub(crate) async fn restore_revision(
     if effective_agent_id.is_none() {
         let resolver = SystemResolver;
         match effective_type.as_str() {
-            "http" => validate_http_url(&state.config.ssrf, &resolver, &effective_url)
-                .map_err(ssrf_error)?,
+            "http" => validate_http_url(ssrf, &resolver, &effective_url).map_err(ssrf_error)?,
             "tcp" | "grpc" | "udp" => {
-                validate_tcp_target(&state.config.ssrf, &resolver, &effective_url)
-                    .map_err(ssrf_error)?
+                validate_tcp_target(ssrf, &resolver, &effective_url).map_err(ssrf_error)?
             }
-            "dns" => validate_dns_hostname(&state.config.ssrf, &SystemResolver, &effective_url)
-                .map_err(ssrf_error)?,
+            "dns" => {
+                validate_dns_hostname(ssrf, &SystemResolver, &effective_url).map_err(ssrf_error)?
+            }
             _ => {}
         }
     }
@@ -825,8 +817,7 @@ pub(crate) async fn restore_revision(
         if effective_url.is_empty() {
             return Err(value_error("Invalid browser URL"));
         }
-        validate_http_url(&state.config.ssrf, &SystemResolver, &effective_url)
-            .map_err(ssrf_error)?;
+        validate_http_url(ssrf, &SystemResolver, &effective_url).map_err(ssrf_error)?;
         if !(100..=60000).contains(&effective_timeout_ms) {
             return Err(value_error("Invalid browser timeout_ms"));
         }
@@ -846,7 +837,7 @@ pub(crate) async fn restore_revision(
                 "Browser monitors support at most {MAX_BROWSER_STEPS} steps"
             )));
         }
-        validate_restore_browser_steps(&steps_value, effective_timeout_ms, &state.config.ssrf)?;
+        validate_restore_browser_steps(&steps_value, effective_timeout_ms, ssrf)?;
         if effective_interval < 60 {
             return Err(value_error(
                 "Browser monitors require an interval_seconds of at least 60",
@@ -864,7 +855,7 @@ pub(crate) async fn restore_revision(
             validate_restore_browser_steps(
                 &Value::Array(steps.clone()),
                 effective_timeout_ms,
-                &state.config.ssrf,
+                ssrf,
             )?;
         }
     }
@@ -891,7 +882,6 @@ pub(crate) async fn restore_revision(
         }
     }
 
-    let mut tx = begin(pool).await?;
     let mut qb = QueryBuilder::<Postgres>::new("UPDATE monitors SET ");
     let mut first = true;
     for (field, value) in &updates {
@@ -911,10 +901,10 @@ pub(crate) async fn restore_revision(
     qb.push(" WHERE id = ").push_bind(monitor_id);
     qb.push(" AND org_id = ").push_bind(org_id);
     qb.push(" RETURNING ").push(MONITOR_COLUMNS);
-    let updated = match qb.build_query_as::<MonitorRow>().fetch_one(&mut *tx).await {
+    let updated = match qb.build_query_as::<MonitorRow>().fetch_one(&mut **tx).await {
         Ok(row) => row,
         Err(error) if is_unique_violation(&error) => {
-            tx.rollback().await.map_err(|_| ApiError::Internal)?;
+            // Caller owns the transaction and rolls it back on Err.
             // Re-probe the *restored* name (the pre-restore name is
             // this monitor's own and can never collide).
             if name_restored {
@@ -934,39 +924,88 @@ pub(crate) async fn restore_revision(
     // the snapshot equals the current row), so mirror that here.
     let summary = format!("Restored from v{}", revision.version);
     match record_revision(
-        &mut tx,
+        &mut *tx,
         org_id,
         monitor_id,
         &after_snapshot,
-        actor_id(&membership.principal),
+        actor,
         &summary,
     )
     .await
     {
         Ok(_) => {}
+        // The caller owns the transaction and rolls it back on Err;
+        // dropping an uncommitted transaction rolls back regardless.
         Err(RevisionInsertError::UniqueViolation) => {
-            tx.rollback().await.map_err(|_| ApiError::Internal)?;
             return Err(ApiError::conflict(REVISION_CONFLICT_DETAIL));
         }
         Err(RevisionInsertError::Internal) => return Err(ApiError::Internal),
     }
-    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
     let metadata = serde_json::json!({
         "name": updated.name,
         "revision_id": revision.id,
         "restored_from_version": revision.version,
     });
     record_audit(
-        &mut *tx,
+        &mut **tx,
         org_id,
         "monitor.restore",
         "monitor",
         Some(&monitor_id.to_string()),
-        actor_id(&membership.principal),
+        actor,
         Some(&metadata),
-        ip.as_deref(),
+        ip,
     )
     .await?;
+    Ok(updated)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore",
+    summary = "Restore one revision over its monitor, revalidating the snapshot against\nthe effective row. Mirrors `restore_revision` in the Python router.",
+    params(
+        ("monitor_id" = i32, Path),
+        ("revision_id" = i32, Path),
+    ),
+    responses(
+        (status = 200, description = "Monitor restored from the revision", body = MonitorRead),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Monitor or revision not found"),
+        (status = 409, description = "Name conflict or revision race"),
+        (status = 422, description = "Invalid revision snapshot"),
+    ),
+)]
+pub(crate) async fn restore_revision(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    membership: CurrentMembership,
+    Path((monitor_id, revision_id)): Path<(i32, i32)>,
+) -> Result<Json<MonitorRead>, ApiError> {
+    require_writer(&membership).await?;
+    let pool = state.require_pool()?;
+    let org_id = membership.membership.org_id;
+    let mut tx = begin(pool).await?;
+    let updated = match restore_revision_in_tx(
+        pool,
+        &mut tx,
+        &state.config.ssrf,
+        org_id,
+        actor_id(&membership.principal),
+        request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts).as_deref(),
+        monitor_id,
+        revision_id,
+    )
+    .await
+    {
+        Ok(updated) => updated,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return Err(err);
+        }
+    };
     tx.commit().await.map_err(|_| ApiError::Internal)?;
 
     let extras = attach_extras(pool, std::slice::from_ref(&updated)).await?;

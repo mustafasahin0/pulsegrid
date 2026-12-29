@@ -7,6 +7,7 @@ import { BrowserRunsPanel } from "@/components/browser-runs-panel";
 import { LatencyChart, type LatencyPoint } from "@/components/latency-chart";
 import { StatusBadge } from "@/components/badges";
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import {
   monitorExpectedLabel,
   monitorTargetLabel,
@@ -413,6 +414,25 @@ function RevisionHistory({
   const [diff, setDiff] = useState<RevisionDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<number | null>(null);
+  // R0: manual restores move to the copilot `restore_monitor_revision`
+  // intent under the AI-first UI. Hide the buttons only when the
+  // effective flag is on; a failed settings fetch fails open.
+  const [hideRestore, setHideRestore] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!cancelled) setHideRestore(isAiFirstUiEnabled(settings));
+      })
+      .catch(() => {
+        // Fail open: keep the Restore buttons visible.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -497,6 +517,8 @@ function RevisionHistory({
     );
   }
 
+  const showRestore = canRestore && !hideRestore;
+
   const versionSelect = (
     value: number | "",
     onChange: (v: number | "") => void,
@@ -531,7 +553,7 @@ function RevisionHistory({
                 <th className="px-3 py-2 font-medium">Version</th>
                 <th className="px-3 py-2 font-medium">Change</th>
                 <th className="px-3 py-2 font-medium">When</th>
-                {canRestore ? <th className="px-3 py-2 font-medium" /> : null}
+                {showRestore ? <th className="px-3 py-2 font-medium" /> : null}
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-800/70">
@@ -544,7 +566,7 @@ function RevisionHistory({
                   <td className="px-3 py-2 text-zinc-400">
                     {fmtDateTime(rev.created_at)}
                   </td>
-                  {canRestore ? (
+                  {showRestore ? (
                     <td className="px-3 py-2 text-right">
                       <button
                         type="button"

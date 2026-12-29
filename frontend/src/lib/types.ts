@@ -2487,6 +2487,17 @@ export interface CopilotUpdateServiceDraft {
   description?: string | null;
 }
 
+/** Monitor revision restore draft: target by `target_id` (preferred), a
+ *  unique `target_name`, or a unique `target_url`; revision by
+ *  `revision_id` (preferred) or the 1-based `version` ordinal. */
+export interface CopilotRestoreMonitorRevisionDraft {
+  target_id?: number;
+  target_name?: string;
+  target_url?: string;
+  revision_id?: number;
+  version?: number;
+}
+
 export type CopilotDraft =
   | CopilotMonitorDraft
   | CopilotHeartbeatDraft
@@ -2507,7 +2518,8 @@ export type CopilotDraft =
   | CopilotCreateRoutingRuleDraft
   | CopilotUpdateRoutingRuleDraft
   | CopilotCreateServiceDraft
-  | CopilotUpdateServiceDraft;
+  | CopilotUpdateServiceDraft
+  | CopilotRestoreMonitorRevisionDraft;
 
 export interface CopilotExecuteResponse {
   kind:
@@ -2532,7 +2544,8 @@ export interface CopilotExecuteResponse {
     | "create_routing_rule"
     | "update_routing_rule"
     | "create_service"
-    | "update_service";
+    | "update_service"
+    | "restore_monitor_revision";
   fallback: boolean;
   fallback_reason?: string | null;
   monitor?: Monitor | null;

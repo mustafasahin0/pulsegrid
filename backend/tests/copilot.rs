@@ -4232,3 +4232,591 @@ async fn service_fallback_never_mutates() {
     assert_eq!(audit_count(&pool, org_a, "service.create").await, 0);
     assert_eq!(audit_count(&pool, org_a, "service.update").await, 0);
 }
+
+const RESTORE_WRITE_KEY: &str = "pg_live_test_restore_write_0001";
+
+const RESTORE_CREATE_HTTP: &str = r#"{
+    "name": "api", "url": "https://example.com", "method": "GET",
+    "interval_seconds": 60, "timeout_ms": 5000, "expected_status": 200,
+    "failure_threshold": 3
+}"#;
+
+async fn create_http_monitor(app: &axum::Router, raw_key: &str) -> serde_json::Value {
+    let (status, body) = post(
+        app,
+        "/api/v1/monitors",
+        api_key_headers(raw_key),
+        RESTORE_CREATE_HTTP,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+async fn patch_http_monitor(app: &axum::Router, raw_key: &str, id: i64, body: &str) {
+    let (status, body) = patch(
+        app,
+        &format!("/api/v1/monitors/{id}"),
+        api_key_headers(raw_key),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+async fn latest_change_summary(pool: &PgPool, monitor_id: i32) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT change_summary FROM monitor_revisions WHERE monitor_id = $1 \
+         ORDER BY version DESC LIMIT 1",
+    )
+    .bind(monitor_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Seed an org-A monitor at v1 (example.com / 60s) then PATCH it to v2
+/// (other.example.com / 300s), returning the monitor id.
+async fn seed_two_version_monitor(pool: &PgPool, app: &axum::Router, org_id: i32) -> i32 {
+    insert_api_key(pool, org_id, RESTORE_WRITE_KEY).await;
+    let created = create_http_monitor(app, RESTORE_WRITE_KEY).await;
+    let id = created["id"].as_i64().unwrap() as i32;
+    patch_http_monitor(
+        app,
+        RESTORE_WRITE_KEY,
+        id as i64,
+        r#"{"url": "https://other.example.com", "interval_seconds": 300}"#,
+    )
+    .await;
+    id
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_by_id_and_version() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = seed_two_version_monitor(&pool, &app, org_a).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_id": monitor_id, "version": 1}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore monitor api to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "restore_monitor_revision");
+    assert_eq!(executed["monitor"]["url"], "https://example.com");
+    assert_eq!(executed["monitor"]["interval_seconds"], 60);
+    assert_eq!(revision_count(&pool, monitor_id).await, 3);
+    assert_eq!(
+        latest_change_summary(&pool, monitor_id).await.as_deref(),
+        Some("Restored from v1")
+    );
+    assert_eq!(audit_count(&pool, org_a, "monitor.restore").await, 1);
+    assert_eq!(audit_count(&pool, org_a, "copilot.executed").await, 1);
+    // `copilot.executed` rows carry the command UUID in `resource_id`;
+    // the executed monitor id lives in `metadata_json` (`resource_id`).
+    let executed_metadata_raw: String = sqlx::query_scalar(
+        "SELECT metadata_json FROM audit_logs WHERE org_id = $1 AND action = 'copilot.executed' \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let executed_metadata: serde_json::Value =
+        serde_json::from_str(&executed_metadata_raw).unwrap();
+    assert_eq!(
+        executed_metadata["resource_id"],
+        json!(monitor_id.to_string())
+    );
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_by_name_and_revision_id() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = seed_two_version_monitor(&pool, &app, org_a).await;
+    let (status, body) = get(
+        &app,
+        &format!("/api/v1/monitors/{monitor_id}/revisions"),
+        bearer(admin_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let revisions: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let v1_id = revisions
+        .iter()
+        .find(|r| r["version"] == serde_json::json!(1))
+        .and_then(|r| r["id"].as_i64())
+        .unwrap() as i32;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_name": "api", "revision_id": v1_id}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore the api monitor to its first revision"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "restore_monitor_revision");
+    assert_eq!(executed["monitor"]["url"], "https://example.com");
+    assert_eq!(
+        latest_change_summary(&pool, monitor_id).await.as_deref(),
+        Some("Restored from v1")
+    );
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_by_url() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = seed_two_version_monitor(&pool, &app, org_a).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_url": "https://other.example.com", "version": 1}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore https://other.example.com to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["monitor"]["url"], "https://example.com");
+    assert_eq!(revision_count(&pool, monitor_id).await, 3);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_current_version_appends() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = seed_two_version_monitor(&pool, &app, org_a).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_id": monitor_id, "version": 2}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore monitor api to version 2"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["monitor"]["url"], "https://other.example.com");
+    // Restoring the current version still appends a new revision.
+    assert_eq!(revision_count(&pool, monitor_id).await, 3);
+    assert_eq!(
+        latest_change_summary(&pool, monitor_id).await.as_deref(),
+        Some("Restored from v2")
+    );
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_foreign_monitor_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let foreign_id = insert_monitor(&pool, org_b, "foreign", "https://foreign.example.com").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_id": foreign_id, "version": 1}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore that foreign monitor to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(revision_count(&pool, foreign_id).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "monitor.restore").await, 0);
+    assert_eq!(executed_command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_foreign_revision_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let own_id = insert_monitor(&pool, org_a, "api", "https://example.com").await;
+    let foreign_id = insert_monitor(&pool, org_b, "foreign", "https://foreign.example.com").await;
+    let foreign_revision_id: i32 = sqlx::query_scalar(
+        "INSERT INTO monitor_revisions (org_id, monitor_id, version, snapshot) \
+         VALUES ($1, $2, 1, '{\"url\": \"https://foreign.example.com\"}') RETURNING id",
+    )
+    .bind(org_b)
+    .bind(foreign_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_id": own_id, "revision_id": foreign_revision_id}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore api to that revision"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(revision_count(&pool, own_id).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_ambiguous_url_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_monitor(&pool, org_a, "dup-one", "https://dup.example.com").await;
+    insert_monitor(&pool, org_a, "dup-two", "https://dup.example.com").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_url": "https://dup.example.com", "version": 1}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore https://dup.example.com to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_ambiguous"), "{body}");
+    assert_eq!(audit_count(&pool, org_a, "monitor.restore").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_503_without_ai_settings_row() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (_org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_id": 1, "version": 1}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore monitor 1 to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("ai_disabled"), "{body}");
+    assert_eq!(command_count(&pool, _org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_503_when_ai_disabled() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "restore_monitor_revision",
+        json!({"target_id": 1, "version": 1}),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore monitor 1 to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("ai_disabled"), "{body}");
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_member_403() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = seed_two_version_monitor(&pool, &app, org_a).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_id": monitor_id, "version": 1}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(member_a),
+        &prompt_body("Restore monitor api to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(revision_count(&pool, monitor_id).await, 2);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_via_api_key_has_null_actor() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = seed_two_version_monitor(&pool, &app, org_a).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_id": monitor_id, "version": 1}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        api_key_headers(RESTORE_WRITE_KEY),
+        &prompt_body("Restore monitor api to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["monitor"]["url"], "https://example.com");
+    let actor_id: Option<i32> = sqlx::query_scalar(
+        "SELECT actor_user_id FROM audit_logs WHERE org_id = $1 AND action = 'monitor.restore' \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actor_id, None);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_corrupt_snapshot_400() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = insert_monitor(&pool, org_a, "api", "https://example.com").await;
+    sqlx::query(
+        "INSERT INTO monitor_revisions (org_id, monitor_id, version, snapshot, change_summary) \
+         VALUES ($1, $2, 1, 'not json', 'fixture')",
+    )
+    .bind(org_a)
+    .bind(monitor_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_id": monitor_id, "version": 1}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore monitor api to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(revision_count(&pool, monitor_id).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "monitor.restore").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn restore_monitor_revision_stale_fk_400() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let monitor_id = seed_two_version_monitor(&pool, &app, org_a).await;
+    // Point the v1 snapshot at an escalation policy that does not
+    // exist; the shared restore helper must re-validate FKs.
+    let snapshot: String = sqlx::query_scalar(
+        "SELECT snapshot FROM monitor_revisions WHERE monitor_id = $1 AND version = 1",
+    )
+    .bind(monitor_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+    snapshot["escalation_policy_id"] = serde_json::json!(999_999);
+    sqlx::query("UPDATE monitor_revisions SET snapshot = $2 WHERE monitor_id = $1 AND version = 1")
+        .bind(monitor_id)
+        .bind(snapshot.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "restore_monitor_revision",
+            json!({"target_id": monitor_id, "version": 1}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Restore monitor api to version 1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(revision_count(&pool, monitor_id).await, 2);
+    assert_eq!(audit_count(&pool, org_a, "monitor.restore").await, 0);
+    stub.abort();
+}

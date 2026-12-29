@@ -87,6 +87,10 @@ function describeResult(result: CopilotExecuteResponse): string {
       return result.service
         ? `Updated service "${result.service.name}".`
         : "Service updated.";
+    case "restore_monitor_revision":
+      return result.monitor
+        ? `Monitor "${result.monitor.name}" restored.`
+        : "Monitor restored.";
     case "search":
       return result.query ? `Search for "${result.query}".` : "Search.";
     case "navigate":
