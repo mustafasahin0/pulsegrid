@@ -438,6 +438,33 @@ async fn insert_channel(pool: &PgPool, org_id: i32, channel_type: &str) -> i32 {
     .unwrap()
 }
 
+/// Seed an escalation policy directly (manual creation via the API is
+/// now 410 — see `escalation_policies_deprecation.rs`), with two steps.
+async fn insert_policy(pool: &PgPool, org_id: i32, ch1: i32, ch2: i32) -> i32 {
+    let policy_id = sqlx::query_scalar::<_, i32>(
+        "INSERT INTO escalation_policies (org_id, name, description) \
+         VALUES ($1, 'Pager', 'd') RETURNING id",
+    )
+    .bind(org_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for (order, channel, delay) in [(1, ch1, 0), (2, ch2, 15)] {
+        sqlx::query(
+            "INSERT INTO escalation_steps (policy_id, step_order, delay_minutes, alert_channel_id) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(policy_id)
+        .bind(order)
+        .bind(delay)
+        .bind(channel)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    policy_id
+}
+
 async fn insert_check(
     pool: &PgPool,
     monitor_id: i32,
@@ -476,7 +503,10 @@ async fn seed_org(pool: &PgPool, suffix: &str, owner_role: &str) -> (i32, i32, i
 }
 
 #[tokio::test]
-async fn escalation_policies_crud_steps_and_isolation() {
+async fn escalation_policies_reads_steps_and_isolation() {
+    // R0/R1: manual policy writes are 410 (copilot intents are the
+    // replacement — covered in copilot.rs); reads keep serving seeded
+    // policies with their steps, org-scoped.
     let _guard = LOCK.lock().await;
     let Some((pool, app)) = setup().await else {
         return;
@@ -485,8 +515,10 @@ async fn escalation_policies_crud_steps_and_isolation() {
     let ch1 = insert_channel(&pool, org, "slack").await;
     let ch2 = insert_channel(&pool, org, "email").await;
     let foreign_ch = insert_channel(&pool, other_org, "slack").await;
+    let id = insert_policy(&pool, org, ch1, ch2).await;
 
-    // Member cannot create; foreign channel is a 400, not a leak.
+    // Member cannot create; writer creates are 410 before any body
+    // validation (foreign channel and empty steps are 410, not 400/422).
     let (status, _) = post(
         &app,
         "/api/v1/escalation-policies",
@@ -502,32 +534,7 @@ async fn escalation_policies_crud_steps_and_isolation() {
         &format!(r#"{{"name": "P", "steps": [{{"alert_channel_id": {foreign_ch}}}]}}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-
-    let (status, body) = post(
-        &app,
-        "/api/v1/escalation-policies",
-        bearer(owner),
-        &format!(
-            r#"{{"name": "Pager", "description": "d", "steps": [{{"alert_channel_id": {ch1}, "delay_minutes": 0}}, {{"alert_channel_id": {ch2}, "delay_minutes": 15}}]}}"#
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let id = created["id"].as_i64().unwrap();
-    assert_eq!(created["steps"].as_array().unwrap().len(), 2);
-    assert_eq!(created["steps"][0]["step_order"], serde_json::json!(1));
-    assert_eq!(created["steps"][1]["delay_minutes"], serde_json::json!(15));
-
-    // Cross-tenant read is 404; empty steps list is 422.
-    let (status, _) = get(
-        &app,
-        &format!("/api/v1/escalation-policies/{id}"),
-        bearer(outsider),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::GONE, "{body}");
     let (status, _) = post(
         &app,
         "/api/v1/escalation-policies",
@@ -535,38 +542,61 @@ async fn escalation_policies_crud_steps_and_isolation() {
         r#"{"name": "Empty", "steps": []}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::GONE);
 
-    // Patch replaces the step list wholesale and re-orders from 1.
-    let (status, body) = patch(
+    // Reads serve the seeded policy with steps ordered from 1.
+    let (status, body) = get(
+        &app,
+        &format!("/api/v1/escalation-policies/{id}"),
+        bearer(owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fetched: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(fetched["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(fetched["steps"][0]["step_order"], serde_json::json!(1));
+    assert_eq!(fetched["steps"][1]["delay_minutes"], serde_json::json!(15));
+    let (status, _) = get(&app, "/api/v1/escalation-policies", bearer(owner)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Cross-tenant read is 404.
+    let (status, _) = get(
+        &app,
+        &format!("/api/v1/escalation-policies/{id}"),
+        bearer(outsider),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Manual patch/delete are 410 and leave the policy untouched.
+    let (status, _) = patch(
         &app,
         &format!("/api/v1/escalation-policies/{id}"),
         bearer(owner),
         &format!(r#"{{"steps": [{{"alert_channel_id": {ch2}, "delay_minutes": 5}}]}}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let updated: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(updated["steps"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        updated["steps"][0]["alert_channel_id"],
-        serde_json::json!(ch2)
-    );
-
+    assert_eq!(status, StatusCode::GONE);
     let (status, _) = delete(
         &app,
         &format!("/api/v1/escalation-policies/{id}"),
         bearer(owner),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = get(
+    assert_eq!(status, StatusCode::GONE);
+    let (status, body) = get(
         &app,
         &format!("/api/v1/escalation-policies/{id}"),
         bearer(owner),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(after["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        after["steps"][1]["alert_channel_id"],
+        serde_json::json!(ch2)
+    );
 }
 
 #[tokio::test]

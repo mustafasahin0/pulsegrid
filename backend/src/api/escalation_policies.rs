@@ -3,6 +3,21 @@
 //! CRUD for the org's escalation policies. Each policy is an ordered
 //! list of steps binding an alert channel to a delay in minutes.
 //! Mutations are writer-gated and audited; every lookup is org-scoped.
+//!
+//! R0/R1 deprecation (manual-surface retirement, A5): manual policy
+//! writes (POST create, PATCH, DELETE on `/api/v1/escalation-policies`)
+//! return `410 Gone` pointing at the copilot `create_escalation_policy`
+//! / `update_escalation_policy` intents; the list/get reads and the
+//! worker escalation sweep that fires existing policies keep working.
+//! No machine caller uses the policy write endpoints (Terraform only
+//! references `escalation_policy_id` on monitors; there is no
+//! escalation-policy resource), so the 410 is plain
+//! `require_writer`-gated rather than session-only. The
+//! `escalation_policies` and `escalation_steps` tables are untouched —
+//! the worker escalation engine and triage evidence reads still use
+//! them — and no migration ships with this change. Copilot writes go
+//! through `insert_escalation_policy_in_tx` /
+//! `update_escalation_policy_in_tx` directly.
 
 use std::net::SocketAddr;
 
@@ -16,27 +31,10 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
-use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::CurrentMembership;
 use crate::api::monitors::require_writer;
-use crate::api::validation::{
-    as_integer, as_object, field_present, opt_int_range, opt_string_len, parse_json_body,
-    reject_explicit_nulls, req_string_len, validation_error,
-};
 use crate::error::ApiError;
 use crate::state::AppState;
-
-fn audit_ip(
-    headers: &HeaderMap,
-    peer: SocketAddr,
-    state: &std::sync::Arc<AppState>,
-) -> Option<String> {
-    request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
-}
-
-fn loc(field: &str) -> Vec<Value> {
-    vec![json!("body"), json!(field)]
-}
 
 #[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
 pub struct EscalationPolicyRow {
@@ -64,53 +62,12 @@ pub struct EscalationPolicyRead {
 }
 
 /// One resolved escalation step: a concrete, org-owned channel id
-/// and its delay in minutes. Shared by the form handlers and the
-/// copilot authoring intents (which resolve channel locators to ids
-/// before calling the `*_in_tx` helpers).
+/// and its delay in minutes. The copilot authoring intents resolve
+/// channel locators to ids before calling the `*_in_tx` helpers.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ParsedStep {
     pub alert_channel_id: i32,
     pub delay_minutes: i32,
-}
-
-fn parse_steps(value: &Value) -> Result<Vec<ParsedStep>, ApiError> {
-    let Some(items) = value.as_array() else {
-        return Err(validation_error(
-            loc("steps"),
-            "Input should be a valid list",
-            "list_type",
-        ));
-    };
-    if items.is_empty() {
-        return Err(validation_error(
-            loc("steps"),
-            "List should have at least 1 item after validation",
-            "too_short",
-        ));
-    }
-    let mut steps = Vec::with_capacity(items.len());
-    for item in items {
-        let obj = as_object(item)?;
-        let channel_id = match obj.get("alert_channel_id") {
-            Some(v) => as_integer(v, "alert_channel_id")? as i32,
-            None => {
-                return Err(validation_error(
-                    loc("alert_channel_id"),
-                    "Field required",
-                    "missing",
-                ))
-            }
-        };
-        let delay = match opt_int_range(item, "delay_minutes", Some(0), Some(10_080))? {
-            Some(v) => v as i32,
-            None => 0,
-        };
-        steps.push(ParsedStep {
-            alert_channel_id: channel_id,
-            delay_minutes: delay,
-        });
-    }
-    Ok(steps)
 }
 
 async fn check_channels<'q, E>(
@@ -200,7 +157,7 @@ async fn fetch_policy_on_conn(
 }
 
 /// Shared write path for escalation-policy creation, used by the
-/// form handler and the copilot `create_escalation_policy` intent.
+/// copilot `create_escalation_policy` intent (manual creation is 410).
 /// Validates channels org-scoped on the caller's transaction, inserts
 /// the policy and its steps, and audits `escalation_policy.create`
 /// inside the same transaction.
@@ -245,7 +202,7 @@ pub(crate) async fn insert_escalation_policy_in_tx(
 }
 
 /// Shared write path for escalation-policy updates, used by the
-/// form handler and the copilot `update_escalation_policy` intent.
+/// copilot `update_escalation_policy` intent (manual edits are 410).
 /// Org-scoped fetch first (404 on miss), partial name/description
 /// via COALESCE/CASE, steps replace-all when present, and audits
 /// `escalation_policy.update` inside the same transaction.
@@ -330,6 +287,26 @@ async fn insert_steps(
     Ok(())
 }
 
+/// R0/R1 deprecation (manual-surface retirement, A5): manual
+/// escalation-policy writes are read-only. Creation, editing and
+/// deletion return `410 Gone` pointing at the copilot
+/// `create_escalation_policy` / `update_escalation_policy` intents;
+/// existing policies stay readable and keep firing through the worker
+/// escalation sweep until the API is removed. Id-scoped writes
+/// resolve the org-owned policy first, so a cross-tenant write still
+/// gets 404 rather than leaking existence via a 410 ordering
+/// difference.
+pub(crate) fn escalation_policies_deprecated() -> ApiError {
+    ApiError::gone(
+        "Escalation policies are deprecated for manual writes: create \
+         and update policies through the AI copilot instead — ask it \
+         in natural language on the dashboard. The policy list and \
+         detail views, and the worker escalation engine that fires \
+         existing policies, remain available until the API is removed \
+         — no policies are deleted by this change.",
+    )
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/escalation-policies",
@@ -392,42 +369,23 @@ pub(crate) async fn get_escalation_policy(
     operation_id = "create_escalation_policy",
     request_body(content = serde_json::Value, description = "Create escalation policy request"),
     responses(
-        (status = 200, description = "Create escalation policy"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual escalation policy creation is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_escalation_policy(
-    State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    State(_state): State<std::sync::Arc<AppState>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    let name = req_string_len(&parsed, "name", 1, 120)?;
-    let description = opt_string_len(&parsed, "description", None, Some(500))?;
-    let steps = match as_object(&parsed)?.get("steps") {
-        Some(value) => parse_steps(value)?,
-        None => return Err(validation_error(loc("steps"), "Field required", "missing")),
-    };
-    let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let mut tx = begin(pool).await?;
-    let read = insert_escalation_policy_in_tx(
-        &mut tx,
-        pool,
-        org_id,
-        actor_id(&membership.principal),
-        &name,
-        description.as_deref(),
-        &steps,
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, axum::Json(read)))
+    // R0/R1: refuse before any body parsing or side effects. Copilot
+    // creation goes through `insert_escalation_policy_in_tx` directly.
+    Err(escalation_policies_deprecated())
 }
 
 #[utoipa::path(
@@ -439,57 +397,28 @@ pub(crate) async fn create_escalation_policy(
     ),
     request_body(content = serde_json::Value, description = "Update escalation policy request"),
     responses(
-        (status = 200, description = "Update escalation policy"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual escalation policy edits are deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn update_escalation_policy(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(policy_id): Path<i32>,
     membership: CurrentMembership,
-    body: axum::body::Bytes,
-) -> Result<impl IntoResponse, ApiError> {
+    _body: axum::body::Bytes,
+) -> Result<axum::Json<Value>, ApiError> {
     require_writer(&membership).await?;
-    let parsed = parse_json_body(&body)?;
-    reject_explicit_nulls(&parsed, &["name", "steps"])?;
-    let obj = as_object(&parsed)?;
-    let name = if field_present(&parsed, "name") {
-        opt_string_len(&parsed, "name", Some(1), Some(120))?
-    } else {
-        None
-    };
-    // Three states for description: absent (leave unchanged),
-    // explicit null (clear), or a new value.
-    let description: Option<Option<String>> = if field_present(&parsed, "description") {
-        Some(opt_string_len(&parsed, "description", None, Some(500))?)
-    } else {
-        None
-    };
-    let new_steps = match obj.get("steps") {
-        Some(value) => Some(parse_steps(value)?),
-        None => None,
-    };
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let mut tx = begin(pool).await?;
-    let read = update_escalation_policy_in_tx(
-        &mut tx,
-        pool,
-        org_id,
-        actor_id(&membership.principal),
-        policy_id,
-        name.as_deref(),
-        description.as_ref().map(|value| value.as_deref()),
-        new_steps.as_deref(),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(axum::Json(read))
+    // Resolve the org-owned policy first so a cross-tenant write is
+    // 404, not 410; only then refuse the (deprecated) edit. No body
+    // parsing, update, or audit row follows.
+    let _current = fetch_policy(pool, membership.membership.org_id, policy_id).await?;
+    Err(escalation_policies_deprecated())
 }
 
 #[utoipa::path(
@@ -500,53 +429,25 @@ pub(crate) async fn update_escalation_policy(
         ("policy_id" = i32, Path),
     ),
     responses(
-        (status = 204, description = "Delete escalation policy"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual escalation policy deletion is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn delete_escalation_policy(
     State(state): State<std::sync::Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     Path(policy_id): Path<i32>,
     membership: CurrentMembership,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<StatusCode, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let current = fetch_policy(pool, org_id, policy_id).await?;
-    let mut tx = begin(pool).await?;
-    sqlx::query("UPDATE monitors SET escalation_policy_id = NULL WHERE escalation_policy_id = $1")
-        .bind(current.policy.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
-        org_id,
-        "escalation_policy.delete",
-        "escalation_policy",
-        Some(&current.policy.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "name": current.policy.name,
-        })),
-        audit_ip(&headers, peer, &state).as_deref(),
-    )
-    .await?;
-    sqlx::query("DELETE FROM escalation_steps WHERE policy_id = $1")
-        .bind(current.policy.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    sqlx::query("DELETE FROM escalation_policies WHERE id = $1 AND org_id = $2")
-        .bind(current.policy.id)
-        .bind(org_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    // Resolve the org-owned policy first so a cross-tenant write is
+    // 404, not 410; only then refuse the (deprecated) deletion. No
+    // delete or audit row follows.
+    let _current = fetch_policy(pool, membership.membership.org_id, policy_id).await?;
+    Err(escalation_policies_deprecated())
 }

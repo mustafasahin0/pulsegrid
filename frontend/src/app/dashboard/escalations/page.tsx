@@ -10,7 +10,10 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import Link from "next/link";
+
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import type { AlertChannel, EscalationPolicy } from "@/lib/types";
 
 /** One editable step row in the create/edit modal (string inputs). */
@@ -55,10 +58,22 @@ export default function EscalationsPage() {
   const [busy, setBusy] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
   const [form, setForm] = useState<PolicyForm>(EMPTY_POLICY);
+  // R0: manual create/edit/delete hide behind the effective ai_first_ui
+  // flag (mirrors silences/runbooks); a failed settings fetch fails
+  // open and keeps the legacy controls.
+  const [deprecated, setDeprecated] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    // R0/R1: resolve the deprecation flag before loading rows so the
+    // write controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     try {
       const [policyList, channelList] = await Promise.all([
         api.listEscalationPolicies(),
@@ -186,11 +201,34 @@ export default function EscalationsPage() {
             activate it.
           </p>
         </div>
-        <button onClick={openCreate} className={primaryBtnCls}>
-          <Plus className="h-4 w-4" />
-          New policy
-        </button>
+        {!deprecated ? (
+          <button onClick={openCreate} className={primaryBtnCls}>
+            <Plus className="h-4 w-4" />
+            New policy
+          </button>
+        ) : null}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual escalation policy writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            Escalation policies are now created through the AI copilot — ask it in
+            natural language instead of using the form. The policy list and
+            detail views, and the worker escalation engine that fires existing
+            policies, remain available until the API is removed — no policies
+            are deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Ask the copilot
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error && !showEditor ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -235,20 +273,24 @@ export default function EscalationsPage() {
                     </p>
                   ) : null}
                 </div>
-                <button
-                  onClick={() => openEdit(policy)}
-                  className="rounded-lg border border-zinc-800 p-1.5 text-zinc-500 transition hover:border-emerald-500/40 hover:text-emerald-400"
-                  title="Edit policy"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => void deletePolicy(policy)}
-                  className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
-                  title="Delete policy"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {!deprecated ? (
+                  <>
+                    <button
+                      onClick={() => openEdit(policy)}
+                      className="rounded-lg border border-zinc-800 p-1.5 text-zinc-500 transition hover:border-emerald-500/40 hover:text-emerald-400"
+                      title="Edit policy"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={() => void deletePolicy(policy)}
+                      className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
+                      title="Delete policy"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                ) : null}
               </div>
               <ol className="mt-3 space-y-1.5">
                 {policy.steps.map((step) => (
@@ -273,7 +315,7 @@ export default function EscalationsPage() {
       )}
 
       {/* Create / edit modal */}
-      {showEditor ? (
+      {showEditor && !deprecated ? (
         <Modal
           title={form.id === null ? "New Escalation Policy" : "Edit Escalation Policy"}
           onClose={() => setShowEditor(false)}
