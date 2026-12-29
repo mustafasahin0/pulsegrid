@@ -17,7 +17,7 @@ use pulsegrid_rust::app::build_router;
 use pulsegrid_rust::config::Config;
 use pulsegrid_rust::core::security::{create_token, hash_token};
 use pulsegrid_rust::state::AppState;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
@@ -354,6 +354,18 @@ CREATE TABLE IF NOT EXISTS escalation_steps (
     delay_minutes INTEGER NOT NULL DEFAULT 0,
     alert_channel_id INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS routing_rules (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 100,
+    match_severity VARCHAR(20),
+    match_tag VARCHAR(120),
+    target_channel VARCHAR(40) NOT NULL DEFAULT 'email',
+    target_config_json TEXT NOT NULL DEFAULT '{}',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 ";
 
 async fn per_binary_pool() -> Option<PgPool> {
@@ -404,7 +416,7 @@ async fn fresh_pool() -> Option<PgPool> {
          monitor_groups, monitor_dependencies, check_results, probe_agents, copilot_commands, ai_runs, audit_logs, \
          ai_settings, heartbeats, maintenance_windows, maintenance_notices, alert_silences, \
          browser_runs, incidents, runbooks, slo_targets, sla_policies, incident_comments, \
-         incident_comment_mentions, alert_channels, escalation_policies, escalation_steps \
+         incident_comment_mentions, alert_channels, escalation_policies, escalation_steps, routing_rules \
          RESTART IDENTITY CASCADE",
     )
     .execute(&pool)
@@ -910,6 +922,58 @@ async fn policy_step_rows(pool: &PgPool, policy_id: i32) -> Vec<(i32, i32, i32)>
     )
     .bind(policy_id)
     .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_routing_rule(
+    pool: &PgPool,
+    org_id: i32,
+    name: &str,
+    match_severity: Option<&str>,
+    match_tag: Option<&str>,
+) -> i32 {
+    sqlx::query_scalar(
+        "INSERT INTO routing_rules (org_id, name, priority, match_severity, match_tag, \
+         target_channel, target_config_json) \
+         VALUES ($1, $2, 100, $3, $4, 'email', $5) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .bind(match_severity)
+    .bind(match_tag)
+    .bind(r#"{"emails": ["seed@example.com"]}"#)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn routing_rule_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM routing_rules WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn routing_rule_row(
+    pool: &PgPool,
+    rule_id: i32,
+) -> (
+    String,
+    i32,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    bool,
+) {
+    sqlx::query_as(
+        "SELECT name, priority, match_severity, match_tag, target_channel, \
+         target_config_json, is_active FROM routing_rules WHERE id = $1",
+    )
+    .bind(rule_id)
+    .fetch_one(pool)
     .await
     .unwrap()
 }
@@ -2942,4 +3006,615 @@ async fn escalation_policy_fallback_never_mutates() {
         audit_count(&pool, org_a, "escalation_policy.create").await,
         0
     );
+}
+
+#[tokio::test]
+async fn create_routing_rule_by_email() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_routing_rule",
+            json!({
+                "name": "Critical email",
+                "match_severity": "critical",
+                "target_channel": "email",
+                "target_config": {"emails": ["ops@example.com"]},
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Route critical incidents to ops@example.com by email"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "create_routing_rule");
+    assert_eq!(executed["routing_rule"]["name"], "Critical email");
+    assert_eq!(executed["routing_rule"]["match_severity"], "critical");
+    assert_eq!(executed["routing_rule"]["priority"], 100);
+    assert_eq!(executed["routing_rule"]["is_active"], true);
+    assert_eq!(routing_rule_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "routing_rule.create").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_routing_rule_webhook_masks_secret() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let raw_key = "pg_live_copilot-routing-hook-key";
+    insert_api_key(&pool, org_a, raw_key).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_routing_rule",
+            json!({
+                "name": "Hooks",
+                "match_tag": "billing",
+                "target_channel": "webhook",
+                "target_config": {"webhook_url": "https://hooks.example.com/pg"},
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        api_key_headers(raw_key),
+        &prompt_body("Send billing incidents to our webhook"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["routing_rule"]["name"], "Hooks");
+    // API-key callers never reveal secrets: the webhook_url is
+    // masked in the response, though stored verbatim.
+    assert!(!body.contains("hooks.example.com"), "{body}");
+    assert!(body.contains("********"), "{body}");
+    let row = routing_rule_row(
+        &pool,
+        executed["routing_rule"]["id"].as_i64().unwrap() as i32,
+    )
+    .await;
+    assert_eq!(row.4, "webhook");
+    assert!(row.5.contains("hooks.example.com"), "{}", row.5);
+    assert_eq!(routing_rule_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_routing_rule_webhook_ssrf_blocked_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_routing_rule",
+            json!({
+                "name": "Bad hook",
+                "match_tag": "billing",
+                "target_channel": "webhook",
+                "target_config": {"webhook_url": "http://10.0.0.1:9/hook"},
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Send billing incidents to a private hook"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(routing_rule_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "routing_rule.create").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_routing_rule_catch_all_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_routing_rule",
+            json!({
+                "name": "Catch all",
+                "target_channel": "email",
+                "target_config": {"emails": ["ops@example.com"]},
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Route everything to ops@example.com"),
+    )
+    .await;
+    // Draft-schema failures fall back to a plain search (never a
+    // write); the strict rejection itself is covered by the unit
+    // tests for `validate_create_routing_rule_draft`.
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert!(executed["fallback"].as_bool().unwrap());
+    assert!(executed["routing_rule"].is_null());
+    assert_eq!(routing_rule_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "routing_rule.create").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_routing_rule_unknown_config_key_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_routing_rule",
+            json!({
+                "name": "Slack hook",
+                "match_tag": "billing",
+                "target_channel": "email",
+                "target_config": {"emails": ["ops@example.com"], "bot_token": "xoxb-secret"},
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Route billing incidents with a bot token"),
+    )
+    .await;
+    // Human-only config keys fail draft validation, which falls
+    // back to a plain search with no write.
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert!(executed["fallback"].as_bool().unwrap());
+    assert!(executed["routing_rule"].is_null());
+    assert_eq!(routing_rule_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "routing_rule.create").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_routing_rule_by_id_replaces_config_and_audits() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let rule_id = insert_routing_rule(&pool, org_a, "Old name", Some("major"), None).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_routing_rule",
+            json!({
+                "id": rule_id,
+                "priority": 10,
+                "target_config": {"emails": ["new@example.com", "second@example.com"]},
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Bump the priority and replace the emails"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "update_routing_rule");
+    assert_eq!(executed["routing_rule"]["priority"], 10);
+    assert_eq!(executed["routing_rule"]["match_severity"], "major");
+    let row = routing_rule_row(&pool, rule_id).await;
+    assert_eq!(row.1, 10);
+    assert_eq!(
+        row.5,
+        r#"{"emails":["new@example.com","second@example.com"]}"#
+    );
+    assert_eq!(audit_count(&pool, org_a, "routing_rule.update").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_routing_rule_by_name_unique_and_duplicate() {
+    let _guard = LOCK.lock().await;
+    let Some(mut pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_routing_rule(&pool, org_a, "Dup", Some("major"), None).await;
+    insert_routing_rule(&pool, org_a, "Dup", Some("minor"), None).await;
+    let unique_id = insert_routing_rule(&pool, org_a, "Unique", Some("critical"), None).await;
+
+    let Some((pool2, app, stub)) = setup_llm_on_pool(
+        pool.clone(),
+        llm_draft(
+            "update_routing_rule",
+            json!({"name": "Unique", "priority": 42}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change Unique's priority"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let row = routing_rule_row(&pool2, unique_id).await;
+    assert_eq!(row.1, 42);
+    stub.abort();
+    pool = pool2;
+
+    let Some((_pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_routing_rule",
+            json!({"name": "Dup", "priority": 42}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change Dup's priority"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_ambiguous"), "{body}");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_routing_rule_unknown_target_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((_pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_routing_rule",
+            json!({"name": "Missing", "priority": 42}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change Missing's priority"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_routing_rule_clear_filter_via_null() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let rule_id = insert_routing_rule(&pool, org_a, "Tagged", Some("major"), Some("billing")).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_routing_rule",
+            json!({"id": rule_id, "match_severity": Value::Null}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Stop filtering Tagged by severity"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let row = routing_rule_row(&pool, rule_id).await;
+    assert_eq!(row.2, None);
+    assert_eq!(row.3, Some("billing".to_string()));
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_routing_rule_to_catch_all_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let rule_id = insert_routing_rule(&pool, org_a, "Only severity", Some("major"), None).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_routing_rule",
+            json!({"id": rule_id, "match_severity": Value::Null}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Clear the severity filter"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Row unchanged.
+    let row = routing_rule_row(&pool, rule_id).await;
+    assert_eq!(row.2, Some("major".to_string()));
+    assert_eq!(audit_count(&pool, org_a, "routing_rule.update").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_routing_rule_cross_tenant_by_id_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let rule_id = insert_routing_rule(&pool, org_b, "B rule", Some("major"), None).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("update_routing_rule", json!({"id": rule_id, "priority": 1})),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Change that rule's priority"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    let row = routing_rule_row(&pool, rule_id).await;
+    assert_eq!(row.1, 100);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn routing_rule_intents_503_when_ai_disabled() {
+    let _guard = LOCK.lock().await;
+    let Some(mut pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+    for draft in [
+        llm_draft(
+            "create_routing_rule",
+            json!({
+                "name": "R",
+                "match_tag": "t",
+                "target_channel": "email",
+                "target_config": {"emails": ["a@b.c"]},
+            }),
+        ),
+        llm_draft("update_routing_rule", json!({"id": 1, "priority": 1})),
+    ] {
+        let Some((pool2, app, stub)) = setup_llm_on_pool(pool.clone(), draft).await else {
+            return;
+        };
+        let (status, body) = post(
+            &app,
+            "/api/v1/copilot/commands",
+            bearer(admin_a),
+            &prompt_body("Do it"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("ai_disabled"), "{body}");
+        stub.abort();
+        pool = pool2;
+    }
+    assert_eq!(routing_rule_count(&pool, org_a).await, 0);
+}
+
+#[tokio::test]
+async fn routing_rule_intents_member_forbidden() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_routing_rule",
+            json!({
+                "name": "R",
+                "match_tag": "t",
+                "target_channel": "email",
+                "target_config": {"emails": ["a@b.c"]},
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(member_a),
+        &prompt_body("Create a routing rule"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(routing_rule_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_routing_rule_via_api_key_has_null_audit_actor() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let raw_key = "pg_live_copilot-routing-test-key";
+    insert_api_key(&pool, org_a, raw_key).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_routing_rule",
+            json!({
+                "name": "Key rule",
+                "match_severity": "critical",
+                "target_channel": "email",
+                "target_config": {"emails": ["ops@example.com"]},
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        api_key_headers(raw_key),
+        &prompt_body("Create a routing rule via API key"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["routing_rule"]["name"], "Key rule");
+    assert_eq!(routing_rule_count(&pool, org_a).await, 1);
+    let actor_id: Option<i32> = sqlx::query_scalar(
+        "SELECT actor_user_id FROM audit_logs WHERE org_id = $1 AND action = 'routing_rule.create'",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actor_id, None);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn routing_rule_fallback_never_mutates() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    // No LLM configured: the deterministic fallback must not author
+    // a routing rule from a prompt alone.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create a routing rule for critical incidents"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_ne!(executed["kind"], "create_routing_rule");
+    assert_ne!(executed["kind"], "update_routing_rule");
+    assert!(executed["routing_rule"].is_null());
+    assert_eq!(routing_rule_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "routing_rule.create").await, 0);
 }

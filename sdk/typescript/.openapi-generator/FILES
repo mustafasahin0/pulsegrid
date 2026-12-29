@@ -175,6 +175,7 @@ docs/RemediationRunRow.md
 docs/ReportRunRead.md
 docs/RevisionDiffChange.md
 docs/RevisionDiffResponse.md
+docs/RoutingRuleRead.md
 docs/RunbookRead.md
 docs/RunbookStep.md
 docs/SavedSearchRead.md
@@ -403,6 +404,7 @@ src/models/RemediationRunRow.ts
 src/models/ReportRunRead.ts
 src/models/RevisionDiffChange.ts
 src/models/RevisionDiffResponse.ts
+src/models/RoutingRuleRead.ts
 src/models/RunbookRead.ts
 src/models/RunbookStep.ts
 src/models/SavedSearchRead.ts

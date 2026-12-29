@@ -2429,6 +2429,35 @@ export interface CopilotUpdateEscalationPolicyDraft {
   steps?: CopilotEscalationStepDraft[];
 }
 
+/** Routing rule create draft: a name, priority 0..=1000, at least one
+ *  of `match_severity` (critical/major/minor) / `match_tag`, a
+ *  destination channel (`email` / `webhook`) and a `target_config`
+ *  holding only `emails` (for email) or `webhook_url` (for webhook). */
+export interface CopilotCreateRoutingRuleDraft {
+  name: string;
+  priority?: number;
+  match_severity?: string;
+  match_tag?: string;
+  target_channel: "email" | "webhook";
+  target_config?: Record<string, unknown>;
+  is_active?: boolean;
+}
+
+/** Routing rule update draft: target by `id` (preferred) or a unique
+ *  `name`; at least one updatable field besides the locator. A null
+ *  `match_severity`/`match_tag` clears the filter. `target_config`
+ *  replaces the whole config when present. */
+export interface CopilotUpdateRoutingRuleDraft {
+  id?: number;
+  name?: string;
+  priority?: number;
+  match_severity?: string | null;
+  match_tag?: string | null;
+  target_channel?: "email" | "webhook";
+  target_config?: Record<string, unknown>;
+  is_active?: boolean;
+}
+
 export type CopilotDraft =
   | CopilotMonitorDraft
   | CopilotHeartbeatDraft
@@ -2445,7 +2474,9 @@ export type CopilotDraft =
   | CopilotCreateSlaPolicyDraft
   | CopilotPostIncidentCommentDraft
   | CopilotCreateEscalationPolicyDraft
-  | CopilotUpdateEscalationPolicyDraft;
+  | CopilotUpdateEscalationPolicyDraft
+  | CopilotCreateRoutingRuleDraft
+  | CopilotUpdateRoutingRuleDraft;
 
 export interface CopilotExecuteResponse {
   kind:
@@ -2466,7 +2497,9 @@ export interface CopilotExecuteResponse {
     | "create_sla_policy"
     | "post_incident_comment"
     | "create_escalation_policy"
-    | "update_escalation_policy";
+    | "update_escalation_policy"
+    | "create_routing_rule"
+    | "update_routing_rule";
   fallback: boolean;
   fallback_reason?: string | null;
   monitor?: Monitor | null;
@@ -2478,6 +2511,7 @@ export interface CopilotExecuteResponse {
   sla_policy?: SlaPolicy | null;
   incident_comment?: IncidentComment | null;
   escalation_policy?: EscalationPolicy | null;
+  routing_rule?: RoutingRule | null;
   query?: string | null;
   route?: string | null;
   /** Set only for `delete_*` kinds: the removed row's id and display name. */

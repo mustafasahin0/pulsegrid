@@ -1374,6 +1374,16 @@
               "null"
             ]
           },
+          "routing_rule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RoutingRuleRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "runbook": {
             "oneOf": [
               {
@@ -4578,6 +4588,59 @@
           "from_revision_id",
           "to_revision_id",
           "changes"
+        ],
+        "type": "object"
+      },
+      "RoutingRuleRead": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "match_severity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "match_tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "priority": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "target_channel": {
+            "type": "string"
+          },
+          "target_config": {}
+        },
+        "required": [
+          "id",
+          "org_id",
+          "name",
+          "priority",
+          "target_channel",
+          "target_config",
+          "is_active",
+          "created_at"
         ],
         "type": "object"
       },

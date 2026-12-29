@@ -177,6 +177,7 @@ docs/RemediationRunRow.md
 docs/ReportRunRead.md
 docs/RevisionDiffChange.md
 docs/RevisionDiffResponse.md
+docs/RoutingRuleRead.md
 docs/RunbookRead.md
 docs/RunbookStep.md
 docs/SavedSearchRead.md
@@ -410,6 +411,7 @@ pulsegrid_sdk/models/remediation_run_row.py
 pulsegrid_sdk/models/report_run_read.py
 pulsegrid_sdk/models/revision_diff_change.py
 pulsegrid_sdk/models/revision_diff_response.py
+pulsegrid_sdk/models/routing_rule_read.py
 pulsegrid_sdk/models/runbook_read.py
 pulsegrid_sdk/models/runbook_step.py
 pulsegrid_sdk/models/saved_search_read.py
@@ -643,6 +645,7 @@ test/test_remediation_run_row.py
 test/test_report_run_read.py
 test/test_revision_diff_change.py
 test/test_revision_diff_response.py
+test/test_routing_rule_read.py
 test/test_runbook_read.py
 test/test_runbook_step.py
 test/test_saved_search_read.py

@@ -114,6 +114,7 @@ export * from './RemediationRunRow';
 export * from './ReportRunRead';
 export * from './RevisionDiffChange';
 export * from './RevisionDiffResponse';
+export * from './RoutingRuleRead';
 export * from './RunbookRead';
 export * from './RunbookStep';
 export * from './SavedSearchRead';

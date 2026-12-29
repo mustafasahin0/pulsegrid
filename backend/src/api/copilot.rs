@@ -58,8 +58,12 @@ use crate::api::maintenance::{
 };
 use crate::api::monitors::{
     attach_extras, delete_monitor_in_tx, get_org_monitor, insert_monitor_in_tx, monitor_read,
-    parse_create, parse_update, require_writer, update_monitor_in_tx, write_reveal, MonitorRow,
-    DNS_RECORD_TYPES, METHODS, MONITOR_NOT_FOUND, MONITOR_TYPES, VALID_REGIONS,
+    parse_create, parse_update, require_writer, ssrf_error, update_monitor_in_tx, write_reveal,
+    MonitorRow, DNS_RECORD_TYPES, METHODS, MONITOR_NOT_FOUND, MONITOR_TYPES, VALID_REGIONS,
+};
+use crate::api::routing_rules::{
+    fetch_org_rule, insert_routing_rule_in_tx, reveal_for, to_read, update_routing_rule_in_tx,
+    RoutingRuleRead,
 };
 use crate::api::runbooks::{insert_runbook_in_tx, runbook_read, slugify, valid_slug, RunbookStep};
 use crate::api::silences::{insert_silence_in_tx, SilenceRow};
@@ -75,6 +79,8 @@ use crate::core::llm::{
     call_llm_raw, clip, estimate_cost_usd, parse_copilot_response, LlmConfig, LLM_TEXT_MAX,
 };
 use crate::core::maintenance::normalize_days_csv;
+use crate::core::redact::REDACTED_VALUE;
+use crate::core::ssrf::{validate_http_url, SystemResolver};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -90,7 +96,7 @@ const EDIT_DELETE_VERBS: &[&str] = &[
     "set the",
 ];
 const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JSON draft. \
-    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\", \"draft\": {...}}. \
+    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\", \"draft\": {...}}. \
     Monitor drafts: {\"name\", \"url\", \"method\" (GET/POST/PUT/PATCH/DELETE/HEAD), \
     \"interval_seconds\", \"timeout_ms\", \"expected_status\", \"monitor_type\" \
     (http/tcp/dns/grpc/udp/browser), \"keyword\", \"regions\" (us-east/eu-west/ap-south), \
@@ -124,7 +130,21 @@ const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JS
     unique name), \"name\" (new name, only when targeting by id), \
     \"description\", \"steps\" (same step shape; when present, replaces the \
     whole chain)}; at least one of description/steps, or a new name with \
-    an id, must be present. \
+    an id, must be present. Create_routing_rule drafts: {\"name\", \"priority\" \
+    (0-1000, default 100), \"match_severity\" (critical/major/minor), \
+    \"match_tag\", \"target_channel\" (email/webhook), \"target_config\" (only \
+    \"emails\" (array of email addresses) or \"webhook_url\" (URL verbatim from \
+    the prompt)), \"is_active\"}; at least one of match_severity/match_tag \
+    is required — never create a catch-all rule. \"email\" requires \
+    \"emails\"; \"webhook\" requires \"webhook_url\"; never include bot_token \
+    or other target_config keys. Update_routing_rule drafts: {\"id\" \
+    (preferred) or \"name\" (target an EXISTING rule by its unique name), \
+    \"name\" (new name, only when targeting by id), \"priority\", \
+    \"match_severity\" or \"match_tag\" (explicit null clears the filter), \
+    \"target_channel\" (email/webhook), \"target_config\" (whole-config \
+    replace, same shape as create), \"is_active\"}; at least one updatable \
+    field besides the locator must be present, and an update must never \
+    leave both filters unset. \
     Edit/delete drafts target an EXISTING resource: include \"target_id\" (preferred) or \
     a natural key — monitors: \"target_name\" or \"target_url\"; heartbeats: \"target_name\"; \
     maintenance: \"target_title\". Never invent an id. update_monitor drafts carry only the \
@@ -185,6 +205,8 @@ pub struct CopilotExecuteResponse {
     pub incident_comment: Option<crate::api::incident_comments::IncidentCommentRead>,
     #[schema(nullable = true)]
     pub escalation_policy: Option<EscalationPolicyRead>,
+    #[schema(nullable = true)]
+    pub routing_rule: Option<RoutingRuleRead>,
 }
 
 fn clean_text(text: &str) -> String {
@@ -226,6 +248,8 @@ fn validate_copilot_draft(kind: &str, raw: &Value) -> Result<Value, String> {
         "post_incident_comment" => validate_post_incident_comment_draft(obj),
         "create_escalation_policy" => validate_create_escalation_policy_draft(obj),
         "update_escalation_policy" => validate_update_escalation_policy_draft(obj),
+        "create_routing_rule" => validate_create_routing_rule_draft(obj),
+        "update_routing_rule" => validate_update_routing_rule_draft(obj),
         "search" => {
             reject_unknown_fields(obj, &["query"])?;
             let query = req_string_len(raw, "query", 1, 200).map_err(|_| {
@@ -1533,6 +1557,379 @@ fn validate_update_escalation_policy_draft(obj: &Map<String, Value>) -> Result<V
     Ok(Value::Object(out))
 }
 
+/// Channels an LLM-authored routing rule may target. The form path
+/// still accepts any channel string; delivery only honours `emails`
+/// and `webhook_url` anyway.
+const ROUTING_CHANNELS: [&str; 2] = ["email", "webhook"];
+
+/// Validate a `target_config` value for a routing-rule draft: a JSON
+/// object whose only keys are `emails` and/or `webhook_url`. Returns
+/// the normalized object (only those keys, in first-seen order).
+fn validate_routing_target_config(value: &Value) -> Result<Value, String> {
+    let Value::Object(map) = value else {
+        return Err(draft_error("field target_config must be an object"));
+    };
+    let mut out = Map::new();
+    for (key, entry) in map {
+        match key.as_str() {
+            "emails" => {
+                out.insert("emails".to_string(), json!(validate_routing_emails(entry)?));
+            }
+            "webhook_url" => {
+                let Some(text) = entry.as_str() else {
+                    return Err(draft_error(
+                        "field target_config.webhook_url must be a string",
+                    ));
+                };
+                let cleaned = clean_text(text);
+                if cleaned.chars().count() < 1 || cleaned.chars().count() > 2048 {
+                    return Err(draft_error(
+                        "field target_config.webhook_url must be 1..=2048 characters",
+                    ));
+                }
+                if cleaned == REDACTED_VALUE {
+                    return Err(draft_error(
+                        "field target_config.webhook_url cannot be a redacted value",
+                    ));
+                }
+                out.insert("webhook_url".to_string(), json!(cleaned));
+            }
+            other => {
+                return Err(draft_error(&format!(
+                    "field target_config.{other} is not agent-authorable; only emails and webhook_url are allowed"
+                )));
+            }
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+/// Validate a routing-rule `emails` array: 1..=20 entries, each a
+/// bare address (no whitespace, exactly one `@` with non-empty local
+/// and domain parts), no duplicates, and none secret-like.
+fn validate_routing_emails(value: &Value) -> Result<Vec<String>, String> {
+    let Some(items) = value.as_array() else {
+        return Err(draft_error("field target_config.emails must be an array"));
+    };
+    if items.is_empty() || items.len() > 20 {
+        return Err(draft_error(
+            "field target_config.emails must contain 1..=20 addresses",
+        ));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(draft_error(
+                "field target_config.emails entries must be strings",
+            ));
+        };
+        if text.is_empty() || text.chars().any(char::is_whitespace) {
+            return Err(draft_error(
+                "field target_config.emails entries must be bare addresses without whitespace",
+            ));
+        }
+        let mut parts = text.split('@');
+        let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(draft_error(
+                "field target_config.emails entries must have exactly one @",
+            ));
+        };
+        if local.is_empty() || domain.is_empty() {
+            return Err(draft_error(
+                "field target_config.emails entries must have a non-empty local part and domain",
+            ));
+        }
+        if contains_secret_like(text) {
+            return Err(draft_error(
+                "routing rule draft looks like it contains a secret; refusing to author it",
+            ));
+        }
+        if out.contains(&text.to_string()) {
+            return Err(draft_error(
+                "field target_config.emails entries must not repeat",
+            ));
+        }
+        out.push(text.to_string());
+    }
+    Ok(out)
+}
+
+/// Destination consistency between a channel and its config: `email`
+/// rules must carry a non-empty `emails` array and `webhook` rules a
+/// `webhook_url`. The other key may also be present.
+fn check_routing_destination(channel: &str, config: &Value) -> Result<(), String> {
+    let object = config
+        .as_object()
+        .ok_or_else(|| draft_error("field target_config must be an object"))?;
+    match channel {
+        "email" => {
+            let emails = object.get("emails").and_then(Value::as_array);
+            if emails.is_none_or(|items| items.is_empty()) {
+                return Err(draft_error(
+                    "target_channel \"email\" requires target_config.emails",
+                ));
+            }
+        }
+        "webhook" => {
+            let url = object.get("webhook_url").and_then(Value::as_str);
+            if url.is_none_or(str::is_empty) {
+                return Err(draft_error(
+                    "target_channel \"webhook\" requires target_config.webhook_url",
+                ));
+            }
+        }
+        _ => {
+            return Err(draft_error(&format!(
+                "field target_channel must be one of {ROUTING_CHANNELS:?}"
+            )))
+        }
+    }
+    Ok(())
+}
+
+/// Validate a required routing-rule `target_channel` (create). Null
+/// and non-string values are rejected rather than defaulted.
+fn draft_routing_channel_required(obj: &Map<String, Value>) -> Result<String, String> {
+    match obj.get("target_channel") {
+        None => Err(draft_error("missing required field: target_channel")),
+        Some(Value::String(text)) => {
+            if ROUTING_CHANNELS.contains(&text.as_str()) {
+                Ok(text.clone())
+            } else {
+                Err(draft_error(&format!(
+                    "field target_channel must be one of {ROUTING_CHANNELS:?}"
+                )))
+            }
+        }
+        Some(_) => Err(draft_error("field target_channel must be a string")),
+    }
+}
+
+/// Validate an optional routing-rule `target_channel` (update):
+/// absent → `None`, a closed-set string → `Some`, anything else
+/// (including explicit null) → error.
+fn draft_routing_channel_optional(obj: &Map<String, Value>) -> Result<Option<String>, String> {
+    match obj.get("target_channel") {
+        None => Ok(None),
+        Some(Value::String(text)) => {
+            if ROUTING_CHANNELS.contains(&text.as_str()) {
+                Ok(Some(text.clone()))
+            } else {
+                Err(draft_error(&format!(
+                    "field target_channel must be one of {ROUTING_CHANNELS:?}"
+                )))
+            }
+        }
+        Some(_) => Err(draft_error("field target_channel must be a string")),
+    }
+}
+
+/// Validate an optional filter field (`match_severity` /
+/// `match_tag`) on an update draft, distinguishing three states:
+/// absent → `None`, explicit null → `Some(None)` (clear), a valid
+/// string → `Some(Some(text))`. `validate` checks the value.
+fn draft_routing_filter_update(
+    obj: &Map<String, Value>,
+    key: &str,
+    validate: impl Fn(&str) -> Result<String, String>,
+) -> Result<Option<Option<String>>, String> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(text)) => {
+            let cleaned = clean_text(text);
+            validate(&cleaned).map(|value| Some(Some(value)))
+        }
+        Some(_) => Err(draft_error(&format!("field {key} must be a string"))),
+    }
+}
+
+fn validate_routing_severity_value(text: &str) -> Result<String, String> {
+    if SEVERITIES.contains(&text) {
+        Ok(text.to_string())
+    } else {
+        Err(draft_error(&format!(
+            "field match_severity must be one of {SEVERITIES:?}"
+        )))
+    }
+}
+
+fn validate_routing_tag_value(text: &str) -> Result<String, String> {
+    if text.chars().count() < 1 || text.chars().count() > 120 {
+        return Err(draft_error("field match_tag must be 1..=120 characters"));
+    }
+    if contains_secret_like(text) {
+        return Err(draft_error(
+            "routing rule draft looks like it contains a secret; refusing to author it",
+        ));
+    }
+    Ok(text.to_string())
+}
+
+fn validate_create_routing_rule_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "name",
+            "priority",
+            "match_severity",
+            "match_tag",
+            "target_channel",
+            "target_config",
+            "is_active",
+        ],
+    )?;
+    let name = draft_string(obj, "name", 1, 120)?;
+    if contains_secret_like(&name) {
+        return Err(draft_error(
+            "routing rule draft looks like it contains a secret; refusing to author it",
+        ));
+    }
+    let priority = draft_int_strict(obj, "priority", 100, 0, 1000)?;
+    let match_severity = draft_opt_enum(obj, "match_severity", &SEVERITIES)?;
+    let match_tag = match draft_opt_string(obj, "match_tag", 120)? {
+        Some(text) => {
+            if text.is_empty() {
+                return Err(draft_error("field match_tag must be 1..=120 characters"));
+            }
+            if contains_secret_like(&text) {
+                return Err(draft_error(
+                    "routing rule draft looks like it contains a secret; refusing to author it",
+                ));
+            }
+            Some(text)
+        }
+        None => None,
+    };
+    // An agent never authors a catch-all: at least one filter.
+    if match_severity.is_none() && match_tag.is_none() {
+        return Err(draft_error(
+            "routing rule draft requires at least one of match_severity or match_tag",
+        ));
+    }
+    let target_channel = draft_routing_channel_required(obj)?;
+    let target_config = match obj.get("target_config") {
+        None => Value::Object(Map::new()),
+        Some(value) => validate_routing_target_config(value)?,
+    };
+    check_routing_destination(&target_channel, &target_config)?;
+    Ok(json!({
+        "name": name,
+        "priority": priority,
+        "match_severity": match_severity,
+        "match_tag": match_tag,
+        "target_channel": target_channel,
+        "target_config": target_config,
+        "is_active": draft_bool(obj, "is_active", true)?,
+    }))
+}
+
+fn validate_update_routing_rule_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "id",
+            "name",
+            "priority",
+            "match_severity",
+            "match_tag",
+            "target_channel",
+            "target_config",
+            "is_active",
+        ],
+    )?;
+    let id = draft_opt_int_strict(obj, "id", 1, i64::from(i32::MAX))?;
+    let mut name: Option<String> = None;
+    if let Some(Value::String(text)) = obj.get("name") {
+        let cleaned = clean_text(text);
+        if cleaned.chars().count() < 1 || cleaned.chars().count() > 120 {
+            return Err(draft_error("field name must be 1..=120 characters"));
+        }
+        if contains_secret_like(&cleaned) {
+            return Err(draft_error(
+                "routing rule draft looks like it contains a secret; refusing to author it",
+            ));
+        }
+        name = Some(cleaned);
+    } else if obj.contains_key("name") {
+        return Err(draft_error("field name must be a string"));
+    }
+    let priority = draft_opt_int_strict(obj, "priority", 0, 1000)?;
+    let match_severity =
+        draft_routing_filter_update(obj, "match_severity", validate_routing_severity_value)?;
+    let match_tag = draft_routing_filter_update(obj, "match_tag", validate_routing_tag_value)?;
+    let target_channel = draft_routing_channel_optional(obj)?;
+    let target_config = match obj.get("target_config") {
+        None => None,
+        Some(value) => Some(validate_routing_target_config(value)?),
+    };
+    // When both halves of the destination are in the draft, they
+    // must agree; the dispatch merge covers the rest.
+    if let (Some(channel), Some(config)) = (&target_channel, &target_config) {
+        check_routing_destination(channel, config)?;
+    }
+    let is_active = match obj.get("is_active") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(draft_error("field is_active must be a boolean")),
+    };
+    // A draft that only locates the target (id alone, or a name used
+    // purely as the locator) changes nothing. A rename needs an id.
+    let has_change = priority.is_some()
+        || match_severity.is_some()
+        || match_tag.is_some()
+        || target_channel.is_some()
+        || target_config.is_some()
+        || is_active.is_some()
+        || (id.is_some() && name.is_some());
+    if !has_change {
+        return Err(draft_error(
+            "update_routing_rule draft must change at least one field besides the target locator",
+        ));
+    }
+    let mut out = Map::new();
+    if let Some(id) = id {
+        out.insert("id".to_string(), json!(id));
+    }
+    if let Some(name) = name {
+        out.insert("name".to_string(), json!(name));
+    }
+    if let Some(priority) = priority {
+        out.insert("priority".to_string(), json!(priority));
+    }
+    // Preserve explicit nulls: a cleared filter must stay visible
+    // to the dispatch layer, unlike `description` on escalation
+    // updates where null counts as absent.
+    if let Some(value) = match_severity {
+        out.insert(
+            "match_severity".to_string(),
+            match value {
+                Some(text) => json!(text),
+                None => Value::Null,
+            },
+        );
+    }
+    if let Some(value) = match_tag {
+        out.insert(
+            "match_tag".to_string(),
+            match value {
+                Some(text) => json!(text),
+                None => Value::Null,
+            },
+        );
+    }
+    if let Some(channel) = target_channel {
+        out.insert("target_channel".to_string(), json!(channel));
+    }
+    if let Some(config) = target_config {
+        out.insert("target_config".to_string(), config);
+    }
+    if let Some(is_active) = is_active {
+        out.insert("is_active".to_string(), json!(is_active));
+    }
+    Ok(Value::Object(out))
+}
+
 /// Strip `target_*` fields from a validated edit/delete draft,
 /// leaving the updatable-field body the form handlers' parse paths
 /// expect.
@@ -1800,6 +2197,56 @@ async fn resolve_escalation_policy_target(
         0 => Err(target_not_found()),
         count => Err(target_ambiguous(count)),
     }
+}
+
+/// Resolve an `update_routing_rule` draft's target to a rule id,
+/// org-scoped. `id` (preferred) maps a miss to the opaque
+/// `target_not_found`; a name locator requires a unique org match
+/// (duplicate names are legal, so >1 is `target_ambiguous`).
+/// Returns `(rule_id, targeted_by_id)` — a name-only target keeps
+/// its name as the locator, never as a rename.
+async fn resolve_routing_rule_target(
+    pool: &PgPool,
+    org_id: i32,
+    draft: &Value,
+) -> Result<(i32, bool), ApiError> {
+    if let Some(Value::Number(n)) = draft.get("id") {
+        let rule_id = n.as_i64().unwrap_or(0) as i32;
+        let owned: Option<i32> =
+            sqlx::query_scalar("SELECT id FROM routing_rules WHERE id = $1 AND org_id = $2")
+                .bind(rule_id)
+                .bind(org_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+        return owned.map(|id| (id, true)).ok_or_else(target_not_found);
+    }
+    let name = draft
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(target_not_found)?;
+    let ids: Vec<i32> = sqlx::query_scalar(
+        "SELECT id FROM routing_rules WHERE org_id = $1 AND name = $2 ORDER BY id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    match ids.len() {
+        1 => Ok((ids[0], false)),
+        0 => Err(target_not_found()),
+        count => Err(target_ambiguous(count)),
+    }
+}
+
+/// The `webhook_url` a routing-rule draft would store, if any —
+/// the SSRF-checked destination for both routing intents.
+fn routing_draft_webhook_url(draft: &Value) -> Option<&str> {
+    draft
+        .get("target_config")
+        .and_then(|config| config.get("webhook_url"))
+        .and_then(Value::as_str)
 }
 
 /// Deterministic, LLM-free draft from a free-text prompt. A verb
@@ -2102,6 +2549,8 @@ pub async fn create_copilot_command(
             | "post_incident_comment"
             | "create_escalation_policy"
             | "update_escalation_policy"
+            | "create_routing_rule"
+            | "update_routing_rule"
     ) && !ai_enabled(pool, org_id).await
     {
         return Err(ApiError::service_unavailable("ai_disabled"));
@@ -2166,6 +2615,7 @@ pub async fn create_copilot_command(
     let mut sla_policy: Option<crate::api::sla_policies::SlaPolicyRow> = None;
     let mut comment_pending: Option<CommentRow> = None;
     let mut escalation_policy: Option<EscalationPolicyRead> = None;
+    let mut routing_rule: Option<RoutingRuleRead> = None;
 
     match kind.as_str() {
         "monitor" => {
@@ -2745,6 +3195,147 @@ pub async fn create_copilot_command(
             resource_id = Some(read.policy.id.to_string());
             escalation_policy = Some(read);
         }
+        "create_routing_rule" => {
+            // SSRF check on the webhook URL at dispatch, before any
+            // write; a blocked URL rolls the command row back too.
+            if let Some(url) = routing_draft_webhook_url(&draft) {
+                if let Err(err) = validate_http_url(&state.config.ssrf, &SystemResolver, url) {
+                    let _ = tx.rollback().await;
+                    return Err(ssrf_error(err));
+                }
+            }
+            let row = match insert_routing_rule_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                draft.get("name").and_then(Value::as_str).unwrap_or(""),
+                draft.get("priority").and_then(Value::as_i64).unwrap_or(100) as i32,
+                draft.get("match_severity").and_then(Value::as_str),
+                draft.get("match_tag").and_then(Value::as_str),
+                draft
+                    .get("target_channel")
+                    .and_then(Value::as_str)
+                    .unwrap_or("email"),
+                draft
+                    .get("target_config")
+                    .unwrap_or(&Value::Object(Map::new())),
+                draft
+                    .get("is_active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(row) => row,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            resource_id = Some(row.id.to_string());
+            routing_rule = Some(to_read(&row, reveal_for(&membership)));
+        }
+        "update_routing_rule" => {
+            let (rule_id, targeted_by_id) =
+                match resolve_routing_rule_target(pool, org_id, &draft).await {
+                    Ok(target) => target,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+            let current = match fetch_org_rule(pool, org_id, rule_id).await {
+                Ok(row) => row,
+                Err(_) => {
+                    let _ = tx.rollback().await;
+                    return Err(target_not_found());
+                }
+            };
+            // Catch-all guard (copilot layer only; the form path
+            // still allows catch-alls): an update that touches a
+            // filter must not leave the merged rule with both
+            // filters unset.
+            if draft.get("match_severity").is_some() || draft.get("match_tag").is_some() {
+                let effective_severity = match draft.get("match_severity") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(text)) => Some(text.as_str()),
+                    _ => current.match_severity.as_deref(),
+                };
+                let effective_tag = match draft.get("match_tag") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(text)) => Some(text.as_str()),
+                    _ => current.match_tag.as_deref(),
+                };
+                if effective_severity.is_none() && effective_tag.is_none() {
+                    let _ = tx.rollback().await;
+                    return Err(ApiError::unprocessable(
+                        "update_routing_rule must not leave both match_severity and match_tag unset",
+                    ));
+                }
+            }
+            if let Some(url) = routing_draft_webhook_url(&draft) {
+                if let Err(err) = validate_http_url(&state.config.ssrf, &SystemResolver, url) {
+                    let _ = tx.rollback().await;
+                    return Err(ssrf_error(err));
+                }
+            }
+            // A name is a rename only when the target was resolved by
+            // id; for a name-targeted update it is the locator.
+            let name = if targeted_by_id {
+                draft.get("name").and_then(Value::as_str)
+            } else {
+                None
+            };
+            let priority = draft
+                .get("priority")
+                .and_then(Value::as_i64)
+                .map(|v| v as i32);
+            // Outer Option = field present; inner Option = value
+            // (explicit null clears the filter). Validators
+            // guarantee a string or null when the key is present.
+            let match_severity = match draft.get("match_severity") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::String(text)) => Some(Some(text.as_str())),
+                Some(_) => None,
+            };
+            let match_tag = match draft.get("match_tag") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::String(text)) => Some(Some(text.as_str())),
+                Some(_) => None,
+            };
+            let row = match update_routing_rule_in_tx(
+                &mut tx,
+                pool,
+                org_id,
+                user_id,
+                rule_id,
+                name,
+                priority,
+                match_severity,
+                match_tag,
+                draft.get("target_channel").and_then(Value::as_str),
+                draft.get("target_config"),
+                draft.get("is_active").and_then(Value::as_bool),
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(row) => row,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(match err {
+                        ApiError::NotFound(_) | ApiError::BadRequest(_) => target_not_found(),
+                        other => other,
+                    });
+                }
+            };
+            resource_id = Some(row.id.to_string());
+            routing_rule = Some(to_read(&row, reveal_for(&membership)));
+        }
         "search" => {
             query = draft
                 .get("query")
@@ -2823,6 +3414,7 @@ pub async fn create_copilot_command(
             sla_policy,
             incident_comment,
             escalation_policy,
+            routing_rule,
         }),
     ))
 }
@@ -3525,5 +4117,241 @@ mod tests {
         assert!(COPILOT_SYSTEM_PROMPT.contains(r#""create_escalation_policy""#));
         assert!(COPILOT_SYSTEM_PROMPT.contains(r#""update_escalation_policy""#));
         assert!(COPILOT_SYSTEM_PROMPT.contains("Each step names exactly one channel locator"));
+    }
+
+    #[test]
+    fn create_routing_rule_draft_strict_bounds() {
+        let good = obj(&[
+            ("name", json!("Critical email")),
+            ("match_severity", json!("critical")),
+            ("target_channel", json!("email")),
+            ("target_config", json!({"emails": ["ops@example.com"]})),
+        ]);
+        let validated = validate_copilot_draft("create_routing_rule", &good).unwrap();
+        assert_eq!(validated["priority"], json!(100));
+        assert_eq!(validated["is_active"], json!(true));
+        assert!(validated["match_tag"].is_null());
+        // Webhook happy path with both filters set.
+        let webhook = obj(&[
+            ("name", json!("Hooks")),
+            ("priority", json!(0)),
+            ("match_severity", json!("major")),
+            ("match_tag", json!("billing")),
+            ("target_channel", json!("webhook")),
+            (
+                "target_config",
+                json!({"webhook_url": "https://hooks.example.com/pg"}),
+            ),
+        ]);
+        let validated = validate_copilot_draft("create_routing_rule", &webhook).unwrap();
+        assert_eq!(validated["priority"], json!(0));
+        assert_eq!(validated["is_active"], json!(true));
+
+        for bad in [
+            // Unknown severity.
+            obj(&[
+                ("name", json!("X")),
+                ("match_severity", json!("urgent")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+            ]),
+            // Catch-all: neither filter.
+            obj(&[
+                ("name", json!("X")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+            ]),
+            // Channel outside the agent-authorable set.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("slack")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+            ]),
+            // email without emails.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"webhook_url": "https://x"})),
+            ]),
+            // webhook without webhook_url.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("webhook")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+            ]),
+            // Human-only config keys.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                (
+                    "target_config",
+                    json!({"emails": ["a@b.c"], "bot_token": "secret"}),
+                ),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("webhook")),
+                (
+                    "target_config",
+                    json!({"webhook_url": "https://x", "service_id": "svc"}),
+                ),
+            ]),
+            // Redacted sentinel round-trip.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("webhook")),
+                ("target_config", json!({"webhook_url": "********"})),
+            ]),
+            // Empty emails list.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": []})),
+            ]),
+            // Malformed emails.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["not-an-email"]})),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b@c"]})),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": [" a@b.c "]})),
+            ]),
+            // Duplicate emails.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b.c", "a@b.c"]})),
+            ]),
+            // Priority bounds.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+                ("priority", json!(-1)),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+                ("priority", json!(1001)),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+                ("priority", json!(1.5)),
+            ]),
+            // Empty and over-long names.
+            obj(&[
+                ("name", json!("")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+            ]),
+            obj(&[
+                ("name", json!("n".repeat(121))),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+            ]),
+            // Unknown top-level field.
+            obj(&[
+                ("name", json!("X")),
+                ("match_tag", json!("t")),
+                ("target_channel", json!("email")),
+                ("target_config", json!({"emails": ["a@b.c"]})),
+                ("surprise", json!(1)),
+            ]),
+        ] {
+            assert!(
+                validate_copilot_draft("create_routing_rule", &bad).is_err(),
+                "draft: {bad}"
+            );
+        }
+        // Boundary priority and name lengths are accepted.
+        let edge = obj(&[
+            ("name", json!("n".repeat(120))),
+            ("priority", json!(1000)),
+            ("match_tag", json!("t")),
+            ("target_channel", json!("email")),
+            ("target_config", json!({"emails": ["a@b.c"]})),
+        ]);
+        assert!(validate_copilot_draft("create_routing_rule", &edge).is_ok());
+    }
+
+    #[test]
+    fn update_routing_rule_draft_strict_bounds() {
+        // Rename targeted by id is a change.
+        let rename = obj(&[("id", json!(3)), ("name", json!("Renamed"))]);
+        assert!(validate_copilot_draft("update_routing_rule", &rename).is_ok());
+        // Explicit null filter clear is accepted and preserved as null.
+        let clear = obj(&[("id", json!(3)), ("match_severity", json!(Value::Null))]);
+        let validated = validate_copilot_draft("update_routing_rule", &clear).unwrap();
+        assert_eq!(validated["match_severity"], Value::Null);
+        assert!(validated.get("match_tag").is_none());
+        // Non-integer id, id-only, and name-only locator are rejected.
+        let frac_id = obj(&[("id", json!(1.5)), ("name", json!("X"))]);
+        assert!(validate_copilot_draft("update_routing_rule", &frac_id).is_err());
+        let id_only = obj(&[("id", json!(3))]);
+        assert!(validate_copilot_draft("update_routing_rule", &id_only).is_err());
+        let locator_only = obj(&[("name", json!("Existing"))]);
+        assert!(validate_copilot_draft("update_routing_rule", &locator_only).is_err());
+        // target_config: null is rejected (whole-config replace must be an object).
+        let null_config = obj(&[("id", json!(3)), ("target_config", json!(Value::Null))]);
+        assert!(validate_copilot_draft("update_routing_rule", &null_config).is_err());
+        // Channel outside the agent-authorable set.
+        let bad_channel = obj(&[("id", json!(3)), ("target_channel", json!("pagerduty"))]);
+        assert!(validate_copilot_draft("update_routing_rule", &bad_channel).is_err());
+        // Priority bounds.
+        let bad_priority = obj(&[("id", json!(3)), ("priority", json!(1001))]);
+        assert!(validate_copilot_draft("update_routing_rule", &bad_priority).is_err());
+        // When both channel and config are present they must agree.
+        let disagree = obj(&[
+            ("id", json!(3)),
+            ("target_channel", json!("email")),
+            ("target_config", json!({"webhook_url": "https://x"})),
+        ]);
+        assert!(validate_copilot_draft("update_routing_rule", &disagree).is_err());
+        // Full valid update targeted by name.
+        let by_name = obj(&[
+            ("name", json!("Existing")),
+            ("priority", json!(50)),
+            ("target_channel", json!("webhook")),
+            (
+                "target_config",
+                json!({"webhook_url": "https://hooks.example.com/pg"}),
+            ),
+        ]);
+        assert!(validate_copilot_draft("update_routing_rule", &by_name).is_ok());
+    }
+
+    #[test]
+    fn copilot_prompt_lists_routing_rule_kinds() {
+        assert!(COPILOT_SYSTEM_PROMPT.contains(r#""create_routing_rule""#));
+        assert!(COPILOT_SYSTEM_PROMPT.contains(r#""update_routing_rule""#));
+        assert!(COPILOT_SYSTEM_PROMPT.contains("never create a catch-all rule"));
+        assert!(COPILOT_SYSTEM_PROMPT.contains("never include bot_token"));
     }
 }

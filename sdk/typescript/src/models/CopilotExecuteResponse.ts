@@ -48,6 +48,13 @@ import {
     SlaPolicyRowToJSON,
     SlaPolicyRowToJSONTyped,
 } from './SlaPolicyRow';
+import type { RoutingRuleRead } from './RoutingRuleRead';
+import {
+    RoutingRuleReadFromJSON,
+    RoutingRuleReadFromJSONTyped,
+    RoutingRuleReadToJSON,
+    RoutingRuleReadToJSONTyped,
+} from './RoutingRuleRead';
 import type { MonitorRead } from './MonitorRead';
 import {
     MonitorReadFromJSON,
@@ -135,6 +142,10 @@ export interface CopilotExecuteResponse {
     /**
      * 
      */
+    routing_rule?: RoutingRuleRead | null;
+    /**
+     * 
+     */
     runbook?: RunbookRead | null;
     /**
      * 
@@ -181,6 +192,7 @@ export function CopilotExecuteResponseFromJSONTyped(json: any, ignoreDiscriminat
         'monitor': json['monitor'] === undefined ? undefined : json['monitor'] === null ? null : MonitorReadFromJSON(json['monitor']),
         'query': json['query'] === undefined ? undefined : json['query'] === null ? null : json['query'],
         'route': json['route'] === undefined ? undefined : json['route'] === null ? null : json['route'],
+        'routing_rule': json['routing_rule'] === undefined ? undefined : json['routing_rule'] === null ? null : RoutingRuleReadFromJSON(json['routing_rule']),
         'runbook': json['runbook'] === undefined ? undefined : json['runbook'] === null ? null : RunbookReadFromJSON(json['runbook']),
         'silence': json['silence'] === undefined ? undefined : json['silence'] === null ? null : SilenceRowFromJSON(json['silence']),
         'sla_policy': json['sla_policy'] === undefined ? undefined : json['sla_policy'] === null ? null : SlaPolicyRowFromJSON(json['sla_policy']),
@@ -211,6 +223,7 @@ export function CopilotExecuteResponseToJSONTyped(value?: CopilotExecuteResponse
         'monitor': MonitorReadToJSON(value['monitor']),
         'query': value['query'],
         'route': value['route'],
+        'routing_rule': RoutingRuleReadToJSON(value['routing_rule']),
         'runbook': RunbookReadToJSON(value['runbook']),
         'silence': SilenceRowToJSON(value['silence']),
         'sla_policy': SlaPolicyRowToJSON(value['sla_policy']),

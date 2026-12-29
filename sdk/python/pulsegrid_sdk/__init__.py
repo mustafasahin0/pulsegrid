@@ -200,6 +200,7 @@ __all__ = [
     "ReportRunRead",
     "RevisionDiffChange",
     "RevisionDiffResponse",
+    "RoutingRuleRead",
     "RunbookRead",
     "RunbookStep",
     "SavedSearchRead",
@@ -441,6 +442,7 @@ from pulsegrid_sdk.models.remediation_run_row import RemediationRunRow as Remedi
 from pulsegrid_sdk.models.report_run_read import ReportRunRead as ReportRunRead
 from pulsegrid_sdk.models.revision_diff_change import RevisionDiffChange as RevisionDiffChange
 from pulsegrid_sdk.models.revision_diff_response import RevisionDiffResponse as RevisionDiffResponse
+from pulsegrid_sdk.models.routing_rule_read import RoutingRuleRead as RoutingRuleRead
 from pulsegrid_sdk.models.runbook_read import RunbookRead as RunbookRead
 from pulsegrid_sdk.models.runbook_step import RunbookStep as RunbookStep
 from pulsegrid_sdk.models.saved_search_read import SavedSearchRead as SavedSearchRead

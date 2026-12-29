@@ -565,6 +565,7 @@ Class | Method | HTTP request | Description
  - [ReportRunRead](docs/ReportRunRead.md)
  - [RevisionDiffChange](docs/RevisionDiffChange.md)
  - [RevisionDiffResponse](docs/RevisionDiffResponse.md)
+ - [RoutingRuleRead](docs/RoutingRuleRead.md)
  - [RunbookRead](docs/RunbookRead.md)
  - [RunbookStep](docs/RunbookStep.md)
  - [SavedSearchRead](docs/SavedSearchRead.md)
