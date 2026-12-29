@@ -10,6 +10,9 @@ import {
   primaryBtnCls,
   secondaryBtnCls,
 } from "@/components/modal";
+import Link from "next/link";
+
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { api, errorMessage } from "@/lib/api";
 import { parseIso } from "@/lib/time";
 import type { AlertSilence, IncidentSeverity, Monitor } from "@/lib/types";
@@ -49,6 +52,7 @@ export default function SilencesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deprecated, setDeprecated] = useState(false);
 
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({
@@ -63,6 +67,14 @@ export default function SilencesPage() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    // M7 R1: resolve the deprecation flag before loading rows so the
+    // write controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     try {
       const [silenceList, monitorList] = await Promise.all([
         api.listSilences(),
@@ -150,11 +162,36 @@ export default function SilencesPage() {
             dropped (and counted) instead of notified.
           </p>
         </div>
-        <button onClick={() => setShowCreate(true)} className={primaryBtnCls}>
-          <Plus className="h-4 w-4" />
-          New silence
-        </button>
+        {!deprecated ? (
+          <button onClick={() => setShowCreate(true)} className={primaryBtnCls}>
+            <Plus className="h-4 w-4" />
+            New silence
+          </button>
+        ) : null}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">
+            Silences are deprecated for manual writes.
+          </p>
+          <p className="mt-2 text-amber-100/80">
+            Silences are now proposed by AI with guardrails. Use the AI
+            agent triage surface, or ask the copilot on the dashboard,
+            instead of creating or deleting silences manually. Existing
+            silences remain readable and can still be expired until the
+            API is removed — no data is deleted by this change.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3">
+            <Link
+              href="/dashboard/agent-triage"
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 transition hover:bg-emerald-400"
+            >
+              Open AI agent triage
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
@@ -223,13 +260,15 @@ export default function SilencesPage() {
                     <Ban className="h-3.5 w-3.5" />
                   </button>
                 ) : null}
-                <button
-                  onClick={() => void deleteSilence(s)}
-                  className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
-                  title="Delete silence"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {!deprecated ? (
+                  <button
+                    onClick={() => void deleteSilence(s)}
+                    className="rounded-lg border border-zinc-800 p-1.5 text-zinc-600 transition hover:border-rose-500/40 hover:text-rose-400"
+                    title="Delete silence"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
               </li>
             );
           })}
@@ -237,7 +276,7 @@ export default function SilencesPage() {
       )}
 
       {/* Create modal */}
-      {showCreate ? (
+      {showCreate && !deprecated ? (
         <Modal title="New Alert Silence" onClose={() => setShowCreate(false)}>
           <form onSubmit={createSilence} className="space-y-4">
             <div>

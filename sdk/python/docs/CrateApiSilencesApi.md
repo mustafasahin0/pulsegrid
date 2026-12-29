@@ -85,8 +85,9 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Create silence |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
+**410** | Manual silence creation is deprecated; use AI-proposed silences |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -163,9 +164,10 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**204** | Delete silence |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual silence deletion is deprecated; use AI-proposed silences |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -471,9 +473,10 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Update silence |  -  |
 **401** | Unauthorized |  -  |
+**403** | Requires a writer role |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual silence edits are deprecated; use AI-proposed silences |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
