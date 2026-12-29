@@ -22,7 +22,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration, SecondsFormat, Utc};
 use pulsegrid_rust::app::build_router;
 use pulsegrid_rust::config::Config;
-use pulsegrid_rust::core::security::create_token;
+use pulsegrid_rust::core::security::{create_token, hash_token};
 use pulsegrid_rust::state::AppState;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -229,6 +229,17 @@ CREATE TABLE IF NOT EXISTS maintenance_notices (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (window_id, kind)
 );
+CREATE TABLE IF NOT EXISTS api_keys (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    hashed_key TEXT NOT NULL UNIQUE,
+    key_prefix TEXT NOT NULL,
+    scopes_json TEXT NOT NULL DEFAULT '[\"read\"]',
+    last_used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS slo_targets (
     id SERIAL PRIMARY KEY,
     org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -311,7 +322,7 @@ async fn setup() -> Option<(PgPool, axum::Router)> {
         "TRUNCATE organizations, users, memberships, audit_logs, monitors, \
          synthetic_workflows, synthetic_runs, remediation_actions, \
          remediation_runs, org_retention_settings, services, chaos_drills, \
-         maintenance_windows, maintenance_notices, slo_targets, \
+         maintenance_windows, maintenance_notices, api_keys, slo_targets, \
          config_snapshots, monitor_revisions \
          RESTART IDENTITY CASCADE",
     )
@@ -336,6 +347,10 @@ fn bearer(user_id: i32) -> Vec<(&'static str, String)> {
         header::AUTHORIZATION.as_str(),
         format!("Bearer {}", token(user_id)),
     )]
+}
+
+fn api_key_headers(raw_key: &str) -> Vec<(&'static str, String)> {
+    vec![("X-API-Key", raw_key.to_string())]
 }
 
 async fn request(
@@ -426,6 +441,20 @@ async fn insert_membership(pool: &PgPool, user_id: i32, org_id: i32, role: &str)
         .execute(pool)
         .await
         .unwrap();
+}
+
+async fn insert_api_key(pool: &PgPool, org_id: i32, raw_key: &str, scopes_json: &str) -> i32 {
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO api_keys (org_id, name, hashed_key, key_prefix, scopes_json) \
+         VALUES ($1, 'fixture', $2, $3, $4) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(hash_token(raw_key))
+    .bind(&raw_key[..16])
+    .bind(scopes_json)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 /// (owner, member, outsider, org, other_org)
@@ -1000,10 +1029,16 @@ async fn retention_settings_provision_patch_bounds_and_rbac() {
 #[tokio::test]
 async fn maintenance_windows_recurrence_occurrences_calendar() {
     let _guard = LOCK.lock().await;
-    let Some((_pool, app)) = setup().await else {
+    let Some((pool, app)) = setup().await else {
         return;
     };
-    let (owner, member, outsider, _org, _other) = seed_org(&_pool, "mw").await;
+    let (owner, member, outsider, org, _other) = seed_org(&pool, "mw").await;
+
+    // R0/R1: session maintenance writes are 410, so the creates below
+    // go through a write-scoped API key (the Terraform path); session
+    // reads and the member-403 assertion stay as-is.
+    const WRITE_KEY: &str = "pg_live_test_p6b_mw_write_0001";
+    insert_api_key(&pool, org, WRITE_KEY, r#"["read", "write"]"#).await;
 
     let now = Utc::now();
     let one_off_start = rfc3339(now + Duration::days(3));
@@ -1025,11 +1060,11 @@ async fn maintenance_windows_recurrence_occurrences_calendar() {
         StatusCode::FORBIDDEN
     );
 
-    // One-off window.
+    // One-off window (API key: session creates are 410).
     let (status, body) = post(
         &app,
         "/api/v1/maintenance-windows",
-        bearer(owner),
+        api_key_headers(WRITE_KEY),
         &format!(
             r#"{{"title": "one-off", "starts_at": "{one_off_start}", "ends_at": "{one_off_end}"}}"#
         ),
@@ -1040,11 +1075,11 @@ async fn maintenance_windows_recurrence_occurrences_calendar() {
     let one_off_id = one_off["id"].as_i64().unwrap() as i32;
     assert_eq!(one_off["recurrence"], "none");
 
-    // Daily recurring template with subscriber notices opted in.
+    // Daily recurring template with subscriber notices opted in (API key).
     let (status, body) = post(
         &app,
         "/api/v1/maintenance-windows",
-        bearer(owner),
+        api_key_headers(WRITE_KEY),
         &format!(
             r#"{{"title": "daily series", "starts_at": "{rec_start}", "ends_at": "{rec_end}", "recurrence": "daily", "recurrence_until": "{rec_until}", "notify_subscribers": true}}"#
         ),
@@ -1121,12 +1156,13 @@ async fn maintenance_windows_recurrence_occurrences_calendar() {
         "{events}"
     );
 
-    // Validation: ends_at must be after starts_at.
+    // Validation: ends_at must be after starts_at (API key, so the
+    // request reaches validation instead of the session 410 gate).
     assert_eq!(
         post(
             &app,
             "/api/v1/maintenance-windows",
-            bearer(owner),
+            api_key_headers(WRITE_KEY),
             &format!(
                 r#"{{"title": "bad", "starts_at": "{one_off_end}", "ends_at": "{one_off_start}"}}"#
             ),

@@ -216,12 +216,12 @@ All URIs are relative to *http://localhost*
 *CrateApiIncidentsApi* | [**listIncidents**](docs/CrateApiIncidentsApi.md#listincidents) | **GET** /api/v1/incidents | 
 *CrateApiIncidentsApi* | [**patchIncident**](docs/CrateApiIncidentsApi.md#patchincident) | **PATCH** /api/v1/incidents/{incident_id} | 
 *CrateApiIncidentsApi* | [**putPostmortem**](docs/CrateApiIncidentsApi.md#putpostmortem) | **PUT** /api/v1/incidents/{incident_id}/postmortem | 
-*CrateApiMaintenanceApi* | [**createMaintenanceWindow**](docs/CrateApiMaintenanceApi.md#createmaintenancewindow) | **POST** /api/v1/maintenance-windows | 
-*CrateApiMaintenanceApi* | [**deleteMaintenanceWindow**](docs/CrateApiMaintenanceApi.md#deletemaintenancewindow) | **DELETE** /api/v1/maintenance-windows/{window_id} | 
+*CrateApiMaintenanceApi* | [**createMaintenanceWindow**](docs/CrateApiMaintenanceApi.md#createmaintenancewindow) | **POST** /api/v1/maintenance-windows | Create a maintenance window. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via &#x60;insert_window_in_tx&#x60;.
+*CrateApiMaintenanceApi* | [**deleteMaintenanceWindow**](docs/CrateApiMaintenanceApi.md#deletemaintenancewindow) | **DELETE** /api/v1/maintenance-windows/{window_id} | Delete a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via &#x60;delete_window_in_tx&#x60;.
 *CrateApiMaintenanceApi* | [**listMaintenanceNotices**](docs/CrateApiMaintenanceApi.md#listmaintenancenotices) | **GET** /api/v1/maintenance-windows/notices | 
 *CrateApiMaintenanceApi* | [**listMaintenanceWindows**](docs/CrateApiMaintenanceApi.md#listmaintenancewindows) | **GET** /api/v1/maintenance-windows | 
 *CrateApiMaintenanceApi* | [**maintenanceCalendar**](docs/CrateApiMaintenanceApi.md#maintenancecalendar) | **GET** /api/v1/maintenance-windows/calendar | 
-*CrateApiMaintenanceApi* | [**patchMaintenanceWindow**](docs/CrateApiMaintenanceApi.md#patchmaintenancewindow) | **PATCH** /api/v1/maintenance-windows/{window_id} | 
+*CrateApiMaintenanceApi* | [**patchMaintenanceWindow**](docs/CrateApiMaintenanceApi.md#patchmaintenancewindow) | **PATCH** /api/v1/maintenance-windows/{window_id} | Patch a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) patch normally; the copilot bypasses via &#x60;patch_window_in_tx&#x60;.
 *CrateApiMaintenanceApi* | [**previewMaintenanceOccurrences**](docs/CrateApiMaintenanceApi.md#previewmaintenanceoccurrences) | **GET** /api/v1/maintenance-windows/{window_id}/occurrences | 
 *CrateApiMfaApi* | [**mfaConfirm**](docs/CrateApiMfaApi.md#mfaconfirm) | **POST** /api/v1/auth/mfa/confirm | 
 *CrateApiMfaApi* | [**mfaDisable**](docs/CrateApiMfaApi.md#mfadisable) | **POST** /api/v1/auth/mfa/disable | 

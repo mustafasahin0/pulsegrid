@@ -4,17 +4,19 @@ All URIs are relative to *http://localhost*
 
 Method | HTTP request | Description
 ------------- | ------------- | -------------
-[**create_maintenance_window**](CrateApiMaintenanceApi.md#create_maintenance_window) | **POST** /api/v1/maintenance-windows | 
-[**delete_maintenance_window**](CrateApiMaintenanceApi.md#delete_maintenance_window) | **DELETE** /api/v1/maintenance-windows/{window_id} | 
+[**create_maintenance_window**](CrateApiMaintenanceApi.md#create_maintenance_window) | **POST** /api/v1/maintenance-windows | Create a maintenance window. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via &#x60;insert_window_in_tx&#x60;.
+[**delete_maintenance_window**](CrateApiMaintenanceApi.md#delete_maintenance_window) | **DELETE** /api/v1/maintenance-windows/{window_id} | Delete a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via &#x60;delete_window_in_tx&#x60;.
 [**list_maintenance_notices**](CrateApiMaintenanceApi.md#list_maintenance_notices) | **GET** /api/v1/maintenance-windows/notices | 
 [**list_maintenance_windows**](CrateApiMaintenanceApi.md#list_maintenance_windows) | **GET** /api/v1/maintenance-windows | 
 [**maintenance_calendar**](CrateApiMaintenanceApi.md#maintenance_calendar) | **GET** /api/v1/maintenance-windows/calendar | 
-[**patch_maintenance_window**](CrateApiMaintenanceApi.md#patch_maintenance_window) | **PATCH** /api/v1/maintenance-windows/{window_id} | 
+[**patch_maintenance_window**](CrateApiMaintenanceApi.md#patch_maintenance_window) | **PATCH** /api/v1/maintenance-windows/{window_id} | Patch a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) patch normally; the copilot bypasses via &#x60;patch_window_in_tx&#x60;.
 [**preview_maintenance_occurrences**](CrateApiMaintenanceApi.md#preview_maintenance_occurrences) | **GET** /api/v1/maintenance-windows/{window_id}/occurrences | 
 
 
 # **create_maintenance_window**
 > MaintenanceWindowRead create_maintenance_window(body)
+
+Create a maintenance window. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_window_in_tx`.
 
 ### Example
 
@@ -56,6 +58,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | 
 
     try:
+        # Create a maintenance window. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_window_in_tx`.
         api_response = api_instance.create_maintenance_window(body)
         print("The response of CrateApiMaintenanceApi->create_maintenance_window:\n")
         pprint(api_response)
@@ -89,13 +92,17 @@ Name | Type | Description  | Notes
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**201** | Created |  -  |
+**201** | Created (API-key callers only) |  -  |
 **401** | Unauthenticated |  -  |
+**403** | Requires a writer role |  -  |
+**410** | Manual maintenance-window creation is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **delete_maintenance_window**
 > delete_maintenance_window(window_id)
+
+Delete a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_window_in_tx`.
 
 ### Example
 
@@ -136,6 +143,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     window_id = 56 # int | 
 
     try:
+        # Delete a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_window_in_tx`.
         api_instance.delete_maintenance_window(window_id)
     except Exception as e:
         print("Exception when calling CrateApiMaintenanceApi->delete_maintenance_window: %s\n" % e)
@@ -167,8 +175,11 @@ void (empty response body)
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**204** | Deleted |  -  |
+**204** | Deleted (API-key callers only) |  -  |
 **401** | Unauthenticated |  -  |
+**403** | Requires a writer role |  -  |
+**404** | Resource not found |  -  |
+**410** | Manual maintenance-window deletion is deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -406,6 +417,8 @@ This endpoint does not need any parameter.
 # **patch_maintenance_window**
 > MaintenanceWindowRead patch_maintenance_window(window_id, body)
 
+Patch a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) patch normally; the copilot bypasses via `patch_window_in_tx`.
+
 ### Example
 
 * Api Key Authentication (ApiKeyHeader):
@@ -447,6 +460,7 @@ with pulsegrid_sdk.ApiClient(configuration) as api_client:
     body = None # object | 
 
     try:
+        # Patch a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) patch normally; the copilot bypasses via `patch_window_in_tx`.
         api_response = api_instance.patch_maintenance_window(window_id, body)
         print("The response of CrateApiMaintenanceApi->patch_maintenance_window:\n")
         pprint(api_response)
@@ -481,8 +495,11 @@ Name | Type | Description  | Notes
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Updated |  -  |
+**200** | Updated (API-key callers only) |  -  |
 **401** | Unauthenticated |  -  |
+**403** | Requires a writer role |  -  |
+**404** | Resource not found |  -  |
+**410** | Manual maintenance-window edits are deprecated for session callers; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

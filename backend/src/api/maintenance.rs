@@ -10,6 +10,16 @@
 //! Create/PATCH materialize the next 90 days of occurrences and plan
 //! subscriber notices inside the handler transaction (the Python worker
 //! helpers commit separately; the observable state is identical).
+//!
+//! Manual maintenance-window writes are deprecated (R0/R1):
+//! session-authenticated POST/PATCH/DELETE on
+//! `/api/v1/maintenance-windows` return 410 (`maintenance_deprecated`).
+//! The gate is principal-aware: API-key (machine, write-scoped) callers
+//! stay live — Terraform drives the same endpoints with an API key —
+//! and the copilot uses the shared `*_in_tx` cores directly, bypassing
+//! the HTTP gate. The list, notices, preview, and calendar reads and
+//! the worker sweeps are unchanged. R2/R3 (handler removal, table
+//! drop) stay deferred.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -178,6 +188,23 @@ pub(crate) fn window_read(row: &WindowRow, now: DateTime<Utc>) -> MaintenanceWin
 
 fn audit_ip(headers: &HeaderMap, peer: SocketAddr, state: &Arc<AppState>) -> Option<String> {
     request_client_ip(headers, Some(peer), &state.config.trusted_proxy_hosts)
+}
+
+/// 410 for session-authenticated (UI) manual maintenance-window
+/// writes. Windows are now created, edited, and retired through the
+/// AI copilot; API-key (machine) callers — Terraform — keep full
+/// write access through the same handlers. Id-scoped session writes
+/// resolve the org-owned window first (`get_org_window`), so a
+/// cross-tenant or unknown id still gets 404 rather than leaking
+/// existence via a 410 ordering difference.
+pub(crate) fn maintenance_deprecated() -> ApiError {
+    ApiError::gone(
+        "Manual maintenance-window writes are deprecated: create, edit, \
+         and retire maintenance windows through the AI copilot instead. \
+         The window list, notices, occurrence preview, and calendar \
+         remain available, and API-key clients (Terraform) keep full \
+         write access.",
+    )
 }
 
 pub(crate) async fn get_org_window(
@@ -823,11 +850,17 @@ pub(crate) async fn insert_window_in_tx(
     operation_id = "create_maintenance_window",
     request_body(content = Value, content_type = "application/json"),
     responses(
-        (status = 201, description = "Created", body = MaintenanceWindowRead),
+        (status = 201, description = "Created (API-key callers only)", body = MaintenanceWindowRead),
         (status = 401, description = "Unauthenticated"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 410, description = "Manual maintenance-window creation is deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
+/// Create a maintenance window. Session-authenticated callers get 410
+/// before any body parsing or insert; API-key callers (Terraform)
+/// create normally. The copilot bypasses this gate via
+/// `insert_window_in_tx`.
 pub async fn create_window(
     State(state): State<Arc<AppState>>,
     CurrentMembership {
@@ -843,6 +876,9 @@ pub async fn create_window(
         membership: membership.clone(),
     })
     .await?;
+    if !principal.is_api_key() {
+        return Err(maintenance_deprecated());
+    }
     let body = parse_json_body(&body_bytes)?;
     let params = parse_create(&body)?;
     let pool = state.require_pool()?;
@@ -1067,11 +1103,19 @@ pub(crate) async fn patch_window_in_tx(
     operation_id = "patch_maintenance_window",
     request_body(content = Value, content_type = "application/json"),
     responses(
-        (status = 200, description = "Updated", body = MaintenanceWindowRead),
+        (status = 200, description = "Updated (API-key callers only)", body = MaintenanceWindowRead),
         (status = 401, description = "Unauthenticated"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual maintenance-window edits are deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
+/// Patch a maintenance window. The org-owned row resolves first
+/// (404), then session-authenticated callers get 410 — no body
+/// parsing, update, or audit row follows on the 410 path. API-key
+/// callers (Terraform) patch normally; the copilot bypasses via
+/// `patch_window_in_tx`.
 pub async fn patch_window(
     State(state): State<Arc<AppState>>,
     CurrentMembership {
@@ -1090,6 +1134,9 @@ pub async fn patch_window(
     .await?;
     let pool = state.require_pool()?;
     let row = get_org_window(pool, membership.org_id, window_id).await?;
+    if !principal.is_api_key() {
+        return Err(maintenance_deprecated());
+    }
     let body = parse_json_body(&body_bytes)?;
     let mut tx = begin(pool).await?;
     let ip = audit_ip(&headers, peer, &state);
@@ -1168,11 +1215,19 @@ pub async fn preview_occurrences(
     path = "/api/v1/maintenance-windows/{window_id}",
     operation_id = "delete_maintenance_window",
     responses(
-        (status = 204, description = "Deleted"),
+        (status = 204, description = "Deleted (API-key callers only)"),
         (status = 401, description = "Unauthenticated"),
+        (status = 403, description = "Requires a writer role"),
+        (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual maintenance-window deletion is deprecated for session callers; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
+/// Delete a maintenance window. The org-owned row resolves first
+/// (404), then session-authenticated callers get 410 — no
+/// transaction, delete, or audit row follows on the 410 path.
+/// API-key callers (Terraform) delete normally; the copilot
+/// bypasses via `delete_window_in_tx`.
 pub async fn delete_window(
     State(state): State<Arc<AppState>>,
     CurrentMembership {
@@ -1190,6 +1245,9 @@ pub async fn delete_window(
     .await?;
     let pool = state.require_pool()?;
     let row = get_org_window(pool, membership.org_id, window_id).await?;
+    if !principal.is_api_key() {
+        return Err(maintenance_deprecated());
+    }
     let mut tx = begin(pool).await?;
     let ip = audit_ip(&headers, peer, &state);
     if let Err(err) = delete_window_in_tx(

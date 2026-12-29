@@ -57,7 +57,7 @@ class CrateApiMaintenanceApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> MaintenanceWindowRead:
-        """create_maintenance_window
+        """Create a maintenance window. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_window_in_tx`.
 
 
         :param body: (required)
@@ -95,6 +95,8 @@ class CrateApiMaintenanceApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MaintenanceWindowRead",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -124,7 +126,7 @@ class CrateApiMaintenanceApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[MaintenanceWindowRead]:
-        """create_maintenance_window
+        """Create a maintenance window. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_window_in_tx`.
 
 
         :param body: (required)
@@ -162,6 +164,8 @@ class CrateApiMaintenanceApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MaintenanceWindowRead",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -191,7 +195,7 @@ class CrateApiMaintenanceApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """create_maintenance_window
+        """Create a maintenance window. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_window_in_tx`.
 
 
         :param body: (required)
@@ -229,6 +233,8 @@ class CrateApiMaintenanceApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "MaintenanceWindowRead",
             '401': None,
+            '403': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -332,7 +338,7 @@ class CrateApiMaintenanceApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> None:
-        """delete_maintenance_window
+        """Delete a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_window_in_tx`.
 
 
         :param window_id: (required)
@@ -370,6 +376,9 @@ class CrateApiMaintenanceApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '204': None,
             '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -399,7 +408,7 @@ class CrateApiMaintenanceApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[None]:
-        """delete_maintenance_window
+        """Delete a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_window_in_tx`.
 
 
         :param window_id: (required)
@@ -437,6 +446,9 @@ class CrateApiMaintenanceApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '204': None,
             '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -466,7 +478,7 @@ class CrateApiMaintenanceApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """delete_maintenance_window
+        """Delete a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_window_in_tx`.
 
 
         :param window_id: (required)
@@ -504,6 +516,9 @@ class CrateApiMaintenanceApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '204': None,
             '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1329,7 +1344,7 @@ class CrateApiMaintenanceApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> MaintenanceWindowRead:
-        """patch_maintenance_window
+        """Patch a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) patch normally; the copilot bypasses via `patch_window_in_tx`.
 
 
         :param window_id: (required)
@@ -1370,6 +1385,9 @@ class CrateApiMaintenanceApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "MaintenanceWindowRead",
             '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1400,7 +1418,7 @@ class CrateApiMaintenanceApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[MaintenanceWindowRead]:
-        """patch_maintenance_window
+        """Patch a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) patch normally; the copilot bypasses via `patch_window_in_tx`.
 
 
         :param window_id: (required)
@@ -1441,6 +1459,9 @@ class CrateApiMaintenanceApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "MaintenanceWindowRead",
             '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1471,7 +1492,7 @@ class CrateApiMaintenanceApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """patch_maintenance_window
+        """Patch a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) patch normally; the copilot bypasses via `patch_window_in_tx`.
 
 
         :param window_id: (required)
@@ -1512,6 +1533,9 @@ class CrateApiMaintenanceApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "MaintenanceWindowRead",
             '401': None,
+            '403': None,
+            '404': None,
+            '410': None,
         }
         response_data = self.api_client.call_api(
             *_param,

@@ -113,6 +113,7 @@ export class CrateApiMaintenanceApi extends runtime.BaseAPI {
     }
 
     /**
+     * Create a maintenance window. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_window_in_tx`.
      */
     async createMaintenanceWindowRaw(requestParameters: CreateMaintenanceWindowRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<MaintenanceWindowRead>> {
         const requestOptions = await this.createMaintenanceWindowRequestOpts(requestParameters);
@@ -122,6 +123,7 @@ export class CrateApiMaintenanceApi extends runtime.BaseAPI {
     }
 
     /**
+     * Create a maintenance window. Session-authenticated callers get 410 before any body parsing or insert; API-key callers (Terraform) create normally. The copilot bypasses this gate via `insert_window_in_tx`.
      */
     async createMaintenanceWindow(requestParameters: CreateMaintenanceWindowRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<MaintenanceWindowRead> {
         const response = await this.createMaintenanceWindowRaw(requestParameters, initOverrides);
@@ -168,6 +170,7 @@ export class CrateApiMaintenanceApi extends runtime.BaseAPI {
     }
 
     /**
+     * Delete a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_window_in_tx`.
      */
     async deleteMaintenanceWindowRaw(requestParameters: DeleteMaintenanceWindowRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.deleteMaintenanceWindowRequestOpts(requestParameters);
@@ -177,6 +180,7 @@ export class CrateApiMaintenanceApi extends runtime.BaseAPI {
     }
 
     /**
+     * Delete a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no transaction, delete, or audit row follows on the 410 path. API-key callers (Terraform) delete normally; the copilot bypasses via `delete_window_in_tx`.
      */
     async deleteMaintenanceWindow(requestParameters: DeleteMaintenanceWindowRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.deleteMaintenanceWindowRaw(requestParameters, initOverrides);
@@ -373,6 +377,7 @@ export class CrateApiMaintenanceApi extends runtime.BaseAPI {
     }
 
     /**
+     * Patch a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) patch normally; the copilot bypasses via `patch_window_in_tx`.
      */
     async patchMaintenanceWindowRaw(requestParameters: PatchMaintenanceWindowRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<MaintenanceWindowRead>> {
         const requestOptions = await this.patchMaintenanceWindowRequestOpts(requestParameters);
@@ -382,6 +387,7 @@ export class CrateApiMaintenanceApi extends runtime.BaseAPI {
     }
 
     /**
+     * Patch a maintenance window. The org-owned row resolves first (404), then session-authenticated callers get 410 — no body parsing, update, or audit row follows on the 410 path. API-key callers (Terraform) patch normally; the copilot bypasses via `patch_window_in_tx`.
      */
     async patchMaintenanceWindow(requestParameters: PatchMaintenanceWindowRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<MaintenanceWindowRead> {
         const response = await this.patchMaintenanceWindowRaw(requestParameters, initOverrides);
