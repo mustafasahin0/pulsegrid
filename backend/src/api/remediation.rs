@@ -36,7 +36,7 @@ use crate::api::validation::{
 use crate::core::redact::{
     can_reveal_credentials, redact_headers, redacted_value_keys, REDACTED_VALUE,
 };
-use crate::core::remediation::{execute_remediation_action, RemediationActionData, RUN_SUCCESS};
+use crate::core::remediation::{execute_remediation_action, load_org_action_data, RUN_SUCCESS};
 use crate::core::ssrf::{validate_http_url, SsrfConfig, SystemResolver};
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -628,22 +628,13 @@ pub async fn test_remediation_action(
 ) -> Result<Json<Value>, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let row = get_org_action(pool, membership.membership.org_id, action_id).await?;
-    let name = monitor_name(pool, membership.membership.org_id, row.monitor_id)
+    let Some(data) = load_org_action_data(pool, membership.membership.org_id, action_id).await?
+    else {
+        return Err(ApiError::NotFound("Remediation action not found".into()));
+    };
+    let name = monitor_name(pool, data.org_id, data.monitor_id)
         .await
         .unwrap_or_else(|| "test-monitor".to_string());
-    let data = RemediationActionData {
-        id: row.id,
-        org_id: row.org_id,
-        name: row.name,
-        monitor_id: row.monitor_id,
-        url: row.url,
-        method: row.method,
-        headers: parse_headers(row.headers.as_deref()),
-        body_template: row.body_template,
-        cooldown_seconds: row.cooldown_seconds,
-        enabled: row.enabled,
-    };
     let run =
         execute_remediation_action(pool, &state.config.ssrf, &data, None, Some(&name)).await?;
     Ok(Json(json!({

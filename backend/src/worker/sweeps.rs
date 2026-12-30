@@ -167,6 +167,13 @@ pub async fn run_sweeps_after_checks(
         super::delivery::publish_live_events(config, *org_id, events).await;
     }
 
+    // Agent-queued remediation fire intents: post-commit fires through
+    // `apply_action`, best-effort per intent like the event engine.
+    if let Some(_guard) =
+        acquire_single_flight(pool, config, worker_id, "drain_remediation_fire_intents").await
+    {
+        super::remediation_intents::drain_remediation_fire_intents(pool, config).await;
+    }
     if let Some(_guard) = acquire_single_flight(pool, config, worker_id, "run_due_workflows").await
     {
         super::workflows::run_due_workflows(pool, &config.ssrf).await;
