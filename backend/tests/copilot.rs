@@ -384,6 +384,17 @@ CREATE TABLE IF NOT EXISTS service_monitors (
     monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
     UNIQUE (service_id, monitor_id)
 );
+CREATE TABLE IF NOT EXISTS oncall_schedules (
+    id SERIAL PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name VARCHAR(120) NOT NULL,
+    timezone VARCHAR(64) NOT NULL DEFAULT 'UTC',
+    rotation_type VARCHAR(16) NOT NULL DEFAULT 'weekly',
+    handoff_hour_utc INTEGER NOT NULL DEFAULT 9,
+    participants_json TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    calendar_token VARCHAR(64)
+);
 ";
 
 async fn per_binary_pool() -> Option<PgPool> {
@@ -435,7 +446,7 @@ async fn fresh_pool() -> Option<PgPool> {
          ai_settings, heartbeats, maintenance_windows, maintenance_notices, alert_silences, \
          browser_runs, incidents, runbooks, slo_targets, sla_policies, incident_comments, \
          incident_comment_mentions, alert_channels, escalation_policies, escalation_steps, routing_rules, \
-         services, service_monitors \
+         services, service_monitors, oncall_schedules \
          RESTART IDENTITY CASCADE",
     )
     .execute(&pool)
@@ -1013,6 +1024,49 @@ async fn service_count(pool: &PgPool, org_id: i32) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+fn oncall_participants_json() -> String {
+    serde_json::json!([
+        {"name": "Ada Lovelace", "email": "ada@example.com"},
+        {"name": "Grace Hopper", "email": "grace@example.com"},
+    ])
+    .to_string()
+}
+
+async fn insert_oncall_schedule(pool: &PgPool, org_id: i32, name: &str) -> i32 {
+    sqlx::query_scalar(
+        "INSERT INTO oncall_schedules (org_id, name, timezone, rotation_type, handoff_hour_utc, participants_json) \
+         VALUES ($1, $2, 'UTC', 'weekly', 9, $3) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .bind(oncall_participants_json())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn oncall_schedule_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM oncall_schedules WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn oncall_schedule_row(
+    pool: &PgPool,
+    schedule_id: i32,
+) -> (String, String, String, i32, String) {
+    sqlx::query_as(
+        "SELECT name, timezone, rotation_type, handoff_hour_utc, participants_json \
+         FROM oncall_schedules WHERE id = $1",
+    )
+    .bind(schedule_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 async fn service_link_count(pool: &PgPool, service_id: i32) -> i64 {
@@ -4819,4 +4873,446 @@ async fn restore_monitor_revision_stale_fk_400() {
     assert_eq!(revision_count(&pool, monitor_id).await, 2);
     assert_eq!(audit_count(&pool, org_a, "monitor.restore").await, 0);
     stub.abort();
+}
+
+fn oncall_create_draft() -> serde_json::Value {
+    json!({
+        "name": "Primary",
+        "timezone": "America/New_York",
+        "rotation_type": "daily",
+        "handoff_hour_utc": 8,
+        "participants": [
+            {"name": "Ada Lovelace", "email": "ada@example.com"},
+            {"name": "Grace Hopper", "email": "grace@example.com"},
+        ],
+    })
+}
+
+#[tokio::test]
+async fn create_oncall_schedule_via_llm() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("create_oncall_schedule", oncall_create_draft()),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create a daily on-call schedule for Ada and Grace at 8am"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "create_oncall_schedule");
+    assert_eq!(executed["oncall_schedule"]["name"], "Primary");
+    assert_eq!(executed["oncall_schedule"]["timezone"], "America/New_York");
+    assert_eq!(executed["oncall_schedule"]["rotation_type"], "daily");
+    assert_eq!(executed["oncall_schedule"]["handoff_hour_utc"], 8);
+    assert_eq!(
+        executed["oncall_schedule"]["participants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(oncall_schedule_count(&pool, org_a).await, 1);
+    assert_eq!(audit_count(&pool, org_a, "oncall.create").await, 1);
+    // Audit metadata carries the participant count only, never emails.
+    let metadata: String = sqlx::query_scalar(
+        "SELECT metadata_json FROM audit_logs WHERE org_id = $1 AND action = 'oncall.create'",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!metadata.contains("ada@example.com"), "{metadata}");
+    assert!(metadata.contains("\"participants\":2"), "{metadata}");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_oncall_schedule_bad_timezone_falls_back_to_search() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let mut draft = oncall_create_draft();
+    draft["timezone"] = json!("Mars/Olympus");
+    let Some((pool, app, stub)) =
+        setup_llm_on_pool(pool, llm_draft("create_oncall_schedule", draft)).await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create a schedule in the Mars timezone"),
+    )
+    .await;
+    // A rejected draft falls back to deterministic search, never a write.
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert!(executed["oncall_schedule"].is_null());
+    assert_eq!(oncall_schedule_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "oncall.create").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_oncall_schedule_bad_email_falls_back_to_search() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let mut draft = oncall_create_draft();
+    draft["participants"] = json!([
+        {"name": "Ada Lovelace", "email": "not-an-email"},
+    ]);
+    let Some((pool, app, stub)) =
+        setup_llm_on_pool(pool, llm_draft("create_oncall_schedule", draft)).await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create a schedule with a bad participant email"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "search");
+    assert!(executed["oncall_schedule"].is_null());
+    assert_eq!(oncall_schedule_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "oncall.create").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_oncall_schedule_by_id_replaces_participants() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let schedule_id = insert_oncall_schedule(&pool, org_a, "Primary").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_oncall_schedule",
+            json!({
+                "id": schedule_id,
+                "participants": [
+                    {"name": "Lin Torvald", "email": "lin@example.com"},
+                ],
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Replace the Primary roster with only Lin"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "update_oncall_schedule");
+    assert_eq!(executed["oncall_schedule"]["id"], json!(schedule_id));
+    assert_eq!(
+        executed["oncall_schedule"]["participants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (_name, _tz, _rotation, _hour, participants_json) =
+        oncall_schedule_row(&pool, schedule_id).await;
+    assert!(
+        participants_json.contains("lin@example.com"),
+        "{participants_json}"
+    );
+    assert!(
+        !participants_json.contains("ada@example.com"),
+        "{participants_json}"
+    );
+    assert_eq!(audit_count(&pool, org_a, "oncall.update").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_oncall_schedule_by_unique_name() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let schedule_id = insert_oncall_schedule(&pool, org_a, "Primary").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_oncall_schedule",
+            json!({
+                "name": "Primary",
+                "timezone": "Europe/Berlin",
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Move the Primary schedule to Berlin time"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["oncall_schedule"]["id"], json!(schedule_id));
+    // `name` was the locator, not a rename.
+    assert_eq!(executed["oncall_schedule"]["name"], "Primary");
+    assert_eq!(executed["oncall_schedule"]["timezone"], "Europe/Berlin");
+    assert_eq!(audit_count(&pool, org_a, "oncall.update").await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_oncall_schedule_ambiguous_name_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_oncall_schedule(&pool, org_a, "Primary").await;
+    insert_oncall_schedule(&pool, org_a, "Primary").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_oncall_schedule",
+            json!({"name": "Primary", "timezone": "UTC"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Update the Primary schedule timezone"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_ambiguous"), "{body}");
+    assert_eq!(audit_count(&pool, org_a, "oncall.update").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn update_oncall_schedule_cross_tenant_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_ai_settings(&pool, org_b, true).await;
+    let foreign_id = insert_oncall_schedule(&pool, org_b, "Secret").await;
+    // By id: a foreign schedule id is the opaque target_not_found.
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_oncall_schedule",
+            json!({"id": foreign_id, "timezone": "UTC"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Update that other org's schedule"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    stub.abort();
+    // By name: a foreign schedule name is likewise not found.
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "update_oncall_schedule",
+            json!({"name": "Secret", "timezone": "UTC"}),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Update the Secret schedule timezone"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(audit_count(&pool, org_a, "oncall.update").await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn oncall_schedule_ai_disabled_503() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("create_oncall_schedule", oncall_create_draft()),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create a schedule while AI is disabled"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(oncall_schedule_count(&pool, org_a).await, 0);
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_oncall_schedule_via_api_key_has_null_audit_actor() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let raw_key = "pg_live_copilot-oncall-test-key";
+    insert_api_key(&pool, org_a, raw_key).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("create_oncall_schedule", oncall_create_draft()),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        api_key_headers(raw_key),
+        &prompt_body("Create a schedule via API key"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["oncall_schedule"]["name"], "Primary");
+    assert_eq!(oncall_schedule_count(&pool, org_a).await, 1);
+    let actor_id: Option<i32> = sqlx::query_scalar(
+        "SELECT actor_user_id FROM audit_logs WHERE org_id = $1 AND action = 'oncall.create'",
+    )
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actor_id, None);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn oncall_schedule_member_forbidden_403() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft("create_oncall_schedule", oncall_create_draft()),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(member_a),
+        &prompt_body("Create a schedule as a member"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(oncall_schedule_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn oncall_schedule_fallback_never_creates_schedule() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    // No LLM configured: the deterministic fallback must not author
+    // an on-call schedule from a prompt alone.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Create an on-call schedule for the platform team"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_ne!(executed["kind"], "create_oncall_schedule");
+    assert_ne!(executed["kind"], "update_oncall_schedule");
+    assert!(executed["oncall_schedule"].is_null());
+    assert_eq!(oncall_schedule_count(&pool, org_a).await, 0);
+    assert_eq!(audit_count(&pool, org_a, "oncall.create").await, 0);
+    assert_eq!(audit_count(&pool, org_a, "oncall.update").await, 0);
 }

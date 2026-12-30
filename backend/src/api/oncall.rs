@@ -27,14 +27,15 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::FromRow;
+use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::CurrentMembership;
 use crate::api::monitors::require_writer;
 use crate::api::validation::{
-    as_object, field_present, opt_enum, opt_int_range, opt_string_len, parse_json_body,
-    range_violation, reject_explicit_nulls, req_datetime, req_string_len, validation_error,
+    as_object, opt_enum, opt_int_range, opt_string_len, parse_json_body, range_violation,
+    reject_explicit_nulls, req_datetime, req_string_len, validation_error,
 };
 use crate::core::maintenance::{to_ics, IcsEvent};
 use crate::core::security::new_token_urlsafe32;
@@ -51,14 +52,14 @@ const SCHEDULE_COLUMNS: &str =
 const OVERRIDE_COLUMNS: &str =
     "id, schedule_id, responder_name, responder_email, starts_at, ends_at, reason, created_at";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct OnCallParticipant {
     pub name: String,
     pub email: String,
 }
 
 #[derive(Debug, Clone, FromRow)]
-struct ScheduleRow {
+pub(crate) struct ScheduleRow {
     id: i32,
     org_id: i32,
     name: String,
@@ -70,17 +71,17 @@ struct ScheduleRow {
     created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct ScheduleRead {
-    id: i32,
-    org_id: i32,
-    name: String,
-    timezone: String,
-    rotation_type: String,
-    handoff_hour_utc: i32,
-    participants: Vec<OnCallParticipant>,
-    has_calendar_token: bool,
-    created_at: DateTime<Utc>,
+    pub id: i32,
+    pub org_id: i32,
+    pub name: String,
+    pub timezone: String,
+    pub rotation_type: String,
+    pub handoff_hour_utc: i32,
+    pub participants: Vec<OnCallParticipant>,
+    pub has_calendar_token: bool,
+    pub created_at: DateTime<Utc>,
 }
 
 impl ScheduleRow {
@@ -225,13 +226,13 @@ fn pick_override(rows: &[OverrideRead], instant: DateTime<Utc>) -> Option<&Overr
         .find(|o| o.starts_at <= instant && instant < o.ends_at)
 }
 
-async fn get_org_schedule<E>(
+pub(crate) async fn get_org_schedule<'q, E>(
     executor: E,
     org_id: i32,
     schedule_id: i32,
 ) -> Result<ScheduleRow, ApiError>
 where
-    E: sqlx::PgExecutor<'static>,
+    E: sqlx::PgExecutor<'q>,
 {
     sqlx::query_as::<_, ScheduleRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {SCHEDULE_COLUMNS} FROM oncall_schedules WHERE id = $1 AND org_id = $2"
@@ -387,6 +388,139 @@ fn parse_participants_field(
     Ok(Some(parsed))
 }
 
+/// Shared write path for schedule creation, used by the copilot
+/// `create_oncall_schedule` intent; the form handler delegates here
+/// after its own parsing/validation. One `INSERT … RETURNING` plus a
+/// single in-tx `oncall.create` audit (metadata carries the participant
+/// *count* only — never emails). The caller commits (or rolls back on
+/// error) the transaction, so a copilot write and its command row
+/// commit together.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_oncall_schedule_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    name: &str,
+    timezone: &str,
+    rotation_type: &str,
+    handoff_hour_utc: i32,
+    participants: &[OnCallParticipant],
+    ip: Option<&str>,
+) -> Result<ScheduleRead, ApiError> {
+    let row: ScheduleRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO oncall_schedules \
+         (org_id, name, timezone, rotation_type, handoff_hour_utc, participants_json) \
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING {SCHEDULE_COLUMNS}"
+    )))
+    .bind(org_id)
+    .bind(name)
+    .bind(timezone)
+    .bind(rotation_type)
+    .bind(handoff_hour_utc)
+    .bind(serialize_participants(participants))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "oncall.create",
+        "oncall_schedule",
+        Some(&row.id.to_string()),
+        actor,
+        Some(&json!({
+            "name": row.name,
+            "rotation_type": row.rotation_type,
+            "participants": row.participant_dicts().len(),
+        })),
+        ip,
+    )
+    .await?;
+    Ok(row.to_read())
+}
+
+/// Shared write path for schedule updates, used by the copilot
+/// `update_oncall_schedule` intent; the form handler delegates here
+/// after its own parsing/validation. Org-scoped fetch first (404 on
+/// miss/foreign — the copilot arm maps that to `target_not_found`),
+/// partial update scoped by `id AND org_id`, and an in-tx
+/// `oncall.update` audit with the sorted `changed` list. A
+/// `participants` value replaces the roster wholesale; an empty change
+/// set still writes and audits, preserving the form handler's no-op
+/// behavior. Audit metadata carries the participant *count* only —
+/// never emails.
+///
+/// Rotation-anchor caveat: `created_at` is immutable, so
+/// `first_handoff`/`current_slot` re-derive from the original
+/// creation instant. Changing `handoff_hour_utc` or `rotation_type`
+/// moves the next boundary but does not reset slot 0 to the first
+/// participant — existing form/Terraform behavior, inherited as-is.
+///
+/// `None` leaves a field unchanged; `Some` sets it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn update_oncall_schedule_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    schedule_id: i32,
+    name: Option<&str>,
+    timezone: Option<&str>,
+    rotation_type: Option<&str>,
+    handoff_hour_utc: Option<i32>,
+    participants: Option<&[OnCallParticipant]>,
+    ip: Option<&str>,
+) -> Result<ScheduleRead, ApiError> {
+    let current = get_org_schedule(&mut **tx, org_id, schedule_id).await?;
+    let mut changed: Vec<&str> = Vec::new();
+    for (field, present) in [
+        ("name", name.is_some()),
+        ("timezone", timezone.is_some()),
+        ("rotation_type", rotation_type.is_some()),
+        ("handoff_hour_utc", handoff_hour_utc.is_some()),
+        ("participants", participants.is_some()),
+    ] {
+        if present {
+            changed.push(field);
+        }
+    }
+    changed.sort_unstable();
+    let target_participants: Vec<OnCallParticipant> = match participants {
+        Some(list) => list.to_vec(),
+        None => parse_participants(&current.participants_json),
+    };
+    let row: ScheduleRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "UPDATE oncall_schedules SET name = $2, timezone = $3, rotation_type = $4, \
+         handoff_hour_utc = $5, participants_json = $6 \
+         WHERE id = $1 AND org_id = $7 RETURNING {SCHEDULE_COLUMNS}"
+    )))
+    .bind(current.id)
+    .bind(name.unwrap_or(&current.name))
+    .bind(timezone.unwrap_or(&current.timezone))
+    .bind(rotation_type.unwrap_or(&current.rotation_type))
+    .bind(handoff_hour_utc.unwrap_or(current.handoff_hour_utc))
+    .bind(serialize_participants(&target_participants))
+    .bind(org_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "oncall.update",
+        "oncall_schedule",
+        Some(&row.id.to_string()),
+        actor,
+        Some(&json!({
+            "name": row.name,
+            "participants": row.participant_dicts().len(),
+            "changed": changed,
+        })),
+        ip,
+    )
+    .await?;
+    Ok(row.to_read())
+}
+
 // --- Schedules CRUD -----------------------------------------------------------
 
 #[utoipa::path(
@@ -445,37 +579,20 @@ pub(crate) async fn create_schedule(
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
     let mut tx = begin(pool).await?;
-    let row: ScheduleRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO oncall_schedules \
-         (org_id, name, timezone, rotation_type, handoff_hour_utc, participants_json) \
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING {SCHEDULE_COLUMNS}"
-    )))
-    .bind(org_id)
-    .bind(&name)
-    .bind(&timezone)
-    .bind(&rotation_type)
-    .bind(handoff_hour_utc)
-    .bind(serialize_participants(&participants))
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
+    let read = insert_oncall_schedule_in_tx(
+        &mut tx,
         org_id,
-        "oncall.create",
-        "oncall_schedule",
-        Some(&row.id.to_string()),
         actor_id(&membership.principal),
-        Some(&json!({
-            "name": row.name,
-            "rotation_type": row.rotation_type,
-            "participants": row.participant_dicts().len(),
-        })),
+        &name,
+        &timezone,
+        &rotation_type,
+        handoff_hour_utc,
+        &participants,
         audit_ip(&headers, peer, &state).as_deref(),
     )
     .await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, axum::Json(row.to_read())))
+    Ok((StatusCode::CREATED, axum::Json(read)))
 }
 
 #[utoipa::path(
@@ -520,61 +637,22 @@ pub(crate) async fn update_schedule(
     let new_participants = parse_participants_field(&parsed, false)?;
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
-    let current = get_org_schedule(pool, org_id, schedule_id).await?;
-    let mut changed: Vec<&str> = Vec::new();
-    for field in [
-        "name",
-        "timezone",
-        "rotation_type",
-        "handoff_hour_utc",
-        "participants",
-    ] {
-        if field_present(&parsed, field) {
-            changed.push(field);
-        }
-    }
-    changed.sort_unstable();
-    let target_participants: Vec<OnCallParticipant> = match new_participants {
-        Some(list) => list,
-        None => parse_participants(&current.participants_json),
-    };
     let mut tx = begin(pool).await?;
-    let row: ScheduleRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE oncall_schedules SET name = $2, timezone = $3, rotation_type = $4, \
-         handoff_hour_utc = $5, participants_json = $6 \
-         WHERE id = $1 AND org_id = $7 RETURNING {SCHEDULE_COLUMNS}"
-    )))
-    .bind(current.id)
-    .bind(new_name.as_deref().unwrap_or(&current.name))
-    .bind(new_timezone.as_deref().unwrap_or(&current.timezone))
-    .bind(new_rotation.as_deref().unwrap_or(&current.rotation_type))
-    .bind(
-        new_handoff
-            .map(|v| v as i32)
-            .unwrap_or(current.handoff_hour_utc),
-    )
-    .bind(serialize_participants(&target_participants))
-    .bind(org_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    record_audit(
-        &mut *tx,
+    let read = update_oncall_schedule_in_tx(
+        &mut tx,
         org_id,
-        "oncall.update",
-        "oncall_schedule",
-        Some(&row.id.to_string()),
         actor_id(&membership.principal),
-        Some(&json!({
-            "name": row.name,
-            "participants": row.participant_dicts().len(),
-            "changed": changed,
-        })),
+        schedule_id,
+        new_name.as_deref(),
+        new_timezone.as_deref(),
+        new_rotation.as_deref(),
+        new_handoff.map(|v| v as i32),
+        new_participants.as_deref(),
         audit_ip(&headers, peer, &state).as_deref(),
     )
     .await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(axum::Json(row.to_read()))
+    Ok(axum::Json(read))
 }
 
 #[utoipa::path(

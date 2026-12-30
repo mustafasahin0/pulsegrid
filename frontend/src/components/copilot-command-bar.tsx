@@ -91,6 +91,14 @@ function describeResult(result: CopilotExecuteResponse): string {
       return result.monitor
         ? `Monitor "${result.monitor.name}" restored.`
         : "Monitor restored.";
+    case "create_oncall_schedule":
+      return result.oncall_schedule
+        ? `Created on-call schedule "${result.oncall_schedule.name}" (${result.oncall_schedule.rotation_type}, handoff ${result.oncall_schedule.handoff_hour_utc}:00 UTC, ${result.oncall_schedule.participants.length} participant(s)).`
+        : "On-call schedule created.";
+    case "update_oncall_schedule":
+      return result.oncall_schedule
+        ? `Updated on-call schedule "${result.oncall_schedule.name}".`
+        : "On-call schedule updated.";
     case "search":
       return result.query ? `Search for "${result.query}".` : "Search.";
     case "navigate":

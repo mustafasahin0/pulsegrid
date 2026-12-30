@@ -13,6 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
+import type { ScheduleRead } from './ScheduleRead';
+import {
+    ScheduleReadFromJSON,
+    ScheduleReadFromJSONTyped,
+    ScheduleReadToJSON,
+    ScheduleReadToJSONTyped,
+} from './ScheduleRead';
 import type { MaintenanceWindowRead } from './MaintenanceWindowRead';
 import {
     MaintenanceWindowReadFromJSON,
@@ -141,6 +148,10 @@ export interface CopilotExecuteResponse {
     /**
      * 
      */
+    oncall_schedule?: ScheduleRead | null;
+    /**
+     * 
+     */
     query?: string | null;
     /**
      * 
@@ -201,6 +212,7 @@ export function CopilotExecuteResponseFromJSONTyped(json: any, ignoreDiscriminat
         'kind': json['kind'],
         'maintenance_window': json['maintenance_window'] === undefined ? undefined : json['maintenance_window'] === null ? null : MaintenanceWindowReadFromJSON(json['maintenance_window']),
         'monitor': json['monitor'] === undefined ? undefined : json['monitor'] === null ? null : MonitorReadFromJSON(json['monitor']),
+        'oncall_schedule': json['oncall_schedule'] === undefined ? undefined : json['oncall_schedule'] === null ? null : ScheduleReadFromJSON(json['oncall_schedule']),
         'query': json['query'] === undefined ? undefined : json['query'] === null ? null : json['query'],
         'route': json['route'] === undefined ? undefined : json['route'] === null ? null : json['route'],
         'routing_rule': json['routing_rule'] === undefined ? undefined : json['routing_rule'] === null ? null : RoutingRuleReadFromJSON(json['routing_rule']),
@@ -233,6 +245,7 @@ export function CopilotExecuteResponseToJSONTyped(value?: CopilotExecuteResponse
         'kind': value['kind'],
         'maintenance_window': MaintenanceWindowReadToJSON(value['maintenance_window']),
         'monitor': MonitorReadToJSON(value['monitor']),
+        'oncall_schedule': ScheduleReadToJSON(value['oncall_schedule']),
         'query': value['query'],
         'route': value['route'],
         'routing_rule': RoutingRuleReadToJSON(value['routing_rule']),

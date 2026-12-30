@@ -2545,7 +2545,9 @@ export interface CopilotExecuteResponse {
     | "update_routing_rule"
     | "create_service"
     | "update_service"
-    | "restore_monitor_revision";
+    | "restore_monitor_revision"
+    | "create_oncall_schedule"
+    | "update_oncall_schedule";
   fallback: boolean;
   fallback_reason?: string | null;
   monitor?: Monitor | null;
@@ -2559,6 +2561,7 @@ export interface CopilotExecuteResponse {
   escalation_policy?: EscalationPolicy | null;
   routing_rule?: RoutingRule | null;
   service?: Service | null;
+  oncall_schedule?: OnCallSchedule | null;
   query?: string | null;
   route?: string | null;
   /** Set only for `delete_*` kinds: the removed row's id and display name. */

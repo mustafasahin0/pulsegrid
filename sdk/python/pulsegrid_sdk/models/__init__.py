@@ -106,6 +106,7 @@ from pulsegrid_sdk.models.oidc_provider_list_response import OidcProviderListRes
 from pulsegrid_sdk.models.oidc_provider_read import OidcProviderRead
 from pulsegrid_sdk.models.oidc_provider_test_result import OidcProviderTestResult
 from pulsegrid_sdk.models.oidc_public_provider import OidcPublicProvider
+from pulsegrid_sdk.models.on_call_participant import OnCallParticipant
 from pulsegrid_sdk.models.org_members_response import OrgMembersResponse
 from pulsegrid_sdk.models.org_quota_read import OrgQuotaRead
 from pulsegrid_sdk.models.org_read import OrgRead
@@ -131,6 +132,7 @@ from pulsegrid_sdk.models.routing_rule_read import RoutingRuleRead
 from pulsegrid_sdk.models.runbook_read import RunbookRead
 from pulsegrid_sdk.models.runbook_step import RunbookStep
 from pulsegrid_sdk.models.saved_search_read import SavedSearchRead
+from pulsegrid_sdk.models.schedule_read import ScheduleRead
 from pulsegrid_sdk.models.scheduled_report_read import ScheduledReportRead
 from pulsegrid_sdk.models.search_result_item import SearchResultItem
 from pulsegrid_sdk.models.search_type_results import SearchTypeResults

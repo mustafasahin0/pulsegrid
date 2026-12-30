@@ -20,6 +20,7 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { parseIso } from "@/lib/time";
 import type {
   OnCallCalendarToken,
@@ -111,6 +112,10 @@ export default function OncallPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // R0: manual schedule create/edit/delete hide behind the effective
+  // ai_first_ui flag; a failed settings fetch fails open and keeps the
+  // legacy controls. Override and calendar-feed panels stay available.
+  const [deprecated, setDeprecated] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
   const [form, setForm] = useState<ScheduleForm>(EMPTY_FORM);
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -125,6 +130,14 @@ export default function OncallPage() {
   const [overrideForm, setOverrideForm] = useState<OverrideForm | null>(null);
 
   const load = useCallback(async () => {
+    // R0/R1: resolve the deprecation flag before loading rows so the
+    // write controls never flash before the notice appears.
+    try {
+      setDeprecated(isAiFirstUiEnabled(await api.getAiSettings()));
+    } catch {
+      // Settings fetch failure fails open: keep the legacy controls.
+      setDeprecated(false);
+    }
     setLoading(true);
     setError(null);
     try {
@@ -369,11 +382,26 @@ export default function OncallPage() {
             Rotation schedules and temporary coverage overrides.
           </p>
         </div>
-        <button onClick={openCreate} className={primaryBtnCls}>
-          <Plus className="h-4 w-4" />
-          New schedule
-        </button>
+        {!deprecated ? (
+          <button onClick={openCreate} className={primaryBtnCls}>
+            <Plus className="h-4 w-4" />
+            New schedule
+          </button>
+        ) : null}
       </div>
+
+      {deprecated ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-200">
+          <p className="font-medium">Manual schedule writes are deprecated.</p>
+          <p className="mt-2 text-amber-100/80">
+            On-call schedules are now created and edited through the AI copilot
+            — ask it in natural language instead of using the form. The schedule
+            list, currently-on-call view, overrides, and calendar feeds remain
+            available until the API is removed — no schedules are deleted by
+            this change.
+          </p>
+        </div>
+      ) : null}
 
       {error && !showEditor && overrideFor === null ? (
         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
@@ -393,7 +421,9 @@ export default function OncallPage() {
             No on-call schedules yet
           </p>
           <p className="mt-1 text-sm text-zinc-500">
-            Create a rotation to always know who is on call.
+            {deprecated
+              ? "Ask the AI copilot to create a rotation to always know who is on call."
+              : "Create a rotation to always know who is on call."}
           </p>
         </div>
       ) : (
@@ -479,13 +509,15 @@ export default function OncallPage() {
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        onClick={() => openEdit(schedule)}
-                        className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
-                        title="Edit rotation"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
+                      {!deprecated ? (
+                        <button
+                          onClick={() => openEdit(schedule)}
+                          className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
+                          title="Edit rotation"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                      ) : null}
                       <button
                         onClick={() =>
                           showOverrideForm
@@ -516,13 +548,15 @@ export default function OncallPage() {
                           ? ` (${scheduleOverrides.length})`
                           : ""}
                       </button>
-                      <button
-                        onClick={() => void deleteSchedule(schedule)}
-                        className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-400"
-                        title="Delete schedule"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {!deprecated ? (
+                        <button
+                          onClick={() => void deleteSchedule(schedule)}
+                          className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-400"
+                          title="Delete schedule"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      ) : null}
                     </div>
                   </div>
 
@@ -750,7 +784,7 @@ export default function OncallPage() {
       )}
 
       {/* Rotation builder modal */}
-      {showEditor ? (
+      {showEditor && !deprecated ? (
         <Modal title={form.id === null ? "New rotation" : "Edit rotation"} onClose={() => setShowEditor(false)}>
           <form onSubmit={submitSchedule} className="space-y-4">
             {error ? (

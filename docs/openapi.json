@@ -1362,6 +1362,16 @@
               }
             ]
           },
+          "oncall_schedule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ScheduleRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "query": {
             "type": [
               "string",
@@ -3860,6 +3870,21 @@
         ],
         "type": "object"
       },
+      "OnCallParticipant": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "email"
+        ],
+        "type": "object"
+      },
       "OrgMembersResponse": {
         "properties": {
           "members": {
@@ -4775,6 +4800,56 @@
           "name",
           "query",
           "entity_types",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ScheduleRead": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "handoff_hour_utc": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "has_calendar_token": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/components/schemas/OnCallParticipant"
+            },
+            "type": "array"
+          },
+          "rotation_type": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "name",
+          "timezone",
+          "rotation_type",
+          "handoff_hour_utc",
+          "participants",
+          "has_calendar_token",
           "created_at"
         ],
         "type": "object"

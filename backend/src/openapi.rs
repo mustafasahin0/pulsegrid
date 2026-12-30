@@ -527,6 +527,8 @@ use utoipa::{Modify, OpenApi};
         crate::api::ai_settings::AiSettingsRead,
         crate::api::ai_settings::AiByokStatus,
         crate::api::copilot::CopilotExecuteResponse,
+        crate::api::oncall::ScheduleRead,
+        crate::api::oncall::OnCallParticipant,
         crate::api::ai_config::AiConfigDiffRead,
         crate::api::ai_config::AiClusterProposalRead,
         crate::api::ai_config::AiExplanationRead,
@@ -704,13 +706,14 @@ mod tests {
         // this test.
         assert_eq!(doc.paths.paths.len(), 238);
         let components = doc.components.as_ref().expect("components present");
-        // 167 schemas: the agent-authoring intents registered
+        // 169 schemas: the agent-authoring intents registered
         // `RunbookRead`, `SloRead`, `SlaPolicyRow`, and
         // `IncidentCommentRead` under `CopilotExecuteResponse`; the
         // escalation-policy intents add `EscalationPolicyRead`,
         // `EscalationPolicyRow`, and `EscalationStepRow`; the
-        // routing-rule intents add `RoutingRuleRead`.
-        assert_eq!(components.schemas.len(), 167);
+        // routing-rule intents add `RoutingRuleRead`; the on-call
+        // schedule intents add `ScheduleRead` and `OnCallParticipant`.
+        assert_eq!(components.schemas.len(), 169);
     }
 
     #[test]
