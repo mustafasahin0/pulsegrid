@@ -78,6 +78,7 @@ export * from './MonitorDependencyGraphEdge';
 export * from './MonitorDependencyGraphNode';
 export * from './MonitorDependencyList';
 export * from './MonitorDependencyRead';
+export * from './MonitorDependencySuggestion';
 export * from './MonitorGroupRead';
 export * from './MonitorMetrics';
 export * from './MonitorRead';

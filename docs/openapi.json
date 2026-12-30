@@ -1470,6 +1470,17 @@
               }
             ]
           },
+          "monitor_dependency": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MonitorDependencyRead",
+                "description": "Set only for `create_monitor_dependency`: the created edge."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "oncall_schedule": {
             "oneOf": [
               {
@@ -3209,6 +3220,41 @@
           "depends_on_monitor_id",
           "depends_on_monitor_name",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "MonitorDependencySuggestion": {
+        "properties": {
+          "depends_on_monitor_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "depends_on_monitor_name": {
+            "type": "string"
+          },
+          "monitor_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "monitor_name": {
+            "type": "string"
+          },
+          "shared_value": {
+            "description": "The shared host, or the shared service's name.",
+            "type": "string"
+          },
+          "signal": {
+            "description": "`\"shared_host\"` | `\"shared_service\"` — the only signals ever\nemitted. No check-result correlation: co-failure proves a shared\ncause, not a dependency, and false edges suppress real incidents.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "monitor_id",
+          "monitor_name",
+          "depends_on_monitor_id",
+          "depends_on_monitor_name",
+          "signal",
+          "shared_value"
         ],
         "type": "object"
       },
@@ -14482,6 +14528,41 @@
         ]
       }
     },
+    "/api/v1/monitor-dependencies/suggestions": {
+      "get": {
+        "operationId": "monitor_dependency_suggestions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MonitorDependencySuggestion"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Suggested monitor dependencies"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "summary": "Read-only, computed dependency suggestions for the org. Emits only\nstated, inspectable signals — a shared service first, then a shared\nhost — for ordered pairs that have no existing edge in either\ndirection considered (an existing edge in the same direction\nsuppresses the suggestion; the reverse direction stays suggestible\nand the copilot's cycle check is the write-time guard). Deterministic\norder by `(monitor_id, depends_on_monitor_id)`, capped at 50. Never\nstored, never auto-applied, no audit, no cycle check.",
+        "tags": [
+          "crate::api::monitor_dependencies"
+        ]
+      }
+    },
     "/api/v1/monitor-groups": {
       "get": {
         "operationId": "list_groups",
@@ -15027,14 +15108,17 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Delete monitor dependency"
-          },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual dependency deletion is deprecated; use the AI copilot"
           }
         },
         "security": [
@@ -15115,21 +15199,17 @@
           "required": true
         },
         "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MonitorDependencyRead"
-                }
-              }
-            },
-            "description": "Create monitor dependency"
-          },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Requires a writer role"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual dependency creation is deprecated; use the AI copilot"
           }
         },
         "security": [

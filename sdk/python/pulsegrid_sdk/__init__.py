@@ -164,6 +164,7 @@ __all__ = [
     "MonitorDependencyGraphNode",
     "MonitorDependencyList",
     "MonitorDependencyRead",
+    "MonitorDependencySuggestion",
     "MonitorGroupRead",
     "MonitorMetrics",
     "MonitorRead",
@@ -411,6 +412,7 @@ from pulsegrid_sdk.models.monitor_dependency_graph_edge import MonitorDependency
 from pulsegrid_sdk.models.monitor_dependency_graph_node import MonitorDependencyGraphNode as MonitorDependencyGraphNode
 from pulsegrid_sdk.models.monitor_dependency_list import MonitorDependencyList as MonitorDependencyList
 from pulsegrid_sdk.models.monitor_dependency_read import MonitorDependencyRead as MonitorDependencyRead
+from pulsegrid_sdk.models.monitor_dependency_suggestion import MonitorDependencySuggestion as MonitorDependencySuggestion
 from pulsegrid_sdk.models.monitor_group_read import MonitorGroupRead as MonitorGroupRead
 from pulsegrid_sdk.models.monitor_metrics import MonitorMetrics as MonitorMetrics
 from pulsegrid_sdk.models.monitor_read import MonitorRead as MonitorRead

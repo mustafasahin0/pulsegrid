@@ -758,39 +758,35 @@ async fn cross_tenant_isolation_for_monitors_groups_and_dependencies() {
     .await
     .unwrap();
 
-    // Dependencies: self -> 422, duplicate -> 409, cycle -> 422.
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/monitors/{first_id}/dependencies"),
-        bearer(owner_a),
-        &format!(r#"{{"depends_on_monitor_id": {first_id}}}"#),
+    // Dependencies: A18 R1 makes manual writes 410 (self/duplicate/
+    // cycle enforcement now lives in the copilot intents, covered by
+    // tests/copilot.rs), so seed the edge directly. The 410 gate runs
+    // before any rule checks.
+    sqlx::query(
+        "INSERT INTO monitor_dependencies \
+         (org_id, monitor_id, depends_on_monitor_id) VALUES ($1, $2, $3)",
     )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let (status, body) = post(
+    .bind(org_a)
+    .bind(first_id as i32)
+    .bind(second_id as i32)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, _) = post(
         &app,
         &format!("/api/v1/monitors/{first_id}/dependencies"),
         bearer(owner_a),
         &format!(r#"{{"depends_on_monitor_id": {second_id}}}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let (status, _) = post(
+    assert_eq!(status, StatusCode::GONE);
+    let (status, _) = delete(
         &app,
-        &format!("/api/v1/monitors/{first_id}/dependencies"),
+        &format!("/api/v1/monitors/{first_id}/dependencies?depends_on_monitor_id={second_id}"),
         bearer(owner_a),
-        &format!(r#"{{"depends_on_monitor_id": {second_id}}}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/monitors/{second_id}/dependencies"),
-        bearer(owner_a),
-        &format!(r#"{{"depends_on_monitor_id": {first_id}}}"#),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::GONE);
 
     // Org B cannot list Org A's monitor dependencies.
     let (status, _) = get(

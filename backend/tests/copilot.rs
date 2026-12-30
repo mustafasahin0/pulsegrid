@@ -5316,3 +5316,585 @@ async fn oncall_schedule_fallback_never_creates_schedule() {
     assert_eq!(audit_count(&pool, org_a, "oncall.create").await, 0);
     assert_eq!(audit_count(&pool, org_a, "oncall.update").await, 0);
 }
+
+async fn dependency_count(pool: &PgPool, org_id: i32) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM monitor_dependencies WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn insert_dependency(pool: &PgPool, org_id: i32, monitor_id: i32, depends_on_id: i32) {
+    sqlx::query(
+        "INSERT INTO monitor_dependencies (org_id, monitor_id, depends_on_monitor_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(org_id)
+    .bind(monitor_id)
+    .bind(depends_on_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn create_monitor_dependency_by_ids() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let api = insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    let db = insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_monitor_dependency",
+            json!({ "monitor_id": api, "depends_on_monitor_id": db }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make api depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "create_monitor_dependency");
+    assert_eq!(executed["monitor_dependency"]["monitor_id"], api);
+    assert_eq!(executed["monitor_dependency"]["monitor_name"], "api");
+    assert_eq!(executed["monitor_dependency"]["depends_on_monitor_id"], db);
+    assert_eq!(
+        executed["monitor_dependency"]["depends_on_monitor_name"],
+        "db"
+    );
+    assert_eq!(dependency_count(&pool, org_a).await, 1);
+    assert_eq!(
+        audit_count(&pool, org_a, "monitor.dependency.create").await,
+        1
+    );
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_monitor_dependency_by_name_and_name_url() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_monitor_dependency",
+        json!({
+            "monitor_name": "api",
+            "depends_on_monitor_name": "db",
+            "depends_on_monitor_url": "https://db.example.com",
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make api depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["monitor_dependency"]["monitor_name"], "api");
+    assert_eq!(
+        executed["monitor_dependency"]["depends_on_monitor_name"],
+        "db"
+    );
+    assert_eq!(dependency_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_monitor_dependency_by_url_only() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_monitor_dependency",
+        json!({
+            "monitor_url": "https://api.example.com",
+            "depends_on_monitor_url": "https://db.example.com",
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make the api site depend on the db site"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(dependency_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_monitor_dependency_ambiguous_url_422() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_monitor_dependency",
+        json!({
+            "monitor_url": "https://shared.example.com",
+            "depends_on_monitor_name": "db",
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_monitor(&pool, org_a, "api-one", "https://shared.example.com").await;
+    insert_monitor(&pool, org_a, "api-two", "https://shared.example.com").await;
+    insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make the shared site depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_ambiguous"), "{body}");
+    assert_eq!(dependency_count(&pool, org_a).await, 0);
+    assert_eq!(command_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_monitor_dependency_cross_tenant_and_missing_422() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let api = insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    let foreign_db = insert_monitor(&pool, org_b, "db", "https://db.example.com").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_monitor_dependency",
+            json!({ "monitor_id": api, "depends_on_monitor_id": foreign_db }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make api depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(dependency_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_monitor_dependency_self_and_duplicate_and_cycle() {
+    // Self-edge: 422.
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let api = insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    let _db = insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_monitor_dependency",
+            json!({ "monitor_id": api, "depends_on_monitor_id": api }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make api depend on itself"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(dependency_count(&pool, org_a).await, 0);
+    stub.abort();
+
+    // Duplicate: 409 (seeded edge, then repeat the draft).
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let api = insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    let db = insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    insert_dependency(&pool, org_a, api, db).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_monitor_dependency",
+            json!({ "monitor_id": api, "depends_on_monitor_id": db }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make api depend on db again"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(dependency_count(&pool, org_a).await, 1);
+    stub.abort();
+
+    // Cycle: existing db -> api, new api -> db closes the loop: 422.
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let api = insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    let db = insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    insert_dependency(&pool, org_a, db, api).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_monitor_dependency",
+            json!({ "monitor_id": api, "depends_on_monitor_id": db }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make api depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(dependency_count(&pool, org_a).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_monitor_dependency_member_403_and_ai_disabled_503() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_monitor_dependency",
+        json!({ "monitor_name": "api", "depends_on_monitor_name": "db" }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(member_a),
+        &prompt_body("Make api depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(dependency_count(&pool, org_a).await, 0);
+    stub.abort();
+
+    // AI disabled: 503 ai_disabled, no write.
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_monitor_dependency",
+        json!({ "monitor_name": "api", "depends_on_monitor_name": "db" }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, false).await;
+    insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make api depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("ai_disabled"), "{body}");
+    assert_eq!(dependency_count(&pool, org_a).await, 0);
+    stub.abort();
+
+    // Missing ai_settings row: fail closed, also 503.
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "create_monitor_dependency",
+        json!({ "monitor_name": "api", "depends_on_monitor_name": "db" }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    let (status, _body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make api depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn create_monitor_dependency_via_api_key_audits_null_actor() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, _admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let api = insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    let db = insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    let raw_key = "pgk_mdi_test_key_0123456789abcdef";
+    insert_api_key(&pool, org_a, raw_key).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "create_monitor_dependency",
+            json!({ "monitor_id": api, "depends_on_monitor_id": db }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        api_key_headers(raw_key),
+        &prompt_body("Make api depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(dependency_count(&pool, org_a).await, 1);
+    let actor: Option<Option<i32>> = sqlx::query_scalar(
+        "SELECT actor_user_id FROM audit_logs \
+         WHERE org_id = $1 AND action = 'monitor.dependency.create' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(org_a)
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actor, Some(None), "API-key writes must audit actor_id NULL");
+    stub.abort();
+}
+
+#[tokio::test]
+async fn delete_monitor_dependency_by_ids_and_names() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let api = insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    let db = insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    insert_dependency(&pool, org_a, api, db).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "delete_monitor_dependency",
+            json!({ "monitor_id": api, "depends_on_monitor_id": db }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Remove the api dependency on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(executed["kind"], "delete_monitor_dependency");
+    assert!(executed["deleted_id"].is_number());
+    assert_eq!(executed["deleted_name"], "api → db");
+    assert_eq!(dependency_count(&pool, org_a).await, 0);
+    assert_eq!(
+        audit_count(&pool, org_a, "monitor.dependency.delete").await,
+        1
+    );
+    stub.abort();
+
+    // By names.
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "delete_monitor_dependency",
+        json!({
+            "monitor_name": "api",
+            "depends_on_monitor_name": "db",
+        }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let api = insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    let db = insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    insert_dependency(&pool, org_a, api, db).await;
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Remove the api dependency on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(dependency_count(&pool, org_a).await, 0);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn delete_monitor_dependency_missing_edge_and_cross_tenant_422() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app, stub)) = setup_llm(llm_draft(
+        "delete_monitor_dependency",
+        json!({ "monitor_name": "api", "depends_on_monitor_name": "db" }),
+    ))
+    .await
+    else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    // Monitors exist but no edge between them.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Remove the api dependency on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    stub.abort();
+
+    // Cross-tenant: both ids belong to org B.
+    let Some(pool) = fresh_pool().await else {
+        return;
+    };
+    let (org_a, org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    let foreign_api = insert_monitor(&pool, org_b, "api", "https://api.example.com").await;
+    let foreign_db = insert_monitor(&pool, org_b, "db", "https://db.example.com").await;
+    insert_dependency(&pool, org_b, foreign_api, foreign_db).await;
+    let Some((pool, app, stub)) = setup_llm_on_pool(
+        pool,
+        llm_draft(
+            "delete_monitor_dependency",
+            json!({
+                "monitor_id": foreign_api,
+                "depends_on_monitor_id": foreign_db,
+            }),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Remove the api dependency on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("target_not_found"), "{body}");
+    assert_eq!(dependency_count(&pool, org_b).await, 1);
+    stub.abort();
+}
+
+#[tokio::test]
+async fn dependency_fallback_never_authors() {
+    let _guard = LOCK.lock().await;
+    let Some((pool, app)) = setup().await else {
+        return;
+    };
+    let (org_a, _org_b, admin_a, _member_a, _admin_b, _o) = seed(&pool).await;
+    insert_ai_settings(&pool, org_a, true).await;
+    insert_monitor(&pool, org_a, "api", "https://api.example.com").await;
+    insert_monitor(&pool, org_a, "db", "https://db.example.com").await;
+    // No LLM configured: the deterministic fallback must not author
+    // dependency edges from a prompt alone.
+    let (status, body) = post(
+        &app,
+        "/api/v1/copilot/commands",
+        bearer(admin_a),
+        &prompt_body("Make api depend on db"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let executed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_ne!(executed["kind"], "create_monitor_dependency");
+    assert_ne!(executed["kind"], "delete_monitor_dependency");
+    assert!(executed["monitor_dependency"].is_null());
+    assert_eq!(dependency_count(&pool, org_a).await, 0);
+}

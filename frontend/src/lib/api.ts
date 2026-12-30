@@ -94,6 +94,7 @@ import type {
   MonitorDependencyEdge,
   MonitorDependencyGraph,
   MonitorDependencyList,
+  MonitorDependencySuggestion,
   MonitorGroup,
   MonitorMetrics,
   MonitorRevision,
@@ -821,6 +822,10 @@ export const api = {
   /** V12.2: org-wide dependency graph — monitors involved in ≥1 edge + edges. */
   getMonitorDependencyGraph: () =>
     request<MonitorDependencyGraph>("/monitor-dependencies/graph"),
+  /** Read-only, computed dependency suggestions (shared host / shared
+   *  service signals only; never stored or auto-applied). */
+  getMonitorDependencySuggestions: () =>
+    request<MonitorDependencySuggestion[]>("/monitor-dependencies/suggestions"),
 
   // Reliability scorecards (V12.3)
   /** V12.3: per-monitor-group weekly scores (weeks bounded 1-26, default 8). */

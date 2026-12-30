@@ -16,6 +16,7 @@ Name | Type | Description | Notes
 **kind** | **str** |  | 
 **maintenance_window** | [**MaintenanceWindowRead**](MaintenanceWindowRead.md) |  | [optional] 
 **monitor** | [**MonitorRead**](MonitorRead.md) |  | [optional] 
+**monitor_dependency** | [**MonitorDependencyRead**](MonitorDependencyRead.md) | Set only for &#x60;create_monitor_dependency&#x60;: the created edge. | [optional] 
 **oncall_schedule** | [**ScheduleRead**](ScheduleRead.md) |  | [optional] 
 **query** | **str** |  | [optional] 
 **route** | **str** |  | [optional] 

@@ -24,6 +24,7 @@ from pulsegrid_sdk.models.escalation_policy_read import EscalationPolicyRead
 from pulsegrid_sdk.models.heartbeat_read import HeartbeatRead
 from pulsegrid_sdk.models.incident_comment_read import IncidentCommentRead
 from pulsegrid_sdk.models.maintenance_window_read import MaintenanceWindowRead
+from pulsegrid_sdk.models.monitor_dependency_read import MonitorDependencyRead
 from pulsegrid_sdk.models.monitor_read import MonitorRead
 from pulsegrid_sdk.models.routing_rule_read import RoutingRuleRead
 from pulsegrid_sdk.models.runbook_read import RunbookRead
@@ -51,6 +52,7 @@ class CopilotExecuteResponse(BaseModel):
     kind: StrictStr
     maintenance_window: Optional[MaintenanceWindowRead] = None
     monitor: Optional[MonitorRead] = None
+    monitor_dependency: Optional[MonitorDependencyRead] = Field(default=None, description="Set only for `create_monitor_dependency`: the created edge.")
     oncall_schedule: Optional[ScheduleRead] = None
     query: Optional[StrictStr] = None
     route: Optional[StrictStr] = None
@@ -60,7 +62,7 @@ class CopilotExecuteResponse(BaseModel):
     silence: Optional[SilenceRow] = None
     sla_policy: Optional[SlaPolicyRow] = None
     slo: Optional[SloRead] = None
-    __properties: ClassVar[List[str]] = ["certificate", "deleted_id", "deleted_name", "escalation_policy", "fallback", "fallback_reason", "heartbeat", "incident_comment", "kind", "maintenance_window", "monitor", "oncall_schedule", "query", "route", "routing_rule", "runbook", "service", "silence", "sla_policy", "slo"]
+    __properties: ClassVar[List[str]] = ["certificate", "deleted_id", "deleted_name", "escalation_policy", "fallback", "fallback_reason", "heartbeat", "incident_comment", "kind", "maintenance_window", "monitor", "monitor_dependency", "oncall_schedule", "query", "route", "routing_rule", "runbook", "service", "silence", "sla_policy", "slo"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -119,6 +121,9 @@ class CopilotExecuteResponse(BaseModel):
         # override the default output from pydantic by calling `to_dict()` of monitor
         if self.monitor:
             _dict['monitor'] = self.monitor.to_dict()
+        # override the default output from pydantic by calling `to_dict()` of monitor_dependency
+        if self.monitor_dependency:
+            _dict['monitor_dependency'] = self.monitor_dependency.to_dict()
         # override the default output from pydantic by calling `to_dict()` of oncall_schedule
         if self.oncall_schedule:
             _dict['oncall_schedule'] = self.oncall_schedule.to_dict()
@@ -184,6 +189,11 @@ class CopilotExecuteResponse(BaseModel):
         # and model_fields_set contains the field
         if self.monitor is None and "monitor" in self.model_fields_set:
             _dict['monitor'] = None
+
+        # set to None if monitor_dependency (nullable) is None
+        # and model_fields_set contains the field
+        if self.monitor_dependency is None and "monitor_dependency" in self.model_fields_set:
+            _dict['monitor_dependency'] = None
 
         # set to None if oncall_schedule (nullable) is None
         # and model_fields_set contains the field
@@ -253,6 +263,7 @@ class CopilotExecuteResponse(BaseModel):
             "kind": obj.get("kind"),
             "maintenance_window": MaintenanceWindowRead.from_dict(obj["maintenance_window"]) if obj.get("maintenance_window") is not None else None,
             "monitor": MonitorRead.from_dict(obj["monitor"]) if obj.get("monitor") is not None else None,
+            "monitor_dependency": MonitorDependencyRead.from_dict(obj["monitor_dependency"]) if obj.get("monitor_dependency") is not None else None,
             "oncall_schedule": ScheduleRead.from_dict(obj["oncall_schedule"]) if obj.get("oncall_schedule") is not None else None,
             "query": obj.get("query"),
             "route": obj.get("route"),

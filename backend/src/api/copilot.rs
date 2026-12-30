@@ -59,6 +59,9 @@ use crate::api::maintenance::{
     delete_window_in_tx, get_org_window, insert_window_in_tx, patch_window_in_tx, window_read,
     CreateParams, WindowRow,
 };
+use crate::api::monitor_dependencies::{
+    delete_monitor_dependency_in_tx, insert_monitor_dependency_in_tx, MonitorDependencyRead,
+};
 use crate::api::monitor_revisions::{
     get_org_revision, get_revision_by_version, restore_revision_in_tx,
 };
@@ -112,7 +115,7 @@ const EDIT_DELETE_VERBS: &[&str] = &[
     "set the",
 ];
 const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JSON draft. \
-    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\"|\"create_service\"|\"update_service\"|\"restore_monitor_revision\"|\"create_oncall_schedule\"|\"update_oncall_schedule\"|\"create_certificate\"|\"update_certificate\"|\"delete_certificate\", \"draft\": {...}}. \
+    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\"|\"create_service\"|\"update_service\"|\"restore_monitor_revision\"|\"create_oncall_schedule\"|\"update_oncall_schedule\"|\"create_certificate\"|\"update_certificate\"|\"delete_certificate\"|\"create_monitor_dependency\"|\"delete_monitor_dependency\", \"draft\": {...}}. \
     Monitor drafts: {\"name\", \"url\", \"method\" (GET/POST/PUT/PATCH/DELETE/HEAD), \
     \"interval_seconds\", \"timeout_ms\", \"expected_status\", \"monitor_type\" \
     (http/tcp/dns/grpc/udp/browser), \"keyword\", \"regions\" (us-east/eu-west/ap-south), \
@@ -180,7 +183,16 @@ const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JS
     global revision id — never confuse the two, and state the version or \
     id numerically exactly as the user gave it; never invent one. A \
     restore re-applies the stored snapshot wholesale (re-validated \
-    server-side) and appends a new revision. \
+    server-side) and appends a new revision. Create_monitor_dependency \
+    drafts: {\"monitor_id\" (preferred) or \"monitor_name\" or \"monitor_url\" \
+    (target an EXISTING monitor), \"depends_on_monitor_id\" (preferred) or \
+    \"depends_on_monitor_name\" or \"depends_on_monitor_url\" (target an \
+    EXISTING monitor)}; each side needs at least one locator — id takes \
+    precedence, then name + url, then name, then url. Never invent an id, \
+    name, or url. Delete_monitor_dependency drafts: same shape — the edge \
+    between the two EXISTING monitors. Use these kinds only when the user \
+    clearly asks to make one existing monitor depend on another, or to \
+    remove such an existing dependency. \
     Edit/delete drafts target an EXISTING resource: include \"target_id\" (preferred) or \
     a natural key — monitors: \"target_name\" or \"target_url\"; heartbeats: \"target_name\"; \
     maintenance: \"target_title\". Never invent an id. update_monitor drafts carry only the \
@@ -249,6 +261,9 @@ pub struct CopilotExecuteResponse {
     pub oncall_schedule: Option<ScheduleRead>,
     #[schema(nullable = true)]
     pub certificate: Option<CertificateRead>,
+    /// Set only for `create_monitor_dependency`: the created edge.
+    #[schema(nullable = true)]
+    pub monitor_dependency: Option<MonitorDependencyRead>,
 }
 
 fn clean_text(text: &str) -> String {
@@ -299,6 +314,8 @@ fn validate_copilot_draft(kind: &str, raw: &Value) -> Result<Value, String> {
         "create_certificate" => validate_create_certificate_draft(obj),
         "update_certificate" => validate_update_certificate_draft(obj),
         "delete_certificate" => validate_delete_certificate_draft(obj),
+        "create_monitor_dependency" => validate_create_monitor_dependency_draft(obj),
+        "delete_monitor_dependency" => validate_delete_monitor_dependency_draft(obj),
         "restore_monitor_revision" => validate_restore_monitor_revision_draft(obj),
         "search" => {
             reject_unknown_fields(obj, &["query"])?;
@@ -3091,6 +3108,144 @@ fn validate_delete_certificate_draft(obj: &Map<String, Value>) -> Result<Value, 
     Ok(Value::Object(out))
 }
 
+/// Parsed locators for one endpoint of a dependency draft:
+/// `{prefix}_id` (preferred) or `{prefix}_name` / `{prefix}_url`.
+/// Explicit nulls are rejected — a locator must be a real value.
+struct DependencyEndpointLocator {
+    id: Option<i64>,
+    name: Option<String>,
+    url: Option<String>,
+}
+
+fn dependency_endpoint_fields(
+    obj: &Map<String, Value>,
+    prefix: &str,
+) -> Result<DependencyEndpointLocator, String> {
+    for key in [
+        format!("{prefix}_id"),
+        format!("{prefix}_name"),
+        format!("{prefix}_url"),
+    ] {
+        if obj.get(&key).is_some_and(Value::is_null) {
+            return Err(draft_error(&format!("field {key} must not be null")));
+        }
+    }
+    let id = draft_opt_int_strict(obj, &format!("{prefix}_id"), 1, i64::from(i32::MAX))?;
+    let name = match draft_opt_string(obj, &format!("{prefix}_name"), 120)? {
+        Some(text) if text.is_empty() => {
+            return Err(draft_error(&format!(
+                "field {prefix}_name must be 1..=120 characters"
+            )));
+        }
+        other => other,
+    };
+    let url = match draft_opt_string(obj, &format!("{prefix}_url"), 2048)? {
+        Some(text) if text.is_empty() => {
+            return Err(draft_error(&format!(
+                "field {prefix}_url must be 1..=2048 characters"
+            )));
+        }
+        other => other,
+    };
+    Ok(DependencyEndpointLocator { id, name, url })
+}
+
+fn write_dependency_endpoint(
+    out: &mut Map<String, Value>,
+    prefix: &str,
+    locator: DependencyEndpointLocator,
+) {
+    if let Some(id) = locator.id {
+        out.insert(format!("{prefix}_id"), json!(id));
+    }
+    if let Some(name) = locator.name {
+        out.insert(format!("{prefix}_name"), json!(name));
+    }
+    if let Some(url) = locator.url {
+        out.insert(format!("{prefix}_url"), json!(url));
+    }
+}
+
+/// Validate a `create_monitor_dependency` / `delete_monitor_dependency`
+/// draft: both endpoints need at least one locator (id, name, or url).
+/// Strict, reject-not-clamp — ids `1..=i32::MAX`, names `1..=120`
+/// chars, urls `1..=2048` chars; unknown fields rejected.
+fn validate_dependency_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "monitor_id",
+            "monitor_name",
+            "monitor_url",
+            "depends_on_monitor_id",
+            "depends_on_monitor_name",
+            "depends_on_monitor_url",
+        ],
+    )?;
+    let monitor = dependency_endpoint_fields(obj, "monitor")?;
+    let depends_on = dependency_endpoint_fields(obj, "depends_on_monitor")?;
+    if monitor.id.is_none() && monitor.name.is_none() && monitor.url.is_none() {
+        return Err(draft_error(
+            "dependency draft requires a monitor locator (monitor_id, monitor_name, or monitor_url)",
+        ));
+    }
+    if depends_on.id.is_none() && depends_on.name.is_none() && depends_on.url.is_none() {
+        return Err(draft_error(
+            "dependency draft requires a depends_on locator (depends_on_monitor_id, depends_on_monitor_name, or depends_on_monitor_url)",
+        ));
+    }
+    let mut out = Map::new();
+    write_dependency_endpoint(&mut out, "monitor", monitor);
+    write_dependency_endpoint(&mut out, "depends_on_monitor", depends_on);
+    Ok(Value::Object(out))
+}
+
+fn validate_create_monitor_dependency_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    validate_dependency_draft(obj)
+}
+
+fn validate_delete_monitor_dependency_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    validate_dependency_draft(obj)
+}
+
+/// Resolve one endpoint of a dependency draft to an org-owned
+/// `MonitorRow`. Precedence mirrors `resolve_monitor_target`: id
+/// first, then name + url, then name, then url. Missing or foreign
+/// targets are the opaque 422 `target_not_found`; multiple natural-key
+/// matches are `target_ambiguous` with the count only.
+async fn resolve_dependency_endpoint(
+    pool: &PgPool,
+    org_id: i32,
+    draft: &Value,
+    prefix: &str,
+) -> Result<MonitorRow, ApiError> {
+    if let Some(Value::Number(n)) = draft.get(format!("{prefix}_id")) {
+        let id = n.as_i64().unwrap_or(0) as i32;
+        return resolve_by_id(|| get_org_monitor(pool, org_id, id)).await;
+    }
+    let name = draft.get(format!("{prefix}_name")).and_then(Value::as_str);
+    let url = draft.get(format!("{prefix}_url")).and_then(Value::as_str);
+    let (query, binds): (&'static str, Vec<&str>) = match (name, url) {
+        (Some(name), Some(url)) => (
+            "SELECT id FROM monitors WHERE org_id = $1 AND name = $2 AND url = $3",
+            vec![name, url],
+        ),
+        (Some(name), None) => (
+            "SELECT id FROM monitors WHERE org_id = $1 AND name = $2",
+            vec![name],
+        ),
+        (None, Some(url)) => (
+            "SELECT id FROM monitors WHERE org_id = $1 AND url = $2",
+            vec![url],
+        ),
+        (None, None) => return Err(target_not_found()),
+    };
+    resolve_by_ids(pool, org_id, query, &binds, |id| {
+        get_org_monitor(pool, org_id, id)
+    })
+    .await
+}
+
 /// Resolve an `update_certificate` / `delete_certificate` draft to
 /// `(certificate_id, targeted_by_id)`, org-scoped. `certificate_id`
 /// takes precedence; otherwise `hostname` (with optional
@@ -3533,6 +3688,8 @@ pub async fn create_copilot_command(
             | "create_certificate"
             | "update_certificate"
             | "delete_certificate"
+            | "create_monitor_dependency"
+            | "delete_monitor_dependency"
     ) && !ai_enabled(pool, org_id).await
     {
         return Err(ApiError::service_unavailable("ai_disabled"));
@@ -3613,6 +3770,7 @@ pub async fn create_copilot_command(
     let mut service: Option<ServiceRead> = None;
     let mut oncall_schedule: Option<ScheduleRead> = None;
     let mut certificate: Option<CertificateRead> = None;
+    let mut monitor_dependency: Option<MonitorDependencyRead> = None;
     // Restore drafts carry only locators, so `write_reveal` (fields
     // present in the submitted draft) would always hide credentials
     // the restored snapshot carries. This arm instead reveals by the
@@ -4677,6 +4835,85 @@ pub async fn create_copilot_command(
             deleted_id = Some(certificate_id);
             deleted_name = hostname;
         }
+        "create_monitor_dependency" => {
+            let monitor = match resolve_dependency_endpoint(pool, org_id, &draft, "monitor").await {
+                Ok(monitor) => monitor,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            let depends_on =
+                match resolve_dependency_endpoint(pool, org_id, &draft, "depends_on_monitor").await
+                {
+                    Ok(depends_on) => depends_on,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+            let read = match insert_monitor_dependency_in_tx(
+                &mut tx,
+                org_id,
+                user_id,
+                &monitor,
+                &depends_on,
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            resource_id = Some(read.id.to_string());
+            monitor_dependency = Some(read);
+        }
+        "delete_monitor_dependency" => {
+            let monitor = match resolve_dependency_endpoint(pool, org_id, &draft, "monitor").await {
+                Ok(monitor) => monitor,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            let depends_on =
+                match resolve_dependency_endpoint(pool, org_id, &draft, "depends_on_monitor").await
+                {
+                    Ok(depends_on) => depends_on,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+            let edge_name = format!("{} → {}", monitor.name, depends_on.name);
+            let edge_id = match delete_monitor_dependency_in_tx(
+                &mut tx,
+                org_id,
+                user_id,
+                &monitor,
+                depends_on.id,
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(edge_id) => edge_id,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    // A missing edge (or a foreign one) is an invalid
+                    // command, not the route: opaque 422, no write.
+                    return Err(match err {
+                        ApiError::NotFound(_) => target_not_found(),
+                        other => other,
+                    });
+                }
+            };
+            resource_id = Some(edge_id.to_string());
+            deleted_id = Some(edge_id);
+            deleted_name = Some(edge_name);
+        }
         "search" => {
             query = draft
                 .get("query")
@@ -4772,6 +5009,7 @@ pub async fn create_copilot_command(
             service,
             oncall_schedule,
             certificate,
+            monitor_dependency,
         }),
     ))
 }
@@ -6212,6 +6450,102 @@ mod tests {
             validate_copilot_draft("delete_certificate", &obj(&[("target_port", json!(443))]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn monitor_dependency_draft_strict_bounds() {
+        // Id locators on both sides round-trip.
+        let validated = validate_copilot_draft(
+            "create_monitor_dependency",
+            &obj(&[
+                ("monitor_id", json!(1)),
+                ("depends_on_monitor_id", json!(2)),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(validated["monitor_id"], json!(1));
+        assert_eq!(validated["depends_on_monitor_id"], json!(2));
+        // Name/url locators round-trip; only present locators kept.
+        let validated = validate_copilot_draft(
+            "delete_monitor_dependency",
+            &obj(&[
+                ("monitor_name", json!("api")),
+                ("depends_on_monitor_url", json!("https://db.example.com")),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(validated["monitor_name"], json!("api"));
+        assert!(validated.get("monitor_id").is_none());
+        for bad in [
+            // Missing one side entirely.
+            obj(&[]),
+            obj(&[("monitor_id", json!(1))]),
+            obj(&[("depends_on_monitor_name", json!("db"))]),
+            // Only target_port-style noise is not a locator.
+            obj(&[
+                ("monitor_id", json!(1)),
+                ("depends_on_monitor_id", json!(2)),
+                ("extra", json!(1)),
+            ]),
+            // Strict bounds: ids 1..=i32::MAX, names 1..=120, urls
+            // 1..=2048 — rejected, never clamped.
+            obj(&[
+                ("monitor_id", json!(0)),
+                ("depends_on_monitor_id", json!(2)),
+            ]),
+            obj(&[
+                ("monitor_id", json!(i64::from(i32::MAX) + 1)),
+                ("depends_on_monitor_id", json!(2)),
+            ]),
+            obj(&[
+                ("monitor_id", json!(1.5)),
+                ("depends_on_monitor_id", json!(2)),
+            ]),
+            obj(&[
+                ("monitor_name", json!("")),
+                ("depends_on_monitor_id", json!(2)),
+            ]),
+            obj(&[
+                ("monitor_name", json!("n".repeat(121))),
+                ("depends_on_monitor_id", json!(2)),
+            ]),
+            obj(&[
+                ("monitor_id", json!(1)),
+                ("depends_on_monitor_url", json!("u".repeat(2049))),
+            ]),
+            // Explicit null locators are rejected.
+            obj(&[
+                ("monitor_id", Value::Null),
+                ("depends_on_monitor_id", json!(2)),
+            ]),
+        ] {
+            assert!(
+                validate_copilot_draft("create_monitor_dependency", &bad).is_err(),
+                "{bad}"
+            );
+            assert!(
+                validate_copilot_draft("delete_monitor_dependency", &bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_prompt_and_fallback_never_author_monitor_dependencies() {
+        for kind in ["create_monitor_dependency", "delete_monitor_dependency"] {
+            assert!(COPILOT_SYSTEM_PROMPT.contains(kind), "{kind}");
+        }
+        // The deterministic fallback never authors dependency kinds
+        // (edit/delete verbs degrade to search; others stay read/create).
+        for prompt in [
+            "Make api depend on db",
+            "Remove the dependency between api and db",
+            "Create a dependency from api to db",
+        ] {
+            let (kind, _) = fallback_draft(prompt);
+            assert_ne!(kind, "create_monitor_dependency", "{prompt}");
+            assert_ne!(kind, "delete_monitor_dependency", "{prompt}");
+        }
     }
 
     #[test]
