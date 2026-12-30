@@ -30,6 +30,7 @@ pub mod http;
 pub mod incidents;
 pub mod loop_;
 pub mod maintenance;
+pub mod remediation_intents;
 pub mod reports;
 pub mod retention;
 pub mod retries;

@@ -72,8 +72,9 @@ const CONFIDENCE_MIN: i32 = 35;
 const CONFIDENCE_MAX: i32 = 95;
 /// M3 commander proposals (silence/escalation/assignment/resolution)
 /// join the original four, so the cap covers every proposal a run can
-/// generate instead of truncating the tail.
-const MAX_PROPOSALS: usize = 8;
+/// generate instead of truncating the tail. Bumped to 9 for the
+/// deterministic `run_remediation_action` proposal.
+const MAX_PROPOSALS: usize = 9;
 /// Silence duration proposed for a flapping monitor.
 const PROPOSED_SILENCE_MINUTES: i64 = 60;
 /// Recurrence count at which the monitor counts as flapping.
@@ -1117,6 +1118,11 @@ struct CommanderContext {
     escalation_policy_id: Option<i32>,
     latest_check_status: Option<String>,
     assignment_user_id: Option<i32>,
+    /// Lowest-id enabled `webhook`/`incident_opened` action matching
+    /// this incident's monitor (or org-wide when the incident has no
+    /// monitor), as `(action_id, name)`. Locator only — the executor
+    /// re-loads the row org-scoped before queueing a fire.
+    remediation_action: Option<(i32, String)>,
 }
 
 async fn load_commander_context(
@@ -1124,15 +1130,40 @@ async fn load_commander_context(
     org_id: i32,
     monitor_id: Option<i32>,
 ) -> CommanderContext {
+    // Remediation probe first: org-wide actions match even when the
+    // incident has no monitor (heartbeat incidents), unlike the
+    // monitor-specific probes below.
+    let mut context = CommanderContext::default();
+    if let Ok(mut nested) = tx.begin().await {
+        let result = sqlx::query_as::<_, (i32, String)>(
+            "SELECT id, name FROM remediation_actions \
+             WHERE org_id = $1 AND enabled IS TRUE \
+             AND trigger = 'incident_opened' AND action_type = 'webhook' \
+             AND (monitor_id IS NULL OR ($2::integer IS NOT NULL AND monitor_id = $2)) \
+             ORDER BY id LIMIT 1",
+        )
+        .bind(org_id)
+        .bind(monitor_id)
+        .fetch_optional(&mut *nested)
+        .await;
+        match result {
+            Ok(value) => {
+                let _ = nested.commit().await;
+                context.remediation_action = value;
+            }
+            Err(_) => {
+                let _ = nested.rollback().await;
+            }
+        }
+    }
     let Some(monitor_id) = monitor_id else {
-        return CommanderContext::default();
+        return context;
     };
     // Each probe runs in its own SAVEPOINT: a PostgreSQL error aborts
     // the enclosing transaction, so a fail-open read against a missing
     // column/table must roll back to its savepoint instead of
     // poisoning the caller's run. `None` covers "no row", "no policy"
     // (NULL decodes as an error under `i32`), and "probe failed".
-    let mut context = CommanderContext::default();
     if let Ok(mut nested) = tx.begin().await {
         let result = sqlx::query_scalar::<_, i32>(
             "SELECT escalation_policy_id FROM monitors WHERE id = $1 AND org_id = $2",
@@ -1239,6 +1270,30 @@ fn build_proposals(
             ),
             payload: json!({"message": clip(hypothesis, INCIDENT_MESSAGE_MAX)}),
         });
+    }
+
+    // Pre-configured remediation: queue a fire of an enabled
+    // webhook/incident_opened action for this monitor (or org-wide).
+    // Deterministic and locator-only — the LLM never sees URLs, and
+    // the executor re-validates the row org-scoped before queueing.
+    // Inserted early so it survives `truncate`.
+    if !resolved {
+        if let Some((action_id, name)) = &commander.remediation_action {
+            proposals.push(ProposalSpec {
+                action_type: "run_remediation_action".to_string(),
+                title: clip(
+                    &format!("Run remediation action '{name}'"),
+                    PROPOSAL_TITLE_MAX,
+                ),
+                rationale: clip(
+                    "A remediation action is pre-configured and enabled for \
+                     this monitor; running it is SSRF-pinned and \
+                     cooldown/reservation-guarded like the event-driven fire.",
+                    PROPOSAL_RATIONALE_MAX,
+                ),
+                payload: json!({ "action_id": action_id }),
+            });
+        }
     }
 
     // Flapping monitor: a short silence stops alert spam while the
@@ -2349,6 +2404,83 @@ async fn execute_attach_runbook(
     }
 }
 
+async fn execute_run_remediation_action(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ExecutionContext<'_>,
+) -> Result<ActionOutcome, AgentTriageError> {
+    // Queue — never fire — a remediation action. Executors run inside
+    // the triage transaction, and the outbound call is 10s of HTTP
+    // under SSRF pinning; it must not hold a transaction. This
+    // executor only inserts a `remediation_fire_intents` row; the
+    // worker drain fires through `apply_action` post-commit. No
+    // `validate_http_url` / `SsrfConfig` here on purpose: save-time
+    // validation gated the row, and fire-time pinning in the drain is
+    // authoritative — threading `Config` through `ExecutionContext`
+    // would change every other executor for no safety gain.
+    let Some(action_id) = ctx
+        .action
+        .payload
+        .get("action_id")
+        .and_then(Value::as_i64)
+        .filter(|v| *v > 0)
+        .and_then(|v| i32::try_from(v).ok())
+    else {
+        return Err(AgentTriageError::Invalid(
+            "Proposal carries no valid remediation action id".to_string(),
+        ));
+    };
+    type ActionRow = (i32, Option<i32>, bool, String, String);
+    let row: Option<ActionRow> = sqlx::query_as(
+        "SELECT id, monitor_id, enabled, trigger, action_type \
+         FROM remediation_actions WHERE id = $1 AND org_id = $2",
+    )
+    .bind(action_id)
+    .bind(ctx.org_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((_id, monitor_id, enabled, trigger, action_type)) = row else {
+        return Err(AgentTriageError::TargetMissing(
+            "Remediation action no longer exists in this organization".to_string(),
+        ));
+    };
+    if !enabled
+        || trigger != crate::core::remediation::REMEDIATION_TRIGGER
+        || action_type != crate::core::remediation::REMEDIATION_ACTION_TYPE
+        || !(monitor_id.is_none() || monitor_id == ctx.incident.monitor_id)
+    {
+        return Err(AgentTriageError::Invalid(
+            "Remediation action is disabled or does not match this incident".to_string(),
+        ));
+    }
+    // `proposed_action_id` UNIQUE is the exactly-once key: fresh-run
+    // and legacy-pending execution can both reach this executor, but
+    // only the first insert wins. A conflict is success — the fire is
+    // already queued — not a failure to park.
+    let inserted: Option<i32> = sqlx::query_scalar(
+        "INSERT INTO remediation_fire_intents \
+         (org_id, action_id, incident_id, proposed_action_id, status) \
+         VALUES ($1, $2, $3, $4, 'pending') \
+         ON CONFLICT (proposed_action_id) DO NOTHING RETURNING id",
+    )
+    .bind(ctx.org_id)
+    .bind(action_id)
+    .bind(ctx.incident.id)
+    .bind(ctx.action.id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let execution_result = match inserted {
+        Some(intent_id) => format!(
+            "remediation action #{action_id} queued for execution (fire intent #{intent_id})"
+        ),
+        None => format!("remediation action #{action_id} already queued for execution"),
+    };
+    Ok(ActionOutcome {
+        action: ctx.action.clone(),
+        execution_result,
+        executed_resource_id: Some(action_id),
+    })
+}
+
 async fn execute_propose_silence(
     tx: &mut Transaction<'_, Postgres>,
     ctx: &ExecutionContext<'_>,
@@ -2891,6 +3023,7 @@ async fn execute(
     match ctx.action.action_type.as_str() {
         "acknowledge_incident" => execute_acknowledge_incident(tx, ctx).await,
         "post_incident_update" => execute_post_incident_update(tx, ctx).await,
+        "run_remediation_action" => execute_run_remediation_action(tx, ctx).await,
         "create_action_item" => execute_create_action_item(tx, ctx).await,
         "attach_runbook" => execute_attach_runbook(tx, ctx).await,
         "propose_silence" => execute_propose_silence(tx, ctx).await,
@@ -3064,5 +3197,41 @@ mod tests {
             Value::String("high".to_string()),
             "critical severity forces high priority"
         );
+    }
+
+    #[test]
+    fn build_proposals_locates_remediation_action_after_post_update() {
+        let ctx = ctx_with(vec![]);
+        let signals = collect_signals(&ctx);
+        let (_summary, hypothesis, confidence) = deterministic_synthesis(&ctx.incident, &signals);
+        let commander = CommanderContext {
+            remediation_action: Some((42, "restart hook".to_string())),
+            ..CommanderContext::default()
+        };
+        let proposals = build_proposals(&ctx, &signals, &commander, &hypothesis, confidence);
+        // Second position: after acknowledge + post_incident_update,
+        // before the tail that `truncate` would cut.
+        assert_eq!(proposals[2].action_type, "run_remediation_action");
+        assert_eq!(proposals[2].payload, json!({ "action_id": 42 }));
+        assert_eq!(proposals.len(), 4, "proposals: {proposals:?}");
+
+        // No matching action -> no proposal; resolved -> none either.
+        let none = build_proposals(
+            &ctx,
+            &signals,
+            &CommanderContext::default(),
+            &hypothesis,
+            confidence,
+        );
+        assert!(!none
+            .iter()
+            .any(|p| p.action_type == "run_remediation_action"));
+        let mut resolved_ctx = ctx;
+        resolved_ctx.incident.status = "resolved".to_string();
+        let resolved =
+            build_proposals(&resolved_ctx, &signals, &commander, &hypothesis, confidence);
+        assert!(!resolved
+            .iter()
+            .any(|p| p.action_type == "run_remediation_action"));
     }
 }

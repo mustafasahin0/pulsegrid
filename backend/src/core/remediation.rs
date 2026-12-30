@@ -55,6 +55,8 @@ pub struct RemediationActionData {
     pub org_id: i32,
     pub name: String,
     pub monitor_id: Option<i32>,
+    pub trigger: String,
+    pub action_type: String,
     pub url: String,
     pub method: String,
     pub headers: BTreeMap<String, String>,
@@ -599,6 +601,103 @@ pub async fn apply_action(
     }
 }
 
+/// Load one action org-scoped by primary key. `None` when the row is
+/// gone or belongs to another org — callers must not distinguish the
+/// two (no cross-tenant existence oracle).
+pub async fn load_org_action_data(
+    pool: &sqlx::PgPool,
+    org_id: i32,
+    action_id: i32,
+) -> Result<Option<RemediationActionData>, ApiError> {
+    type ActionRow = (
+        i32,
+        i32,
+        String,
+        Option<i32>,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i32,
+        bool,
+    );
+    let row: Option<ActionRow> = sqlx::query_as(
+        "SELECT id, org_id, name, monitor_id, trigger, action_type, url, \
+         method, headers::text, body_template, cooldown_seconds, enabled \
+         FROM remediation_actions WHERE id = $1 AND org_id = $2",
+    )
+    .bind(action_id)
+    .bind(org_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    Ok(row.map(
+        |(
+            id,
+            org_id,
+            name,
+            monitor_id,
+            trigger,
+            action_type,
+            url,
+            method,
+            headers_text,
+            body_template,
+            cooldown,
+            enabled,
+        )| {
+            RemediationActionData {
+                id,
+                org_id,
+                name,
+                monitor_id,
+                trigger,
+                action_type,
+                url,
+                method,
+                // `headers` is nullable (no headers map on create
+                // stores NULL); decode NULL as no headers.
+                headers: headers_text
+                    .as_deref()
+                    .map(parse_headers_json)
+                    .unwrap_or_default(),
+                body_template,
+                cooldown_seconds: cooldown,
+                enabled,
+            }
+        },
+    ))
+}
+
+/// Re-validate a loaded action before firing it. The agent drain calls
+/// this after the proposal was made, so a row disabled or re-typed in
+/// the meantime never fires. Pure (no I/O) so both the executor-side
+/// re-check and the sweep share one definition of "executable".
+pub fn validate_action_executable(action: &RemediationActionData) -> Result<(), String> {
+    if !action.enabled {
+        return Err("remediation action is disabled".to_string());
+    }
+    if action.trigger != REMEDIATION_TRIGGER {
+        return Err("unsupported remediation trigger".to_string());
+    }
+    if action.action_type != REMEDIATION_ACTION_TYPE {
+        return Err("unsupported remediation action type".to_string());
+    }
+    if action.url.trim().is_empty() {
+        return Err("remediation action has no URL".to_string());
+    }
+    match action.method.trim().to_ascii_uppercase().as_str() {
+        "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" => {}
+        _ => return Err("unsupported remediation method".to_string()),
+    }
+    if action.cooldown_seconds < 0 {
+        return Err("remediation action has a negative cooldown".to_string());
+    }
+    Ok(())
+}
+
 /// Run every enabled action matching one freshly opened incident.
 /// Heartbeat incidents (no monitor) only match org-wide actions.
 pub async fn maybe_run_remediation(
@@ -638,14 +737,16 @@ pub async fn maybe_run_remediation(
         Option<i32>,
         String,
         String,
+        String,
+        String,
         Option<String>,
         String,
         i32,
         bool,
     );
     let rows: Vec<ActionRow> = sqlx::query_as(
-        "SELECT id, name, monitor_id, url, method, body_template, headers::text, \
-             cooldown_seconds, enabled FROM remediation_actions \
+        "SELECT id, name, monitor_id, trigger, action_type, url, method, body_template, \
+             headers::text, cooldown_seconds, enabled FROM remediation_actions \
              WHERE org_id = $1 AND enabled IS TRUE \
              AND (monitor_id IS NULL OR monitor_id = $2) ORDER BY id",
     )
@@ -656,7 +757,20 @@ pub async fn maybe_run_remediation(
     .map_err(|_| ApiError::Internal)?;
 
     let mut runs = Vec::new();
-    for (id, name, mon_id, url, method, body_template, headers_text, cooldown, enabled) in rows {
+    for (
+        id,
+        name,
+        mon_id,
+        trigger,
+        action_type,
+        url,
+        method,
+        body_template,
+        headers_text,
+        cooldown,
+        enabled,
+    ) in rows
+    {
         if !enabled {
             continue;
         }
@@ -666,6 +780,8 @@ pub async fn maybe_run_remediation(
             org_id,
             name,
             monitor_id: mon_id,
+            trigger,
+            action_type,
             url,
             method,
             headers,
@@ -762,5 +878,60 @@ mod tests {
             render_remediation_template("no vars", Some("x"), Some(1)),
             "no vars"
         );
+    }
+
+    fn executable_action() -> RemediationActionData {
+        RemediationActionData {
+            id: 1,
+            org_id: 1,
+            name: "hook".to_string(),
+            monitor_id: Some(3),
+            trigger: REMEDIATION_TRIGGER.to_string(),
+            action_type: REMEDIATION_ACTION_TYPE.to_string(),
+            url: "https://example.com/hook".to_string(),
+            method: "POST".to_string(),
+            headers: BTreeMap::new(),
+            body_template: None,
+            cooldown_seconds: 0,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn validate_accepts_canonical_webhook() {
+        assert!(validate_action_executable(&executable_action()).is_ok());
+        let mut lower = executable_action();
+        lower.method = "get".to_string();
+        assert!(validate_action_executable(&lower).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_disabled_empty_url_bad_method_negative_cooldown() {
+        let mut action = executable_action();
+        action.enabled = false;
+        assert!(validate_action_executable(&action).is_err());
+
+        let mut action = executable_action();
+        action.url = "  ".to_string();
+        assert!(validate_action_executable(&action).is_err());
+
+        let mut action = executable_action();
+        action.method = "OPTIONS".to_string();
+        assert!(validate_action_executable(&action).is_err());
+
+        let mut action = executable_action();
+        action.cooldown_seconds = -1;
+        assert!(validate_action_executable(&action).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_wrong_trigger_and_action_type() {
+        let mut action = executable_action();
+        action.trigger = "incident_resolved".to_string();
+        assert!(validate_action_executable(&action).is_err());
+
+        let mut action = executable_action();
+        action.action_type = "ssh".to_string();
+        assert!(validate_action_executable(&action).is_err());
     }
 }
