@@ -265,6 +265,18 @@ export class CrateApiMonitorRevisionsApi extends runtime.BaseAPI {
 
         const headerParameters: runtime.HTTPHeaders = {};
 
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearer_auth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
 
         let urlPath = `/api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore`;
         urlPath = urlPath.replace('{monitor_id}', encodeURIComponent(String(requestParameters['monitorId'])));
@@ -279,7 +291,7 @@ export class CrateApiMonitorRevisionsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router.
+     * Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router. Session callers get 410 (use the AI copilot); API-key callers restore normally.
      */
     async restoreRevisionRaw(requestParameters: RestoreRevisionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<MonitorRead>> {
         const requestOptions = await this.restoreRevisionRequestOpts(requestParameters);
@@ -289,7 +301,7 @@ export class CrateApiMonitorRevisionsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router.
+     * Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router. Session callers get 410 (use the AI copilot); API-key callers restore normally.
      */
     async restoreRevision(requestParameters: RestoreRevisionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<MonitorRead> {
         const response = await this.restoreRevisionRaw(requestParameters, initOverrides);
