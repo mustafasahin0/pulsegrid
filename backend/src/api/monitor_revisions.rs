@@ -960,22 +960,41 @@ pub(crate) async fn restore_revision_in_tx(
     Ok(updated)
 }
 
+/// 410 for session-authenticated (UI) manual revision restores.
+/// Restoring a monitor revision is now done through the AI copilot
+/// (`restore_monitor_revision`); API-key (machine) callers — the
+/// Terraform path — keep restoring through this handler. Id-scoped
+/// session restores resolve the org-owned monitor and revision first
+/// (`get_org_monitor` + `get_org_revision`), so a cross-tenant or
+/// unknown id still gets 404 rather than leaking existence via a 410
+/// ordering difference.
+pub(crate) fn revision_restore_deprecated() -> ApiError {
+    ApiError::gone(
+        "Manual revision restore is deprecated: restore a monitor \
+         revision through the AI copilot instead. The revision list, \
+         diff, and detail remain available, and API-key clients \
+         (Terraform) keep full restore access.",
+    )
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore",
-    summary = "Restore one revision over its monitor, revalidating the snapshot against\nthe effective row. Mirrors `restore_revision` in the Python router.",
+    summary = "Restore one revision over its monitor, revalidating the snapshot against\nthe effective row. Mirrors `restore_revision` in the Python router.\nSession callers get 410 (use the AI copilot); API-key callers restore normally.",
     params(
         ("monitor_id" = i32, Path),
         ("revision_id" = i32, Path),
     ),
     responses(
-        (status = 200, description = "Monitor restored from the revision", body = MonitorRead),
+        (status = 200, description = "Monitor restored from the revision (API-key callers only)", body = MonitorRead),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Monitor or revision not found"),
         (status = 409, description = "Name conflict or revision race"),
+        (status = 410, description = "Manual revision restore is deprecated for session callers; use the AI copilot"),
         (status = 422, description = "Invalid revision snapshot"),
     ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn restore_revision(
     State(state): State<Arc<AppState>>,
@@ -987,6 +1006,13 @@ pub(crate) async fn restore_revision(
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
+    // 404-first, then refuse session restores: no transaction,
+    // mutation, or audit row follows on the 410 path.
+    get_org_monitor(pool, org_id, monitor_id).await?;
+    get_org_revision(pool, org_id, monitor_id, revision_id).await?;
+    if !membership.principal.is_api_key() {
+        return Err(revision_restore_deprecated());
+    }
     let mut tx = begin(pool).await?;
     let updated = match restore_revision_in_tx(
         pool,

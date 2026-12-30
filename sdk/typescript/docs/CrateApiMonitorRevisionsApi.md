@@ -7,7 +7,7 @@ All URIs are relative to *http://localhost*
 | [**diffRevisions**](CrateApiMonitorRevisionsApi.md#diffrevisions) | **GET** /api/v1/monitors/{monitor_id}/revisions/diff |  |
 | [**getRevision**](CrateApiMonitorRevisionsApi.md#getrevision) | **GET** /api/v1/monitors/{monitor_id}/revisions/{revision_id} |  |
 | [**listRevisions**](CrateApiMonitorRevisionsApi.md#listrevisions) | **GET** /api/v1/monitors/{monitor_id}/revisions |  |
-| [**restoreRevision**](CrateApiMonitorRevisionsApi.md#restorerevision) | **POST** /api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore | Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors &#x60;restore_revision&#x60; in the Python router. |
+| [**restoreRevision**](CrateApiMonitorRevisionsApi.md#restorerevision) | **POST** /api/v1/monitors/{monitor_id}/revisions/{revision_id}/restore | Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors &#x60;restore_revision&#x60; in the Python router. Session callers get 410 (use the AI copilot); API-key callers restore normally. |
 
 
 
@@ -237,7 +237,7 @@ example().catch(console.error);
 
 > MonitorRead restoreRevision(monitorId, revisionId)
 
-Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors &#x60;restore_revision&#x60; in the Python router.
+Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors &#x60;restore_revision&#x60; in the Python router. Session callers get 410 (use the AI copilot); API-key callers restore normally.
 
 ### Example
 
@@ -250,7 +250,13 @@ import type { RestoreRevisionRequest } from '@pulsegrid/sdk';
 
 async function example() {
   console.log("🚀 Testing @pulsegrid/sdk SDK...");
-  const api = new CrateApiMonitorRevisionsApi();
+  const config = new Configuration({ 
+    // To configure API key authorization: ApiKeyHeader
+    apiKey: "YOUR API KEY",
+    // Configure HTTP bearer authorization: bearer_auth
+    accessToken: "YOUR BEARER TOKEN",
+  });
+  const api = new CrateApiMonitorRevisionsApi(config);
 
   const body = {
     // number
@@ -285,7 +291,7 @@ example().catch(console.error);
 
 ### Authorization
 
-No authorization required
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
 
 ### HTTP request headers
 
@@ -296,11 +302,12 @@ No authorization required
 ### HTTP response details
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-| **200** | Monitor restored from the revision |  -  |
+| **200** | Monitor restored from the revision (API-key callers only) |  -  |
 | **401** | Unauthorized |  -  |
 | **403** | Forbidden |  -  |
 | **404** | Monitor or revision not found |  -  |
 | **409** | Name conflict or revision race |  -  |
+| **410** | Manual revision restore is deprecated for session callers; use the AI copilot |  -  |
 | **422** | Invalid revision snapshot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#api-endpoints) [[Back to Model list]](../README.md#models) [[Back to README]](../README.md)

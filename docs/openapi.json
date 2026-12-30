@@ -15156,7 +15156,7 @@
                 }
               }
             },
-            "description": "Monitor restored from the revision"
+            "description": "Monitor restored from the revision (API-key callers only)"
           },
           "401": {
             "description": "Unauthorized"
@@ -15170,11 +15170,22 @@
           "409": {
             "description": "Name conflict or revision race"
           },
+          "410": {
+            "description": "Manual revision restore is deprecated for session callers; use the AI copilot"
+          },
           "422": {
             "description": "Invalid revision snapshot"
           }
         },
-        "summary": "Restore one revision over its monitor, revalidating the snapshot against\nthe effective row. Mirrors `restore_revision` in the Python router.",
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "summary": "Restore one revision over its monitor, revalidating the snapshot against\nthe effective row. Mirrors `restore_revision` in the Python router.\nSession callers get 410 (use the AI copilot); API-key callers restore normally.",
         "tags": [
           "crate::api::monitor_revisions"
         ]

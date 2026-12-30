@@ -867,7 +867,7 @@ class CrateApiMonitorRevisionsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> MonitorRead:
-        """Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router.
+        """Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router. Session callers get 410 (use the AI copilot); API-key callers restore normally.
 
 
         :param monitor_id: (required)
@@ -911,6 +911,7 @@ class CrateApiMonitorRevisionsApi:
             '403': None,
             '404': None,
             '409': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -942,7 +943,7 @@ class CrateApiMonitorRevisionsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[MonitorRead]:
-        """Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router.
+        """Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router. Session callers get 410 (use the AI copilot); API-key callers restore normally.
 
 
         :param monitor_id: (required)
@@ -986,6 +987,7 @@ class CrateApiMonitorRevisionsApi:
             '403': None,
             '404': None,
             '409': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -1017,7 +1019,7 @@ class CrateApiMonitorRevisionsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router.
+        """Restore one revision over its monitor, revalidating the snapshot against the effective row. Mirrors `restore_revision` in the Python router. Session callers get 410 (use the AI copilot); API-key callers restore normally.
 
 
         :param monitor_id: (required)
@@ -1061,6 +1063,7 @@ class CrateApiMonitorRevisionsApi:
             '403': None,
             '404': None,
             '409': None,
+            '410': None,
             '422': None,
         }
         response_data = self.api_client.call_api(
@@ -1116,6 +1119,8 @@ class CrateApiMonitorRevisionsApi:
 
         # authentication setting
         _auth_settings: List[str] = [
+            'ApiKeyHeader', 
+            'bearer_auth'
         ]
 
         return self.api_client.param_serialize(

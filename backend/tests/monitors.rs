@@ -509,11 +509,12 @@ async fn revision_restore_reverts_and_redacts() {
         "writer should see stored credential: {body}"
     );
 
-    // Restore v1: url and interval revert.
+    // Restore v1 via API key (manual session restores are deprecated
+    // with 410): url and interval revert.
     let (status, body) = post(
         &app,
         &format!("/api/v1/monitors/{id}/revisions/{v1_id}/restore"),
-        bearer(owner),
+        api_key_headers(WRITE_KEY),
         "",
     )
     .await;
@@ -638,10 +639,12 @@ async fn restore_with_no_changes_still_records_a_revision() {
 
     // Restoring v1 while the monitor is already at v1 state changes
     // nothing; Python still records a revision unconditionally.
+    // Manual session restores are deprecated (410), so this goes
+    // through the API-key path.
     let (status, body) = post(
         &app,
         &format!("/api/v1/monitors/{id}/revisions/{v1_id}/restore"),
-        bearer(owner),
+        api_key_headers(WRITE_KEY),
         "",
     )
     .await;
