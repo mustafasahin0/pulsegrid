@@ -91,6 +91,7 @@ from pulsegrid_sdk.models.monitor_dependency_graph_edge import MonitorDependency
 from pulsegrid_sdk.models.monitor_dependency_graph_node import MonitorDependencyGraphNode
 from pulsegrid_sdk.models.monitor_dependency_list import MonitorDependencyList
 from pulsegrid_sdk.models.monitor_dependency_read import MonitorDependencyRead
+from pulsegrid_sdk.models.monitor_dependency_suggestion import MonitorDependencySuggestion
 from pulsegrid_sdk.models.monitor_group_read import MonitorGroupRead
 from pulsegrid_sdk.models.monitor_metrics import MonitorMetrics
 from pulsegrid_sdk.models.monitor_read import MonitorRead

@@ -138,6 +138,7 @@ docs/MonitorDependencyGraphEdge.md
 docs/MonitorDependencyGraphNode.md
 docs/MonitorDependencyList.md
 docs/MonitorDependencyRead.md
+docs/MonitorDependencySuggestion.md
 docs/MonitorGroupRead.md
 docs/MonitorMetrics.md
 docs/MonitorRead.md
@@ -373,6 +374,7 @@ src/models/MonitorDependencyGraphEdge.ts
 src/models/MonitorDependencyGraphNode.ts
 src/models/MonitorDependencyList.ts
 src/models/MonitorDependencyRead.ts
+src/models/MonitorDependencySuggestion.ts
 src/models/MonitorGroupRead.ts
 src/models/MonitorMetrics.ts
 src/models/MonitorRead.ts

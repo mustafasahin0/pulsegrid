@@ -175,6 +175,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(monitor_dependencies::monitor_dependency_graph),
         )
         .route(
+            "/api/v1/monitor-dependencies/suggestions",
+            get(monitor_dependencies::monitor_dependency_suggestions),
+        )
+        .route(
+            "/api/v1/monitor-dependencies/suggestions/",
+            get(monitor_dependencies::monitor_dependency_suggestions),
+        )
+        .route(
             "/api/v1/monitor-groups",
             get(monitor_groups::list_groups).post(monitor_groups::create_group),
         )

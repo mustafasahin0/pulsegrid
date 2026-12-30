@@ -21,15 +21,13 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use serde_json::Value;
-use sqlx::{FromRow, PgPool};
+use sqlx::{Executor, FromRow, PgPool, Postgres};
 use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
-use crate::api::auth_common::{actor_id, begin, is_unique_violation, request_client_ip};
+use crate::api::auth_common::is_unique_violation;
 use crate::api::deps::CurrentMembership;
-use crate::api::monitors::{get_org_monitor, query_loc, require_writer};
-use crate::api::validation::{as_object, parse_json_body, validation_error};
+use crate::api::monitors::{get_org_monitor, require_writer, MonitorRow};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -61,15 +59,15 @@ struct GraphNodeRow {
     is_active: bool,
 }
 
-#[derive(Serialize, ToSchema)]
-pub(crate) struct MonitorDependencyRead {
-    id: i32,
-    monitor_id: i32,
-    monitor_name: String,
-    depends_on_monitor_id: i32,
-    depends_on_monitor_name: String,
-    depends_on_monitor_status: Option<String>,
-    created_at: DateTime<Utc>,
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MonitorDependencyRead {
+    pub id: i32,
+    pub monitor_id: i32,
+    pub monitor_name: String,
+    pub depends_on_monitor_id: i32,
+    pub depends_on_monitor_name: String,
+    pub depends_on_monitor_status: Option<String>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -98,33 +96,33 @@ pub(crate) struct MonitorDependencyGraph {
     edges: Vec<MonitorDependencyGraphEdge>,
 }
 
-async fn reaches(
-    pool: &PgPool,
+/// Whether `goal_id` is reachable from `start_id` following
+/// `depends_on_monitor_id` edges, org-scoped. Implemented as a single
+/// recursive CTE so it runs on either a pool or an open transaction
+/// (the copilot write path checks for cycles *inside* its tx, closing
+/// the pre-`begin` race the old handlers had).
+async fn reaches_exec(
+    executor: impl Executor<'_, Database = Postgres>,
     org_id: i32,
     start_id: i32,
     goal_id: i32,
 ) -> Result<bool, ApiError> {
-    let mut visited: HashSet<i32> = HashSet::new();
-    let mut frontier: Vec<i32> = vec![start_id];
-    while let Some(current) = frontier.pop() {
-        if current == goal_id {
-            return Ok(true);
-        }
-        if !visited.insert(current) {
-            continue;
-        }
-        let nexts: Vec<i32> = sqlx::query_scalar(
-            "SELECT depends_on_monitor_id FROM monitor_dependencies \
-             WHERE org_id = $1 AND monitor_id = $2",
-        )
-        .bind(org_id)
-        .bind(current)
-        .fetch_all(pool)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-        frontier.extend(nexts);
-    }
-    Ok(false)
+    let found: Option<bool> = sqlx::query_scalar(
+        "WITH RECURSIVE reach(id) AS ( \
+             SELECT depends_on_monitor_id FROM monitor_dependencies \
+             WHERE org_id = $1 AND monitor_id = $2 \
+             UNION \
+             SELECT md.depends_on_monitor_id FROM monitor_dependencies md \
+             JOIN reach r ON md.monitor_id = r.id WHERE md.org_id = $1 \
+         ) SELECT EXISTS(SELECT 1 FROM reach WHERE id = $3)",
+    )
+    .bind(org_id)
+    .bind(start_id)
+    .bind(goal_id)
+    .fetch_optional(executor)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    Ok(found.unwrap_or(false))
 }
 
 /// Resolve both endpoints' names/statuses for a batch of edges in one
@@ -201,8 +199,8 @@ async fn fetch_edges(
         .map_err(|_| ApiError::Internal)
 }
 
-async fn pair_exists(
-    pool: &PgPool,
+async fn pair_exists_exec(
+    executor: impl Executor<'_, Database = Postgres>,
     org_id: i32,
     monitor_id: i32,
     depends_on_monitor_id: i32,
@@ -214,7 +212,7 @@ async fn pair_exists(
     .bind(org_id)
     .bind(monitor_id)
     .bind(depends_on_monitor_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
     .map_err(|_| ApiError::Internal)?;
     Ok(found.is_some())
@@ -250,39 +248,138 @@ pub(crate) async fn list_monitor_dependencies(
     }))
 }
 
-fn req_depends_on_id(body: &Value) -> Result<i32, ApiError> {
-    let obj = as_object(body)?;
-    let Some(value) = obj.get("depends_on_monitor_id") else {
-        return Err(validation_error(
-            vec![
-                serde_json::json!("body"),
-                serde_json::json!("depends_on_monitor_id"),
-            ],
-            "Field required",
-            "missing",
-        ));
-    };
-    let Some(n) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
-        return Err(validation_error(
-            vec![
-                serde_json::json!("body"),
-                serde_json::json!("depends_on_monitor_id"),
-            ],
-            "Input should be a valid integer",
-            "int_type",
-        ));
-    };
-    if n < 1 {
-        return Err(validation_error(
-            vec![
-                serde_json::json!("body"),
-                serde_json::json!("depends_on_monitor_id"),
-            ],
-            "Input should be greater than or equal to 1",
-            "greater_than_equal",
+/// Shared write path for dependency creation, used by the copilot
+/// `create_monitor_dependency` intent (the only writer since R1).
+/// Both endpoints are pre-resolved org-owned `MonitorRow`s; the
+/// self/duplicate/cycle rules are enforced *inside* the transaction,
+/// the audit is written in-tx, and the read is built from the
+/// `RETURNING` row plus the two monitor rows — no pool read after
+/// commit.
+pub(crate) async fn insert_monitor_dependency_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    monitor: &MonitorRow,
+    depends_on: &MonitorRow,
+    ip: Option<&str>,
+) -> Result<MonitorDependencyRead, ApiError> {
+    if depends_on.id == monitor.id {
+        return Err(ApiError::unprocessable("A monitor cannot depend on itself"));
+    }
+    if pair_exists_exec(&mut **tx, org_id, monitor.id, depends_on.id).await? {
+        return Err(ApiError::conflict(DEPENDENCY_EXISTS));
+    }
+    if reaches_exec(&mut **tx, org_id, depends_on.id, monitor.id).await? {
+        return Err(ApiError::unprocessable(
+            "This dependency would create a cycle",
         ));
     }
-    Ok(n)
+    let created = sqlx::query_as::<_, EdgeRow>(
+        "INSERT INTO monitor_dependencies (org_id, monitor_id, depends_on_monitor_id) \
+         VALUES ($1, $2, $3) RETURNING id, org_id, monitor_id, depends_on_monitor_id, created_at",
+    )
+    .bind(org_id)
+    .bind(monitor.id)
+    .bind(depends_on.id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|err| {
+        if is_unique_violation(&err) {
+            ApiError::conflict(DEPENDENCY_EXISTS)
+        } else {
+            ApiError::Internal
+        }
+    })?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "monitor.dependency.create",
+        "monitor",
+        Some(&monitor.id.to_string()),
+        actor,
+        Some(&serde_json::json!({
+            "dependency_id": created.id,
+            "monitor": monitor.name,
+            "depends_on": depends_on.name,
+        })),
+        ip,
+    )
+    .await?;
+    Ok(MonitorDependencyRead {
+        id: created.id,
+        monitor_id: monitor.id,
+        monitor_name: monitor.name.clone(),
+        depends_on_monitor_id: depends_on.id,
+        depends_on_monitor_name: depends_on.name.clone(),
+        depends_on_monitor_status: depends_on.last_status.clone(),
+        created_at: created.created_at,
+    })
+}
+
+/// Shared write path for dependency deletion, used by the copilot
+/// `delete_monitor_dependency` intent. Finds the edge org-scoped
+/// inside the tx (missing → `ApiError::not_found`, mapped to the
+/// opaque `target_not_found` by the dispatch), audits in-tx with the
+/// same metadata shape the manual handler used, then deletes. Returns
+/// the deleted edge id.
+pub(crate) async fn delete_monitor_dependency_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    monitor: &MonitorRow,
+    depends_on_monitor_id: i32,
+    ip: Option<&str>,
+) -> Result<i32, ApiError> {
+    let edge_id: Option<i32> = sqlx::query_scalar(
+        "SELECT id FROM monitor_dependencies \
+         WHERE org_id = $1 AND monitor_id = $2 AND depends_on_monitor_id = $3",
+    )
+    .bind(org_id)
+    .bind(monitor.id)
+    .bind(depends_on_monitor_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let Some(edge_id) = edge_id else {
+        return Err(ApiError::not_found(DEPENDENCY_NOT_FOUND));
+    };
+    record_audit(
+        &mut **tx,
+        org_id,
+        "monitor.dependency.delete",
+        "monitor",
+        Some(&monitor.id.to_string()),
+        actor,
+        Some(&serde_json::json!({
+            "dependency_id": edge_id,
+            "monitor": monitor.id,
+            "depends_on_monitor_id": depends_on_monitor_id,
+        })),
+        ip,
+    )
+    .await?;
+    sqlx::query("DELETE FROM monitor_dependencies WHERE id = $1 AND org_id = $2")
+        .bind(edge_id)
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    Ok(edge_id)
+}
+
+/// 410 for the manual dependency write endpoints (R1). Every
+/// principal gets it — no Terraform, config_as_code, worker, or bulk
+/// consumer of these routes exists — after `require_writer` (members
+/// get 403) and the 404-first org fetch (unknown/foreign ids never
+/// leak as 410). Reads, the graph, and suggestions stay live.
+pub(crate) fn monitor_dependencies_deprecated() -> ApiError {
+    ApiError::gone(
+        "Monitor dependencies are deprecated for manual writes: create and remove \
+         dependency edges through the AI copilot instead — ask it in natural \
+         language on the dashboard (for example, \"make X depend on Y\"). \
+         The dependency list, the graph, and the suggestions endpoint remain \
+         available until the API is removed — no edges are deleted by this change.",
+    )
 }
 
 #[utoipa::path(
@@ -294,100 +391,28 @@ fn req_depends_on_id(body: &Value) -> Result<i32, ApiError> {
     ),
     request_body(content = serde_json::Value, description = "Create monitor dependency request"),
     responses(
-        (status = 201, description = "Create monitor dependency", body = MonitorDependencyRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual dependency creation is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_monitor_dependency(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
     Path(monitor_id): Path<i32>,
-    body_bytes: Bytes,
+    _body: Bytes,
 ) -> Result<(StatusCode, Json<MonitorDependencyRead>), ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
-    let monitor = get_org_monitor(pool, org_id, monitor_id).await?;
-    let body = parse_json_body(&body_bytes)?;
-    let target_id = req_depends_on_id(&body)?;
-    if target_id == monitor.id {
-        return Err(ApiError::unprocessable("A monitor cannot depend on itself"));
-    }
-    let target = get_org_monitor(pool, org_id, target_id).await?;
-    if pair_exists(pool, org_id, monitor.id, target.id).await? {
-        return Err(ApiError::conflict(DEPENDENCY_EXISTS));
-    }
-    if reaches(pool, org_id, target.id, monitor.id).await? {
-        return Err(ApiError::unprocessable(
-            "This dependency would create a cycle",
-        ));
-    }
-    let mut tx = begin(pool).await?;
-    let created = sqlx::query_as::<_, EdgeRow>(
-        "INSERT INTO monitor_dependencies (org_id, monitor_id, depends_on_monitor_id) \
-         VALUES ($1, $2, $3) RETURNING id, org_id, monitor_id, depends_on_monitor_id, created_at",
-    )
-    .bind(org_id)
-    .bind(monitor.id)
-    .bind(target.id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|err| {
-        if is_unique_violation(&err) {
-            ApiError::conflict(DEPENDENCY_EXISTS)
-        } else {
-            ApiError::Internal
-        }
-    })?;
-    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
-    record_audit(
-        &mut *tx,
-        org_id,
-        "monitor.dependency.create",
-        "monitor",
-        Some(&monitor.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&serde_json::json!({
-            "dependency_id": created.id,
-            "monitor": monitor.name,
-            "depends_on": target.name,
-        })),
-        ip.as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    let mut reads = edge_reads(pool, org_id, std::slice::from_ref(&created)).await?;
-    let read = reads.pop().ok_or_else(|| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, Json(read)))
-}
-
-fn query_req_int(params: &HashMap<String, String>, field: &str) -> Result<i32, ApiError> {
-    let Some(raw) = params.get(field) else {
-        return Err(validation_error(
-            query_loc(field),
-            "Field required",
-            "missing",
-        ));
-    };
-    let Ok(n) = raw.parse::<i32>() else {
-        return Err(validation_error(
-            query_loc(field),
-            "Input should be a valid integer",
-            "int_type",
-        ));
-    };
-    if n < 1 {
-        return Err(validation_error(
-            query_loc(field),
-            "Input should be greater than or equal to 1",
-            "greater_than_equal",
-        ));
-    }
-    Ok(n)
+    get_org_monitor(pool, org_id, monitor_id).await?;
+    // R0/R1: refuse before any body parsing or side effects. Copilot
+    // creation goes through `insert_monitor_dependency_in_tx` directly.
+    Err(monitor_dependencies_deprecated())
 }
 
 #[utoipa::path(
@@ -398,63 +423,28 @@ fn query_req_int(params: &HashMap<String, String>, field: &str) -> Result<i32, A
         ("monitor_id" = i32, Path),
     ),
     responses(
-        (status = 204, description = "Delete monitor dependency"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Requires a writer role"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual dependency deletion is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn delete_monitor_dependency(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
     Path(monitor_id): Path<i32>,
-    Query(params): Query<HashMap<String, String>>,
+    // The query parameter is intentionally unparsed: the handler refuses
+    // before validating any part of the request (see `create` above).
+    _query: Query<HashMap<String, String>>,
 ) -> Result<StatusCode, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
     let org_id = membership.membership.org_id;
-    let monitor = get_org_monitor(pool, org_id, monitor_id).await?;
-    let depends_on_id = query_req_int(&params, "depends_on_monitor_id")?;
-    let edge_id: Option<i32> = sqlx::query_scalar(
-        "SELECT id FROM monitor_dependencies \
-         WHERE org_id = $1 AND monitor_id = $2 AND depends_on_monitor_id = $3",
-    )
-    .bind(org_id)
-    .bind(monitor.id)
-    .bind(depends_on_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    let Some(edge_id) = edge_id else {
-        return Err(ApiError::not_found(DEPENDENCY_NOT_FOUND));
-    };
-    let mut tx = begin(pool).await?;
-    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
-    record_audit(
-        &mut *tx,
-        org_id,
-        "monitor.dependency.delete",
-        "monitor",
-        Some(&monitor.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&serde_json::json!({
-            "dependency_id": edge_id,
-            "monitor": monitor.id,
-            "depends_on_monitor_id": depends_on_id,
-        })),
-        ip.as_deref(),
-    )
-    .await?;
-    sqlx::query("DELETE FROM monitor_dependencies WHERE id = $1 AND org_id = $2")
-        .bind(edge_id)
-        .bind(org_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    get_org_monitor(pool, org_id, monitor_id).await?;
+    Err(monitor_dependencies_deprecated())
 }
 
 #[utoipa::path(
@@ -518,4 +508,158 @@ pub(crate) async fn monitor_dependency_graph(
             })
             .collect(),
     }))
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct MonitorDependencySuggestion {
+    pub monitor_id: i32,
+    pub monitor_name: String,
+    pub depends_on_monitor_id: i32,
+    pub depends_on_monitor_name: String,
+    /// `"shared_host"` | `"shared_service"` — the only signals ever
+    /// emitted. No check-result correlation: co-failure proves a shared
+    /// cause, not a dependency, and false edges suppress real incidents.
+    pub signal: String,
+    /// The shared host, or the shared service's name.
+    pub shared_value: String,
+}
+
+#[derive(FromRow)]
+struct SuggestionMonitorRow {
+    id: i32,
+    name: String,
+    url: String,
+    monitor_type: String,
+}
+
+#[derive(FromRow)]
+struct SuggestionServiceRow {
+    monitor_id: i32,
+    service_id: i32,
+    service_name: String,
+}
+
+/// Host used for the `shared_host` signal. http/https/tcp/grpc/udp
+/// monitors carry a URL; `dns`-type monitors store a bare hostname in
+/// `url`. Anything unparseable never matches.
+fn suggestion_host(monitor_type: &str, url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if monitor_type == "dns" {
+        return (!trimmed.contains('/')).then(|| trimmed.to_lowercase());
+    }
+    url::Url::parse(trimmed)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_lowercase))
+}
+
+/// Read-only, computed dependency suggestions for the org. Emits only
+/// stated, inspectable signals — a shared service first, then a shared
+/// host — for ordered pairs that have no existing edge in either
+/// direction considered (an existing edge in the same direction
+/// suppresses the suggestion; the reverse direction stays suggestible
+/// and the copilot's cycle check is the write-time guard). Deterministic
+/// order by `(monitor_id, depends_on_monitor_id)`, capped at 50. Never
+/// stored, never auto-applied, no audit, no cycle check.
+#[utoipa::path(
+    get,
+    path = "/api/v1/monitor-dependencies/suggestions",
+    operation_id = "monitor_dependency_suggestions",
+    responses(
+        (status = 200, description = "Suggested monitor dependencies", body = Vec<MonitorDependencySuggestion>),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
+pub(crate) async fn monitor_dependency_suggestions(
+    State(state): State<Arc<AppState>>,
+    membership: CurrentMembership,
+) -> Result<Json<Vec<MonitorDependencySuggestion>>, ApiError> {
+    let pool = state.require_pool()?;
+    let org_id = membership.membership.org_id;
+    let monitors = sqlx::query_as::<_, SuggestionMonitorRow>(
+        "SELECT id, name, url, monitor_type FROM monitors \
+         WHERE org_id = $1 AND is_active = true ORDER BY id",
+    )
+    .bind(org_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let service_rows = sqlx::query_as::<_, SuggestionServiceRow>(
+        "SELECT sm.monitor_id, s.id AS service_id, s.name AS service_name \
+         FROM service_monitors sm JOIN services s ON s.id = sm.service_id \
+         WHERE s.org_id = $1 ORDER BY s.id",
+    )
+    .bind(org_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let mut services_by_monitor: HashMap<i32, Vec<(i32, String)>> = HashMap::new();
+    for row in service_rows {
+        services_by_monitor
+            .entry(row.monitor_id)
+            .or_default()
+            .push((row.service_id, row.service_name));
+    }
+    let existing: HashSet<(i32, i32)> = sqlx::query_as::<_, (i32, i32)>(
+        "SELECT monitor_id, depends_on_monitor_id FROM monitor_dependencies WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?
+    .into_iter()
+    .collect();
+
+    let mut suggestions: Vec<MonitorDependencySuggestion> = Vec::new();
+    for monitor in &monitors {
+        for depends_on in &monitors {
+            if monitor.id == depends_on.id
+                || existing.contains(&(monitor.id, depends_on.id))
+                || suggestions.len() >= 50
+            {
+                continue;
+            }
+            if let Some((_, shared_value)) = services_by_monitor
+                .get(&monitor.id)
+                .into_iter()
+                .flatten()
+                .find(|(service_id, _)| {
+                    services_by_monitor
+                        .get(&depends_on.id)
+                        .is_some_and(|services| {
+                            services.iter().any(|(other_id, _)| other_id == service_id)
+                        })
+                })
+            {
+                suggestions.push(MonitorDependencySuggestion {
+                    monitor_id: monitor.id,
+                    monitor_name: monitor.name.clone(),
+                    depends_on_monitor_id: depends_on.id,
+                    depends_on_monitor_name: depends_on.name.clone(),
+                    signal: "shared_service".to_string(),
+                    shared_value: shared_value.clone(),
+                });
+                continue;
+            }
+            if let (Some(host_a), Some(host_b)) = (
+                suggestion_host(&monitor.monitor_type, &monitor.url),
+                suggestion_host(&depends_on.monitor_type, &depends_on.url),
+            ) {
+                if host_a == host_b {
+                    suggestions.push(MonitorDependencySuggestion {
+                        monitor_id: monitor.id,
+                        monitor_name: monitor.name.clone(),
+                        depends_on_monitor_id: depends_on.id,
+                        depends_on_monitor_name: depends_on.name.clone(),
+                        signal: "shared_host".to_string(),
+                        shared_value: host_a,
+                    });
+                }
+            }
+        }
+    }
+    Ok(Json(suggestions))
 }

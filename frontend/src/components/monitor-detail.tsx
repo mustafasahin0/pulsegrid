@@ -17,6 +17,7 @@ import type {
   Monitor,
   MonitorDependencyEdge,
   MonitorDependencyList,
+  MonitorDependencySuggestion,
   MonitorMetrics,
   MonitorRevision,
   ProbeAgent,
@@ -753,6 +754,51 @@ function DependenciesPanel({
   const [error, setError] = useState<string | null>(null);
   const [pickId, setPickId] = useState<number | "">("");
   const [busy, setBusy] = useState(false);
+  const [suggestions, setSuggestions] = useState<MonitorDependencySuggestion[]>(
+    []
+  );
+  // R0: manual dependency edits move to the copilot intents under the
+  // AI-first UI. Hide the Add/Remove controls only when the effective
+  // flag is on; a failed settings fetch fails open.
+  const [hideManualEdits, setHideManualEdits] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!cancelled) setHideManualEdits(isAiFirstUiEnabled(settings));
+      })
+      .catch(() => {
+        // Fail open: keep the manual edit controls visible.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Suggestions are read-only hints (shared host / shared service);
+  // best-effort so a failed fetch never breaks the panel.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getMonitorDependencySuggestions()
+      .then((rows) => {
+        if (!cancelled) {
+          setSuggestions(
+            rows.filter((s) => s.monitor_id === monitor.id)
+          );
+        }
+      })
+      .catch(() => {
+        // Keep the empty list; suggestions are advisory only.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [monitor.id]);
+
+  const canEdit = canManage && !hideManualEdits;
 
   useEffect(() => {
     let cancelled = false;
@@ -834,7 +880,7 @@ function DependenciesPanel({
   );
 
   const removeButton = (edge: MonitorDependencyEdge) =>
-    canManage ? (
+    canEdit ? (
       <button
         type="button"
         onClick={() => void remove(edge)}
@@ -858,6 +904,13 @@ function DependenciesPanel({
         the failure is collateral. The incident still appears on dashboards.
       </p>
       {error ? <p className="text-sm text-rose-400">{error}</p> : null}
+      {hideManualEdits ? (
+        <p className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-400">
+          Dependency changes are made through the AI copilot — ask it in
+          natural language (for example, “make this monitor depend on
+          another”) instead of editing edges here.
+        </p>
+      ) : null}
 
       <div>
         <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
@@ -886,7 +939,7 @@ function DependenciesPanel({
             ))}
           </ul>
         )}
-        {canManage ? (
+        {canEdit ? (
           <div className="mt-2 flex items-center gap-2">
             <select
               value={pickId}
@@ -947,6 +1000,35 @@ function DependenciesPanel({
           </ul>
         )}
       </div>
+
+      {suggestions.length > 0 ? (
+        <div>
+          <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
+            Suggested dependencies
+          </h4>
+          <p className="mb-2 text-xs text-zinc-600">
+            Computed from shared hosts and services only. Suggestions are
+            read-only — apply one by asking the AI copilot.
+          </p>
+          <ul className="space-y-1.5">
+            {suggestions.map((s) => (
+              <li
+                key={`${s.monitor_id}-${s.depends_on_monitor_id}`}
+                className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs"
+              >
+                <span className="font-medium text-zinc-200">
+                  {s.monitor_name}
+                </span>
+                <span className="text-zinc-600">
+                  could depend on {s.depends_on_monitor_name} — shared{" "}
+                  {s.signal === "shared_service" ? "service" : "host"}:{" "}
+                  <span className="text-zinc-300">{s.shared_value}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }

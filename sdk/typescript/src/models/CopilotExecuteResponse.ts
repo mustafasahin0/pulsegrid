@@ -76,6 +76,13 @@ import {
     IncidentCommentReadToJSON,
     IncidentCommentReadToJSONTyped,
 } from './IncidentCommentRead';
+import type { MonitorDependencyRead } from './MonitorDependencyRead';
+import {
+    MonitorDependencyReadFromJSON,
+    MonitorDependencyReadFromJSONTyped,
+    MonitorDependencyReadToJSON,
+    MonitorDependencyReadToJSONTyped,
+} from './MonitorDependencyRead';
 import type { ServiceRead } from './ServiceRead';
 import {
     ServiceReadFromJSON,
@@ -157,6 +164,10 @@ export interface CopilotExecuteResponse {
      */
     monitor?: MonitorRead | null;
     /**
+     * Set only for `create_monitor_dependency`: the created edge.
+     */
+    monitor_dependency?: MonitorDependencyRead | null;
+    /**
      * 
      */
     oncall_schedule?: ScheduleRead | null;
@@ -224,6 +235,7 @@ export function CopilotExecuteResponseFromJSONTyped(json: any, ignoreDiscriminat
         'kind': json['kind'],
         'maintenance_window': json['maintenance_window'] === undefined ? undefined : json['maintenance_window'] === null ? null : MaintenanceWindowReadFromJSON(json['maintenance_window']),
         'monitor': json['monitor'] === undefined ? undefined : json['monitor'] === null ? null : MonitorReadFromJSON(json['monitor']),
+        'monitor_dependency': json['monitor_dependency'] === undefined ? undefined : json['monitor_dependency'] === null ? null : MonitorDependencyReadFromJSON(json['monitor_dependency']),
         'oncall_schedule': json['oncall_schedule'] === undefined ? undefined : json['oncall_schedule'] === null ? null : ScheduleReadFromJSON(json['oncall_schedule']),
         'query': json['query'] === undefined ? undefined : json['query'] === null ? null : json['query'],
         'route': json['route'] === undefined ? undefined : json['route'] === null ? null : json['route'],
@@ -258,6 +270,7 @@ export function CopilotExecuteResponseToJSONTyped(value?: CopilotExecuteResponse
         'kind': value['kind'],
         'maintenance_window': MaintenanceWindowReadToJSON(value['maintenance_window']),
         'monitor': MonitorReadToJSON(value['monitor']),
+        'monitor_dependency': MonitorDependencyReadToJSON(value['monitor_dependency']),
         'oncall_schedule': ScheduleReadToJSON(value['oncall_schedule']),
         'query': value['query'],
         'route': value['route'],

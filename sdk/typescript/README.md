@@ -234,6 +234,7 @@ All URIs are relative to *http://localhost*
 *CrateApiMonitorDependenciesApi* | [**deleteMonitorDependency**](docs/CrateApiMonitorDependenciesApi.md#deletemonitordependency) | **DELETE** /api/v1/monitors/{monitor_id}/dependencies | 
 *CrateApiMonitorDependenciesApi* | [**listMonitorDependencies**](docs/CrateApiMonitorDependenciesApi.md#listmonitordependencies) | **GET** /api/v1/monitors/{monitor_id}/dependencies | 
 *CrateApiMonitorDependenciesApi* | [**monitorDependencyGraph**](docs/CrateApiMonitorDependenciesApi.md#monitordependencygraph) | **GET** /api/v1/monitor-dependencies/graph | 
+*CrateApiMonitorDependenciesApi* | [**monitorDependencySuggestions**](docs/CrateApiMonitorDependenciesApi.md#monitordependencysuggestions) | **GET** /api/v1/monitor-dependencies/suggestions | Read-only, computed dependency suggestions for the org. Emits only stated, inspectable signals — a shared service first, then a shared host — for ordered pairs that have no existing edge in either direction considered (an existing edge in the same direction suppresses the suggestion; the reverse direction stays suggestible and the copilot\&#39;s cycle check is the write-time guard). Deterministic order by &#x60;(monitor_id, depends_on_monitor_id)&#x60;, capped at 50. Never stored, never auto-applied, no audit, no cycle check.
 *CrateApiMonitorGroupsApi* | [**createGroup**](docs/CrateApiMonitorGroupsApi.md#creategroup) | **POST** /api/v1/monitor-groups | 
 *CrateApiMonitorGroupsApi* | [**deleteGroup**](docs/CrateApiMonitorGroupsApi.md#deletegroup) | **DELETE** /api/v1/monitor-groups/{group_id} | 
 *CrateApiMonitorGroupsApi* | [**getGroup**](docs/CrateApiMonitorGroupsApi.md#getgroup) | **GET** /api/v1/monitor-groups/{group_id} | 
@@ -478,6 +479,7 @@ All URIs are relative to *http://localhost*
 - [MonitorDependencyGraphNode](docs/MonitorDependencyGraphNode.md)
 - [MonitorDependencyList](docs/MonitorDependencyList.md)
 - [MonitorDependencyRead](docs/MonitorDependencyRead.md)
+- [MonitorDependencySuggestion](docs/MonitorDependencySuggestion.md)
 - [MonitorGroupRead](docs/MonitorGroupRead.md)
 - [MonitorMetrics](docs/MonitorMetrics.md)
 - [MonitorRead](docs/MonitorRead.md)

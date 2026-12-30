@@ -140,6 +140,7 @@ docs/MonitorDependencyGraphEdge.md
 docs/MonitorDependencyGraphNode.md
 docs/MonitorDependencyList.md
 docs/MonitorDependencyRead.md
+docs/MonitorDependencySuggestion.md
 docs/MonitorGroupRead.md
 docs/MonitorMetrics.md
 docs/MonitorRead.md
@@ -380,6 +381,7 @@ pulsegrid_sdk/models/monitor_dependency_graph_edge.py
 pulsegrid_sdk/models/monitor_dependency_graph_node.py
 pulsegrid_sdk/models/monitor_dependency_list.py
 pulsegrid_sdk/models/monitor_dependency_read.py
+pulsegrid_sdk/models/monitor_dependency_suggestion.py
 pulsegrid_sdk/models/monitor_group_read.py
 pulsegrid_sdk/models/monitor_metrics.py
 pulsegrid_sdk/models/monitor_read.py
@@ -618,6 +620,7 @@ test/test_monitor_dependency_graph_edge.py
 test/test_monitor_dependency_graph_node.py
 test/test_monitor_dependency_list.py
 test/test_monitor_dependency_read.py
+test/test_monitor_dependency_suggestion.py
 test/test_monitor_group_read.py
 test/test_monitor_metrics.py
 test/test_monitor_read.py

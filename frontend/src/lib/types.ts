@@ -3084,6 +3084,19 @@ export interface MonitorDependencyGraph {
   edges: MonitorDependencyGraphEdge[];
 }
 
+/** One computed dependency suggestion (read-only, never stored).
+ *  Signals are stated facts only: shared host or shared service. */
+export interface MonitorDependencySuggestion {
+  monitor_id: number;
+  monitor_name: string;
+  depends_on_monitor_id: number;
+  depends_on_monitor_name: string;
+  /** "shared_host" | "shared_service" — the only signals ever emitted. */
+  signal: string;
+  /** The shared host, or the shared service's name. */
+  shared_value: string;
+}
+
 // --- V12.3: reliability scorecards -------------------------------------------------
 
 /** One 7-day bucket inside a scorecard. A week with no checks and no

@@ -203,6 +203,7 @@ use utoipa::{Modify, OpenApi};
         crate::api::monitor_dependencies::create_monitor_dependency,
         crate::api::monitor_dependencies::delete_monitor_dependency,
         crate::api::monitor_dependencies::monitor_dependency_graph,
+        crate::api::monitor_dependencies::monitor_dependency_suggestions,
         crate::api::monitor_groups::list_groups,
         crate::api::monitor_groups::create_group,
         crate::api::monitor_groups::get_group,
@@ -445,6 +446,7 @@ use utoipa::{Modify, OpenApi};
         crate::api::monitor_dependencies::MonitorDependencyGraphNode,
         crate::api::monitor_dependencies::MonitorDependencyGraphEdge,
         crate::api::monitor_dependencies::MonitorDependencyGraph,
+        crate::api::monitor_dependencies::MonitorDependencySuggestion,
         crate::api::monitor_groups::MonitorGroupRead,
         crate::api::monitor_revisions::MonitorRevisionRead,
         crate::api::monitor_revisions::RevisionDiffChange,
@@ -708,7 +710,8 @@ mod tests {
         // confirm/discard handlers); the count pins completeness — a
         // new handler that is not listed in `paths(...)` above fails
         // this test.
-        assert_eq!(doc.paths.paths.len(), 239);
+        // The monitor-dependency suggestions endpoint adds one path.
+        assert_eq!(doc.paths.paths.len(), 240);
         let components = doc.components.as_ref().expect("components present");
         // 169 schemas: the agent-authoring intents registered
         // `RunbookRead`, `SloRead`, `SlaPolicyRow`, and
@@ -718,8 +721,9 @@ mod tests {
         // routing-rule intents add `RoutingRuleRead`; the on-call
         // schedule intents add `ScheduleRead` and `OnCallParticipant`;
         // the certificate digest adds `CertificateDigestRead`,
-        // `CertificateDigestItem`, and `UntrackedHttpsHost`.
-        assert_eq!(components.schemas.len(), 172);
+        // `CertificateDigestItem`, and `UntrackedHttpsHost`; the
+        // monitor-dependency suggestions add `MonitorDependencySuggestion`.
+        assert_eq!(components.schemas.len(), 173);
     }
 
     #[test]

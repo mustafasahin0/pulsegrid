@@ -24,10 +24,10 @@ import {
     MonitorDependencyListToJSON,
 } from '../models/MonitorDependencyList';
 import {
-    type MonitorDependencyRead,
-    MonitorDependencyReadFromJSON,
-    MonitorDependencyReadToJSON,
-} from '../models/MonitorDependencyRead';
+    type MonitorDependencySuggestion,
+    MonitorDependencySuggestionFromJSON,
+    MonitorDependencySuggestionToJSON,
+} from '../models/MonitorDependencySuggestion';
 
 export interface CreateMonitorDependencyRequest {
     /**
@@ -110,18 +110,17 @@ export class CrateApiMonitorDependenciesApi extends runtime.BaseAPI {
 
     /**
      */
-    async createMonitorDependencyRaw(requestParameters: CreateMonitorDependencyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<MonitorDependencyRead>> {
+    async createMonitorDependencyRaw(requestParameters: CreateMonitorDependencyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.createMonitorDependencyRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => MonitorDependencyReadFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
      */
-    async createMonitorDependency(requestParameters: CreateMonitorDependencyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<MonitorDependencyRead> {
-        const response = await this.createMonitorDependencyRaw(requestParameters, initOverrides);
-        return await response.value();
+    async createMonitorDependency(requestParameters: CreateMonitorDependencyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.createMonitorDependencyRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -277,6 +276,55 @@ export class CrateApiMonitorDependenciesApi extends runtime.BaseAPI {
      */
     async monitorDependencyGraph(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<MonitorDependencyGraph> {
         const response = await this.monitorDependencyGraphRaw(initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Creates request options for monitorDependencySuggestions without sending the request
+     */
+    async monitorDependencySuggestionsRequestOpts(): Promise<runtime.RequestOpts> {
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearer_auth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/v1/monitor-dependencies/suggestions`;
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     * Read-only, computed dependency suggestions for the org. Emits only stated, inspectable signals — a shared service first, then a shared host — for ordered pairs that have no existing edge in either direction considered (an existing edge in the same direction suppresses the suggestion; the reverse direction stays suggestible and the copilot\'s cycle check is the write-time guard). Deterministic order by `(monitor_id, depends_on_monitor_id)`, capped at 50. Never stored, never auto-applied, no audit, no cycle check.
+     */
+    async monitorDependencySuggestionsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<MonitorDependencySuggestion>>> {
+        const requestOptions = await this.monitorDependencySuggestionsRequestOpts();
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(MonitorDependencySuggestionFromJSON));
+    }
+
+    /**
+     * Read-only, computed dependency suggestions for the org. Emits only stated, inspectable signals — a shared service first, then a shared host — for ordered pairs that have no existing edge in either direction considered (an existing edge in the same direction suppresses the suggestion; the reverse direction stays suggestible and the copilot\'s cycle check is the write-time guard). Deterministic order by `(monitor_id, depends_on_monitor_id)`, capped at 50. Never stored, never auto-applied, no audit, no cycle check.
+     */
+    async monitorDependencySuggestions(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<MonitorDependencySuggestion>> {
+        const response = await this.monitorDependencySuggestionsRaw(initOverrides);
         return await response.value();
     }
 

@@ -17,6 +17,7 @@ Name | Type
 `kind` | string
 `maintenance_window` | [MaintenanceWindowRead](MaintenanceWindowRead.md)
 `monitor` | [MonitorRead](MonitorRead.md)
+`monitor_dependency` | [MonitorDependencyRead](MonitorDependencyRead.md)
 `oncall_schedule` | [ScheduleRead](ScheduleRead.md)
 `query` | string
 `route` | string
@@ -45,6 +46,7 @@ const example = {
   "kind": null,
   "maintenance_window": null,
   "monitor": null,
+  "monitor_dependency": null,
   "oncall_schedule": null,
   "query": null,
   "route": null,
