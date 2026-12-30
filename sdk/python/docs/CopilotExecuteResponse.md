@@ -15,6 +15,7 @@ Name | Type | Description | Notes
 **kind** | **str** |  | 
 **maintenance_window** | [**MaintenanceWindowRead**](MaintenanceWindowRead.md) |  | [optional] 
 **monitor** | [**MonitorRead**](MonitorRead.md) |  | [optional] 
+**oncall_schedule** | [**ScheduleRead**](ScheduleRead.md) |  | [optional] 
 **query** | **str** |  | [optional] 
 **route** | **str** |  | [optional] 
 **routing_rule** | [**RoutingRuleRead**](RoutingRuleRead.md) |  | [optional] 

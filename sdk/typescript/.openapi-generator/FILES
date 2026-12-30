@@ -153,6 +153,7 @@ docs/OidcProviderListResponse.md
 docs/OidcProviderRead.md
 docs/OidcProviderTestResult.md
 docs/OidcPublicProvider.md
+docs/OnCallParticipant.md
 docs/OpsApi.md
 docs/OrgMembersResponse.md
 docs/OrgQuotaRead.md
@@ -179,6 +180,7 @@ docs/RoutingRuleRead.md
 docs/RunbookRead.md
 docs/RunbookStep.md
 docs/SavedSearchRead.md
+docs/ScheduleRead.md
 docs/ScheduledReportRead.md
 docs/SearchResultItem.md
 docs/SearchTypeResults.md
@@ -383,6 +385,7 @@ src/models/OidcProviderListResponse.ts
 src/models/OidcProviderRead.ts
 src/models/OidcProviderTestResult.ts
 src/models/OidcPublicProvider.ts
+src/models/OnCallParticipant.ts
 src/models/OrgMembersResponse.ts
 src/models/OrgQuotaRead.ts
 src/models/OrgRead.ts
@@ -408,6 +411,7 @@ src/models/RoutingRuleRead.ts
 src/models/RunbookRead.ts
 src/models/RunbookStep.ts
 src/models/SavedSearchRead.ts
+src/models/ScheduleRead.ts
 src/models/ScheduledReportRead.ts
 src/models/SearchResultItem.ts
 src/models/SearchTypeResults.ts

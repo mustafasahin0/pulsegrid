@@ -65,6 +65,9 @@ use crate::api::monitors::{
     MonitorRow, CREDENTIAL_FIELDS, DNS_RECORD_TYPES, METHODS, MONITOR_NOT_FOUND, MONITOR_TYPES,
     VALID_REGIONS,
 };
+use crate::api::oncall::{
+    insert_oncall_schedule_in_tx, update_oncall_schedule_in_tx, OnCallParticipant, ScheduleRead,
+};
 use crate::api::routing_rules::{
     fetch_org_rule, insert_routing_rule_in_tx, reveal_for, to_read, update_routing_rule_in_tx,
     RoutingRuleRead,
@@ -104,7 +107,7 @@ const EDIT_DELETE_VERBS: &[&str] = &[
     "set the",
 ];
 const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JSON draft. \
-    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\"|\"create_service\"|\"update_service\"|\"restore_monitor_revision\", \"draft\": {...}}. \
+    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\"|\"create_service\"|\"update_service\"|\"restore_monitor_revision\"|\"create_oncall_schedule\"|\"update_oncall_schedule\", \"draft\": {...}}. \
     Monitor drafts: {\"name\", \"url\", \"method\" (GET/POST/PUT/PATCH/DELETE/HEAD), \
     \"interval_seconds\", \"timeout_ms\", \"expected_status\", \"monitor_type\" \
     (http/tcp/dns/grpc/udp/browser), \"keyword\", \"regions\" (us-east/eu-west/ap-south), \
@@ -165,7 +168,7 @@ const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JS
     targeting by id), \"tier\" (tier1/tier2/tier3), \"owner_email\" / \
     \"repo_url\" / \"description\" (explicit null clears the field)}; at \
     least one updatable field besides the target locator must be \
-    present. Restore_monitor_revision drafts: {\"target_id\" (preferred) or \
+    present. Create_oncall_schedule drafts: {\"name\", \"timezone\" (IANA name, e.g. \"UTC\" or \"America/New_York\"; default \"UTC\"), \"rotation_type\" (daily/weekly, default weekly), \"handoff_hour_utc\" (0-23, default 9), \"participants\" (array of {\"name\", \"email\"}, 1-20 entries)}. Include participants only when the user states each person's name and email verbatim — never invent emails, timezones, or handoff hours. Update_oncall_schedule drafts: {\"id\" (preferred) or \"name\" (target an EXISTING schedule by its unique name), \"name\" (new name, only when targeting by id), \"timezone\", \"rotation_type\" (daily/weekly), \"handoff_hour_utc\" (0-23), \"participants\" (replaces the whole roster)}; at least one updatable field besides the locator must be present. Changing handoff_hour_utc or rotation_type moves the next handoff boundary but does not reset the rotation to the first participant. Restore_monitor_revision drafts: {\"target_id\" (preferred) or \
     \"target_name\" or \"target_url\", \"revision_id\" (preferred) or \"version\"} \
     targeting an EXISTING monitor and one of its revisions. \"version\" is \
     the 1-based per-monitor ordinal (v1, v2, ...); \"revision_id\" is the \
@@ -237,6 +240,8 @@ pub struct CopilotExecuteResponse {
     pub routing_rule: Option<RoutingRuleRead>,
     #[schema(nullable = true)]
     pub service: Option<ServiceRead>,
+    #[schema(nullable = true)]
+    pub oncall_schedule: Option<ScheduleRead>,
 }
 
 fn clean_text(text: &str) -> String {
@@ -282,6 +287,8 @@ fn validate_copilot_draft(kind: &str, raw: &Value) -> Result<Value, String> {
         "update_routing_rule" => validate_update_routing_rule_draft(obj),
         "create_service" => validate_create_service_draft(obj),
         "update_service" => validate_update_service_draft(obj),
+        "create_oncall_schedule" => validate_create_oncall_schedule_draft(obj),
+        "update_oncall_schedule" => validate_update_oncall_schedule_draft(obj),
         "restore_monitor_revision" => validate_restore_monitor_revision_draft(obj),
         "search" => {
             reject_unknown_fields(obj, &["query"])?;
@@ -2296,6 +2303,207 @@ fn validate_update_service_draft(obj: &Map<String, Value>) -> Result<Value, Stri
     Ok(Value::Object(out))
 }
 
+/// Parse a `chrono_tz::Tz` IANA name (e.g. `UTC`, `America/New_York`),
+/// rejecting anything the platform tz database does not know.
+fn check_timezone_value(key: &str, text: &str) -> Result<(), String> {
+    text.parse::<chrono_tz::Tz>()
+        .map(|_| ())
+        .map_err(|_| draft_error(&format!("field {key} must be a valid IANA timezone")))
+}
+
+/// Validate a `participants` roster: an array of `{name, email}` objects
+/// (unknown entry keys rejected), 1–20 entries, names 1..=120 chars,
+/// emails via `check_email_value`, and no duplicate emails
+/// (case-insensitive). With `required`, an absent or null field is an
+/// error; otherwise absent yields `Ok(None)`.
+fn validate_oncall_participants_draft(
+    obj: &Map<String, Value>,
+    key: &str,
+    required: bool,
+) -> Result<Option<Vec<OnCallParticipant>>, String> {
+    let Some(value) = obj.get(key) else {
+        return if required {
+            Err(draft_error(&format!("missing required field: {key}")))
+        } else {
+            Ok(None)
+        };
+    };
+    if value.is_null() {
+        return if required {
+            Err(draft_error(&format!("field {key} must be an array")))
+        } else {
+            Ok(None)
+        };
+    }
+    let Some(items) = value.as_array() else {
+        return Err(draft_error(&format!("field {key} must be an array")));
+    };
+    if items.is_empty() || items.len() > 20 {
+        return Err(draft_error(&format!(
+            "field {key} must have 1..=20 entries"
+        )));
+    }
+    let mut seen: Vec<String> = Vec::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(entry) = item.as_object() else {
+            return Err(draft_error(&format!(
+                "field {key} entries must be objects with name and email"
+            )));
+        };
+        reject_unknown_fields(entry, &["name", "email"])?;
+        let name = draft_string(entry, "name", 1, 120).map_err(|_| {
+            draft_error(&format!(
+                "field {key} entries require a name (1..=120 characters)"
+            ))
+        })?;
+        let email = draft_string(entry, "email", 3, 255).map_err(|_| {
+            draft_error(&format!(
+                "field {key} entries require an email (3..=255 characters)"
+            ))
+        })?;
+        check_email_value(&format!("{key} entry email"), &email)?;
+        let lowered = email.to_ascii_lowercase();
+        if seen.contains(&lowered) {
+            return Err(draft_error(&format!(
+                "field {key} must not contain duplicate emails"
+            )));
+        }
+        seen.push(lowered);
+        out.push(OnCallParticipant { name, email });
+    }
+    Ok(Some(out))
+}
+
+fn validate_create_oncall_schedule_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "name",
+            "timezone",
+            "rotation_type",
+            "handoff_hour_utc",
+            "participants",
+        ],
+    )?;
+    let name = draft_string(obj, "name", 1, 120)?;
+    if contains_secret_like(&name) {
+        return Err(draft_error(
+            "on-call schedule draft looks like it contains a secret; refusing to author it",
+        ));
+    }
+    let timezone = match draft_opt_string(obj, "timezone", 64)? {
+        Some(text) => {
+            check_timezone_value("timezone", &text)?;
+            text
+        }
+        None => "UTC".to_string(),
+    };
+    let rotation_type = draft_enum(obj, "rotation_type", &["daily", "weekly"], "weekly")?;
+    let handoff_hour_utc = draft_int_strict(obj, "handoff_hour_utc", 9, 0, 23)?;
+    let participants =
+        validate_oncall_participants_draft(obj, "participants", true)?.unwrap_or_default();
+    Ok(json!({
+        "name": name,
+        "timezone": timezone,
+        "rotation_type": rotation_type,
+        "handoff_hour_utc": handoff_hour_utc,
+        "participants": participants,
+    }))
+}
+
+fn validate_update_oncall_schedule_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "id",
+            "name",
+            "timezone",
+            "rotation_type",
+            "handoff_hour_utc",
+            "participants",
+        ],
+    )?;
+    // Explicit nulls are rejected (unlike the lenient draft_* helpers,
+    // which treat null as absent) — mirrors the form handler.
+    for key in [
+        "id",
+        "name",
+        "timezone",
+        "rotation_type",
+        "handoff_hour_utc",
+        "participants",
+    ] {
+        if obj.get(key).is_some_and(Value::is_null) {
+            return Err(draft_error(&format!("field {key} must not be null")));
+        }
+    }
+    let id = draft_opt_int_strict(obj, "id", 1, i64::from(i32::MAX))?;
+    // A name is a locator only when no id is present (id wins); with an
+    // id, name is a rename — same precedence as update_service.
+    let name_locator = id.is_none() && obj.get("name").is_some_and(Value::is_string);
+    let name = match obj.get("name") {
+        None => None,
+        Some(Value::String(text)) => {
+            let cleaned = clean_text(text);
+            if cleaned.chars().count() < 1 || cleaned.chars().count() > 120 {
+                return Err(draft_error("field name must be 1..=120 characters"));
+            }
+            if contains_secret_like(&cleaned) {
+                return Err(draft_error(
+                    "on-call schedule draft looks like it contains a secret; refusing to author it",
+                ));
+            }
+            Some(cleaned)
+        }
+        Some(_) => return Err(draft_error("field name must be a string")),
+    };
+    let timezone = match draft_opt_string(obj, "timezone", 64)? {
+        Some(text) => {
+            check_timezone_value("timezone", &text)?;
+            Some(text)
+        }
+        None => None,
+    };
+    let rotation_type = draft_opt_enum(obj, "rotation_type", &["daily", "weekly"])?;
+    let handoff_hour_utc = draft_opt_int_strict(obj, "handoff_hour_utc", 0, 23)?;
+    let participants = validate_oncall_participants_draft(obj, "participants", false)?;
+    // A name locator alone changes nothing; an id-targeted draft needs
+    // at least one updatable field besides the locator.
+    let has_change = timezone.is_some()
+        || rotation_type.is_some()
+        || handoff_hour_utc.is_some()
+        || participants.is_some()
+        || (id.is_some() && name.is_some());
+    if !has_change {
+        return Err(draft_error(
+            "update_oncall_schedule draft must change at least one field besides the target locator",
+        ));
+    }
+    let mut out = Map::new();
+    if let Some(id) = id {
+        out.insert("id".to_string(), json!(id));
+    }
+    if name_locator {
+        out.insert("target_name".to_string(), json!(name.expect("validated")));
+    } else if let Some(name) = name {
+        out.insert("name".to_string(), json!(name));
+    }
+    if let Some(timezone) = timezone {
+        out.insert("timezone".to_string(), json!(timezone));
+    }
+    if let Some(rotation_type) = rotation_type {
+        out.insert("rotation_type".to_string(), json!(rotation_type));
+    }
+    if let Some(handoff_hour_utc) = handoff_hour_utc {
+        out.insert("handoff_hour_utc".to_string(), json!(handoff_hour_utc));
+    }
+    if let Some(participants) = participants {
+        out.insert("participants".to_string(), json!(participants));
+    }
+    Ok(Value::Object(out))
+}
+
 /// Validate a `restore_monitor_revision` draft: a closed locator-only
 /// schema. The monitor is located by `target_id` (preferred), then
 /// `target_name`, then `target_url`; the revision by `revision_id`
@@ -2708,6 +2916,47 @@ async fn resolve_service_target(
     }
 }
 
+/// Resolve an `update_oncall_schedule` draft to
+/// `(schedule_id, targeted_by_id)`, org-scoped: `id` (preferred) maps
+/// a miss — missing *or* other-org — to the opaque 422
+/// `target_not_found`; `target_name` requires a unique org match
+/// (names are not unique, so >1 is `target_ambiguous`). Mirrors
+/// `resolve_service_target` without the slug tier.
+async fn resolve_oncall_schedule_target(
+    pool: &PgPool,
+    org_id: i32,
+    draft: &Value,
+) -> Result<(i32, bool), ApiError> {
+    if let Some(Value::Number(n)) = draft.get("id") {
+        let schedule_id = n.as_i64().unwrap_or(0) as i32;
+        let owned: Option<i32> =
+            sqlx::query_scalar("SELECT id FROM oncall_schedules WHERE id = $1 AND org_id = $2")
+                .bind(schedule_id)
+                .bind(org_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+        return owned.map(|id| (id, true)).ok_or_else(target_not_found);
+    }
+    let name = draft
+        .get("target_name")
+        .and_then(Value::as_str)
+        .ok_or_else(target_not_found)?;
+    let ids: Vec<i32> = sqlx::query_scalar(
+        "SELECT id FROM oncall_schedules WHERE org_id = $1 AND name = $2 ORDER BY id",
+    )
+    .bind(org_id)
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    match ids.len() {
+        1 => Ok((ids[0], false)),
+        0 => Err(target_not_found()),
+        count => Err(target_ambiguous(count)),
+    }
+}
+
 /// Resolve a `restore_monitor_revision` draft to `(monitor_id,
 /// revision_id)`, org-scoped, by locator priority: `target_id`
 /// (preferred) maps a miss to the opaque `target_not_found`;
@@ -3084,6 +3333,8 @@ pub async fn create_copilot_command(
             | "create_service"
             | "update_service"
             | "restore_monitor_revision"
+            | "create_oncall_schedule"
+            | "update_oncall_schedule"
     ) && !ai_enabled(pool, org_id).await
     {
         return Err(ApiError::service_unavailable("ai_disabled"));
@@ -3150,6 +3401,7 @@ pub async fn create_copilot_command(
     let mut escalation_policy: Option<EscalationPolicyRead> = None;
     let mut routing_rule: Option<RoutingRuleRead> = None;
     let mut service: Option<ServiceRead> = None;
+    let mut oncall_schedule: Option<ScheduleRead> = None;
     // Restore drafts carry only locators, so `write_reveal` (fields
     // present in the submitted draft) would always hide credentials
     // the restored snapshot carries. This arm instead reveals by the
@@ -3994,6 +4246,93 @@ pub async fn create_copilot_command(
             resource_id = Some(read.id.to_string());
             service = Some(read);
         }
+        "create_oncall_schedule" => {
+            let participants: Vec<OnCallParticipant> = draft
+                .get("participants")
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default();
+            let read = match insert_oncall_schedule_in_tx(
+                &mut tx,
+                org_id,
+                user_id,
+                draft.get("name").and_then(Value::as_str).unwrap_or(""),
+                draft
+                    .get("timezone")
+                    .and_then(Value::as_str)
+                    .unwrap_or("UTC"),
+                draft
+                    .get("rotation_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("weekly"),
+                draft
+                    .get("handoff_hour_utc")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(9) as i32,
+                &participants,
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            resource_id = Some(read.id.to_string());
+            oncall_schedule = Some(read);
+        }
+        "update_oncall_schedule" => {
+            let (schedule_id, targeted_by_id) =
+                match resolve_oncall_schedule_target(pool, org_id, &draft).await {
+                    Ok(target) => target,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+            // A name is a rename only when targeted by id; a
+            // name-targeted update carries the locator under
+            // `target_name`, so `name` is absent from the draft.
+            let name = if targeted_by_id {
+                draft.get("name").and_then(Value::as_str)
+            } else {
+                None
+            };
+            let participants: Option<Vec<OnCallParticipant>> = draft
+                .get("participants")
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok());
+            let read = match update_oncall_schedule_in_tx(
+                &mut tx,
+                org_id,
+                user_id,
+                schedule_id,
+                name,
+                draft.get("timezone").and_then(Value::as_str),
+                draft.get("rotation_type").and_then(Value::as_str),
+                draft
+                    .get("handoff_hour_utc")
+                    .and_then(Value::as_i64)
+                    .map(|v| v as i32),
+                participants.as_deref(),
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(match err {
+                        ApiError::NotFound(_) => target_not_found(),
+                        other => other,
+                    });
+                }
+            };
+            resource_id = Some(read.id.to_string());
+            oncall_schedule = Some(read);
+        }
         "restore_monitor_revision" => {
             let (monitor_id, revision_id) = match resolve_restore_target(pool, org_id, &draft).await
             {
@@ -4129,6 +4468,7 @@ pub async fn create_copilot_command(
             escalation_policy,
             routing_rule,
             service,
+            oncall_schedule,
         }),
     ))
 }
@@ -5221,6 +5561,261 @@ mod tests {
         assert!(COPILOT_SYSTEM_PROMPT.contains(r#""update_service""#));
         assert!(COPILOT_SYSTEM_PROMPT.contains("URL verbatim from the prompt"));
         assert!(COPILOT_SYSTEM_PROMPT.contains("Never invent a"));
+    }
+
+    fn oncall_participants() -> Value {
+        json!([
+            {"name": "Ada Lovelace", "email": "ada@example.com"},
+            {"name": "Grace Hopper", "email": "grace@example.com"},
+        ])
+    }
+
+    #[test]
+    fn create_oncall_schedule_draft_strict_bounds() {
+        // Minimal draft: defaults filled (UTC, weekly, 9).
+        let minimal = obj(&[
+            ("name", json!("Primary")),
+            ("participants", oncall_participants()),
+        ]);
+        let validated = validate_copilot_draft("create_oncall_schedule", &minimal).unwrap();
+        assert_eq!(validated["timezone"], json!("UTC"));
+        assert_eq!(validated["rotation_type"], json!("weekly"));
+        assert_eq!(validated["handoff_hour_utc"], json!(9));
+        assert_eq!(validated["participants"].as_array().unwrap().len(), 2);
+        // Full draft with an IANA timezone and daily rotation.
+        let full = obj(&[
+            ("name", json!("Primary")),
+            ("timezone", json!("America/New_York")),
+            ("rotation_type", json!("daily")),
+            ("handoff_hour_utc", json!(0)),
+            ("participants", oncall_participants()),
+        ]);
+        let validated = validate_copilot_draft("create_oncall_schedule", &full).unwrap();
+        assert_eq!(validated["timezone"], json!("America/New_York"));
+        assert_eq!(validated["handoff_hour_utc"], json!(0));
+        for bad in [
+            // Missing / empty / over-long name, unknown field.
+            obj(&[("participants", oncall_participants())]),
+            obj(&[("name", json!("")), ("participants", oncall_participants())]),
+            obj(&[
+                ("name", json!("n".repeat(121))),
+                ("participants", oncall_participants()),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("participants", oncall_participants()),
+                ("surprise", json!(1)),
+            ]),
+            // Participants: missing, empty, over 20, non-array, null.
+            obj(&[("name", json!("X"))]),
+            obj(&[("name", json!("X")), ("participants", json!([]))]),
+            obj(&[
+                ("name", json!("X")),
+                (
+                    "participants",
+                    json!((0..21)
+                        .map(|i| json!({
+                            "name": format!("Person {i}"),
+                            "email": format!("p{i}@example.com"),
+                        }))
+                        .collect::<Vec<_>>()),
+                ),
+            ]),
+            obj(&[("name", json!("X")), ("participants", json!("ada"))]),
+            obj(&[("name", json!("X")), ("participants", Value::Null)]),
+            // Bad timezone (reject-not-clamp), bad rotation, hour out of
+            // range / float / string — never clamped.
+            obj(&[
+                ("name", json!("X")),
+                ("timezone", json!("Mars/Olympus")),
+                ("participants", oncall_participants()),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("rotation_type", json!("monthly")),
+                ("participants", oncall_participants()),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("handoff_hour_utc", json!(24)),
+                ("participants", oncall_participants()),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("handoff_hour_utc", json!(-1)),
+                ("participants", oncall_participants()),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("handoff_hour_utc", json!(9.5)),
+                ("participants", oncall_participants()),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("handoff_hour_utc", json!("9")),
+                ("participants", oncall_participants()),
+            ]),
+            // Participant shape: missing name/email, bad email,
+            // unknown entry key, duplicate emails (case-insensitive).
+            obj(&[
+                ("name", json!("X")),
+                ("participants", json!([{"email": "a@example.com"}])),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("participants", json!([{"name": "Ada"}])),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                (
+                    "participants",
+                    json!([{"name": "Ada", "email": "not-an-email"}]),
+                ),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                ("participants", json!([{"name": "Ada", "email": "a@b"}])),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                (
+                    "participants",
+                    json!([{"name": "Ada", "email": "a@example.com", "phone": "1"}]),
+                ),
+            ]),
+            obj(&[
+                ("name", json!("X")),
+                (
+                    "participants",
+                    json!([
+                        {"name": "Ada", "email": "ada@example.com"},
+                        {"name": "Ada Two", "email": "ADA@example.com"},
+                    ]),
+                ),
+            ]),
+            // Secret-like schedule name.
+            obj(&[
+                ("name", json!("token=abc123")),
+                ("participants", oncall_participants()),
+            ]),
+        ] {
+            assert!(
+                validate_copilot_draft("create_oncall_schedule", &bad).is_err(),
+                "draft: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_oncall_schedule_draft_strict_bounds() {
+        // Id-targeted rename: name is a rename, kept under `name`.
+        let rename = obj(&[("id", json!(3)), ("name", json!("Renamed"))]);
+        let validated = validate_copilot_draft("update_oncall_schedule", &rename).unwrap();
+        assert_eq!(validated["id"], json!(3));
+        assert_eq!(validated["name"], json!("Renamed"));
+        assert!(validated.get("target_name").is_none());
+        // Name-targeted timezone change: name is the locator.
+        let by_name = obj(&[
+            ("name", json!("Primary")),
+            ("timezone", json!("Europe/Berlin")),
+        ]);
+        let validated = validate_copilot_draft("update_oncall_schedule", &by_name).unwrap();
+        assert_eq!(validated["target_name"], json!("Primary"));
+        assert!(validated.get("name").is_none());
+        assert_eq!(validated["timezone"], json!("Europe/Berlin"));
+        // Roster replacement by id.
+        let roster = obj(&[("id", json!(3)), ("participants", oncall_participants())]);
+        assert!(validate_copilot_draft("update_oncall_schedule", &roster).is_ok());
+        // Locator-only drafts change nothing.
+        assert!(
+            validate_copilot_draft("update_oncall_schedule", &obj(&[("id", json!(3))])).is_err()
+        );
+        assert!(validate_copilot_draft(
+            "update_oncall_schedule",
+            &obj(&[("name", json!("Primary"))])
+        )
+        .is_err());
+        // Explicit nulls rejected on every field.
+        for key in [
+            "id",
+            "name",
+            "timezone",
+            "rotation_type",
+            "handoff_hour_utc",
+            "participants",
+        ] {
+            let null_key = obj(&[("id", json!(3)), (key, Value::Null)]);
+            // `id: null` alone still needs a change; combine so only
+            // the null rule can fail the draft.
+            let draft = if key == "id" {
+                obj(&[("id", Value::Null), ("timezone", json!("UTC"))])
+            } else if key == "name" {
+                obj(&[("name", Value::Null), ("timezone", json!("UTC"))])
+            } else {
+                null_key
+            };
+            assert!(
+                validate_copilot_draft("update_oncall_schedule", &draft).is_err(),
+                "null field {key} must be rejected"
+            );
+        }
+        // Non-integer id / hour, bad timezone, bad rotation, bad email
+        // in a replacement roster.
+        assert!(validate_copilot_draft(
+            "update_oncall_schedule",
+            &obj(&[("id", json!(1.5)), ("timezone", json!("UTC"))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "update_oncall_schedule",
+            &obj(&[("id", json!(3)), ("handoff_hour_utc", json!(24))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "update_oncall_schedule",
+            &obj(&[("id", json!(3)), ("timezone", json!("Not/AZone"))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "update_oncall_schedule",
+            &obj(&[("id", json!(3)), ("rotation_type", json!("monthly"))])
+        )
+        .is_err());
+        assert!(validate_copilot_draft(
+            "update_oncall_schedule",
+            &obj(&[
+                ("id", json!(3)),
+                ("participants", json!([{"name": "Ada", "email": "bad"}])),
+            ])
+        )
+        .is_err());
+        // Unknown field.
+        assert!(validate_copilot_draft(
+            "update_oncall_schedule",
+            &obj(&[("id", json!(3)), ("surprise", json!(1))])
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn copilot_prompt_lists_oncall_schedule_kinds() {
+        assert!(COPILOT_SYSTEM_PROMPT.contains(r#""create_oncall_schedule""#));
+        assert!(COPILOT_SYSTEM_PROMPT.contains(r#""update_oncall_schedule""#));
+        assert!(COPILOT_SYSTEM_PROMPT.contains("never invent emails"));
+        assert!(COPILOT_SYSTEM_PROMPT.contains("does not reset"));
+    }
+
+    #[test]
+    fn fallback_draft_never_authors_an_oncall_schedule() {
+        for prompt in [
+            "Create an on-call schedule for the platform team",
+            "Update the on-call rotation to start at 8am",
+            "Who is on call this week?",
+        ] {
+            let (kind, _) = fallback_draft(prompt);
+            assert_ne!(kind, "create_oncall_schedule", "{prompt}");
+            assert_ne!(kind, "update_oncall_schedule", "{prompt}");
+        }
     }
 
     #[test]
