@@ -20,6 +20,7 @@
 
 pub mod billing;
 pub mod browser;
+pub mod certificates;
 pub mod claims;
 pub mod delivery;
 pub mod dns;

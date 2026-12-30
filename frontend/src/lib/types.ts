@@ -2116,6 +2116,37 @@ export interface TrackedCertificate {
   created_at: string;
 }
 
+/** One expiring entry in the certificate digest. */
+export interface CertificateDigestItem {
+  id: number;
+  hostname: string;
+  port: number;
+  expires_at?: string | null;
+  /** Floor-div days until expiry; null when never observed. */
+  days_until_expiry?: number | null;
+  status: string;
+  warn_days_before: number;
+  last_checked_at?: string | null;
+}
+
+/** An https monitor host with no tracked certificate yet. */
+export interface UntrackedHttpsHost {
+  hostname: string;
+  port: number;
+  monitor_count: number;
+}
+
+/** Org-wide certificate summary: counts, expiring list, untracked hosts. */
+export interface CertificateDigest {
+  total: number;
+  valid: number;
+  expiring_soon: number;
+  expired: number;
+  never_checked: number;
+  expiring: CertificateDigestItem[];
+  untracked_https_hosts: UntrackedHttpsHost[];
+}
+
 // --- Notification routing rules & route simulator (V9.3) -------------------------
 
 /**

@@ -705,6 +705,9 @@ async fn certificate_crud_record_check_and_expiring_order() {
     insert_membership(&pool, owner, org, "owner").await;
     insert_membership(&pool, member, org, "member").await;
 
+    // Manual writes are deprecated (R1): writers get 410, members 403,
+    // and nothing is mutated. Seed rows directly so the read paths and
+    // expiring ordering can still be exercised.
     let (status, _) = post(
         &app,
         "/api/v1/certificates",
@@ -713,7 +716,6 @@ async fn certificate_crud_record_check_and_expiring_order() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-
     let (status, body) = post(
         &app,
         "/api/v1/certificates",
@@ -721,88 +723,42 @@ async fn certificate_crud_record_check_and_expiring_order() {
         r#"{"hostname": "api.example.com"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(created["port"], serde_json::json!(443));
-    assert_eq!(created["warn_days_before"], serde_json::json!(30));
-    assert_eq!(created["status"], serde_json::json!("valid"));
-    let id = created["id"].as_i64().unwrap();
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    let id: i32 = sqlx::query_scalar(
+        "INSERT INTO tracked_certificates (org_id, hostname, port, issuer, expires_at, warn_days_before, status) \
+         VALUES ($1, 'api.example.com', 443, 'Lets Encrypt', '2020-01-01T00:00:00Z', 30, 'expired') \
+         RETURNING id",
+    )
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let second_id: i32 = sqlx::query_scalar(
+        "INSERT INTO tracked_certificates (org_id, hostname, port, expires_at, warn_days_before, status) \
+         VALUES ($1, 'db.example.com', 443, '2021-06-01T00:00:00Z', 365, 'expired') \
+         RETURNING id",
+    )
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
-    // record-check with a past expiry derives `expired` and stamps checks.
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/certificates/{id}/record-check"),
-        bearer(owner),
-        r#"{"issuer": "Lets Encrypt", "expires_at": "2020-01-01T00:00:00Z"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let checked: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(checked["status"], serde_json::json!("expired"));
-    assert_eq!(checked["issuer"], serde_json::json!("Lets Encrypt"));
-    assert!(checked["last_checked_at"].is_string());
-
-    // A far-future expiry derives `valid`; an in-window one `expiring_soon`.
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/certificates/{id}/record-check"),
-        bearer(owner),
-        r#"{"expires_at": "2999-01-01T00:00:00Z"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap()["status"],
-        serde_json::json!("valid")
-    );
-    let (status, body) = post(
-        &app,
-        &format!("/api/v1/certificates/{id}/record-check"),
-        bearer(owner),
-        r#"{"expires_at": "2030-06-15T12:00:00"}"#,
-    )
-    .await;
-    // Naive datetime is normalized to UTC and, with the default 30-day
-    // warn window, this date is far enough out to stay `valid`.
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap()["status"],
-        serde_json::json!("valid")
-    );
-    // Put the first certificate back into `expired` (2020, before the
-    // second certificate's 2021 expiry) so the ordering assertion below
-    // has two expiring entries.
+    // record-check is deprecated too: 410 and the snapshot is untouched.
     let (status, _) = post(
         &app,
         &format!("/api/v1/certificates/{id}/record-check"),
         bearer(owner),
-        r#"{"expires_at": "2020-01-01T00:00:00Z"}"#,
+        r#"{"issuer": "Other", "expires_at": "2999-01-01T00:00:00Z"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::GONE);
+    let (status, body) = get(&app, &format!("/api/v1/certificates/{id}"), bearer(owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(row["issuer"], serde_json::json!("Lets Encrypt"));
+    assert_eq!(row["status"], serde_json::json!("expired"));
 
-    // Second certificate expiring sooner than the first: expiring list
-    // orders by expires_at ascending.
-    let (status, body) = post(
-        &app,
-        "/api/v1/certificates",
-        bearer(owner),
-        r#"{"hostname": "db.example.com", "warn_days_before": 365}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let second_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
-        .as_i64()
-        .unwrap();
-    let (status, _) = post(
-        &app,
-        &format!("/api/v1/certificates/{second_id}/record-check"),
-        bearer(owner),
-        r#"{"expires_at": "2021-06-01T00:00:00Z"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
+    // Expiring list orders by expires_at ascending.
     let (status, body) = get(&app, "/api/v1/certificates/expiring", bearer(owner)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let expiring: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
@@ -813,31 +769,24 @@ async fn certificate_crud_record_check_and_expiring_order() {
     );
     assert_eq!(expiring[1]["hostname"], serde_json::json!("db.example.com"));
 
-    // Explicit null on PATCH is a 422; empty record-check only restamps.
+    // PATCH and DELETE are deprecated as well; the rows stay put.
     let (status, _) = patch(
         &app,
         &format!("/api/v1/certificates/{id}"),
         bearer(owner),
-        r#"{"hostname": null}"#,
+        r#"{"warn_days_before": 7}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let (status, body) = post(
+    assert_eq!(status, StatusCode::GONE);
+    let (status, _) = delete(&app, &format!("/api/v1/certificates/{id}"), bearer(owner)).await;
+    assert_eq!(status, StatusCode::GONE);
+    let (status, body) = get(
         &app,
-        &format!("/api/v1/certificates/{id}/record-check"),
+        &format!("/api/v1/certificates/{second_id}"),
         bearer(owner),
-        "{}",
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap()["last_checked_at"].is_string()
-    );
-
-    let (status, _) = delete(&app, &format!("/api/v1/certificates/{id}"), bearer(owner)).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = get(&app, &format!("/api/v1/certificates/{id}"), bearer(owner)).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -853,18 +802,16 @@ async fn certificate_cross_tenant_isolation() {
     insert_membership(&pool, owner_a, org_a, "owner").await;
     insert_membership(&pool, owner_b, org_b, "owner").await;
 
-    let (status, body) = post(
-        &app,
-        "/api/v1/certificates",
-        bearer(owner_a),
-        r#"{"hostname": "a.example.com"}"#,
+    let id: i32 = sqlx::query_scalar(
+        "INSERT INTO tracked_certificates (org_id, hostname) VALUES ($1, 'a.example.com') \
+         RETURNING id",
     )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
-        .as_i64()
-        .unwrap();
+    .bind(org_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
+    // Cross-tenant ids return 404, never the 410 deprecation response.
     let (status, _) = get(&app, &format!("/api/v1/certificates/{id}"), bearer(owner_b)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = patch(
@@ -876,6 +823,14 @@ async fn certificate_cross_tenant_isolation() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = delete(&app, &format!("/api/v1/certificates/{id}"), bearer(owner_b)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(
+        &app,
+        &format!("/api/v1/certificates/{id}/record-check"),
+        bearer(owner_b),
+        r#"{"expires_at": "2999-01-01T00:00:00Z"}"#,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, body) = get(&app, "/api/v1/certificates", bearer(owner_b)).await;
     assert_eq!(status, StatusCode::OK, "{body}");

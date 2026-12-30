@@ -6,6 +6,7 @@
 
 Name | Type
 ------------ | -------------
+`certificate` | [CertificateRead](CertificateRead.md)
 `deleted_id` | number
 `deleted_name` | string
 `escalation_policy` | [EscalationPolicyRead](EscalationPolicyRead.md)
@@ -33,6 +34,7 @@ import type { CopilotExecuteResponse } from '@pulsegrid/sdk'
 
 // TODO: Update the object below with actual values
 const example = {
+  "certificate": null,
   "deleted_id": null,
   "deleted_name": null,
   "escalation_policy": null,

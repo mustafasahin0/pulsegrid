@@ -555,6 +555,78 @@ async fn tls_cert_expiry_days(
         .map(days_remaining)
 }
 
+/// Snapshot of a peer certificate's expiry plus its issuer and subject
+/// DNs, for the tracked-certificate sweep. Same accept-all handshake as
+/// `tls_cert_expiry_days` — expiry observation only, never trust.
+pub(super) struct CertSnapshot {
+    pub not_after: DateTime<Utc>,
+    pub issuer: String,
+    pub subject: String,
+}
+
+/// Blocking TLS handshake returning the full `CertSnapshot`. Mirrors
+/// `tls_probe_blocking` but also renders the issuer and subject DNs.
+fn tls_snapshot_blocking(
+    host: &str,
+    port: u16,
+    timeout: f64,
+    server_hostname: &str,
+) -> Option<CertSnapshot> {
+    let address: SocketAddr = format!("{host}:{port}").parse().ok()?;
+    let mut stream =
+        TcpStream::connect_timeout(&address, Duration::from_secs_f64(timeout.max(0.1))).ok()?;
+    let budget = Duration::from_secs_f64(timeout.max(0.1));
+    stream.set_read_timeout(Some(budget)).ok()?;
+    stream.set_write_timeout(Some(budget)).ok()?;
+    let server_name: rustls::pki_types::ServerName<'static> = match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => {
+            rustls::pki_types::ServerName::IpAddress(rustls::pki_types::IpAddr::V4(v4.into()))
+        }
+        Ok(IpAddr::V6(v6)) => {
+            rustls::pki_types::ServerName::IpAddress(rustls::pki_types::IpAddr::V6(v6.into()))
+        }
+        Err(_) => rustls::pki_types::ServerName::try_from(server_hostname.to_string()).ok()?,
+    };
+    let mut connection =
+        rustls::ClientConnection::new(Arc::new(tls_client_config()), server_name).ok()?;
+    connection.complete_io(&mut stream).ok()?;
+    let cert = connection.peer_certificates()?.first()?.as_ref().to_vec();
+    let parsed = x509_parser::certificate::X509CertificateParser::new()
+        .parse(&cert)
+        .ok()?
+        .1;
+    let not_after = DateTime::from_timestamp(parsed.validity().not_after.timestamp(), 0)?;
+    let issuer = parsed.issuer().to_string();
+    let subject = parsed.subject().to_string();
+    Some(CertSnapshot {
+        not_after,
+        issuer,
+        subject,
+    })
+}
+
+/// TLS handshake against `host:port` (dialing a validated IP while
+/// presenting `server_hostname` as SNI) and a `CertSnapshot`, or
+/// `None` on any failure. Runs the blocking probe in `spawn_blocking`
+/// under a tokio timeout, like `tls_cert_expiry_days`.
+pub(super) async fn tls_cert_snapshot(
+    host: &str,
+    port: u16,
+    timeout: f64,
+    server_hostname: &str,
+) -> Option<CertSnapshot> {
+    let host = host.to_string();
+    let server_hostname = server_hostname.to_string();
+    let probe = tokio::task::spawn_blocking(move || {
+        tls_snapshot_blocking(&host, port, timeout, &server_hostname)
+    });
+    tokio::time::timeout(Duration::from_secs_f64(timeout.max(0.1)), probe)
+        .await
+        .ok()?
+        .ok()
+        .and_then(|result| result)
+}
+
 pub async fn check(ssrf: &SsrfConfig, monitor: &WorkerMonitor) -> CheckOutcome {
     let (mut outcome, ssrf_blocked) = http_check(ssrf, monitor).await;
     // TLS expiry probe (https only): best-effort and independent of the

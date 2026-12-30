@@ -24,6 +24,8 @@ docs/BillingPlanRead.md
 docs/BillingSubscriptionRead.md
 docs/BriefingRead.md
 docs/BriefingRunRead.md
+docs/CertificateDigestItem.md
+docs/CertificateDigestRead.md
 docs/CertificateRead.md
 docs/ChaosDrillRow.md
 docs/ChaosDrillSummary.md
@@ -219,6 +221,7 @@ docs/SubscriberNotificationRead.md
 docs/SyntheticRunRow.md
 docs/TokenPair.md
 docs/UnsubscribeResponse.md
+docs/UntrackedHttpsHost.md
 docs/UsageResource.md
 docs/UsageSummary.md
 docs/UserOrgRead.md
@@ -313,6 +316,8 @@ src/models/BillingPlanRead.ts
 src/models/BillingSubscriptionRead.ts
 src/models/BriefingRead.ts
 src/models/BriefingRunRead.ts
+src/models/CertificateDigestItem.ts
+src/models/CertificateDigestRead.ts
 src/models/CertificateRead.ts
 src/models/ChaosDrillRow.ts
 src/models/ChaosDrillSummary.ts
@@ -450,6 +455,7 @@ src/models/SubscriberNotificationRead.ts
 src/models/SyntheticRunRow.ts
 src/models/TokenPair.ts
 src/models/UnsubscribeResponse.ts
+src/models/UntrackedHttpsHost.ts
 src/models/UsageResource.ts
 src/models/UsageSummary.ts
 src/models/UserOrgRead.ts

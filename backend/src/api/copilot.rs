@@ -41,6 +41,9 @@ use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
 use crate::api::auth_common::{actor_id, begin, request_client_ip};
+use crate::api::certificates::{
+    delete_certificate_in_tx, insert_certificate_in_tx, update_certificate_in_tx, CertificateRead,
+};
 use crate::api::deps::{fetch_org, CurrentMembership};
 use crate::api::escalation_policies::{
     insert_escalation_policy_in_tx, update_escalation_policy_in_tx, EscalationPolicyRead,
@@ -91,12 +94,14 @@ use crate::core::llm::{
 };
 use crate::core::maintenance::normalize_days_csv;
 use crate::core::redact::{can_reveal_credentials, REDACTED_VALUE};
-use crate::core::ssrf::{validate_http_url, SystemResolver};
+use crate::core::ssrf::{validate_host, validate_http_url, SystemResolver};
 use crate::error::ApiError;
 use crate::state::AppState;
 
 const PROMPT_MAX: usize = 1000;
 const DRAFT_TTL: TimeDelta = TimeDelta::hours(24);
+/// Message for certificate-target 404s (missing *or* other-org).
+const NOT_FOUND_CERTIFICATE: &str = "Certificate not found";
 /// Substrings marking a fallback prompt as an edit/delete request.
 /// Such prompts degrade to a read-only `search` — the deterministic
 /// fallback never deletes and never updates. Deliberately excludes
@@ -107,7 +112,7 @@ const EDIT_DELETE_VERBS: &[&str] = &[
     "set the",
 ];
 const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JSON draft. \
-    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\"|\"create_service\"|\"update_service\"|\"restore_monitor_revision\"|\"create_oncall_schedule\"|\"update_oncall_schedule\", \"draft\": {...}}. \
+    Reply with JSON only: {\"kind\": \"monitor\"|\"heartbeat\"|\"maintenance\"|\"silence\"|\"search\"|\"navigate\"|\"update_monitor\"|\"delete_monitor\"|\"update_heartbeat\"|\"delete_heartbeat\"|\"patch_maintenance\"|\"delete_maintenance\"|\"create_runbook\"|\"create_slo\"|\"create_sla_policy\"|\"post_incident_comment\"|\"create_escalation_policy\"|\"update_escalation_policy\"|\"create_routing_rule\"|\"update_routing_rule\"|\"create_service\"|\"update_service\"|\"restore_monitor_revision\"|\"create_oncall_schedule\"|\"update_oncall_schedule\"|\"create_certificate\"|\"update_certificate\"|\"delete_certificate\", \"draft\": {...}}. \
     Monitor drafts: {\"name\", \"url\", \"method\" (GET/POST/PUT/PATCH/DELETE/HEAD), \
     \"interval_seconds\", \"timeout_ms\", \"expected_status\", \"monitor_type\" \
     (http/tcp/dns/grpc/udp/browser), \"keyword\", \"regions\" (us-east/eu-west/ap-south), \
@@ -168,7 +173,7 @@ const COPILOT_SYSTEM_PROMPT: &str = "You convert a user request into a single JS
     targeting by id), \"tier\" (tier1/tier2/tier3), \"owner_email\" / \
     \"repo_url\" / \"description\" (explicit null clears the field)}; at \
     least one updatable field besides the target locator must be \
-    present. Create_oncall_schedule drafts: {\"name\", \"timezone\" (IANA name, e.g. \"UTC\" or \"America/New_York\"; default \"UTC\"), \"rotation_type\" (daily/weekly, default weekly), \"handoff_hour_utc\" (0-23, default 9), \"participants\" (array of {\"name\", \"email\"}, 1-20 entries)}. Include participants only when the user states each person's name and email verbatim — never invent emails, timezones, or handoff hours. Update_oncall_schedule drafts: {\"id\" (preferred) or \"name\" (target an EXISTING schedule by its unique name), \"name\" (new name, only when targeting by id), \"timezone\", \"rotation_type\" (daily/weekly), \"handoff_hour_utc\" (0-23), \"participants\" (replaces the whole roster)}; at least one updatable field besides the locator must be present. Changing handoff_hour_utc or rotation_type moves the next handoff boundary but does not reset the rotation to the first participant. Restore_monitor_revision drafts: {\"target_id\" (preferred) or \
+    present. Create_oncall_schedule drafts: {\"name\", \"timezone\" (IANA name, e.g. \"UTC\" or \"America/New_York\"; default \"UTC\"), \"rotation_type\" (daily/weekly, default weekly), \"handoff_hour_utc\" (0-23, default 9), \"participants\" (array of {\"name\", \"email\"}, 1-20 entries)}. Include participants only when the user states each person's name and email verbatim — never invent emails, timezones, or handoff hours. Update_oncall_schedule drafts: {\"id\" (preferred) or \"name\" (target an EXISTING schedule by its unique name), \"name\" (new name, only when targeting by id), \"timezone\", \"rotation_type\" (daily/weekly), \"handoff_hour_utc\" (0-23), \"participants\" (replaces the whole roster)}; at least one updatable field besides the locator must be present. Changing handoff_hour_utc or rotation_type moves the next handoff boundary but does not reset the rotation to the first participant. Create_certificate drafts: {\"hostname\" (1-255 characters), \"port\" (1-65535, default 443), \"warn_days_before\" (0-365, default 30)} — track an EXISTING host's TLS certificate; tracking the same host+port again is a no-op. Update_certificate drafts: {\"certificate_id\" (preferred) or \"hostname\" plus optional \"target_port\" (target an EXISTING tracked certificate), \"warn_days_before\" (0-365), \"new_port\" (1-65535)}; at least one of warn_days_before/new_port must be present — hostname never changes. Delete_certificate drafts: {\"certificate_id\" (preferred) or \"hostname\" plus optional \"target_port\"}; at least one locator is required. Use only hostnames present in the prompt; never invent one. Restore_monitor_revision drafts: {\"target_id\" (preferred) or \
     \"target_name\" or \"target_url\", \"revision_id\" (preferred) or \"version\"} \
     targeting an EXISTING monitor and one of its revisions. \"version\" is \
     the 1-based per-monitor ordinal (v1, v2, ...); \"revision_id\" is the \
@@ -242,6 +247,8 @@ pub struct CopilotExecuteResponse {
     pub service: Option<ServiceRead>,
     #[schema(nullable = true)]
     pub oncall_schedule: Option<ScheduleRead>,
+    #[schema(nullable = true)]
+    pub certificate: Option<CertificateRead>,
 }
 
 fn clean_text(text: &str) -> String {
@@ -289,6 +296,9 @@ fn validate_copilot_draft(kind: &str, raw: &Value) -> Result<Value, String> {
         "update_service" => validate_update_service_draft(obj),
         "create_oncall_schedule" => validate_create_oncall_schedule_draft(obj),
         "update_oncall_schedule" => validate_update_oncall_schedule_draft(obj),
+        "create_certificate" => validate_create_certificate_draft(obj),
+        "update_certificate" => validate_update_certificate_draft(obj),
+        "delete_certificate" => validate_delete_certificate_draft(obj),
         "restore_monitor_revision" => validate_restore_monitor_revision_draft(obj),
         "search" => {
             reject_unknown_fields(obj, &["query"])?;
@@ -2957,6 +2967,191 @@ async fn resolve_oncall_schedule_target(
     }
 }
 
+fn validate_create_certificate_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(obj, &["hostname", "port", "warn_days_before"])?;
+    let hostname = draft_string(obj, "hostname", 1, 255)?;
+    let port = draft_int_strict(obj, "port", 443, 1, 65_535)?;
+    let warn_days_before = draft_int_strict(obj, "warn_days_before", 30, 0, 365)?;
+    Ok(json!({
+        "hostname": hostname,
+        "port": port,
+        "warn_days_before": warn_days_before,
+    }))
+}
+
+/// Parsed locators for `update_certificate` / `delete_certificate`:
+/// `certificate_id` (preferred) or `hostname` with optional
+/// `target_port`.
+struct CertificateLocator {
+    certificate_id: Option<i64>,
+    hostname: Option<String>,
+    target_port: Option<i64>,
+}
+
+/// Shared locator parsing for `update_certificate` / `delete_certificate`.
+/// Explicit nulls are rejected — a locator must be a real value, not a
+/// present-but-null placeholder.
+fn certificate_locator_fields(obj: &Map<String, Value>) -> Result<CertificateLocator, String> {
+    for key in ["certificate_id", "hostname", "target_port"] {
+        if obj.get(key).is_some_and(Value::is_null) {
+            return Err(draft_error(&format!("field {key} must not be null")));
+        }
+    }
+    let certificate_id = draft_opt_int_strict(obj, "certificate_id", 1, i64::from(i32::MAX))?;
+    let hostname = match draft_opt_string(obj, "hostname", 255)? {
+        Some(text) if text.is_empty() => {
+            return Err(draft_error("field hostname must be 1..=255 characters"));
+        }
+        other => other,
+    };
+    let target_port = draft_opt_int_strict(obj, "target_port", 1, 65_535)?;
+    Ok(CertificateLocator {
+        certificate_id,
+        hostname,
+        target_port,
+    })
+}
+
+fn validate_update_certificate_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(
+        obj,
+        &[
+            "certificate_id",
+            "hostname",
+            "target_port",
+            "warn_days_before",
+            "new_port",
+        ],
+    )?;
+    for key in ["warn_days_before", "new_port"] {
+        if obj.get(key).is_some_and(Value::is_null) {
+            return Err(draft_error(&format!("field {key} must not be null")));
+        }
+    }
+    let locator = certificate_locator_fields(obj)?;
+    let (certificate_id, hostname, target_port) = (
+        locator.certificate_id,
+        locator.hostname,
+        locator.target_port,
+    );
+    let warn_days_before = draft_opt_int_strict(obj, "warn_days_before", 0, 365)?;
+    let new_port = draft_opt_int_strict(obj, "new_port", 1, 65_535)?;
+    if certificate_id.is_none() && hostname.is_none() {
+        return Err(draft_error(
+            "update_certificate draft requires certificate_id or hostname",
+        ));
+    }
+    if warn_days_before.is_none() && new_port.is_none() {
+        return Err(draft_error(
+            "update_certificate draft must change at least one of warn_days_before/new_port",
+        ));
+    }
+    let mut out = Map::new();
+    if let Some(id) = certificate_id {
+        out.insert("certificate_id".to_string(), json!(id));
+    }
+    if let Some(hostname) = hostname {
+        out.insert("hostname".to_string(), json!(hostname));
+    }
+    if let Some(port) = target_port {
+        out.insert("target_port".to_string(), json!(port));
+    }
+    if let Some(value) = warn_days_before {
+        out.insert("warn_days_before".to_string(), json!(value));
+    }
+    if let Some(value) = new_port {
+        out.insert("new_port".to_string(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn validate_delete_certificate_draft(obj: &Map<String, Value>) -> Result<Value, String> {
+    reject_unknown_fields(obj, &["certificate_id", "hostname", "target_port"])?;
+    let locator = certificate_locator_fields(obj)?;
+    let (certificate_id, hostname, target_port) = (
+        locator.certificate_id,
+        locator.hostname,
+        locator.target_port,
+    );
+    if certificate_id.is_none() && hostname.is_none() {
+        return Err(draft_error(
+            "delete_certificate draft requires certificate_id or hostname",
+        ));
+    }
+    let mut out = Map::new();
+    if let Some(id) = certificate_id {
+        out.insert("certificate_id".to_string(), json!(id));
+    }
+    if let Some(hostname) = hostname {
+        out.insert("hostname".to_string(), json!(hostname));
+    }
+    if let Some(port) = target_port {
+        out.insert("target_port".to_string(), json!(port));
+    }
+    Ok(Value::Object(out))
+}
+
+/// Resolve an `update_certificate` / `delete_certificate` draft to
+/// `(certificate_id, targeted_by_id)`, org-scoped. `certificate_id`
+/// takes precedence; otherwise `hostname` (with optional
+/// `target_port`) must match exactly one row — zero matches is a 404
+/// (missing *or* other-org, never revealed) and more than one is a
+/// 422: the resolver never guesses between duplicate hosts.
+async fn resolve_certificate_target(
+    pool: &PgPool,
+    org_id: i32,
+    draft: &Value,
+) -> Result<(i32, bool), ApiError> {
+    if let Some(Value::Number(n)) = draft.get("certificate_id") {
+        let certificate_id = n.as_i64().unwrap_or(0) as i32;
+        let owned: Option<i32> =
+            sqlx::query_scalar("SELECT id FROM tracked_certificates WHERE id = $1 AND org_id = $2")
+                .bind(certificate_id)
+                .bind(org_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+        return owned
+            .map(|id| (id, true))
+            .ok_or_else(|| ApiError::not_found(NOT_FOUND_CERTIFICATE));
+    }
+    let hostname = draft
+        .get("hostname")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::not_found(NOT_FOUND_CERTIFICATE))?;
+    let ids: Vec<i32> = match draft.get("target_port") {
+        Some(Value::Number(n)) => {
+            let port = n.as_i64().unwrap_or(0) as i32;
+            sqlx::query_scalar(
+                "SELECT id FROM tracked_certificates \
+                 WHERE org_id = $1 AND hostname = $2 AND port = $3 ORDER BY id",
+            )
+            .bind(org_id)
+            .bind(hostname)
+            .bind(port)
+            .fetch_all(pool)
+            .await
+            .map_err(|_| ApiError::Internal)?
+        }
+        _ => sqlx::query_scalar(
+            "SELECT id FROM tracked_certificates \
+             WHERE org_id = $1 AND hostname = $2 ORDER BY id",
+        )
+        .bind(org_id)
+        .bind(hostname)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| ApiError::Internal)?,
+    };
+    match ids.len() {
+        1 => Ok((ids[0], false)),
+        0 => Err(ApiError::not_found(NOT_FOUND_CERTIFICATE)),
+        _ => Err(ApiError::unprocessable(
+            "ambiguous certificate target: multiple tracked certificates match this hostname; specify target_port",
+        )),
+    }
+}
+
 /// Resolve a `restore_monitor_revision` draft to `(monitor_id,
 /// revision_id)`, org-scoped, by locator priority: `target_id`
 /// (preferred) maps a miss to the opaque `target_not_found`;
@@ -3335,6 +3530,9 @@ pub async fn create_copilot_command(
             | "restore_monitor_revision"
             | "create_oncall_schedule"
             | "update_oncall_schedule"
+            | "create_certificate"
+            | "update_certificate"
+            | "delete_certificate"
     ) && !ai_enabled(pool, org_id).await
     {
         return Err(ApiError::service_unavailable("ai_disabled"));
@@ -3365,6 +3563,18 @@ pub async fn create_copilot_command(
     } else {
         None
     };
+    // Certificate creation is SSRF-checked before any write, like
+    // `parse_create` for monitors: a private/loopback/metadata host
+    // is rejected with 422 rather than tracked.
+    if kind == "create_certificate" {
+        let hostname = draft
+            .get("hostname")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let port = draft.get("port").and_then(Value::as_i64).unwrap_or(443) as u16;
+        validate_host(&state.config.ssrf, &SystemResolver, hostname, Some(port))
+            .map_err(ssrf_error)?;
+    }
     let org = if kind == "monitor" {
         Some(fetch_org(&state, org_id).await?)
     } else {
@@ -3402,6 +3612,7 @@ pub async fn create_copilot_command(
     let mut routing_rule: Option<RoutingRuleRead> = None;
     let mut service: Option<ServiceRead> = None;
     let mut oncall_schedule: Option<ScheduleRead> = None;
+    let mut certificate: Option<CertificateRead> = None;
     // Restore drafts carry only locators, so `write_reveal` (fields
     // present in the submitted draft) would always hide credentials
     // the restored snapshot carries. This arm instead reveals by the
@@ -4375,6 +4586,97 @@ pub async fn create_copilot_command(
             monitor = Some(row);
             monitor_reveal_all = true;
         }
+        "create_certificate" => {
+            // SSRF was checked before the transaction began; the
+            // helper dedupes on (org_id, hostname, port).
+            let read = match insert_certificate_in_tx(
+                &mut tx,
+                org_id,
+                user_id,
+                draft.get("hostname").and_then(Value::as_str).unwrap_or(""),
+                draft.get("port").and_then(Value::as_i64).unwrap_or(443) as i32,
+                draft
+                    .get("warn_days_before")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(30) as i32,
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            resource_id = Some(read.id().to_string());
+            certificate = Some(read);
+        }
+        "update_certificate" => {
+            let (certificate_id, _targeted_by_id) =
+                match resolve_certificate_target(pool, org_id, &draft).await {
+                    Ok(target) => target,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+            let read = match update_certificate_in_tx(
+                &mut tx,
+                org_id,
+                user_id,
+                certificate_id,
+                draft
+                    .get("warn_days_before")
+                    .and_then(Value::as_i64)
+                    .map(|value| value as i32),
+                draft
+                    .get("new_port")
+                    .and_then(Value::as_i64)
+                    .map(|value| value as i32),
+                ip.as_deref(),
+            )
+            .await
+            {
+                Ok(read) => read,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            resource_id = Some(read.id().to_string());
+            certificate = Some(read);
+        }
+        "delete_certificate" => {
+            let (certificate_id, _targeted_by_id) =
+                match resolve_certificate_target(pool, org_id, &draft).await {
+                    Ok(target) => target,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+            // Capture the hostname for `deleted_name` before deleting.
+            let hostname: Option<String> = sqlx::query_scalar(
+                "SELECT hostname FROM tracked_certificates WHERE id = $1 AND org_id = $2",
+            )
+            .bind(certificate_id)
+            .bind(org_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            if let Err(err) =
+                delete_certificate_in_tx(&mut tx, org_id, user_id, certificate_id, ip.as_deref())
+                    .await
+            {
+                let _ = tx.rollback().await;
+                return Err(err);
+            }
+            resource_id = Some(certificate_id.to_string());
+            deleted_id = Some(certificate_id);
+            deleted_name = hostname;
+        }
         "search" => {
             query = draft
                 .get("query")
@@ -4469,6 +4771,7 @@ pub async fn create_copilot_command(
             routing_rule,
             service,
             oncall_schedule,
+            certificate,
         }),
     ))
 }
@@ -5803,6 +6106,133 @@ mod tests {
         assert!(COPILOT_SYSTEM_PROMPT.contains(r#""update_oncall_schedule""#));
         assert!(COPILOT_SYSTEM_PROMPT.contains("never invent emails"));
         assert!(COPILOT_SYSTEM_PROMPT.contains("does not reset"));
+    }
+
+    #[test]
+    fn certificate_draft_strict_bounds() {
+        // Create: defaults filled (443, 30).
+        let validated = validate_copilot_draft(
+            "create_certificate",
+            &obj(&[("hostname", json!("example.com"))]),
+        )
+        .unwrap();
+        assert_eq!(validated["port"], json!(443));
+        assert_eq!(validated["warn_days_before"], json!(30));
+        // Full draft round-trips.
+        let validated = validate_copilot_draft(
+            "create_certificate",
+            &obj(&[
+                ("hostname", json!("api.example.com")),
+                ("port", json!(8443)),
+                ("warn_days_before", json!(7)),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(validated["port"], json!(8443));
+        assert_eq!(validated["warn_days_before"], json!(7));
+        for bad in [
+            // Missing / empty hostname, unknown field.
+            obj(&[]),
+            obj(&[("hostname", json!(""))]),
+            obj(&[("hostname", json!("example.com")), ("extra", json!(1))]),
+            obj(&[("hostname", json!("h".repeat(256)))]),
+            // Out-of-range ints are rejected, never clamped.
+            obj(&[("hostname", json!("example.com")), ("port", json!(0))]),
+            obj(&[("hostname", json!("example.com")), ("port", json!(65_536))]),
+            obj(&[
+                ("hostname", json!("example.com")),
+                ("warn_days_before", json!(-1)),
+            ]),
+            obj(&[
+                ("hostname", json!("example.com")),
+                ("warn_days_before", json!(366)),
+            ]),
+            // Non-integer numbers are rejected.
+            obj(&[("hostname", json!("example.com")), ("port", json!(443.5))]),
+        ] {
+            assert!(
+                validate_copilot_draft("create_certificate", &bad).is_err(),
+                "{bad}"
+            );
+        }
+        // Update: id locator + one mutable field is valid; hostname
+        // locator with target_port keeps both.
+        let validated = validate_copilot_draft(
+            "update_certificate",
+            &obj(&[
+                ("certificate_id", json!(3)),
+                ("warn_days_before", json!(14)),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(validated["certificate_id"], json!(3));
+        let validated = validate_copilot_draft(
+            "update_certificate",
+            &obj(&[
+                ("hostname", json!("example.com")),
+                ("target_port", json!(8443)),
+                ("new_port", json!(443)),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(validated["target_port"], json!(8443));
+        assert_eq!(validated["new_port"], json!(443));
+        for bad in [
+            // No locator, no mutable field, nulls, out-of-range.
+            obj(&[("warn_days_before", json!(14))]),
+            obj(&[("certificate_id", json!(3))]),
+            obj(&[
+                ("certificate_id", json!(3)),
+                ("hostname", json!("example.com")),
+            ]),
+            obj(&[
+                ("certificate_id", Value::Null),
+                ("warn_days_before", json!(14)),
+            ]),
+            obj(&[("certificate_id", json!(3)), ("new_port", json!(0))]),
+            obj(&[
+                ("certificate_id", json!(3)),
+                ("warn_days_before", json!(366)),
+            ]),
+            obj(&[("hostname", json!("")), ("new_port", json!(443))]),
+        ] {
+            assert!(
+                validate_copilot_draft("update_certificate", &bad).is_err(),
+                "{bad}"
+            );
+        }
+        // Delete: at least one locator.
+        assert!(validate_copilot_draft(
+            "delete_certificate",
+            &obj(&[("hostname", json!("example.com"))])
+        )
+        .is_ok());
+        assert!(validate_copilot_draft("delete_certificate", &obj(&[])).is_err());
+        assert!(
+            validate_copilot_draft("delete_certificate", &obj(&[("target_port", json!(443))]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn system_prompt_and_fallback_never_author_certificates() {
+        for kind in [
+            "create_certificate",
+            "update_certificate",
+            "delete_certificate",
+        ] {
+            assert!(COPILOT_SYSTEM_PROMPT.contains(kind), "{kind}");
+        }
+        for prompt in [
+            "Track the certificate for example.com",
+            "Delete the tracked certificate for example.com",
+            "Update the warn threshold for api.example.com",
+        ] {
+            let (kind, _) = fallback_draft(prompt);
+            assert_ne!(kind, "create_certificate", "{prompt}");
+            assert_ne!(kind, "update_certificate", "{prompt}");
+            assert_ne!(kind, "delete_certificate", "{prompt}");
+        }
     }
 
     #[test]

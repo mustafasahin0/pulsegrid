@@ -7,6 +7,7 @@ Method | HTTP request | Description
 [**create_certificate**](CrateApiCertificatesApi.md#create_certificate) | **POST** /api/v1/certificates | 
 [**delete_certificate**](CrateApiCertificatesApi.md#delete_certificate) | **DELETE** /api/v1/certificates/{certificate_id} | 
 [**get_certificate**](CrateApiCertificatesApi.md#get_certificate) | **GET** /api/v1/certificates/{certificate_id} | 
+[**list_certificate_digest**](CrateApiCertificatesApi.md#list_certificate_digest) | **GET** /api/v1/certificates/digest | 
 [**list_certificates**](CrateApiCertificatesApi.md#list_certificates) | **GET** /api/v1/certificates | 
 [**list_expiring_certificates**](CrateApiCertificatesApi.md#list_expiring_certificates) | **GET** /api/v1/certificates/expiring | 
 [**record_certificate_check**](CrateApiCertificatesApi.md#record_certificate_check) | **POST** /api/v1/certificates/{certificate_id}/record-check | 
@@ -91,6 +92,8 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **201** | Create certificate |  -  |
 **401** | Unauthorized |  -  |
+**403** | Forbidden |  -  |
+**410** | Manual certificate creation is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -169,7 +172,9 @@ void (empty response body)
 |-------------|-------------|------------------|
 **204** | Delete certificate |  -  |
 **401** | Unauthorized |  -  |
+**403** | Forbidden |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual certificate deletion is deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -252,6 +257,83 @@ Name | Type | Description  | Notes
 **200** | Get certificate |  -  |
 **401** | Unauthorized |  -  |
 **404** | Resource not found |  -  |
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+# **list_certificate_digest**
+> CertificateDigestRead list_certificate_digest()
+
+### Example
+
+* Api Key Authentication (ApiKeyHeader):
+* Bearer (JWT) Authentication (bearer_auth):
+
+```python
+import pulsegrid_sdk
+from pulsegrid_sdk.models.certificate_digest_read import CertificateDigestRead
+from pulsegrid_sdk.rest import ApiException
+from pprint import pprint
+
+# Defining the host is optional and defaults to http://localhost
+# See configuration.py for a list of all supported configuration parameters.
+configuration = pulsegrid_sdk.Configuration(
+    host = "http://localhost"
+)
+
+# The client must configure the authentication and authorization parameters
+# in accordance with the API server security policy.
+# Examples for each auth method are provided below, use the example that
+# satisfies your auth use case.
+
+# Configure API key authorization: ApiKeyHeader
+configuration.api_key['ApiKeyHeader'] = os.environ["API_KEY"]
+
+# Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
+# configuration.api_key_prefix['ApiKeyHeader'] = 'Bearer'
+
+# Configure Bearer authorization (JWT): bearer_auth
+configuration = pulsegrid_sdk.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
+
+# Enter a context with an instance of the API client
+with pulsegrid_sdk.ApiClient(configuration) as api_client:
+    # Create an instance of the API class
+    api_instance = pulsegrid_sdk.CrateApiCertificatesApi(api_client)
+
+    try:
+        api_response = api_instance.list_certificate_digest()
+        print("The response of CrateApiCertificatesApi->list_certificate_digest:\n")
+        pprint(api_response)
+    except Exception as e:
+        print("Exception when calling CrateApiCertificatesApi->list_certificate_digest: %s\n" % e)
+```
+
+
+
+### Parameters
+
+This endpoint does not need any parameter.
+
+### Return type
+
+[**CertificateDigestRead**](CertificateDigestRead.md)
+
+### Authorization
+
+[ApiKeyHeader](../README.md#ApiKeyHeader), [bearer_auth](../README.md#bearer_auth)
+
+### HTTP request headers
+
+ - **Content-Type**: Not defined
+ - **Accept**: application/json
+
+### HTTP response details
+
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+**200** | Certificate digest |  -  |
+**401** | Unauthorized |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -489,7 +571,9 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **201** | Record certificate check |  -  |
 **401** | Unauthorized |  -  |
+**403** | Forbidden |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual certificate checks are deprecated; the worker sweep performs checks |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -573,7 +657,9 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **200** | Update certificate |  -  |
 **401** | Unauthorized |  -  |
+**403** | Forbidden |  -  |
 **404** | Resource not found |  -  |
+**410** | Manual certificate updates are deprecated; use the AI copilot |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

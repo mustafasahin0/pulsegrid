@@ -179,6 +179,7 @@ Class | Method | HTTP request | Description
 *CrateApiCertificatesApi* | [**create_certificate**](docs/CrateApiCertificatesApi.md#create_certificate) | **POST** /api/v1/certificates | 
 *CrateApiCertificatesApi* | [**delete_certificate**](docs/CrateApiCertificatesApi.md#delete_certificate) | **DELETE** /api/v1/certificates/{certificate_id} | 
 *CrateApiCertificatesApi* | [**get_certificate**](docs/CrateApiCertificatesApi.md#get_certificate) | **GET** /api/v1/certificates/{certificate_id} | 
+*CrateApiCertificatesApi* | [**list_certificate_digest**](docs/CrateApiCertificatesApi.md#list_certificate_digest) | **GET** /api/v1/certificates/digest | 
 *CrateApiCertificatesApi* | [**list_certificates**](docs/CrateApiCertificatesApi.md#list_certificates) | **GET** /api/v1/certificates | 
 *CrateApiCertificatesApi* | [**list_expiring_certificates**](docs/CrateApiCertificatesApi.md#list_expiring_certificates) | **GET** /api/v1/certificates/expiring | 
 *CrateApiCertificatesApi* | [**record_certificate_check**](docs/CrateApiCertificatesApi.md#record_certificate_check) | **POST** /api/v1/certificates/{certificate_id}/record-check | 
@@ -472,6 +473,8 @@ Class | Method | HTTP request | Description
  - [BillingSubscriptionRead](docs/BillingSubscriptionRead.md)
  - [BriefingRead](docs/BriefingRead.md)
  - [BriefingRunRead](docs/BriefingRunRead.md)
+ - [CertificateDigestItem](docs/CertificateDigestItem.md)
+ - [CertificateDigestRead](docs/CertificateDigestRead.md)
  - [CertificateRead](docs/CertificateRead.md)
  - [ChaosDrillRow](docs/ChaosDrillRow.md)
  - [ChaosDrillSummary](docs/ChaosDrillSummary.md)
@@ -609,6 +612,7 @@ Class | Method | HTTP request | Description
  - [SyntheticRunRow](docs/SyntheticRunRow.md)
  - [TokenPair](docs/TokenPair.md)
  - [UnsubscribeResponse](docs/UnsubscribeResponse.md)
+ - [UntrackedHttpsHost](docs/UntrackedHttpsHost.md)
  - [UsageResource](docs/UsageResource.md)
  - [UsageSummary](docs/UsageSummary.md)
  - [UserOrgRead](docs/UserOrgRead.md)

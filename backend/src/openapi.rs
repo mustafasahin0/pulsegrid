@@ -81,6 +81,7 @@ use utoipa::{Modify, OpenApi};
         crate::api::certificates::list_certificates,
         crate::api::certificates::create_certificate,
         crate::api::certificates::list_expiring_certificates,
+        crate::api::certificates::list_certificate_digest,
         crate::api::certificates::get_certificate,
         crate::api::certificates::update_certificate,
         crate::api::certificates::delete_certificate,
@@ -404,6 +405,9 @@ use utoipa::{Modify, OpenApi};
         crate::api::billing::CheckoutResponse,
         crate::api::billing::PortalSessionResponse,
         crate::api::certificates::CertificateRead,
+        crate::api::certificates::CertificateDigestRead,
+        crate::api::certificates::CertificateDigestItem,
+        crate::api::certificates::UntrackedHttpsHost,
         crate::api::chaos_drills::ChaosDrillRow,
         crate::api::chaos_drills::ChaosDrillSummary,
         crate::api::config_as_code::ConfigSnapshotRead,
@@ -704,7 +708,7 @@ mod tests {
         // confirm/discard handlers); the count pins completeness — a
         // new handler that is not listed in `paths(...)` above fails
         // this test.
-        assert_eq!(doc.paths.paths.len(), 238);
+        assert_eq!(doc.paths.paths.len(), 239);
         let components = doc.components.as_ref().expect("components present");
         // 169 schemas: the agent-authoring intents registered
         // `RunbookRead`, `SloRead`, `SlaPolicyRow`, and
@@ -712,8 +716,10 @@ mod tests {
         // escalation-policy intents add `EscalationPolicyRead`,
         // `EscalationPolicyRow`, and `EscalationStepRow`; the
         // routing-rule intents add `RoutingRuleRead`; the on-call
-        // schedule intents add `ScheduleRead` and `OnCallParticipant`.
-        assert_eq!(components.schemas.len(), 169);
+        // schedule intents add `ScheduleRead` and `OnCallParticipant`;
+        // the certificate digest adds `CertificateDigestRead`,
+        // `CertificateDigestItem`, and `UntrackedHttpsHost`.
+        assert_eq!(components.schemas.len(), 172);
     }
 
     #[test]

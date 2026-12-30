@@ -19,6 +19,7 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
+from pulsegrid_sdk.models.certificate_read import CertificateRead
 from pulsegrid_sdk.models.escalation_policy_read import EscalationPolicyRead
 from pulsegrid_sdk.models.heartbeat_read import HeartbeatRead
 from pulsegrid_sdk.models.incident_comment_read import IncidentCommentRead
@@ -39,6 +40,7 @@ class CopilotExecuteResponse(BaseModel):
     """
     CopilotExecuteResponse
     """ # noqa: E501
+    certificate: Optional[CertificateRead] = None
     deleted_id: Optional[StrictInt] = Field(default=None, description="Set only for delete kinds: the id of the deleted resource.")
     deleted_name: Optional[StrictStr] = Field(default=None, description="Set only for delete kinds: the resource's name (or maintenance title) at deletion time.")
     escalation_policy: Optional[EscalationPolicyRead] = None
@@ -58,7 +60,7 @@ class CopilotExecuteResponse(BaseModel):
     silence: Optional[SilenceRow] = None
     sla_policy: Optional[SlaPolicyRow] = None
     slo: Optional[SloRead] = None
-    __properties: ClassVar[List[str]] = ["deleted_id", "deleted_name", "escalation_policy", "fallback", "fallback_reason", "heartbeat", "incident_comment", "kind", "maintenance_window", "monitor", "oncall_schedule", "query", "route", "routing_rule", "runbook", "service", "silence", "sla_policy", "slo"]
+    __properties: ClassVar[List[str]] = ["certificate", "deleted_id", "deleted_name", "escalation_policy", "fallback", "fallback_reason", "heartbeat", "incident_comment", "kind", "maintenance_window", "monitor", "oncall_schedule", "query", "route", "routing_rule", "runbook", "service", "silence", "sla_policy", "slo"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -99,6 +101,9 @@ class CopilotExecuteResponse(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
+        # override the default output from pydantic by calling `to_dict()` of certificate
+        if self.certificate:
+            _dict['certificate'] = self.certificate.to_dict()
         # override the default output from pydantic by calling `to_dict()` of escalation_policy
         if self.escalation_policy:
             _dict['escalation_policy'] = self.escalation_policy.to_dict()
@@ -135,6 +140,11 @@ class CopilotExecuteResponse(BaseModel):
         # override the default output from pydantic by calling `to_dict()` of slo
         if self.slo:
             _dict['slo'] = self.slo.to_dict()
+        # set to None if certificate (nullable) is None
+        # and model_fields_set contains the field
+        if self.certificate is None and "certificate" in self.model_fields_set:
+            _dict['certificate'] = None
+
         # set to None if deleted_id (nullable) is None
         # and model_fields_set contains the field
         if self.deleted_id is None and "deleted_id" in self.model_fields_set:
@@ -232,6 +242,7 @@ class CopilotExecuteResponse(BaseModel):
             return cls.model_validate(obj)
 
         _obj = cls.model_validate({
+            "certificate": CertificateRead.from_dict(obj["certificate"]) if obj.get("certificate") is not None else None,
             "deleted_id": obj.get("deleted_id"),
             "deleted_name": obj.get("deleted_name"),
             "escalation_policy": EscalationPolicyRead.from_dict(obj["escalation_policy"]) if obj.get("escalation_policy") is not None else None,

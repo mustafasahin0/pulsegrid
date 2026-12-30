@@ -19,8 +19,10 @@ import {
   secondaryBtnCls,
 } from "@/components/modal";
 import { api, errorMessage } from "@/lib/api";
+import { isAiFirstUiEnabled } from "@/lib/ai-first-ui";
 import { parseIso } from "@/lib/time";
 import type {
+  CertificateDigest,
   CertificateStatus,
   MeResponse,
   TrackedCertificate,
@@ -122,6 +124,10 @@ export default function CertificatesPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [certModal, setCertModal] = useState<CertModalState | null>(null);
   const [checkModal, setCheckModal] = useState<CheckModalState | null>(null);
+  const [digest, setDigest] = useState<CertificateDigest | null>(null);
+  // R1: manual certificate writes are deprecated under ai_first_ui —
+  // the forms hide behind this flag (fail-open on settings errors).
+  const [deprecated, setDeprecated] = useState(false);
 
   // Only owners/admins may mutate the inventory (backend 403s members).
   const isWriter = me?.role === "owner" || me?.role === "admin";
@@ -133,6 +139,9 @@ export default function CertificatesPage() {
     setCertificates(list);
     const soon = await api.listExpiringCertificates();
     setExpiring(soon);
+    // The digest is a read-only summary panel; a failure there must not
+    // take down the inventory.
+    api.certificateDigest().then(setDigest).catch(() => undefined);
   }, [statusFilter]);
 
   useEffect(() => {
@@ -147,6 +156,14 @@ export default function CertificatesPage() {
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
+      });
+    api
+      .getAiSettings()
+      .then((settings) => {
+        if (!cancelled) setDeprecated(isAiFirstUiEnabled(settings));
+      })
+      .catch(() => {
+        if (!cancelled) setDeprecated(false);
       });
     return () => {
       cancelled = true;
@@ -291,7 +308,7 @@ export default function CertificatesPage() {
             window.
           </p>
         </div>
-        {isWriter && !loading ? (
+        {isWriter && !deprecated && !loading ? (
           <button onClick={openCreate} className={primaryBtnCls}>
             <Plus className="h-4 w-4" />
             Track hostname
@@ -303,6 +320,50 @@ export default function CertificatesPage() {
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
           {error}
         </p>
+      ) : null}
+
+      {deprecated ? (
+        <p className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3 text-sm text-zinc-400">
+          Certificate tracking is managed by the AI copilot — ask it to
+          track a host.
+        </p>
+      ) : null}
+
+      {/* Digest summary + untracked https monitor hosts */}
+      {digest ? (
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-5 py-4">
+          <p className="text-sm font-medium text-zinc-200">
+            {digest.total} tracked certificate{digest.total === 1 ? "" : "s"}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2 text-xs">
+            <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-emerald-400">
+              {digest.valid} valid
+            </span>
+            <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-amber-400">
+              {digest.expiring_soon} expiring soon
+            </span>
+            <span className="rounded-full bg-rose-500/10 px-2 py-0.5 text-rose-400">
+              {digest.expired} expired
+            </span>
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-zinc-400">
+              {digest.never_checked} never checked
+            </span>
+          </div>
+          {digest.untracked_https_hosts.length > 0 ? (
+            <p className="mt-3 text-xs text-zinc-500">
+              Not yet tracked:{" "}
+              {digest.untracked_https_hosts.map((host) => (
+                <span
+                  key={`${host.hostname}:${host.port}`}
+                  className="mr-2 font-mono text-zinc-400"
+                >
+                  {host.hostname}:{host.port} ({host.monitor_count}{" "}
+                  monitor{host.monitor_count === 1 ? "" : "s"})
+                </span>
+              ))}
+            </p>
+          ) : null}
+        </div>
       ) : null}
 
       {/* Attention banner — expired / expiring-soon certificates */}
@@ -359,7 +420,7 @@ export default function CertificatesPage() {
             Add the hostnames you care about — record a check and PulseGrid
             keeps the expiry countdown honest.
           </p>
-          {isWriter ? (
+          {isWriter && !deprecated ? (
             <button
               onClick={openCreate}
               className={`${primaryBtnCls} mx-auto mt-4`}
@@ -419,7 +480,7 @@ export default function CertificatesPage() {
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    {isWriter ? (
+                    {isWriter && !deprecated ? (
                       <button
                         onClick={() => openCheck(cert)}
                         disabled={busy}
@@ -429,7 +490,7 @@ export default function CertificatesPage() {
                         Record check
                       </button>
                     ) : null}
-                    {isWriter ? (
+                    {isWriter && !deprecated ? (
                       <>
                         <button
                           onClick={() => openEdit(cert)}
@@ -458,7 +519,7 @@ export default function CertificatesPage() {
       )}
 
       {/* Create / edit tracked-hostname modal */}
-      {certModal ? (
+      {certModal && !deprecated ? (
         <Modal
           title={
             certModal.mode === "create"
@@ -544,7 +605,7 @@ export default function CertificatesPage() {
       ) : null}
 
       {/* Record-check modal */}
-      {checkModal ? (
+      {checkModal && !deprecated ? (
         <Modal
           title={`Record check — ${checkModal.hostname}`}
           onClose={() => setCheckModal(null)}

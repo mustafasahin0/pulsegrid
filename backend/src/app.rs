@@ -526,6 +526,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(certificates::list_expiring_certificates),
         )
         .route(
+            "/api/v1/certificates/digest",
+            get(certificates::list_certificate_digest),
+        )
+        .route(
+            "/api/v1/certificates/digest/",
+            get(certificates::list_certificate_digest),
+        )
+        .route(
             "/api/v1/certificates/{certificate_id}",
             get(certificates::get_certificate)
                 .patch(certificates::update_certificate)
