@@ -127,6 +127,7 @@ All URIs are relative to *http://localhost*
 *CrateApiCertificatesApi* | [**createCertificate**](docs/CrateApiCertificatesApi.md#createcertificate) | **POST** /api/v1/certificates | 
 *CrateApiCertificatesApi* | [**deleteCertificate**](docs/CrateApiCertificatesApi.md#deletecertificate) | **DELETE** /api/v1/certificates/{certificate_id} | 
 *CrateApiCertificatesApi* | [**getCertificate**](docs/CrateApiCertificatesApi.md#getcertificate) | **GET** /api/v1/certificates/{certificate_id} | 
+*CrateApiCertificatesApi* | [**listCertificateDigest**](docs/CrateApiCertificatesApi.md#listcertificatedigest) | **GET** /api/v1/certificates/digest | 
 *CrateApiCertificatesApi* | [**listCertificates**](docs/CrateApiCertificatesApi.md#listcertificates) | **GET** /api/v1/certificates | 
 *CrateApiCertificatesApi* | [**listExpiringCertificates**](docs/CrateApiCertificatesApi.md#listexpiringcertificates) | **GET** /api/v1/certificates/expiring | 
 *CrateApiCertificatesApi* | [**recordCertificateCheck**](docs/CrateApiCertificatesApi.md#recordcertificatecheck) | **POST** /api/v1/certificates/{certificate_id}/record-check | 
@@ -420,6 +421,8 @@ All URIs are relative to *http://localhost*
 - [BillingSubscriptionRead](docs/BillingSubscriptionRead.md)
 - [BriefingRead](docs/BriefingRead.md)
 - [BriefingRunRead](docs/BriefingRunRead.md)
+- [CertificateDigestItem](docs/CertificateDigestItem.md)
+- [CertificateDigestRead](docs/CertificateDigestRead.md)
 - [CertificateRead](docs/CertificateRead.md)
 - [ChaosDrillRow](docs/ChaosDrillRow.md)
 - [ChaosDrillSummary](docs/ChaosDrillSummary.md)
@@ -557,6 +560,7 @@ All URIs are relative to *http://localhost*
 - [SyntheticRunRow](docs/SyntheticRunRow.md)
 - [TokenPair](docs/TokenPair.md)
 - [UnsubscribeResponse](docs/UnsubscribeResponse.md)
+- [UntrackedHttpsHost](docs/UntrackedHttpsHost.md)
 - [UsageResource](docs/UsageResource.md)
 - [UsageSummary](docs/UsageSummary.md)
 - [UserOrgRead](docs/UserOrgRead.md)

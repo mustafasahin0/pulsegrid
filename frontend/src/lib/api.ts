@@ -172,6 +172,7 @@ import type {
   OidcProviderUpdatePayload,
   OidcPublicProvider,
   TokenPair,
+  CertificateDigest,
   TrackedCertificate,
   UserOrgRead,
   UsageResource,
@@ -2044,6 +2045,9 @@ export const api = {
   /** Expired or expiring-soon certificates, soonest expiry first. */
   listExpiringCertificates: () =>
     request<TrackedCertificate[]>("/certificates/expiring"),
+  /** Org-wide counts, expiring list, and untracked https monitor hosts. */
+  certificateDigest: () =>
+    request<CertificateDigest>("/certificates/digest"),
 
   // Notification routing rules & route simulator (V9.3)
   listRoutingRules: () => request<RoutingRule[]>("/routing-rules"),

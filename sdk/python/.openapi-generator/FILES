@@ -26,6 +26,8 @@ docs/BillingPlanRead.md
 docs/BillingSubscriptionRead.md
 docs/BriefingRead.md
 docs/BriefingRunRead.md
+docs/CertificateDigestItem.md
+docs/CertificateDigestRead.md
 docs/CertificateRead.md
 docs/ChaosDrillRow.md
 docs/ChaosDrillSummary.md
@@ -221,6 +223,7 @@ docs/SubscriberNotificationRead.md
 docs/SyntheticRunRow.md
 docs/TokenPair.md
 docs/UnsubscribeResponse.md
+docs/UntrackedHttpsHost.md
 docs/UsageResource.md
 docs/UsageSummary.md
 docs/UserOrgRead.md
@@ -320,6 +323,8 @@ pulsegrid_sdk/models/billing_plan_read.py
 pulsegrid_sdk/models/billing_subscription_read.py
 pulsegrid_sdk/models/briefing_read.py
 pulsegrid_sdk/models/briefing_run_read.py
+pulsegrid_sdk/models/certificate_digest_item.py
+pulsegrid_sdk/models/certificate_digest_read.py
 pulsegrid_sdk/models/certificate_read.py
 pulsegrid_sdk/models/chaos_drill_row.py
 pulsegrid_sdk/models/chaos_drill_summary.py
@@ -457,6 +462,7 @@ pulsegrid_sdk/models/subscriber_notification_read.py
 pulsegrid_sdk/models/synthetic_run_row.py
 pulsegrid_sdk/models/token_pair.py
 pulsegrid_sdk/models/unsubscribe_response.py
+pulsegrid_sdk/models/untracked_https_host.py
 pulsegrid_sdk/models/usage_resource.py
 pulsegrid_sdk/models/usage_summary.py
 pulsegrid_sdk/models/user_org_read.py
@@ -498,6 +504,8 @@ test/test_billing_plan_read.py
 test/test_billing_subscription_read.py
 test/test_briefing_read.py
 test/test_briefing_run_read.py
+test/test_certificate_digest_item.py
+test/test_certificate_digest_read.py
 test/test_certificate_read.py
 test/test_chaos_drill_row.py
 test/test_chaos_drill_summary.py
@@ -693,6 +701,7 @@ test/test_subscriber_notification_read.py
 test/test_synthetic_run_row.py
 test/test_token_pair.py
 test/test_unsubscribe_response.py
+test/test_untracked_https_host.py
 test/test_usage_resource.py
 test/test_usage_summary.py
 test/test_user_org_read.py

@@ -1,7 +1,11 @@
 //! Tracked-certificate inventory, ported from
-//! `backend/app/api/v1/certificates.py` (V9.2). Tracking parameters
-//! (hostname, port, warn threshold) are CRUD; the observed snapshot
-//! and derived `status` are written only by `record-check`.
+//! `backend/app/api/v1/certificates.py` (V9.2). The observed
+//! snapshot and derived `status` are written only by the worker
+//! certificate sweep; manual writes were deprecated (R1, 410) in
+//! favor of the AI copilot's `create_certificate` /
+//! `update_certificate` / `delete_certificate` intents, which go
+//! through the shared `*_in_tx` helpers below. Reads and the
+//! certificate digest stay open.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -12,25 +16,17 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use utoipa::ToSchema;
 
 use crate::api::audit::record_audit;
-use crate::api::auth_common::{actor_id, begin, request_client_ip};
 use crate::api::deps::CurrentMembership;
 use crate::api::monitors::require_writer;
-use crate::api::validation::{
-    as_integer, as_object, field_present, parse_json_body, req_string_len, validation_error,
-};
 use crate::error::ApiError;
 use crate::state::AppState;
-
-fn loc(field: &str) -> Vec<Value> {
-    vec![json!("body"), json!(field)]
-}
 
 const NOT_FOUND: &str = "Certificate not found";
 const COLUMNS: &str = "id, org_id, hostname, port, issuer, subject, expires_at, \
@@ -51,8 +47,8 @@ struct CertificateRow {
     created_at: DateTime<Utc>,
 }
 
-#[derive(Serialize, ToSchema)]
-pub(crate) struct CertificateRead {
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CertificateRead {
     id: i32,
     org_id: i32,
     hostname: String,
@@ -64,6 +60,12 @@ pub(crate) struct CertificateRead {
     status: String,
     last_checked_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
+}
+
+impl CertificateRead {
+    pub(crate) fn id(&self) -> i32 {
+        self.id
+    }
 }
 
 fn certificate_read(row: &CertificateRow) -> CertificateRead {
@@ -98,33 +100,307 @@ async fn get_org_certificate(
     .ok_or_else(|| ApiError::not_found(NOT_FOUND))
 }
 
-fn int_or_default(
-    body: &Value,
-    field: &str,
-    default: i32,
-    min: i64,
-    max: i64,
-) -> Result<i32, ApiError> {
-    let Some(value) = body.get(field) else {
-        return Ok(default);
-    };
-    let parsed = as_integer(value, field)?;
-    if parsed < min {
-        return Err(validation_error(
-            loc(field),
-            &format!("Input should be greater than or equal to {min}"),
-            "greater_than_or_equal",
-        ));
-    }
-    if parsed > max {
-        return Err(validation_error(
-            loc(field),
-            &format!("Input should be less than or equal to {max}"),
-            "less_than_or_equal",
-        ));
-    }
-    Ok(parsed as i32)
+async fn fetch_certificate_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: i32,
+    certificate_id: i32,
+) -> Result<CertificateRow, ApiError> {
+    sqlx::query_as::<_, CertificateRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM tracked_certificates WHERE id = $1 AND org_id = $2"
+    )))
+    .bind(certificate_id)
+    .bind(org_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?
+    .ok_or_else(|| ApiError::not_found(NOT_FOUND))
 }
+
+/// Shared write path for certificate creation, used by the copilot
+/// `create_certificate` intent. Dedupes on `(org_id, hostname,
+/// port)`: an existing row is returned as-is (no write, no audit),
+/// so re-asking the copilot to track the same host is idempotent.
+pub(crate) async fn insert_certificate_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    hostname: &str,
+    port: i32,
+    warn_days_before: i32,
+    ip: Option<&str>,
+) -> Result<CertificateRead, ApiError> {
+    if let Some(existing) = sqlx::query_as::<_, CertificateRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM tracked_certificates \
+         WHERE org_id = $1 AND hostname = $2 AND port = $3"
+    )))
+    .bind(org_id)
+    .bind(hostname)
+    .bind(port)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?
+    {
+        return Ok(certificate_read(&existing));
+    }
+    let row: CertificateRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO tracked_certificates (org_id, hostname, port, warn_days_before) \
+         VALUES ($1, $2, $3, $4) RETURNING {COLUMNS}"
+    )))
+    .bind(org_id)
+    .bind(hostname)
+    .bind(port)
+    .bind(warn_days_before)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "certificate.create",
+        "certificate",
+        Some(&row.id.to_string()),
+        actor,
+        Some(&json!({
+            "hostname": row.hostname,
+            "port": row.port,
+            "warn_days_before": row.warn_days_before,
+        })),
+        ip,
+    )
+    .await?;
+    Ok(certificate_read(&row))
+}
+
+/// Shared write path for certificate updates, used by the copilot
+/// `update_certificate` intent. Org-scoped fetch first (404 on
+/// miss/foreign), partial update of `warn_days_before` / `port` only
+/// (hostname is the row's identity and never mutates), in-tx
+/// `certificate.update` audit with the sorted `changed` list.
+pub(crate) async fn update_certificate_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    certificate_id: i32,
+    warn_days_before: Option<i32>,
+    port: Option<i32>,
+    ip: Option<&str>,
+) -> Result<CertificateRead, ApiError> {
+    let current = fetch_certificate_in_tx(tx, org_id, certificate_id).await?;
+    let mut updated = current.clone();
+    let mut changed: Vec<&str> = Vec::new();
+    if warn_days_before.is_some() || port.is_some() {
+        let mut qb = QueryBuilder::<Postgres>::new("UPDATE tracked_certificates SET ");
+        let mut first = true;
+        if let Some(value) = warn_days_before {
+            if !first {
+                qb.push(", ");
+            }
+            first = false;
+            qb.push("warn_days_before = ").push_bind(value);
+            changed.push("warn_days_before");
+        }
+        if let Some(value) = port {
+            if !first {
+                qb.push(", ");
+            }
+            qb.push("port = ").push_bind(value);
+            changed.push("port");
+        }
+        qb.push(" WHERE id = ").push_bind(certificate_id);
+        qb.push(" AND org_id = ").push_bind(org_id);
+        qb.push(format!(" RETURNING {COLUMNS}"));
+        updated = qb
+            .build_query_as::<CertificateRow>()
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|_| ApiError::Internal)?
+            .ok_or_else(|| ApiError::not_found(NOT_FOUND))?;
+    }
+    changed.sort_unstable();
+    record_audit(
+        &mut **tx,
+        org_id,
+        "certificate.update",
+        "certificate",
+        Some(&updated.id.to_string()),
+        actor,
+        Some(&json!({ "hostname": updated.hostname, "changed": changed })),
+        ip,
+    )
+    .await?;
+    Ok(certificate_read(&updated))
+}
+
+/// Shared write path for certificate deletion, used by the copilot
+/// `delete_certificate` intent. Org-scoped fetch first (404 on
+/// miss/foreign), in-tx `certificate.delete` audit, then delete.
+pub(crate) async fn delete_certificate_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: i32,
+    actor: Option<i32>,
+    certificate_id: i32,
+    ip: Option<&str>,
+) -> Result<(), ApiError> {
+    let certificate = fetch_certificate_in_tx(tx, org_id, certificate_id).await?;
+    record_audit(
+        &mut **tx,
+        org_id,
+        "certificate.delete",
+        "certificate",
+        Some(&certificate.id.to_string()),
+        actor,
+        Some(&json!({ "hostname": certificate.hostname })),
+        ip,
+    )
+    .await?;
+    sqlx::query("DELETE FROM tracked_certificates WHERE id = $1 AND org_id = $2")
+        .bind(certificate_id)
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    Ok(())
+}
+
+/// 410 for the manual certificate write endpoints (R1). Every
+/// principal gets it — no Terraform/config_as_code consumer of these
+/// routes exists — after `require_writer` (members get 403) and, for
+/// id-scoped handlers, the 404-first org fetch (unknown/foreign ids
+/// never leak as 410).
+pub(crate) fn certificates_deprecated() -> ApiError {
+    ApiError::gone(
+        "Certificate tracking is deprecated for manual writes: track, update, and \
+         remove certificates through the AI copilot instead — ask it in natural \
+         language on the dashboard. The worker sweep performs certificate checks \
+         automatically.",
+    )
+}
+
+// --- Digest ------------------------------------------------------------------
+
+/// One expiring/expired certificate in the digest, with a Rust-side
+/// `days_until_expiry` (floor division on seconds).
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CertificateDigestItem {
+    id: i32,
+    hostname: String,
+    port: i32,
+    expires_at: Option<DateTime<Utc>>,
+    days_until_expiry: Option<i64>,
+    status: String,
+    warn_days_before: i32,
+    last_checked_at: Option<DateTime<Utc>>,
+}
+
+impl From<&CertificateRow> for CertificateDigestItem {
+    fn from(row: &CertificateRow) -> Self {
+        let days_until_expiry = row
+            .expires_at
+            .map(|expires_at| (expires_at - Utc::now()).num_seconds().div_euclid(86_400));
+        CertificateDigestItem {
+            id: row.id,
+            hostname: row.hostname.clone(),
+            port: row.port,
+            expires_at: row.expires_at,
+            days_until_expiry,
+            status: row.status.clone(),
+            warn_days_before: row.warn_days_before,
+            last_checked_at: row.last_checked_at,
+        }
+    }
+}
+
+/// An https monitor host with no `tracked_certificates` row — a
+/// discovery hint for the copilot, never auto-inserted.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct UntrackedHttpsHost {
+    hostname: String,
+    port: u16,
+    monitor_count: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CertificateDigestRead {
+    total: i64,
+    valid: i64,
+    expiring_soon: i64,
+    expired: i64,
+    never_checked: i64,
+    expiring: Vec<CertificateDigestItem>,
+    untracked_https_hosts: Vec<UntrackedHttpsHost>,
+}
+
+#[derive(FromRow)]
+struct DigestCounts {
+    total: i64,
+    valid: i64,
+    expiring_soon: i64,
+    expired: i64,
+    never_checked: i64,
+}
+
+#[derive(FromRow)]
+struct MonitorUrlCount {
+    url: String,
+    monitor_count: i64,
+}
+
+async fn untracked_https_hosts(pool: &PgPool, org_id: i32) -> Vec<UntrackedHttpsHost> {
+    let tracked: Vec<(String, i32)> =
+        sqlx::query_as("SELECT hostname, port FROM tracked_certificates WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+    let tracked_pairs: std::collections::HashSet<(&str, i32)> =
+        tracked.iter().map(|(h, p)| (h.as_str(), *p)).collect();
+
+    let rows: Vec<MonitorUrlCount> = sqlx::query_as(
+        "SELECT url, COUNT(*) AS monitor_count FROM monitors \
+         WHERE org_id = $1 AND monitor_type = 'http' AND url LIKE 'https://%' \
+         GROUP BY url",
+    )
+    .bind(org_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    // Dedup by (hostname, port) summing counts across URL variants
+    // (paths, query strings); unparseable URLs are skipped.
+    let mut by_host: std::collections::HashMap<(String, u16), i64> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let Ok(parsed) = url::Url::parse(&row.url) else {
+            continue;
+        };
+        let Some(hostname) = parsed.host_str() else {
+            continue;
+        };
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        if tracked_pairs.contains(&(hostname, port as i32)) {
+            continue;
+        }
+        *by_host.entry((hostname.to_string(), port)).or_insert(0) += row.monitor_count;
+    }
+    let mut hosts: Vec<UntrackedHttpsHost> = by_host
+        .into_iter()
+        .map(|((hostname, port), monitor_count)| UntrackedHttpsHost {
+            hostname,
+            port,
+            monitor_count,
+        })
+        .collect();
+    hosts.sort_by(|a, b| {
+        b.monitor_count
+            .cmp(&a.monitor_count)
+            .then_with(|| a.hostname.cmp(&b.hostname))
+            .then_with(|| a.port.cmp(&b.port))
+    });
+    hosts.truncate(100);
+    hosts
+}
+
+// --- Handlers ----------------------------------------------------------------
 
 #[utoipa::path(
     get,
@@ -173,53 +449,20 @@ pub(crate) async fn list_certificates(
     responses(
         (status = 201, description = "Create certificate", body = CertificateRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 410, description = "Manual certificate creation is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn create_certificate(
-    State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    _state: State<Arc<AppState>>,
+    _peer: ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
-    body_bytes: Bytes,
+    _body_bytes: Bytes,
 ) -> Result<(StatusCode, Json<CertificateRead>), ApiError> {
     require_writer(&membership).await?;
-    let body = parse_json_body(&body_bytes)?;
-    let hostname = req_string_len(&body, "hostname", 1, 255)?;
-    let port = int_or_default(&body, "port", 443, 1, 65_535)?;
-    let warn_days_before = int_or_default(&body, "warn_days_before", 30, 0, 365)?;
-    let org_id = membership.membership.org_id;
-    let pool = state.require_pool()?;
-    let mut tx = begin(pool).await?;
-    let created = sqlx::query_as::<_, CertificateRow>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO tracked_certificates (org_id, hostname, port, warn_days_before) \
-         VALUES ($1, $2, $3, $4) RETURNING {COLUMNS}"
-    )))
-    .bind(org_id)
-    .bind(&hostname)
-    .bind(port)
-    .bind(warn_days_before)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
-    record_audit(
-        &mut *tx,
-        org_id,
-        "certificate.create",
-        "certificate",
-        Some(&created.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "hostname": created.hostname,
-            "port": created.port,
-            "warn_days_before": created.warn_days_before,
-        })),
-        ip.as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok((StatusCode::CREATED, Json(certificate_read(&created))))
+    Err(certificates_deprecated())
 }
 
 #[utoipa::path(
@@ -247,6 +490,55 @@ pub(crate) async fn list_expiring_certificates(
     .await
     .map_err(|_| ApiError::Internal)?;
     Ok(Json(rows.iter().map(certificate_read).collect()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/certificates/digest",
+    operation_id = "list_certificate_digest",
+    responses(
+        (status = 200, description = "Certificate digest", body = CertificateDigestRead),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
+)]
+pub(crate) async fn list_certificate_digest(
+    State(state): State<Arc<AppState>>,
+    membership: CurrentMembership,
+) -> Result<Json<CertificateDigestRead>, ApiError> {
+    let pool = state.require_pool()?;
+    let org_id = membership.membership.org_id;
+    let counts: DigestCounts = sqlx::query_as(
+        "SELECT COUNT(*) AS total, \
+         COUNT(*) FILTER (WHERE status = 'valid') AS valid, \
+         COUNT(*) FILTER (WHERE status = 'expiring_soon') AS expiring_soon, \
+         COUNT(*) FILTER (WHERE status = 'expired') AS expired, \
+         COUNT(*) FILTER (WHERE expires_at IS NULL) AS never_checked \
+         FROM tracked_certificates WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let rows = sqlx::query_as::<_, CertificateRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM tracked_certificates \
+         WHERE org_id = $1 AND status IN ('expired', 'expiring_soon') \
+         ORDER BY (expires_at IS NULL), expires_at, id LIMIT 50"
+    )))
+    .bind(org_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let untracked = untracked_https_hosts(pool, org_id).await;
+    Ok(Json(CertificateDigestRead {
+        total: counts.total,
+        valid: counts.valid,
+        expiring_soon: counts.expiring_soon,
+        expired: counts.expired,
+        never_checked: counts.never_checked,
+        expiring: rows.iter().map(CertificateDigestItem::from).collect(),
+        untracked_https_hosts: untracked,
+    }))
 }
 
 #[utoipa::path(
@@ -284,125 +576,24 @@ pub(crate) async fn get_certificate(
     responses(
         (status = 200, description = "Update certificate", body = CertificateRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual certificate updates are deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn update_certificate(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    _peer: ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
     Path(certificate_id): Path<i32>,
-    body_bytes: Bytes,
+    _body_bytes: Bytes,
 ) -> Result<Json<CertificateRead>, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let current = get_org_certificate(pool, org_id, certificate_id).await?;
-    let body = parse_json_body(&body_bytes)?;
-    let obj = as_object(&body)?;
-
-    let mut updates: Vec<(&str, Value)> = Vec::new();
-    if field_present(&body, "hostname") {
-        let value = obj.get("hostname").expect("field_present checked");
-        if value.is_null() {
-            return Err(ApiError::unprocessable("hostname cannot be null"));
-        }
-        let text = value.as_str().ok_or_else(|| {
-            validation_error(
-                loc("hostname"),
-                "Input should be a valid string",
-                "string_type",
-            )
-        })?;
-        if text.is_empty() {
-            return Err(validation_error(
-                loc("hostname"),
-                "String should have at least 1 character",
-                "string_too_short",
-            ));
-        }
-        if text.len() > 255 {
-            return Err(validation_error(
-                loc("hostname"),
-                "String should have at most 255 characters",
-                "string_too_long",
-            ));
-        }
-        updates.push(("hostname", Value::String(text.to_string())));
-    }
-    for (field, min, max) in [
-        ("port", 1_i64, 65_535_i64),
-        ("warn_days_before", 0_i64, 365_i64),
-    ] {
-        if field_present(&body, field) {
-            let value = obj.get(field).expect("field_present checked");
-            if value.is_null() {
-                return Err(ApiError::unprocessable(format!("{field} cannot be null")));
-            }
-            let parsed = as_integer(value, field)?;
-            if parsed < min {
-                return Err(validation_error(
-                    loc(field),
-                    &format!("Input should be greater than or equal to {min}"),
-                    "greater_than_or_equal",
-                ));
-            }
-            if parsed > max {
-                return Err(validation_error(
-                    loc(field),
-                    &format!("Input should be less than or equal to {max}"),
-                    "less_than_or_equal",
-                ));
-            }
-            updates.push((field, Value::Number(parsed.into())));
-        }
-    }
-
-    let mut tx = begin(pool).await?;
-    let mut updated = current.clone();
-    if !updates.is_empty() {
-        let mut qb = QueryBuilder::<Postgres>::new("UPDATE tracked_certificates SET ");
-        let mut first = true;
-        for (field, value) in &updates {
-            if !first {
-                qb.push(", ");
-            }
-            first = false;
-            qb.push(*field).push(" = ");
-            match value {
-                Value::String(text) => qb.push_bind(text.clone()),
-                Value::Number(n) => qb.push_bind(n.as_i64().unwrap_or_default()),
-                _ => unreachable!("updates only carry strings or integers"),
-            };
-        }
-        qb.push(" WHERE id = ").push_bind(certificate_id);
-        qb.push(" AND org_id = ").push_bind(org_id);
-        qb.push(format!(" RETURNING {COLUMNS}"));
-        updated = qb
-            .build_query_as::<CertificateRow>()
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|_| ApiError::Internal)?
-            .ok_or_else(|| ApiError::not_found(NOT_FOUND))?;
-    }
-    let mut changed: Vec<&str> = updates.iter().map(|(field, _)| *field).collect();
-    changed.sort_unstable();
-    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
-    record_audit(
-        &mut *tx,
-        org_id,
-        "certificate.update",
-        "certificate",
-        Some(&updated.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({ "hostname": updated.hostname, "changed": changed })),
-        ip.as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(certificate_read(&updated)))
+    let _current = get_org_certificate(pool, membership.membership.org_id, certificate_id).await?;
+    Err(certificates_deprecated())
 }
 
 #[utoipa::path(
@@ -415,84 +606,23 @@ pub(crate) async fn update_certificate(
     responses(
         (status = 204, description = "Delete certificate"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual certificate deletion is deprecated; use the AI copilot"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn delete_certificate(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    _peer: ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
     Path(certificate_id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let certificate = get_org_certificate(pool, org_id, certificate_id).await?;
-    let mut tx = begin(pool).await?;
-    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
-    record_audit(
-        &mut *tx,
-        org_id,
-        "certificate.delete",
-        "certificate",
-        Some(&certificate.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({ "hostname": certificate.hostname })),
-        ip.as_deref(),
-    )
-    .await?;
-    sqlx::query("DELETE FROM tracked_certificates WHERE id = $1 AND org_id = $2")
-        .bind(certificate_id)
-        .bind(org_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-fn parse_datetime(field: &str, value: &Value) -> Result<DateTime<Utc>, ApiError> {
-    let text = value.as_str().ok_or_else(|| {
-        validation_error(
-            loc(field),
-            "Input should be a valid datetime",
-            "datetime_type",
-        )
-    })?;
-    if let Ok(parsed) = DateTime::parse_from_rfc3339(text) {
-        return Ok(parsed.with_timezone(&Utc));
-    }
-    // Naive datetimes are normalized to UTC, mirroring Python.
-    for pattern in [
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d",
-    ] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(text, pattern) {
-            return Ok(DateTime::from_naive_utc_and_offset(naive, Utc));
-        }
-    }
-    Err(validation_error(
-        loc(field),
-        &format!("Input should be a valid datetime, got: {text:?}"),
-        "datetime_parsing",
-    ))
-}
-
-fn compute_status(expires_at: Option<DateTime<Utc>>, warn_days_before: i32) -> Option<String> {
-    let expires_at = expires_at?;
-    let now = Utc::now();
-    if expires_at <= now {
-        Some("expired".to_string())
-    } else if expires_at <= now + chrono::Duration::days(warn_days_before as i64) {
-        Some("expiring_soon".to_string())
-    } else {
-        Some("valid".to_string())
-    }
+    let _current = get_org_certificate(pool, membership.membership.org_id, certificate_id).await?;
+    Err(certificates_deprecated())
 }
 
 #[utoipa::path(
@@ -506,111 +636,22 @@ fn compute_status(expires_at: Option<DateTime<Utc>>, warn_days_before: i32) -> O
     responses(
         (status = 201, description = "Record certificate check", body = CertificateRead),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
         (status = 404, description = "Resource not found"),
+        (status = 410, description = "Manual certificate checks are deprecated; the worker sweep performs checks"),
     ),
     security(("bearer_auth" = []), ("ApiKeyHeader" = [])),
 )]
 pub(crate) async fn record_certificate_check(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    _peer: ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     membership: CurrentMembership,
     Path(certificate_id): Path<i32>,
-    body_bytes: Bytes,
+    _body_bytes: Bytes,
 ) -> Result<Json<CertificateRead>, ApiError> {
     require_writer(&membership).await?;
     let pool = state.require_pool()?;
-    let org_id = membership.membership.org_id;
-    let mut current = get_org_certificate(pool, org_id, certificate_id).await?;
-    let body = parse_json_body(&body_bytes)?;
-    let obj = as_object(&body)?;
-
-    if field_present(&body, "issuer") {
-        let value = obj.get("issuer").expect("field_present checked");
-        current.issuer = match value {
-            Value::Null => None,
-            Value::String(text) if text.len() <= 255 => Some(text.clone()),
-            Value::String(_) => {
-                return Err(validation_error(
-                    loc("issuer"),
-                    "String should have at most 255 characters",
-                    "string_too_long",
-                ));
-            }
-            _ => {
-                return Err(validation_error(
-                    loc("issuer"),
-                    "Input should be a valid string",
-                    "string_type",
-                ));
-            }
-        };
-    }
-    if field_present(&body, "subject") {
-        let value = obj.get("subject").expect("field_present checked");
-        current.subject = match value {
-            Value::Null => None,
-            Value::String(text) if text.len() <= 255 => Some(text.clone()),
-            Value::String(_) => {
-                return Err(validation_error(
-                    loc("subject"),
-                    "String should have at most 255 characters",
-                    "string_too_long",
-                ));
-            }
-            _ => {
-                return Err(validation_error(
-                    loc("subject"),
-                    "Input should be a valid string",
-                    "string_type",
-                ));
-            }
-        };
-    }
-    if field_present(&body, "expires_at") {
-        let value = obj.get("expires_at").expect("field_present checked");
-        current.expires_at = match value {
-            Value::Null => None,
-            _ => Some(parse_datetime("expires_at", value)?),
-        };
-    }
-    if let Some(status) = compute_status(current.expires_at, current.warn_days_before) {
-        current.status = status;
-    }
-    current.last_checked_at = Some(Utc::now());
-
-    let mut tx = begin(pool).await?;
-    let updated = sqlx::query_as::<_, CertificateRow>(sqlx::AssertSqlSafe(format!(
-        "UPDATE tracked_certificates SET issuer = $2, subject = $3, expires_at = $4, \
-         status = $5, last_checked_at = $6 WHERE id = $1 AND org_id = $7 RETURNING {COLUMNS}"
-    )))
-    .bind(certificate_id)
-    .bind(&current.issuer)
-    .bind(&current.subject)
-    .bind(current.expires_at)
-    .bind(&current.status)
-    .bind(current.last_checked_at)
-    .bind(org_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?
-    .ok_or_else(|| ApiError::not_found(NOT_FOUND))?;
-    let ip = request_client_ip(&headers, Some(peer), &state.config.trusted_proxy_hosts);
-    record_audit(
-        &mut *tx,
-        org_id,
-        "certificate.check",
-        "certificate",
-        Some(&updated.id.to_string()),
-        actor_id(&membership.principal),
-        Some(&json!({
-            "hostname": updated.hostname,
-            "status": updated.status,
-            "expires_at": updated.expires_at.map(|d| d.to_rfc3339()),
-        })),
-        ip.as_deref(),
-    )
-    .await?;
-    tx.commit().await.map_err(|_| ApiError::Internal)?;
-    Ok(Json(certificate_read(&updated)))
+    let _current = get_org_certificate(pool, membership.membership.org_id, certificate_id).await?;
+    Err(certificates_deprecated())
 }

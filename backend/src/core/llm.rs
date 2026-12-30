@@ -301,6 +301,9 @@ pub fn parse_copilot_response(data: &Value) -> Result<CopilotParsed, String> {
             | "restore_monitor_revision"
             | "create_oncall_schedule"
             | "update_oncall_schedule"
+            | "create_certificate"
+            | "update_certificate"
+            | "delete_certificate"
     ) {
         return Err("invalid_llm_payload".to_string());
     }

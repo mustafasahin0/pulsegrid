@@ -14,6 +14,11 @@
 
 import * as runtime from '../runtime';
 import {
+    type CertificateDigestRead,
+    CertificateDigestReadFromJSON,
+    CertificateDigestReadToJSON,
+} from '../models/CertificateDigestRead';
+import {
     type CertificateRead,
     CertificateReadFromJSON,
     CertificateReadToJSON,
@@ -230,6 +235,53 @@ export class CrateApiCertificatesApi extends runtime.BaseAPI {
      */
     async getCertificate(requestParameters: GetCertificateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<CertificateRead> {
         const response = await this.getCertificateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Creates request options for listCertificateDigest without sending the request
+     */
+    async listCertificateDigestRequestOpts(): Promise<runtime.RequestOpts> {
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-API-Key"] = await this.configuration.apiKey("X-API-Key"); // ApiKeyHeader authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearer_auth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/v1/certificates/digest`;
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     */
+    async listCertificateDigestRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<CertificateDigestRead>> {
+        const requestOptions = await this.listCertificateDigestRequestOpts();
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => CertificateDigestReadFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async listCertificateDigest(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<CertificateDigestRead> {
+        const response = await this.listCertificateDigestRaw(initOverrides);
         return await response.value();
     }
 

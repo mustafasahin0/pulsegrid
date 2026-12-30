@@ -181,6 +181,13 @@ pub async fn run_sweeps_after_checks(
     if let Some(_guard) = acquire_single_flight(pool, config, worker_id, "run_due_reports").await {
         super::reports::run_due_reports(pool, config, Utc::now()).await;
     }
+    // Tracked-certificate expiry sweep: deterministic, runs
+    // regardless of `ai_settings.enabled`, single-flight.
+    if let Some(_guard) =
+        acquire_single_flight(pool, config, worker_id, "sweep_tracked_certificates").await
+    {
+        super::certificates::sweep_tracked_certificates(pool, config, worker_id).await;
+    }
 
     let now = Utc::now();
     if throttles.retention_due(now, config.retention_interval_seconds) {

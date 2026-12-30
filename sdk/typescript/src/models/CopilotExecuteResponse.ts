@@ -20,6 +20,34 @@ import {
     ScheduleReadToJSON,
     ScheduleReadToJSONTyped,
 } from './ScheduleRead';
+import type { SlaPolicyRow } from './SlaPolicyRow';
+import {
+    SlaPolicyRowFromJSON,
+    SlaPolicyRowFromJSONTyped,
+    SlaPolicyRowToJSON,
+    SlaPolicyRowToJSONTyped,
+} from './SlaPolicyRow';
+import type { RoutingRuleRead } from './RoutingRuleRead';
+import {
+    RoutingRuleReadFromJSON,
+    RoutingRuleReadFromJSONTyped,
+    RoutingRuleReadToJSON,
+    RoutingRuleReadToJSONTyped,
+} from './RoutingRuleRead';
+import type { CertificateRead } from './CertificateRead';
+import {
+    CertificateReadFromJSON,
+    CertificateReadFromJSONTyped,
+    CertificateReadToJSON,
+    CertificateReadToJSONTyped,
+} from './CertificateRead';
+import type { EscalationPolicyRead } from './EscalationPolicyRead';
+import {
+    EscalationPolicyReadFromJSON,
+    EscalationPolicyReadFromJSONTyped,
+    EscalationPolicyReadToJSON,
+    EscalationPolicyReadToJSONTyped,
+} from './EscalationPolicyRead';
 import type { MaintenanceWindowRead } from './MaintenanceWindowRead';
 import {
     MaintenanceWindowReadFromJSON,
@@ -48,20 +76,6 @@ import {
     IncidentCommentReadToJSON,
     IncidentCommentReadToJSONTyped,
 } from './IncidentCommentRead';
-import type { SlaPolicyRow } from './SlaPolicyRow';
-import {
-    SlaPolicyRowFromJSON,
-    SlaPolicyRowFromJSONTyped,
-    SlaPolicyRowToJSON,
-    SlaPolicyRowToJSONTyped,
-} from './SlaPolicyRow';
-import type { RoutingRuleRead } from './RoutingRuleRead';
-import {
-    RoutingRuleReadFromJSON,
-    RoutingRuleReadFromJSONTyped,
-    RoutingRuleReadToJSON,
-    RoutingRuleReadToJSONTyped,
-} from './RoutingRuleRead';
 import type { ServiceRead } from './ServiceRead';
 import {
     ServiceReadFromJSON,
@@ -76,13 +90,6 @@ import {
     MonitorReadToJSON,
     MonitorReadToJSONTyped,
 } from './MonitorRead';
-import type { EscalationPolicyRead } from './EscalationPolicyRead';
-import {
-    EscalationPolicyReadFromJSON,
-    EscalationPolicyReadFromJSONTyped,
-    EscalationPolicyReadToJSON,
-    EscalationPolicyReadToJSONTyped,
-} from './EscalationPolicyRead';
 import type { RunbookRead } from './RunbookRead';
 import {
     RunbookReadFromJSON,
@@ -104,6 +111,10 @@ import {
  * @interface CopilotExecuteResponse
  */
 export interface CopilotExecuteResponse {
+    /**
+     * 
+     */
+    certificate?: CertificateRead | null;
     /**
      * Set only for delete kinds: the id of the deleted resource.
      */
@@ -202,6 +213,7 @@ export function CopilotExecuteResponseFromJSONTyped(json: any, ignoreDiscriminat
     }
     return {
         
+        'certificate': json['certificate'] === undefined ? undefined : json['certificate'] === null ? null : CertificateReadFromJSON(json['certificate']),
         'deleted_id': json['deleted_id'] === undefined ? undefined : json['deleted_id'] === null ? null : json['deleted_id'],
         'deleted_name': json['deleted_name'] === undefined ? undefined : json['deleted_name'] === null ? null : json['deleted_name'],
         'escalation_policy': json['escalation_policy'] === undefined ? undefined : json['escalation_policy'] === null ? null : EscalationPolicyReadFromJSON(json['escalation_policy']),
@@ -235,6 +247,7 @@ export function CopilotExecuteResponseToJSONTyped(value?: CopilotExecuteResponse
 
     return {
         
+        'certificate': CertificateReadToJSON(value['certificate']),
         'deleted_id': value['deleted_id'],
         'deleted_name': value['deleted_name'],
         'escalation_policy': EscalationPolicyReadToJSON(value['escalation_policy']),

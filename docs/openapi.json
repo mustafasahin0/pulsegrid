@@ -924,6 +924,104 @@
         ],
         "type": "object"
       },
+      "CertificateDigestItem": {
+        "description": "One expiring/expired certificate in the digest, with a Rust-side\n`days_until_expiry` (floor division on seconds).",
+        "properties": {
+          "days_until_expiry": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "last_checked_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "warn_days_before": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "hostname",
+          "port",
+          "status",
+          "warn_days_before"
+        ],
+        "type": "object"
+      },
+      "CertificateDigestRead": {
+        "properties": {
+          "expired": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expiring": {
+            "items": {
+              "$ref": "#/components/schemas/CertificateDigestItem"
+            },
+            "type": "array"
+          },
+          "expiring_soon": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "never_checked": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "untracked_https_hosts": {
+            "items": {
+              "$ref": "#/components/schemas/UntrackedHttpsHost"
+            },
+            "type": "array"
+          },
+          "valid": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "valid",
+          "expiring_soon",
+          "expired",
+          "never_checked",
+          "expiring",
+          "untracked_https_hosts"
+        ],
+        "type": "object"
+      },
       "CertificateRead": {
         "properties": {
           "created_at": {
@@ -1285,6 +1383,16 @@
       },
       "CopilotExecuteResponse": {
         "properties": {
+          "certificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CertificateRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "deleted_id": {
             "description": "Set only for delete kinds: the id of the deleted resource.",
             "format": "int32",
@@ -6407,6 +6515,29 @@
         ],
         "type": "object"
       },
+      "UntrackedHttpsHost": {
+        "description": "An https monitor host with no `tracked_certificates` row — a\ndiscovery hint for the copilot, never auto-inserted.",
+        "properties": {
+          "hostname": {
+            "type": "string"
+          },
+          "monitor_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hostname",
+          "port",
+          "monitor_count"
+        ],
+        "type": "object"
+      },
       "UsageResource": {
         "properties": {
           "limit": {
@@ -9887,6 +10018,43 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "410": {
+            "description": "Manual certificate creation is deprecated; use the AI copilot"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "tags": [
+          "crate::api::certificates"
+        ]
+      }
+    },
+    "/api/v1/certificates/digest": {
+      "get": {
+        "operationId": "list_certificate_digest",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateDigestRead"
+                }
+              }
+            },
+            "description": "Certificate digest"
+          },
+          "401": {
+            "description": "Unauthorized"
           }
         },
         "security": [
@@ -9957,8 +10125,14 @@
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Forbidden"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual certificate deletion is deprecated; use the AI copilot"
           }
         },
         "security": [
@@ -10052,8 +10226,14 @@
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Forbidden"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual certificate updates are deprecated; use the AI copilot"
           }
         },
         "security": [
@@ -10106,8 +10286,14 @@
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "Forbidden"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "410": {
+            "description": "Manual certificate checks are deprecated; the worker sweep performs checks"
           }
         },
         "security": [
